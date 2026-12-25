@@ -1,0 +1,87 @@
+//! UNCL1001 is scoped to the UBL root and the Peppol process. In particular,
+//! code 389 alone does not determine the direction of exchange.
+
+use crate::modules::einvoicing::received::{CBC, CREDIT_NOTE, INVOICE};
+use crate::modules::einvoicing::ubl::Node;
+use crate::modules::xml::XmlElement;
+
+const BILLING: &str =
+    "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
+pub(in crate::modules::einvoicing) const SELF_BILLING: &str =
+    "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0";
+pub(in crate::modules::einvoicing) const SELF_BILLING_PROCESS: &str =
+    "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0";
+
+// A malformed or missing type code must still reach the Peppol validator.
+pub(in crate::modules::einvoicing) fn is_peppol_billing(document: &XmlElement) -> bool {
+    matches!(
+        (document.name.namespace.as_deref(), document.name.local.as_str()),
+        (Some(INVOICE), "Invoice") | (Some(CREDIT_NOTE), "CreditNote")
+    ) && Node(document).children(CBC, "CustomizationID").any(|id| {
+        let value = id.0.text.trim();
+        value.strip_prefix(BILLING).is_some_and(|tail| tail.is_empty() || tail.starts_with('#'))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::modules::einvoicing) enum DocumentType {
+    CommercialInvoice,
+    TaxInvoice,
+    DebitNote,
+    Correction,
+    FactoredInvoice,
+    CreditNote,
+    FactoredCreditNote,
+    SelfBilledInvoice,
+    SelfBilledDebitNote,
+    SelfBilledCreditNote,
+}
+
+impl DocumentType {
+    fn buyer_issued(root: Node<'_>) -> Option<Self> {
+        match (root.0.name.namespace.as_deref()?, root.0.name.local.as_str()) {
+            (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
+                "389" => Some(Self::SelfBilledInvoice),
+                "527" => Some(Self::SelfBilledDebitNote),
+                _ => None,
+            },
+            (CREDIT_NOTE, "CreditNote") if root.value("CreditNoteTypeCode").ok()? == "261" => {
+                Some(Self::SelfBilledCreditNote)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::modules::einvoicing) fn of(document: &XmlElement) -> Option<Self> {
+        let root = Node(document);
+        match root.value("CustomizationID").ok()? {
+            SELF_BILLING => return Self::buyer_issued(root),
+            BILLING => {}
+            _ => return None,
+        }
+        // Only distinguish operations that change Kompress behavior. The
+        // validators own the code lists for the selected Peppol release.
+        match (
+            document.name.namespace.as_deref()?,
+            document.name.local.as_str(),
+        ) {
+            (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
+                "380" => Some(Self::CommercialInvoice),
+                "388" => Some(Self::TaxInvoice),
+                "80" | "84" | "383" => Some(Self::DebitNote),
+                "384" => Some(Self::Correction),
+                "393" => Some(Self::FactoredInvoice),
+                _ => None,
+            },
+            (CREDIT_NOTE, "CreditNote") => match root.value("CreditNoteTypeCode").ok()? {
+                "396" => Some(Self::FactoredCreditNote),
+                _ => Some(Self::CreditNote),
+            },
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(in crate::modules::einvoicing) const SELF_BILLING_NOTE: &str =
+    "vyhotovenie faktúry odberateľom";

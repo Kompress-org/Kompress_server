@@ -479,6 +479,9 @@ pub(crate) fn validate_target_column(
         )
     })?;
     let column_type = column.field_type.clone();
+    if column_type == FieldType::EinvoiceStatus {
+        return Err(crate::i18n::text("server-invoice-status-target"));
+    }
     if is_ledger_backed(column) {
         return Err(crate::i18n::text_args(
             "server-template-bd40a155c449",
@@ -675,6 +678,9 @@ pub(crate) async fn validate_related_aggregates(
                 )
             })?;
 
+        if *field_type == FieldType::EinvoiceStatus {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-formula"));
+        }
         if matches!(
             *operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max
@@ -720,6 +726,9 @@ fn validate_referenced_column_type(
     let columns = table_columns;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
+        if col_def.field_type == FieldType::EinvoiceStatus {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-formula"));
+        }
         if is_prohibited_reference_type(&col_def.field_type) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -757,6 +766,8 @@ fn validate_referenced_column_type(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScriptValueType {
     Money(Option<String>),
+    /// A final conditional result. It cannot be used as an operand.
+    OptionalMoney(Option<String>),
     Decimal,
     Boolean,
     Other,
@@ -774,6 +785,16 @@ struct ScriptColumnTypes {
     own: HashMap<String, ScriptValueType>,
     linked: HashMap<(String, String), ScriptValueType>,
     by_table: HashMap<(String, String), ScriptValueType>,
+}
+
+fn operand_type(
+    expression: &ExprKind,
+    columns: &ScriptColumnTypes,
+) -> Result<ScriptValueType, String> {
+    match infer_money_expression_type(expression, columns)? {
+        ScriptValueType::OptionalMoney(_) => Err("An optional amount can only be the final formula result".into()),
+        value => Ok(value),
+    }
 }
 
 /// The type an expression produces, so that money never silently becomes a
@@ -797,29 +818,24 @@ fn infer_money_expression_type(
             Ok(ScriptValueType::Unknown)
         }
         ExprKind::If(node) => {
-            infer_money_expression_type(&node.test_expr, column_types)?;
-            let branches = [
-                infer_money_expression_type(&node.then_expr, column_types)?,
-                infer_money_expression_type(&node.else_expr, column_types)?,
-            ];
-            let first = &branches[0];
-            if branches.iter().all(|branch| branch == first) {
-                Ok(first.clone())
-            } else if branches
-                .iter()
-                .all(|branch| matches!(branch, ScriptValueType::Money(_)))
-                && branches
-                    .iter()
-                    .any(|branch| matches!(branch, ScriptValueType::Money(None)))
-            {
-                Ok(ScriptValueType::Money(None))
-            } else if branches
-                .iter()
-                .any(|branch| matches!(branch, ScriptValueType::Money(_)))
-            {
-                Err("All branches returning money must return the same currency".to_string())
-            } else {
-                Ok(ScriptValueType::Unknown)
+            operand_type(&node.test_expr, column_types)?;
+            let yes = infer_money_expression_type(&node.then_expr, column_types)?;
+            let no = infer_money_expression_type(&node.else_expr, column_types)?;
+            if yes == no {
+                return Ok(yes);
+            }
+            use ScriptValueType::{Money, OptionalMoney};
+            let empty = |expr: &ExprKind| expr.atom_identifier().is_some_and(|id| id.resolve() == "void");
+            match (yes, no) {
+                (Money(currency) | OptionalMoney(currency), _) if empty(&node.else_expr) => Ok(OptionalMoney(currency)),
+                (_, Money(currency) | OptionalMoney(currency)) if empty(&node.then_expr) => Ok(OptionalMoney(currency)),
+                (Money(_), Money(None)) | (Money(None), Money(_)) => Ok(Money(None)),
+                (OptionalMoney(a), Money(b) | OptionalMoney(b)) | (Money(a), OptionalMoney(b))
+                    if a == b || a.is_none() || b.is_none() => Ok(OptionalMoney(a.or(b))),
+                (Money(_) | OptionalMoney(_), _) | (_, Money(_) | OptionalMoney(_)) => {
+                    Err("All branches returning money must return the same currency".to_string())
+                }
+                _ => Ok(ScriptValueType::Unknown),
             }
         }
         ExprKind::List(list) => infer_call_type(list, column_types),
@@ -829,7 +845,7 @@ fn infer_money_expression_type(
             for part in child_expressions(other) {
                 if matches!(
                     infer_money_expression_type(part, column_types)?,
-                    ScriptValueType::Money(_)
+                    ScriptValueType::Money(_) | ScriptValueType::OptionalMoney(_)
                 ) {
                     return Err(
                         "Money may only be passed to an explicit money-* function".to_string()
@@ -928,7 +944,7 @@ fn infer_call_type(
         "steel_related_count_rows" => return Ok(ScriptValueType::Decimal),
         "steel_related_exists" => return Ok(ScriptValueType::Boolean),
         "quantity-add" | "quantity-subtract" => {
-            return infer_money_expression_type(&list.args[3], column_types);
+            return operand_type(&list.args[3], column_types);
         }
         "boolean-contribute" => return Ok(ScriptValueType::Boolean),
         "enum-push" => return Ok(ScriptValueType::Other),
@@ -937,7 +953,7 @@ fn infer_call_type(
 
     let argument_types = list.args[1..]
         .iter()
-        .map(|argument| infer_money_expression_type(argument, column_types))
+        .map(|argument| operand_type(argument, column_types))
         .collect::<Result<Vec<_>, _>>()?;
 
     let require_money = |index: usize| -> Result<Option<String>, String> {
@@ -1252,6 +1268,10 @@ fn check_result_type(
     target_currency: Option<&str>,
     result_type: ScriptValueType,
 ) -> Result<(), Status> {
+    let result_type = match result_type {
+        ScriptValueType::OptionalMoney(currency) => ScriptValueType::Money(currency),
+        other => other,
+    };
     if result_type == ScriptValueType::Nothing {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -1530,6 +1550,24 @@ mod tests {
     fn result_type(script: &str, columns: &ScriptColumnTypes) -> ScriptValueType {
         let expressions = SteelParser::parse(script).unwrap();
         infer_money_expression_type(&expressions[0], columns).unwrap()
+    }
+
+    #[test]
+    fn only_a_final_money_result_can_have_an_empty_branch() {
+        let columns = own_types(HashMap::from([
+            ("total".into(), ScriptValueType::Money(Some("EUR".into()))),
+            ("other".into(), ScriptValueType::Money(Some("USD".into()))),
+        ]));
+        let infer = |script: &str| infer_money_expression_type(&SteelParser::parse(script).unwrap()[0], &columns);
+        let optional = r#"(if a (steel_get_column "total") void)"#;
+        let result = infer(&format!(r#"(if b void {optional})"#)).unwrap();
+        assert_eq!(result, ScriptValueType::OptionalMoney(Some("EUR".into())));
+        assert!(check_result_type(&FieldType::Money, Some("EUR"), result.clone()).is_ok());
+        assert!(check_result_type(&FieldType::Money, Some("USD"), result).is_err());
+        assert!(infer(&format!(r#"(if b {optional} (steel_get_column "other"))"#)).is_err());
+        assert!(infer(&format!(r#"(money-add {optional} (steel_get_column "total"))"#)).is_err());
+        assert!(infer(&format!("(+ {optional} 1)")).is_err());
+        assert!(infer(r#"(if a (steel_get_column "total") (void))"#).is_err());
     }
 
     #[test]

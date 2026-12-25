@@ -60,6 +60,17 @@ pub async fn freeze_row(
     .await
 }
 
+/// Apply the same source guards as freezing, without creating a manual lock.
+pub(crate) async fn preview_for_check(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table: &str,
+    row_id: i64,
+) -> Result<FreezeState, Status> {
+    let row = open_row_in_tx(tx, profile, table, row_id, None).await?;
+    invoice_state(tx, &row.source, row_id).await
+}
+
 /// Return the previous state so a failed check can report it after rollback.
 pub(crate) async fn freeze_for_check(
     tx: &mut Transaction<'_, Postgres>,

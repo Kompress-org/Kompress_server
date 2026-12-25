@@ -197,6 +197,7 @@ impl Sandbox<'_> {
             &format!("K-{}-{label}", self.run),
             self.date,
             case,
+            invoices::Validator::Configured,
         )
         .await;
         if case != Case::Invalid {
@@ -212,7 +213,7 @@ impl Sandbox<'_> {
         self.validate_document(&sent).await;
     }
 
-    async fn validate_document(&self, sent: &Document) {
+    async fn validation_report(&self, sent: &Document) -> postman::routing::ValidationResult {
         let mut tx = self.db.begin().await.unwrap();
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         let channel = checked(
@@ -225,10 +226,14 @@ impl Sandbox<'_> {
             postman::connect(self.db, PROFILE, schema, &channel).await,
         );
         assert_eq!(sandbox, Some(true));
-        let report = checked(
+        checked(
             "POST /validate",
             postman::routing::validate(&provider, self.participant, &sent.check.xml).await,
-        );
+        )
+    }
+
+    async fn validate_document(&self, sent: &Document) {
+        let report = self.validation_report(sent).await;
         if !report.accepted || report.issues.iter().any(|issue| issue.severity == Severity::Error) {
             let mut details = String::new();
             for issue in report.issues {
@@ -323,7 +328,7 @@ impl Sandbox<'_> {
 mod scenarios;
 
 #[sqlx::test(migrations = false)]
-#[ignore = "sends synthetic invoices and a credit note to the verified iPoštár sandbox"]
+#[ignore = "sends synthetic invoices, a credit note and a correction to the verified iPoštár sandbox"]
 async fn sandbox_suite(pool: sqlx::PgPool) {
     let key = std::env::var("IPOSTAR_SANDBOX_API_KEY")
         .ok()
@@ -335,7 +340,6 @@ async fn sandbox_suite(pool: sqlx::PgPool) {
     let result = report::capture(async {
         configure(&db, &participant, &key).await;
         let client = require_sandbox(&db, &participant, &key).await;
-        invoices::report_validator();
         scenarios::run(Sandbox {
             db: &db,
             actor,
@@ -353,11 +357,10 @@ async fn sandbox_suite(pool: sqlx::PgPool) {
         "remove sandbox credentials",
         sqlx::query(
             "UPDATE einvoicing_channels SET credentials = '{}', disabled = TRUE
-             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name IN ($2, $3)",
+             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name = $2",
         )
         .bind(PROFILE)
         .bind(CHANNEL)
-        .bind(CREDIT_NOTE_CHANNEL)
         .execute(&pool)
         .await,
     );

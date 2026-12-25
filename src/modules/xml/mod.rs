@@ -12,6 +12,8 @@ mod capability;
 mod data;
 pub mod grpc;
 mod imports;
+pub(crate) use imports::restrict_links;
+pub(crate) use links::UnfilledLink;
 mod infer;
 mod links;
 mod mapping;

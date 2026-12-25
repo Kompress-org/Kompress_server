@@ -26,6 +26,16 @@ impl Sandbox<'_> {
         self.send(&note, Outcome::Delivered).await;
     }
 
+    async fn correction(&self) {
+        let receiver = "0245:9999999999";
+        let original = self.build("ORIGINAL", receiver, Case::Single).await;
+        self.send(&original, Outcome::Delivered).await;
+        // A sandbox receipt never seals the original or enables the production draft action.
+        let corrected = self.build("CORRECTION", receiver, Case::Correction(original.id)).await;
+        self.validate_document(&corrected).await;
+        self.send(&corrected, Outcome::Delivered).await;
+    }
+
     async fn outcome(&self, receiver: &str, expected: Outcome) {
         let sent = self.build(tax_id(receiver), receiver, Case::Single).await;
         self.send(&sent, expected).await;
@@ -33,15 +43,20 @@ impl Sandbox<'_> {
 
     async fn invalid(&self) {
         let sent = self.build("INVALID", self.participant, Case::Invalid).await;
-        assert!(
-            !sent.check.can_send
-                && sent
-                    .check
-                    .issues
-                    .iter()
-                    .any(|i| i.severity() == api::Severity::Error && i.path == "cbc:BuyerReference")
-        );
-        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Open);
+        use common::proto::kompress::tables_data::RowFreezeState;
+        assert!(sent.check.requires_provider_validation);
+        if sent.check.official_validation.as_ref().is_some_and(|report| {
+            report.issues.iter().any(|issue| issue.severity() == api::Severity::Error)
+        }) {
+            assert!(!sent.check.can_send);
+            assert_eq!(sent.check.freeze_state(), RowFreezeState::Open);
+        } else {
+            assert!(sent.check.can_send, "{}", report::issues(&sent.check));
+            assert_eq!(sent.check.freeze_state(), RowFreezeState::Frozen);
+            // Exercise the sandbox validation endpoint without ever submitting the invalid invoice.
+            let report = self.validation_report(&sent).await;
+            assert!(!report.accepted, "Provider accepted an invoice without a buyer or order reference");
+        }
         assert!(
             checked(
                 "invalid history",
@@ -101,11 +116,9 @@ impl Sandbox<'_> {
     }
 
     async fn count(&self, number: &str) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM inbox_invoices WHERE number = $1")
-            .bind(number)
-            .fetch_one(&mut *self.db.acquire().await.unwrap())
-            .await
-            .unwrap()
+        crate::modules::einvoicing::tests::database::matching_ids(
+            self.db, "received_invoices", "Number", number,
+        ).await.len() as i64
     }
 
     async fn foreign(&self) {
@@ -162,6 +175,7 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
     }
     report.scenario("Mixed rates to own inbox", s.round_trip()).await;
     report.scenario("Deliver invoice and credit one chair", s.credit_note()).await;
+    report.scenario("Correct the buyer address", s.correction()).await;
     report.scenario(
         "Failed with reason",
         s.outcome("0245:9999999998", Outcome::Failed),

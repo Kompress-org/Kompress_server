@@ -2,13 +2,13 @@
 //! table links, UBL mapping, local checks and delivery reservations.
 
 use super::{
-    CHANNEL, CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING, FORMAT, MAPPING,
+    CHANNEL, FORMAT, MAPPING,
     import_blueprint, insert, receive_documents, setup,
 };
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::tables_data::write_transaction;
-use crate::modules::einvoicing::{postman, presets, received, service, storage};
+use crate::modules::einvoicing::{postman, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use invoices::{Case, invoice};
@@ -27,7 +27,7 @@ mod compare;
 mod invoices;
 mod network;
 
-const PROFILE: &str = "ipostar_sandbox";
+const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";
 
 fn checked<T, E: std::fmt::Display>(step: &str, result: Result<T, E>) -> T {
@@ -40,33 +40,26 @@ fn today() -> Date {
 
 async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
-    import_blueprint(&db, PROFILE, presets::SK_EFAKTURA, writer.actor).await;
+    import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
     (db, writer.actor)
 }
 
 async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
-    for (name, format, mapping) in [
-        (CHANNEL, FORMAT, MAPPING),
-        (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
-    ] {
-        let channel = api::Channel {
-            profile_name: PROFILE.into(),
-            name: name.into(),
-            format: format.into(),
-            mapping: mapping.into(),
-            protocol: api::Protocol::Ipostar.into(),
-            participant_id: participant.into(),
-            credentials: [("api_key".into(), key.into())].into(),
-            ..Default::default()
-        };
-        let saved = checked(
-            "channel configuration",
-            service::put_channel(db, channel).await,
-        );
-        assert!(saved.credentials.values().all(String::is_empty));
-        assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
-        assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
-    }
+    let channel = api::Channel {
+        profile_name: PROFILE.into(),
+        name: CHANNEL.into(),
+        format: FORMAT.into(),
+        mapping: MAPPING.into(),
+        layouts: super::layouts(),
+        protocol: api::Protocol::Ipostar.into(),
+        participant_id: participant.into(),
+        credentials: [("api_key".into(), key.into())].into(),
+        ..Default::default()
+    };
+    let saved = checked("channel configuration", service::put_channel(db, channel).await);
+    assert!(saved.credentials.values().all(String::is_empty));
+    assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
+    assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
 }
 
 fn tax_id(participant: &str) -> &str {
@@ -87,16 +80,16 @@ async fn synthetic_party(
     insert(
         db,
         PROFILE,
-        "einvoice_parties",
+        "einvoice_adresar",
         &[
-            ("Name", name),
-            ("Registration ID", "12345679"),
-            ("Tax ID", dic),
-            ("VAT ID", &format!("SK{dic}")),
-            ("Street", street),
-            ("City", city),
-            ("Postal code", postal_code),
-            ("Country", "SK"),
+            ("Nazov", name),
+            ("ICO", "12345679"),
+            ("DIC", dic),
+            ("IC DPH", &format!("SK{dic}")),
+            ("Ulica", street),
+            ("Mesto", city),
+            ("PSC", postal_code),
+            ("Stat", "SK"),
             ("Currency code", "EUR"),
             ("Electronic address", dic),
             ("Electronic address scheme", "0245"),
@@ -126,16 +119,20 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     for (transfer, sandbox) in [(Sent, false), (Failed, false),
         (Sent, true), (Failed, true), (Issued, false)] {
         let number = format!("K-{transfer:?}-{sandbox}");
-        let doc = invoice(&db, sender, sender, &number, date, Case::Single).await;
+        let doc = invoice(&db, sender, sender, &number, date, Case::Single, invoices::Validator::Fixture).await;
         assert!(doc.check.can_send, "{}", report::issues(&doc.check));
         let id = doc.id;
         let reserve = || storage::BeginDelivery {
+            sandbox: false,
             schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: id,
             xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
         };
         let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id };
-        let check = || service::check_document_for_role(&db, &request, Some(actor), date, crate::auth::rbac::SUPERADMIN);
+        let check = || service::check_with_validator(
+            &db, &request, Some(actor), date, Some(crate::auth::rbac::SUPERADMIN),
+            async |_| crate::modules::einvoicing::local_validation::LocalCheck::Skipped,
+        );
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
             crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
@@ -186,7 +183,13 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                     Sent, false, None, true).await, None);
                 let before = evidence().await;
                 assert!(!before.evidence_json.is_empty() && !before.receipt_xml.is_empty());
+                let status = async || super::values(&db, PROFILE, "einvoices", id, &["Status", "row_revision"]).await;
+                let delivered = status().await;
+                assert_eq!(delivered[0], "delivered");
                 assert_eq!(apply(Sent, Some(MlsStatus::Rejected)).await, None);
+                let refused = status().await;
+                assert_eq!(refused[0], "refused by buyer");
+                assert_eq!(delivered[1], refused[1]);
                 let after = evidence().await;
                 assert_eq!(after.history[0].mls(), api::MlsStatus::Rejected);
                 assert_eq!(after.evidence_json, before.evidence_json);
@@ -245,8 +248,9 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     }
     sqlx::query("UPDATE einvoicing_channels SET sandbox = FALSE WHERE id = $1")
         .bind(channel.id).execute(&pool).await.unwrap();
-    let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single).await;
+    let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single, invoices::Validator::Fixture).await;
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
+        sandbox: false,
         schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
         source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,
@@ -273,7 +277,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     configure(&db, synthetic, "").await;
     let date = today();
     let invoices::Document { id: record, check, .. } =
-        invoice(&db, synthetic, synthetic, "KOMPRESS-CHAIRS", date, Case::Single).await;
+        invoice(&db, synthetic, synthetic, "KOMPRESS-CHAIRS", date, Case::Single, invoices::Validator::Fixture).await;
     assert!(!check.can_send);
     assert!(check.issues.iter().any(|issue| issue.path == CHANNEL
         && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));
@@ -412,14 +416,14 @@ async fn verify_receipt(
 
 #[sqlx::test(migrations = false)]
 async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) {
-    use super::{PROFILE as BOOKS, build_preset, fill_invoice, setup_accounts, td, values};
+    use super::{PROFILE as BOOKS, fill_invoice, setup_accounts, td, values};
     use crate::catalog::shared::{column_mapping, row_data::ColumnNames, table_resolution};
     use crate::modules::accounting;
 
-    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive", "accounting"]).await;
+    let (db, writer) = setup(&pool, &["accounting"]).await;
     setup_accounts(&db, "EUR").await;
-    build_preset(&db).await;
-    let invoice = fill_invoice(&db, BOOKS, "1234567890").await;
+    import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
+    let invoice = fill_invoice(&db, PROFILE, "1234567890").await;
     let column = |name: &str, field_type: &str| td::ColumnDefinition {
         name: name.into(), field_type: field_type.into(), ..Default::default()
     };

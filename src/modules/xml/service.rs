@@ -15,8 +15,8 @@ use super::path::Path;
 use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
 use super::mapping::Mapping;
-pub(crate) use super::template::Template;
-use super::write::render;
+pub(crate) use super::template::{Element, Template, Value};
+pub(crate) use super::write::{Record, render};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::operations::post_table_definition::{
@@ -216,9 +216,9 @@ pub(crate) async fn export(
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
-    let loaded = data::load_record(&mut tx, template, record_id).await?;
+    let exported = render_record_on(&mut tx, template, record_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    render(template, &loaded.record)
+    Ok(exported.xml)
 }
 
 fn imported(template: &Template, inserted: &data::Inserted) -> api::ImportedXmlRecord {
@@ -268,6 +268,7 @@ pub(crate) async fn import(
 /// A document kept in the import history, with its rows when it was
 /// imported.
 pub(crate) struct KeptImport {
+    pub rejection: Option<tonic::Code>,
     pub import_id: i64,
     /// Why nothing was imported.
     pub error: String,
@@ -346,6 +347,7 @@ pub(crate) async fn import_kept_on(
     .await?;
     let error = error.to_string();
     Ok(KeptImport {
+        rejection: attempt.as_ref().err().map(Status::code),
         import_id,
         error,
         pending: attempt.ok().map(|(inserted, _)| PendingImport {

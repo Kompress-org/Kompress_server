@@ -147,6 +147,11 @@ pub struct ColumnDeclaration {
 }
 
 impl ColumnDeclaration {
+    // The source profile owns the type of a live linked value.
+    pub(crate) fn is_lookup_value(&self) -> bool {
+        self.linked_value.as_ref().is_some_and(|link| link.mode == LinkMode::Lookup as i32 && !link.overridable)
+    }
+
     /// A column the server declares itself, with no rounding, ledger,
     /// currency or linked value.
     pub fn new(name: impl Into<String>, field_type: impl Into<FieldType>) -> Self {
@@ -401,7 +406,7 @@ pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) ->
         || matches!(field_type, FieldType::CompanySource | FieldType::ChildReference);
     // A phone extension is typed by the user; every other companion is
     // derived from its parent's value.
-    let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
+    let read_only = *field_type == FieldType::EinvoiceStatus || generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
     ColumnSemantics {
         generated,
         read_only,

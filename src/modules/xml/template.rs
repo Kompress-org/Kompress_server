@@ -173,9 +173,10 @@ impl Template {
                 .elements
                 .last()
                 .is_some_and(|step| step.index != 1)
+                && node.direction != Direction::Export
             {
                 return Err(invalid_mapping(format!(
-                    "'{}': a repeating element takes every occurrence and cannot have an index",
+                    "'{}': an indexed repeat must be export only",
                     node.path
                 )));
             }
@@ -417,26 +418,24 @@ impl Template {
     }
 }
 
-/// Rejects a repeating element that shares its name with a positional
-/// sibling, since both would read the same occurrences, and stops repeats
-/// with nothing to import from importing. Says whether anything in `element`
-/// is imported.
+/// A repeat can follow fixed siblings only when exporting. For example,
+/// the first billing reference may live on a header and the remaining
+/// references on child rows. Reject overlapping positions and missing
+/// predecessors. Stops repeats with nothing to import from importing.
 fn settle(element: &mut Element) -> Result<bool, Status> {
     let mut imports = element.text.import.is_some()
         || element
             .attributes
             .iter()
             .any(|attribute| attribute.slot.import.is_some());
-    for (position, child) in element.children.iter().enumerate() {
-        if child.repeat.is_some()
-            && element
-                .children
-                .iter()
-                .enumerate()
-                .any(|(other, sibling)| other != position && sibling.name == child.name)
-        {
+    for child in element.children.iter().filter(|child| child.repeat.is_some()) {
+        let siblings = element.children.iter()
+            .filter(|sibling| sibling.matches(child.namespace.as_deref(), &child.name.local))
+            .map(|sibling| (sibling.index, sibling.repeat.is_some()));
+        let expected = (1..=child.index).map(|index| (index, index == child.index));
+        if !siblings.eq(expected) {
             return Err(invalid_mapping(format!(
-                "'{}' repeats, so it cannot also be addressed by position",
+                "'{}': a repeat must follow all fixed occurrences in order",
                 child.name
             )));
         }

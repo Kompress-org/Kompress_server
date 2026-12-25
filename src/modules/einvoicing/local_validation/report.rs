@@ -86,6 +86,24 @@ fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D
 }
 
 impl Report {
+    pub(in crate::modules::einvoicing) fn has_errors(&self) -> bool {
+        self.issues.iter().any(|issue| issue.severity == Severity::Error)
+    }
+
+    #[cfg(test)]
+    pub(in crate::modules::einvoicing) fn fixture(severity: Option<Severity>) -> Self {
+        Self {
+            version: Release::current().unwrap(),
+            issues: severity.into_iter().map(|severity| Diagnostic {
+                layer: Layer::Peppol,
+                severity,
+                rule_id: "TEST-001".into(),
+                location: "/Invoice".into(),
+                message: "Local finding".into(),
+            }).collect(),
+        }
+    }
+
     pub(in crate::modules::einvoicing) fn is_current(&self, now: Timestamp) -> bool {
         Some(self.version) == Release::at(now)
     }
@@ -157,7 +175,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::einvoicing::format::{Checked, Issue};
+    use crate::modules::einvoicing::format::Checked;
     use serde_json::json;
     use tonic::Code;
 
@@ -207,24 +225,22 @@ mod tests {
     }
 
     #[test]
-    fn only_mandatory_checks_control_send_eligibility() {
+    fn stale_local_report_produces_a_warning_without_returning_old_findings() {
+        let mut stale = Report::fixture(Some(Severity::Error));
+        stale.version = match stale.version {
+            Release::Bis3022 => Release::Bis310,
+            Release::Bis310 => Release::Bis3022,
+        };
         let mut checked = Checked {
             issues: Vec::new(),
             due_date: None,
             requires_provider: true,
-            official: Some(warning()),
+            official: None,
         };
+        checked.apply_local_report(&super::super::LocalCheck::Attempted(Some(stale)));
         assert!(checked.can_send());
-        checked.official.as_mut().unwrap().issues[0].severity = Severity::Error;
-        assert!(checked.can_send());
-        checked.issues.push(Issue {
-            severity: Severity::Error,
-            path: "Invoice".into(),
-            message: "Invalid total".into(),
-        });
-        assert!(!checked.can_send());
-        checked.official = None;
-        assert!(!checked.can_send());
+        assert!(checked.official.is_none());
+        assert_eq!(checked.issues[0].severity, Severity::Warning);
     }
 
     #[test]

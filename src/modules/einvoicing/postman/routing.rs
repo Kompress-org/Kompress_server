@@ -3,10 +3,10 @@
 use digital_postman::{Failure, FailureKind, Provider};
 
 use super::super::format::{Issue, Severity};
+use super::super::presets::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
+use super::super::received::{CAC, CBC};
+use super::super::ubl::Node;
 use crate::modules::xml::XmlElement;
-
-const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
-const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
 
 pub(crate) struct Metadata(digital_postman::Metadata);
 
@@ -34,24 +34,40 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
 /// `scheme:value` of a party's electronic address.
 pub(in crate::modules::einvoicing) fn participant(
     document: &XmlElement,
-    party: &str,
+    party: &'static str,
 ) -> Result<String, String> {
     let path = format!("cac:{party}/cac:Party/cbc:EndpointID");
-    let endpoint = child(document, CAC, party)
-        .and_then(|party| child(party, CAC, "Party"))
-        .and_then(|party| child(party, CBC, "EndpointID"));
-    let value = text(endpoint, &path)?;
-    let scheme = endpoint
-        .and_then(|endpoint| {
-            endpoint
-                .attributes
-                .iter()
-                .find(|(name, _)| name.namespace.is_none() && name.local == "schemeID")
-        })
+    let endpoint = Node(document).one(CAC, party)
+        .and_then(|party| party.one(CAC, "Party"))
+        .and_then(|party| party.one(CBC, "EndpointID"))
+        .map_err(|_| format!("the document must have exactly one {path}"))?;
+    let value = endpoint.text().map_err(|_| format!("the document has no {path}"))?;
+    let scheme = endpoint.0.attributes.iter()
+        .find(|(name, _)| name.namespace.is_none() && name.local == "schemeID")
         .map(|(_, scheme)| scheme.trim())
         .filter(|scheme| !scheme.is_empty())
         .ok_or_else(|| format!("the document has no {path}/@schemeID"))?;
     Ok(format!("{scheme}:{value}"))
+}
+
+/// Resolve the same sender and recipient for submission, transfer evidence
+/// and inbox checks. The legal supplier and customer stay in their UBL roles.
+pub(super) fn participants(document: &XmlElement) -> Result<(String, String), String> {
+    let root = Node(document);
+    let seller = participant(document, "AccountingSupplierParty")?;
+    let buyer = participant(document, "AccountingCustomerParty")?;
+    let has = |name, value: &str| root.children(CBC, name).any(|node| node.0.text.trim() == value);
+    if has("CustomizationID", SELF_BILLING) || has("ProfileID", SELF_BILLING_PROCESS) {
+        if root.value("ProfileID").ok() != Some(SELF_BILLING_PROCESS)
+            || !matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
+                | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
+        {
+            return Err("The Self-Billing format, process and document type must match.".into());
+        }
+        Ok((buyer, seller))
+    } else {
+        Ok((seller, buyer))
+    }
 }
 
 impl Metadata {
@@ -89,6 +105,7 @@ impl Metadata {
             .map(|version| version.text.trim())
             .filter(|version| !version.is_empty())
             .unwrap_or("2.1");
+        let (sender_participant_id, receiver_participant_id) = participants(document)?;
         Ok(Self(digital_postman::Metadata {
             document_id: text(child(document, CBC, "ID"), "cbc:ID")?,
             document_type_id: format!(
@@ -96,8 +113,8 @@ impl Metadata {
                 document.name.local
             ),
             process_id: text(child(document, CBC, "ProfileID"), "cbc:ProfileID")?,
-            sender_participant_id: participant(document, "AccountingSupplierParty")?,
-            receiver_participant_id: participant(document, "AccountingCustomerParty")?,
+            sender_participant_id,
+            receiver_participant_id,
             creation_date_time: created,
         }))
     }

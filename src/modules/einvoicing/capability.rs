@@ -33,14 +33,51 @@ impl Capability for EinvoicingCapability {
         )
     }
 
+    fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
+        super::schema::COLUMN_TYPES
+    }
+
+    fn storage_type(&self, field_type: &common::field_type::FieldType) -> Option<crate::column_types::storage::Storage> {
+        (*field_type == common::field_type::FieldType::EinvoiceStatus)
+            .then_some(crate::column_types::storage::Storage::Text)
+    }
+
+    fn validation_type(&self, field_type: &common::field_type::FieldType) -> Option<crate::column_types::storage::Storage> {
+        self.storage_type(field_type)
+    }
+
+    fn validate_declarations(&self, columns: &[crate::table_definition::models::ColumnDeclaration]) -> Result<(), Status> {
+        for column in columns {
+            if column.field_type == common::field_type::FieldType::EinvoiceStatus && (column.required || column.unique) {
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-required"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn row_input(
+        &self,
+        _connection: &mut sqlx::PgConnection,
+        input: &mut crate::capabilities::RowInput<'_, ()>,
+    ) -> Result<(), Status> {
+        if input.columns.iter().any(|column| {
+            column.field_type == common::field_type::FieldType::EinvoiceStatus
+                && input.data.contains_key(&column.name)
+        }) {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-readonly"));
+        }
+        Ok(())
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
     }
 
-    /// The inbox, where the XML stays in the API, and the received tables.
+    /// Only inbox metadata is exposed. The original XML stays in the API.
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(super::RECEIVED_TABLE)
+                .in_global_scope()
                 .columns([
                     "channel_id",
                     "provider_document_id",
@@ -53,35 +90,10 @@ impl Capability for EinvoicingCapability {
                 .display_by("provider_document_id")
                 .created_at("received_at"),
         ]
-        .into_iter()
-        .chain(super::received::declarations())
-        .collect()
     }
 
     fn reserved_tables(&self) -> &'static [&'static str] {
-        super::received::RESERVED
-    }
-
-    /// The received tables take rows through the catalog only while the
-    /// module is on.
-    fn row_write_tables(&self) -> &'static [&'static str] {
-        &super::received::RESERVED[1..]
-    }
-
-    fn storage_error(
-        &self,
-        error: &sqlx::Error,
-        _state: Option<&Self::WriteState>,
-    ) -> Option<Status> {
-        let error = error.as_database_error()?;
-        (error.code().as_deref() == Some("23505")
-            && error.constraint() == Some(super::received::DOCUMENT_KEY))
-        .then(|| {
-            crate::i18n::status(
-                tonic::Code::AlreadyExists,
-                "server-27d1d4b6dceb",
-            )
-        })
+        &[super::RECEIVED_TABLE]
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
@@ -95,28 +107,6 @@ impl Capability for EinvoicingCapability {
         context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::blueprint::copy(tx, phase, context).await
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-7c3e9a1d5b26",
-            ));
-        }
-        Ok(())
-    }
-
-    async fn enabled(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        super::received::install(tx, context).await
     }
 
     async fn validate_deactivation(

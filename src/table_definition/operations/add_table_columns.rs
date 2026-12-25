@@ -512,6 +512,9 @@ pub(crate) async fn execute_add_columns(
         prepared
             .columns
             .iter()
+            // The declaration already checked copied values. LOOKUP resolves
+            // the field type in the profile that owns the source column.
+            .filter(|column| !column.virtual_value)
             .map(|column| &column.field_type),
     )?;
 

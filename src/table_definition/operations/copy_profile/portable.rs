@@ -191,14 +191,20 @@ pub async fn export_profile_blueprint(
     })
 }
 
+fn import_target(name: &str, blueprint: &Blueprint) -> Result<String, Status> {
+    // A profile-local declaration cannot be promoted to shared storage implicitly.
+    if name == GLOBAL_SCHEMA_NAME && blueprint.tables.iter().all(|table| table.global) {
+        return Ok(name.to_owned());
+    }
+    crate::table_definition::operations::post_table_definition::validate_user_profile(name)
+}
+
 pub async fn plan_profile_blueprint_import(
     db: &DatabaseContext,
     request: PlanProfileBlueprintImportRequest,
 ) -> Result<PlanProfileBlueprintImportResponse, Status> {
-    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(
-        &request.target_profile_name,
-    )?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    let target = import_target(&request.target_profile_name, &blueprint)?;
     let mut tx = db
         .begin()
         .await
@@ -219,10 +225,8 @@ pub async fn import_profile_blueprint(
     request: ImportProfileBlueprintRequest,
     actor: uuid::Uuid,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(
-        &request.target_profile_name,
-    )?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    let target = import_target(&request.target_profile_name, &blueprint)?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
@@ -754,6 +758,14 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     let selected = crate::capabilities::registry().selected(&blueprint.modules)?;
     let mut module_tables = HashSet::new();
     for table in &blueprint.module_tables {
+        if table.module == crate::modules::einvoicing::ID
+            && table.table != crate::modules::einvoicing::RECEIVED_TABLE
+        {
+            return Err(Status::invalid_argument(format!(
+                "module_tables.{} contains settings for a former built-in received table. Move its aliases, display settings and validations to the corresponding ordinary table in a copy of the blueprint.",
+                table.table
+            )));
+        }
         let owner = crate::capabilities::runtime::TableOwner::try_from(table.module.as_str())?;
         if !selected.permits_table_owner(owner)
             || !module_tables.insert((&table.module, &table.table))
@@ -1801,7 +1813,7 @@ async fn plan_in_tx(
     let mut table_operations = Vec::new();
     let mut kept_tables = Vec::new();
     for table in &blueprint.tables {
-        let modules = if table.global {
+        let modules = if table.global && target != GLOBAL_SCHEMA_NAME {
             crate::capabilities::for_profile_on(&mut **tx, GLOBAL_SCHEMA_NAME).await?
         } else {
             crate::capabilities::registry().selected(&module_ids)?

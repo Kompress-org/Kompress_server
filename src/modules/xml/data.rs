@@ -372,6 +372,9 @@ impl Inserter<'_> {
             let mapping = columns.get(column).ok_or_else(|| {
                 crate::error::internal(format!("XML template column '{column}' is not in its table"))
             })?;
+            if mapping.field_type == common::field_type::FieldType::EinvoiceStatus {
+                return Err(super::invalid_mapping(crate::i18n::text("server-invoice-status-import")));
+            }
             let currency = match (&mapping.row_currency, parent) {
                 (common::row_currency::RowCurrency::Amount { currency_column }, _) => {
                     record.values.get(currency_column).map(String::as_str)

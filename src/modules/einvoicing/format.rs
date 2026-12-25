@@ -9,6 +9,8 @@ use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
 
+pub(super) mod tax;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {
@@ -98,6 +100,21 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
+    pub(super) fn apply_local_report(&mut self, check: &super::local_validation::LocalCheck) {
+        let super::local_validation::LocalCheck::Attempted(report) = check else { return };
+        self.official = report.as_ref().filter(|report| report.is_current(jiff::Timestamp::now())).cloned();
+        let (severity, message) = match &self.official {
+            None => (Severity::Warning, "server-invoice-local-unavailable"),
+            Some(report) if report.has_errors() => (Severity::Error, "server-invoice-local-errors"),
+            Some(_) => return,
+        };
+        self.issues.push(Issue {
+            severity,
+            path: "Peppol".into(),
+            message: crate::i18n::text(message),
+        });
+    }
+
     pub(crate) fn can_send(&self) -> bool {
         self.issues
             .iter()
@@ -250,10 +267,30 @@ impl Format {
                 }
             }
         }
-        if let Some(issue) = super::presets::peppol_reference_issue(document) {
-            issues.push(issue);
+        let deadline = tax::deadline(document);
+        let due_date = match deadline {
+            tax::Deadline::Payment(date) | tax::Deadline::Issue(date) =>
+                date.and_then(|date| date.checked_add(jiff::Span::new().days(15)).ok()),
+            tax::Deadline::AsConfigured => self.configured_deadline(document, &mut issues),
+        };
+        if let Some(due) = due_date
+            && today > due
+        {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                path: match deadline {
+                    tax::Deadline::Payment(_) => "cbc:TaxPointDate".into(),
+                    tax::Deadline::Issue(_) => "cbc:IssueDate".into(),
+                    tax::Deadline::AsConfigured => self.deadline_path.clone(),
+                },
+                message: format!("the sending deadline passed on {due}"),
+            });
         }
-        let due_date = self.deadline.as_ref().and_then(|deadline| {
+        Checked { issues, due_date, requires_provider: false, official: None }
+    }
+
+    fn configured_deadline(&self, document: &XmlElement, issues: &mut Vec<Issue>) -> Option<Date> {
+        self.deadline.as_ref().and_then(|deadline| {
             let value = deadline
                 .values(document)
                 .into_iter()
@@ -271,16 +308,6 @@ impl Format {
                     None
                 }
             }
-        });
-        if let Some(due) = due_date
-            && today > due
-        {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                path: self.deadline_path.clone(),
-                message: format!("the sending deadline passed on {due}"),
-            });
-        }
-        Checked { issues, due_date, requires_provider: false, official: None }
+        })
     }
 }

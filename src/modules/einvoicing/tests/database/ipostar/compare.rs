@@ -39,17 +39,11 @@ async fn row(db: &DatabaseContext, table: &str, id: i64) -> Row {
     .collect()
 }
 
-async fn ids(db: &DatabaseContext, query: &'static str, parent: i64) -> Vec<i64> {
-    sqlx::query_scalar(query)
-        .bind(parent)
-        .fetch_all(&mut *db.acquire().await.unwrap())
-        .await
-        .unwrap()
-}
+use super::super::child_ids;
 
 pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
     let source = row(db, "einvoices", sent.id).await;
-    let header = row(db, "inbox_invoices", id).await;
+    let header = row(db, "received_invoices", id).await;
     let mut equal = true;
     report_line!("{:32} {:25} {:25} Result", "Column", "Sent", "Received");
     let mut compare = |name: &str, a: &str, b: &str| {
@@ -82,70 +76,44 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
     ] {
         compare(target, &source[name], &header[target]);
     }
-    let refs = ids(db, "SELECT id FROM invoice_refs WHERE invoice_id = $1", id).await;
+    let refs = child_ids(db, "received_references", "Invoice", id).await;
     assert!(refs.is_empty());
-    for name in ["Original invoice number", "Original issue date"] {
-        compare(name, &source[name], "");
-    }
-    let payment = ids(
-        db,
-        "SELECT id FROM invoice_payments WHERE invoice_id = $1",
-        id,
-    )
-    .await;
+    let payment = child_ids(db, "received_accounts", "Invoice", id).await;
     assert_eq!(payment.len(), 1);
-    let payment = row(db, "invoice_payments", payment[0]).await;
-    for (name, target) in [
-        ("Payment means", "Means code"),
-        ("Payment ID", "Payment ID"),
-        ("IBAN", "Account number"),
-        ("Payment provider ID", "Bank"),
-    ] {
-        compare(name, &source[name], &payment[target]);
+    let payment = row(db, "received_accounts", payment[0]).await;
+    let account = child_ids(db, "einvoice_accounts", "Invoice", sent.id).await;
+    let account = row(db, "einvoice_accounts", account[0]).await;
+    for name in ["Payment means", "Payment ID", "IBAN", "Account name", "Payment provider ID"] {
+        compare(name, &account[name], &payment[name]);
     }
     for role in ["Seller", "Buyer"] {
-        let party = row(db, "einvoice_parties", source[role].parse().unwrap()).await;
-        for (name, target) in [
-            ("Name", "name"),
-            ("Registration ID", "registration ID"),
-            ("Street", "street"),
-            ("City", "city"),
-            ("Postal code", "postal code"),
-            ("Country", "country"),
-            ("Electronic address", "electronic address"),
-            ("Electronic address scheme", "electronic address scheme"),
+        for target in [
+            "name", "registration id", "street", "city", "postal code", "country",
+            "electronic address", "electronic address scheme",
         ] {
             let label = format!("{role} {target}");
-            compare(&label, &party[name], &header[&label]);
+            compare(&label, &source[&label], &header[&label]);
         }
         if role == "Seller" {
-            let taxes = ids(
-                db,
-                "SELECT id FROM seller_tax_ids WHERE invoice_id = $1",
-                id,
-            )
+            let taxes = child_ids(db, "received_seller_tax_ids", "Invoice", id)
             .await;
             assert_eq!(taxes.len(), 1);
-            let tax = row(db, "seller_tax_ids", taxes[0]).await;
-            compare("Seller VAT ID", &party["VAT ID"], &tax["Tax ID"]);
+            let tax = row(db, "received_seller_tax_ids", taxes[0]).await;
+            compare("Seller VAT ID", &source[&format!("{role} vat id")], &tax["Tax ID"]);
         } else {
-            compare("Buyer VAT ID", &party["VAT ID"], &header["Buyer VAT ID"]);
+            compare("Buyer VAT ID", &source[&format!("{role} vat id")], &header["Buyer vat id"]);
         }
     }
-    let totals = ids(db, "SELECT id FROM tax_totals WHERE invoice_id = $1", id).await;
+    let totals = child_ids(db, "received_vat_totals", "Invoice", id).await;
     assert_eq!(totals.len(), 1);
-    let total = row(db, "tax_totals", totals[0]).await;
+    let total = row(db, "received_vat_totals", totals[0]).await;
     compare("Tax total", &source["Tax total"], &total["Tax amount"]);
-    let lines = ids(
-        db,
-        "SELECT id FROM invoice_lines WHERE invoice_id = $1 ORDER BY line_id",
-        id,
-    )
+    let lines = child_ids(db, "received_lines", "Invoice", id)
     .await;
     assert_eq!(lines.len(), sent.lines.len());
     for (&a, b) in sent.lines.iter().zip(lines) {
         let line = row(db, "einvoice_lines", a).await;
-        let received = row(db, "invoice_lines", b).await;
+        let received = row(db, "received_lines", b).await;
         report_line!("Line {}", line["Line ID"]);
         for name in [
             "Line ID",
@@ -158,18 +126,14 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         ] {
             compare(name, &line[name], &received[name]);
         }
-        compare("Unit price", &line["Unit price"], &received["Price"]);
+        compare("Unit price", &line["Unit price"], &received["Unit price"]);
     }
-    let vats = ids(
-        db,
-        "SELECT id FROM vat_breakdown WHERE tax_total_id = $1 ORDER BY vat_rate DESC",
-        totals[0],
-    )
+    let vats = child_ids(db, "received_vat", "VAT total", totals[0])
     .await;
     assert_eq!(vats.len(), sent.vats.len());
     for (&a, b) in sent.vats.iter().zip(vats) {
         let vat = row(db, "einvoice_vat", a).await;
-        let received = row(db, "vat_breakdown", b).await;
+        let received = row(db, "received_vat", b).await;
         report_line!("VAT {} %", vat["VAT rate"]);
         for name in [
             "VAT category",
@@ -188,7 +152,7 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
 }
 
 pub(super) async fn supplier(db: &DatabaseContext, id: i64, currency: &str) {
-    let header = row(db, "inbox_invoices", id).await;
+    let header = row(db, "received_invoices", id).await;
     for (name, value) in [
         ("Seller country", "AT"),
         ("Currency code", currency),
@@ -199,18 +163,18 @@ pub(super) async fn supplier(db: &DatabaseContext, id: i64, currency: &str) {
     ] {
         assert_eq!(header[name], value, "{name}");
     }
-    let line = ids(db, "SELECT id FROM invoice_lines WHERE invoice_id = $1", id).await;
-    let line = row(db, "invoice_lines", line[0]).await;
-    assert_eq!(line["Currency"], currency);
-    assert_eq!(line["Price"], "10.004");
+    let line = child_ids(db, "received_lines", "Invoice", id).await;
+    let line = row(db, "received_lines", line[0]).await;
+    assert_eq!(line["Currency code"], currency);
+    assert_eq!(line["Unit price"], "10.004");
     assert_eq!(line["Line amount"], "20.00");
-    let total = ids(db, "SELECT id FROM tax_totals WHERE invoice_id = $1", id).await;
-    let tax = row(db, "tax_totals", total[0]).await;
-    assert_eq!(tax["Currency"], currency);
+    let total = child_ids(db, "received_vat_totals", "Invoice", id).await;
+    let tax = row(db, "received_vat_totals", total[0]).await;
+    assert_eq!(tax["Currency code"], currency);
     assert_eq!(tax["Tax amount"], "4.00");
-    let vats = ids(db, "SELECT id FROM vat_breakdown WHERE tax_total_id = $1", total[0]).await;
-    let vat = row(db, "vat_breakdown", vats[0]).await;
-    assert_eq!(vat["Currency"], currency);
+    let vats = child_ids(db, "received_vat", "VAT total", total[0]).await;
+    let vat = row(db, "received_vat", vats[0]).await;
+    assert_eq!(vat["Currency code"], currency);
     assert_eq!(vat["Taxable amount"], "20.00");
     assert_eq!(vat["Tax amount"], "4.00");
 }
@@ -225,6 +189,7 @@ async fn offline_sandbox_fixtures(pool: sqlx::PgPool) {
     let xml = fixture(include_str!("fixtures/foreign.xml"), "AT-1");
     let id = import(&db, actor, &xml).await.unwrap();
     supplier(&db, id, "EUR").await;
+    assert_eq!(row(&db, "received_invoices", id).await["Number"], "AT-1");
     assert!(import(&db, actor, &xml).await.is_none());
     let usd = fixture(include_str!("fixtures/usd.xml"), "AT-2");
     let id = import(&db, actor, &usd).await.expect("Missing USD invoice");

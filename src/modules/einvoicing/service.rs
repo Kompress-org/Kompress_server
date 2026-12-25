@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::format::{Checked, Format, Issue, Severity};
+use super::local_validation::LocalCheck;
 use super::protocol::Protocol;
 use super::postman::routing;
 use super::storage::{
@@ -19,6 +20,8 @@ use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
 use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+
+pub(super) mod draft;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -108,17 +111,37 @@ pub(crate) async fn delete_channel(
     tx.commit().await.map_err(crate::error::internal)
 }
 
-/// The mapping a channel renders, for authorization.
-pub(crate) async fn channel_mapping(
-    db: &DatabaseContext,
-    profile: &str,
-    channel: &str,
-) -> Result<String, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(channel.mapping)
+/// Read the type through the primary XML mapping. A layout must never
+/// switch to another header table, including after a mapping is edited.
+pub(super) async fn select_layout(
+    connection: &mut PgConnection,
+    schema: i64,
+    channel: &mut Channel,
+    record_id: i64,
+    base: xml::service::Template,
+) -> Result<xml::service::Template, Status> {
+    if channel.layouts.is_empty() {
+        return Ok(base);
+    }
+    let column = storage::type_column(&base)?;
+    let source = crate::catalog::shared::table_source::load(&mut *connection, channel.table_id).await?;
+    let field = crate::catalog::shared::schema_qualifier::quote_identifier(column);
+    let code: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {field} FROM {} WHERE id = $1", source.read_sql()
+    )))
+    .bind(record_id).fetch_optional(&mut *connection).await.map_err(crate::error::database)?.flatten();
+    let Some(layout) = channel.layouts.iter().find(|layout| {
+        code.as_ref().is_some_and(|code| layout.type_codes.contains(code))
+    }) else {
+        return Ok(base);
+    };
+    let (_, template) = xml::service::mapping_on(connection, schema, &layout.mapping).await?;
+    if template.scopes[0].table_id != channel.table_id || storage::type_column(&template)? != column {
+        return Err(invalid_channel("The selected layout no longer uses the channel's header and type column."));
+    }
+    channel.mapping.clone_from(&layout.mapping);
+    channel.format.clone_from(&layout.format);
+    Ok(template)
 }
 
 struct Prepared {
@@ -130,6 +153,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
+    peppol_billing: bool,
     already_sent: bool,
     freeze_state: FreezeState,
     delivery: storage::RecordAttempt,
@@ -187,6 +211,7 @@ impl Prepared {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
+    Preview,
     Check(Option<Uuid>),
     Send,
 }
@@ -203,21 +228,23 @@ async fn prepare(
     if operation == Operation::Send {
         storage::lock_channel(tx, schema_id, channel_name).await?;
     }
-    let channel = storage::load_channel(tx, schema_id, channel_name).await?;
-    let (_, format) = storage::load_format(tx, &channel.format).await?;
+    let mut channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
     let freeze_state = match operation {
+        Operation::Preview => row_lifecycle::preview_for_check(tx, profile, &root.table_name, record_id).await?,
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
-    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id).await?;
+    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id, true).await?;
+    let template = select_layout(tx, schema_id, &mut channel, record_id, template).await?;
+    let (_, format) = storage::load_format(tx, &channel.format).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
-    let mut checked = review::validate(&channel, &format, &xml, today)?;
+    let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
@@ -226,7 +253,7 @@ async fn prepare(
                 message: crate::i18n::text("server-invoice-original-required"),
             });
             break;
-        }
+        };
     }
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
@@ -241,6 +268,7 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        peppol_billing: super::presets::is_peppol_billing(&document),
         freeze_state,
         delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
@@ -254,7 +282,9 @@ pub(crate) async fn check_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    Ok(prepare_check(db, request, actor, today).await?.response())
+    check_with_validator(db, request, actor, today, None, async |xml| {
+        super::LocalValidators::load(db).await.check(xml).await
+    }).await
 }
 
 pub(crate) async fn check_document_for_role(
@@ -264,36 +294,64 @@ pub(crate) async fn check_document_for_role(
     today: Date,
     role: &str,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    let prepared = prepare_check(db, request, actor, today).await?;
-    let mut response = prepared.response();
-    if response.delivery_state() != RecordDelivery::None {
-        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
-    }
-    Ok(response)
+    check_with_validator(db, request, actor, today, Some(role), async |xml| {
+        super::LocalValidators::load(db).await.check(xml).await
+    }).await
 }
 
-async fn prepare_check(
+pub(super) async fn check_with_validator(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
-) -> Result<Prepared, Status> {
+    role: Option<&str>,
+    validate: impl AsyncFnOnce(&str) -> LocalCheck,
+) -> Result<api::CheckDocumentResponse, Status> {
     storage::retry_pending(db, &request.profile_name).await;
-    let mut prepared = write_transaction::retry(|| async {
+    // Export the final XML without freezing the row. Release the snapshot
+    // and connection before giving any invoice bytes to the local helper.
+    let mut preview = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-            Operation::Check(actor), today).await?;
-        if prepared.can_send() && prepared.freeze_state == FreezeState::Open {
-            write_transaction::commit(tx, actor).await?;
-            prepared.freeze_state = FreezeState::Frozen;
-        } else {
-            tx.rollback().await.map_err(crate::error::internal)?;
-        }
-        Ok(prepared)
+        let preview = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+            Operation::Preview, today).await?;
+        tx.rollback().await.map_err(crate::error::internal)?;
+        Ok(preview)
     }).await?;
-    let validators = super::LocalValidators::load(db).await;
-    prepared.checked.official = validators.validate(&prepared.xml).await;
-    Ok(prepared)
+    let local = if preview.peppol_billing {
+        validate(&preview.xml).await
+    } else {
+        LocalCheck::Skipped
+    };
+    preview.checked.apply_local_report(&local);
+
+    let prepared = if preview.can_send() {
+        write_transaction::retry(|| async {
+            let mut tx = write_transaction::begin(db).await?;
+            let mut current = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+                Operation::Check(actor), today).await?;
+            if !preview.same_submission(&current) {
+                return Err(invoice_changed());
+            }
+            // Recheck the release on every attempt, including across midnight.
+            current.checked.apply_local_report(&local);
+            if current.can_send() && current.freeze_state == FreezeState::Open {
+                write_transaction::commit(tx, actor).await?;
+                current.freeze_state = FreezeState::Frozen;
+            } else {
+                tx.rollback().await.map_err(crate::error::internal)?;
+            }
+            Ok(current)
+        }).await?
+    } else {
+        preview
+    };
+    let mut response = prepared.response();
+    if let Some(role) = role
+        && response.delivery_state() != RecordDelivery::None
+    {
+        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
+    }
+    Ok(response)
 }
 
 async fn prepare_send(
@@ -369,6 +427,7 @@ pub(crate) async fn send_document(
         let reservation = storage::begin_delivery(
             &mut tx,
             BeginDelivery {
+                sandbox: sandbox.unwrap_or(false),
                 channel,
                 record_id,
                 schema_id: prepared.schema_id,
@@ -570,7 +629,7 @@ pub(super) fn ready(channel: &Channel) -> Result<(), Status> {
     Ok(())
 }
 
-async fn load_channel(
+pub(super) async fn load_channel(
     db: &DatabaseContext,
     profile: &str,
     channel: &str,

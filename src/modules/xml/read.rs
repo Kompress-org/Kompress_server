@@ -434,7 +434,7 @@ fn fill(
     for (child, child_path, index) in element.children_at(path) {
         let place = template.children.iter().find(|place| {
             place.matches(child.name.namespace.as_deref(), &child.name.local)
-                && (place.repeat.is_some() || place.index == index)
+                && (place.index == index || (place.repeat.is_some() && index > place.index))
         });
         match place {
             Some(place) => match place.repeat {

@@ -46,6 +46,7 @@ impl CompiledSource {
 struct CatalogTable {
     source: TableSource,
     projections: Vec<CatalogProjection>,
+    invoice_status: Option<String>,
 }
 
 struct CatalogProjection {
@@ -126,7 +127,7 @@ async fn load_selected(
          JOIN schemas schema ON schema.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          LEFT JOIN table_definition_columns output ON output.table_definition_id = definition.id
-           AND EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = output.id)
+           AND (output.field_type = $5 OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = output.id))
          LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
          LEFT JOIN table_definition_links link ON link.column_id = projection.link_column_id
          LEFT JOIN table_definition_columns link_column ON link_column.id = link.column_id
@@ -138,7 +139,7 @@ async fn load_selected(
          LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
          LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
          ORDER BY definition.id, output.ordinal"#,
-        table_id, include_deleted, profile, table,
+        table_id, include_deleted, profile, table, common::field_type::FieldType::EinvoiceStatus.name(),
     ).fetch_all(executor).await.map_err(crate::error::internal)?;
     let table_id: i64 = rows.first().ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?
         .root_id;
@@ -152,9 +153,16 @@ async fn load_selected(
                 row.table_name,
                 row.storage,
             )?;
-            catalog.insert(id, CatalogTable { source, projections: Vec::new() });
+            catalog.insert(id, CatalogTable { source, projections: Vec::new(), invoice_status: None });
         }
         if let Some(output) = row.output {
+            if row.target_id.is_none() {
+                let owner = catalog.get_mut(&id).unwrap();
+                if owner.invoice_status.replace(output).is_some() {
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-single"));
+                }
+                continue;
+            }
             let missing = || crate::error::internal("Linked value metadata is incomplete");
             let projection = CatalogProjection {
                 output,
@@ -203,14 +211,17 @@ fn compile_table(
     let table = catalog.get(&table_id)
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     let mut owner = table.source.clone();
-    if table.projections.is_empty() {
+    if table.projections.is_empty() && table.invoice_status.is_none() {
         visiting.remove(&table_id);
         compiled.insert(table_id, owner.clone());
         return Ok(owner);
     }
     let physical = owner.physical_relation();
     let mut pending = table.projections.iter().collect::<Vec<_>>();
-    let mut select = format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate());
+    let mut select = match &table.invoice_status {
+        Some(column) => crate::modules::einvoicing::schema::live_source(table_id, owner.schema_id, &physical, column),
+        None => format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate()),
+    };
     let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
     // Keep the copied value separate until the mode selects which cell
     // the row reads. A manual NULL must hide even a nonempty source.

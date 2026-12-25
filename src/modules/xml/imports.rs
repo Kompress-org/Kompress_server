@@ -99,15 +99,23 @@ pub(super) async fn restrict_reports(
     role: &str,
     imports: &mut [StoredImport],
 ) -> Result<(), Status> {
-    let ids = imports.iter().flat_map(|item| item.reports.iter().map(|report| report.target_id))
+    restrict_links(pool, role, imports.iter_mut().map(|item| &mut item.reports).collect()).await
+}
+
+pub(crate) async fn restrict_links(
+    pool: &sqlx::PgPool,
+    role: &str,
+    reports: Vec<&mut Vec<UnfilledLink>>,
+) -> Result<(), Status> {
+    let ids = reports.iter().flat_map(|links| links.iter().map(|report| report.target_id))
         .collect::<std::collections::BTreeSet<_>>();
     if ids.is_empty() {
         return Ok(());
     }
     let ids = ids.into_iter().collect::<Vec<_>>();
     let readable = crate::auth::rbac::guard::readable_table_definitions(pool, role, &ids).await?;
-    for item in imports {
-        item.reports.retain(|report| readable.contains(&report.target_id));
+    for links in reports {
+        links.retain(|report| readable.contains(&report.target_id));
     }
     Ok(())
 }

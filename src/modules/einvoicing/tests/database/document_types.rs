@@ -1,0 +1,122 @@
+use super::{
+    CREDIT_NOTE_MAPPING, MAPPING, PROFILE, build_preset, credit_note_format, date,
+    expected_credit_note, fill_credit_note, peppol_format, setup, type_over,
+};
+use crate::modules::einvoicing::format::Format;
+use crate::modules::xml::{parse, service as xml};
+
+#[sqlx::test(migrations = false)]
+async fn exemption_code_is_shared_by_the_four_layouts(pool: sqlx::PgPool) {
+    use super::{fill_invoice, self_billing};
+
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+    type_over(&db, "einvoice_vat", 1, &[
+        ("VAT category", "E"), ("VAT rate", "0"), ("Exemption reason code", "VATEX-EU-132"),
+    ]).await;
+    let credit = invoice;
+    for (mapping, record) in [
+        (MAPPING, invoice), (CREDIT_NOTE_MAPPING, credit),
+        (self_billing::INVOICE.2, invoice), (self_billing::CREDIT.2, credit),
+    ] {
+        if mapping == self_billing::INVOICE.2 {
+            type_over(&db, "einvoices", invoice, &[("Type code", "389")]).await;
+        } else if mapping == self_billing::CREDIT.2 {
+            type_over(&db, "einvoices", credit, &[("Type code", "261")]).await;
+        }
+        let template = xml::template(&db, PROFILE, mapping).await.unwrap();
+        let doc = xml::export(&db, PROFILE, &template, record).await.unwrap();
+        assert!(doc.contains("<cbc:TaxExemptionReasonCode>VATEX-EU-132</cbc:TaxExemptionReasonCode>"), "{mapping}");
+        assert!(!doc.contains("<cbc:TaxExemptionReason>"), "{mapping}");
+    }
+
+    type_over(&db, "einvoice_vat", 1, &[
+        ("Exemption reason code", ""), ("Exemption reason", "Exempt"),
+    ]).await;
+    let template = xml::template(&db, PROFILE, self_billing::INVOICE.2).await.unwrap();
+    let doc = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
+    assert!(doc.contains("<cbc:TaxExemptionReason>Exempt</cbc:TaxExemptionReason>"));
+    assert!(!doc.contains("<cbc:TaxExemptionReasonCode>"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let [id, _, note, _] = fill_credit_note(&db).await;
+    let today = date(2027, 1, 10);
+    let invoice = xml::template(&db, PROFILE, MAPPING).await.unwrap();
+    let format = Format::from_proto(&peppol_format()).unwrap();
+    type_over(&db, "einvoices", id, &[("Type code", "383")]).await;
+    super::insert(&db, PROFILE, "einvoice_references", &[
+        ("Invoice", &id.to_string()), ("Original invoice number", "INV-99"), ("Purpose", "change"),
+    ]).await;
+    let doc = xml::export(&db, PROFILE, &invoice, id).await.unwrap();
+    assert!(doc.contains("<cbc:InvoiceTypeCode>383</cbc:InvoiceTypeCode>"));
+    assert!(format.check(&parse(&doc).unwrap(), today).can_send());
+
+    for (table, record, mapping, code, format) in [
+        ("einvoices", id, MAPPING, "393", peppol_format()),
+        (
+            "einvoices",
+            note,
+            CREDIT_NOTE_MAPPING,
+            "396",
+            credit_note_format(),
+        ),
+    ] {
+        type_over(
+            &db,
+            table,
+            record,
+            &[
+                ("Type code", code),
+                ("Payee name", "Factor"),
+                ("Payee identifier", "123"),
+                ("Payee identifier scheme", "0088"),
+                ("Payee registration ID", "456"),
+                ("Payee registration scheme", "0060"),
+                ("Note", "Assigned to Factor"),
+            ],
+        )
+        .await;
+        let template = xml::template(&db, PROFILE, mapping).await.unwrap();
+        let doc = xml::export(&db, PROFILE, &template, record).await.unwrap();
+        assert!(doc.contains(&format!("TypeCode>{code}</cbc:")));
+        assert!(doc.contains("<cac:PayeeParty>"));
+        assert!(doc.contains(r#"<cbc:ID schemeID="0088">123</cbc:ID>"#));
+        assert!(doc.contains("<cbc:Name>Factor</cbc:Name>"));
+        assert!(doc.contains(r#"<cbc:CompanyID schemeID="0060">456</cbc:CompanyID>"#));
+        let checked = Format::from_proto(&format)
+            .unwrap()
+            .check(&parse(&doc).unwrap(), today);
+        assert!(checked.can_send(), "{:?}", checked.issues);
+    }
+}
+
+#[test]
+fn a_buyer_reference_does_not_replace_a_credit_notes_preceding_invoice() {
+    let format = Format::from_proto(&credit_note_format()).unwrap();
+    let source = expected_credit_note();
+    let start = source.find("<cac:BillingReference>").unwrap();
+    let end = source.find("</cac:BillingReference>").unwrap() + "</cac:BillingReference>".len();
+    for code in ["381", "396"] {
+        for reference in ["", "<cac:BillingReference/>"] {
+            let mut xml = source.clone();
+            xml.replace_range(start..end, reference);
+            let doc = parse(&xml.replace(">381<", &format!(">{code}<"))).unwrap();
+            let checked = format.check(&doc, date(2027, 2, 4));
+            assert!(
+                checked
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.starts_with("cac:BillingReference"))
+            );
+        }
+    }
+    let mut missing_id = source;
+    missing_id.replace_range(start..end,
+        "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>");
+    assert!(format.check(&parse(&missing_id).unwrap(), date(2027, 2, 4)).can_send());
+}

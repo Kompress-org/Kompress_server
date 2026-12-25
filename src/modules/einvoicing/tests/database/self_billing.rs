@@ -1,0 +1,218 @@
+//! The buyer uses the same editable records as a supplier. Reuse all of the
+//! Billing fields but make selecting a self-billed type an explicit choice.
+use super::{
+    PROFILE, api, credit_note_format, peppol_format,
+    presets, service,
+};
+use crate::modules::xml::service as xml;
+
+pub(super) const INVOICE: (&str, &str, &str) = (
+    "eFaktúra samofaktúra",
+    "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
+    "Peppol self-billing invoice",
+);
+pub(super) const CREDIT: (&str, &str, &str) = (
+    "eFaktúra samofaktúra dobropis",
+    "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
+    "Peppol self-billing credit note",
+);
+
+#[sqlx::test(migrations = false)]
+async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: sqlx::PgPool) {
+    use super::{build_preset, fill_credit_note, type_over};
+    use crate::modules::einvoicing::format::Format;
+    use crate::modules::einvoicing::postman::routing;
+    use crate::modules::xml::parse;
+    let (db, _) = super::setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let [id, _, note, _] = fill_credit_note(&db).await;
+    let date = super::date(2027, 2, 4);
+    for ((_, name, mapping), table, record, base, code) in [
+        (INVOICE, "einvoices", id, peppol_format(), "389"),
+        (
+            CREDIT,
+            "einvoices",
+            note,
+            credit_note_format(),
+            "261",
+        ),
+    ] {
+        let template = xml::template(&db, PROFILE, mapping).await.unwrap();
+        let buyer = Format::from_proto(&service::get_format(&db, name).await.unwrap()).unwrap();
+        let supplier = Format::from_proto(&base).unwrap();
+        let untyped = xml::export(&db, PROFILE, &template, record).await.unwrap();
+        assert!(routing::Metadata::of(&parse(&untyped).unwrap(), jiff::Timestamp::now()).is_err());
+        type_over(&db, table, record, &[("Type code", code)]).await;
+        let xml = xml::export(&db, PROFILE, &template, record).await.unwrap();
+        assert!(xml.contains(presets::SELF_BILLING_NOTE));
+        let checked = buyer.check(&parse(&xml).unwrap(), date);
+        assert!(checked.can_send(), "{:?}", checked.issues);
+        assert!(routing::Metadata::of(&parse(&xml).unwrap(), jiff::Timestamp::now()).is_ok());
+        assert!(!supplier.check(&parse(&xml).unwrap(), date).can_send());
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::PgPool) {
+    use super::{
+        access_point, fill_invoice, import_blueprint, outgoing_sapi_channel, sapi_stub,
+        send_current, setup, try_type_over,
+    };
+    let (db, writer) = setup(&pool, &[]).await;
+    let profile = "buyer";
+    import_blueprint(&db, profile, &super::local_setup(), writer.actor).await;
+    let invoice = fill_invoice(&db, profile, "2020123456").await;
+    let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
+    let name = super::CHANNEL;
+    service::put_channel(
+        &db,
+        api::Channel {
+            name: name.into(),
+            profile_name: profile.into(),
+            participant_id: "0245:2020654321".into(),
+            ..outgoing_sapi_channel(endpoint)
+        },
+    )
+    .await
+    .unwrap();
+    let today = super::date(2027, 1, 10);
+    let request = api::CheckDocumentRequest {
+        profile_name: profile.into(),
+        channel: name.into(),
+        record_id: invoice,
+    };
+    try_type_over(&db, profile, "einvoices", invoice, &[("Type code", "527")])
+        .await
+        .unwrap();
+    super::insert(&db, profile, "einvoice_references", &[
+        ("Invoice", &invoice.to_string()), ("Original invoice number", "SB-41"), ("Purpose", "change"),
+    ]).await;
+    let checked = super::local_gate::fixture_check(&db, &request, None, today)
+        .await
+        .unwrap();
+    assert!(checked.can_send, "{:?}", checked.issues);
+    let sent = send_current(
+        &db,
+        &api::SendDocumentRequest {
+            profile_name: profile.into(),
+            channel: name.into(),
+            record_id: invoice,
+            ..Default::default()
+        },
+        None,
+        today,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sent.delivery.unwrap().status(),
+        api::DeliveryStatus::Accepted
+    );
+    let request = seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(request.path, "/sapi/document/send");
+    let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body["metadata"]["senderParticipantId"], "0245:2020654321");
+    assert_eq!(body["metadata"]["receiverParticipantId"], "0245:2020123456");
+    assert_eq!(body["metadata"]["processId"], presets::SELF_BILLING_PROCESS);
+    assert_eq!(
+        body["metadata"]["documentTypeId"],
+        format!("{}::Invoice##{}::2.1", super::UBL, presets::SELF_BILLING)
+    );
+    assert!(
+        body["payload"]
+            .as_str()
+            .unwrap()
+            .contains("<cbc:InvoiceTypeCode>527</cbc:InvoiceTypeCode>")
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn seller_receives_self_billed_invoice_and_credit_without_swapping_legal_roles(
+    pool: sqlx::PgPool,
+) {
+    use super::{
+        CHANNEL, UBL, UBL_CREDIT_NOTE, access_point, build_preset, fill_credit_note, listed,
+        outgoing_sapi_channel, receive_documents, sapi_stub, setup, type_over,
+    };
+    use serde_json::json;
+
+    let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let [id, _, credit, _] = fill_credit_note(&db).await;
+    type_over(&db, "einvoices", id, &[("Type code", "389")]).await;
+    type_over(
+        &db,
+        "einvoices",
+        credit,
+        &[("Type code", "261")],
+    )
+    .await;
+    let template = xml::template(&db, PROFILE, INVOICE.2).await.unwrap();
+    let invoice = xml::export(&db, PROFILE, &template, id).await.unwrap();
+    let template = xml::template(&db, PROFILE, CREDIT.2).await.unwrap();
+    let note = xml::export(&db, PROFILE, &template, credit).await.unwrap();
+
+    let envelope = |id: &str, namespace: &str, root: &str| {
+        let mut metadata = listed(id);
+        metadata["senderParticipantId"] = "0245:2020654321".into();
+        metadata["receiverParticipantId"] = "0245:2020123456".into();
+        metadata["processId"] = presets::SELF_BILLING_PROCESS.into();
+        metadata["documentTypeId"] =
+            format!("{namespace}::{root}##{}::2.1", presets::SELF_BILLING).into();
+        metadata
+    };
+    let first = envelope("sb-invoice", UBL, "Invoice");
+    let second = envelope("sb-credit", UBL_CREDIT_NOTE, "CreditNote");
+    let (endpoint, _) = sapi_stub(Box::new(move |request, before| {
+        let body = match request.path.as_str() {
+            "/sapi/document/receive" => json!({"documents":[first, second]}),
+            "/sapi/document/receive/sb-invoice" => {
+                json!({"metadata":first, "payload":invoice, "payloadFormat":"XML"})
+            }
+            "/sapi/document/receive/sb-credit" => {
+                json!({"metadata":second, "payload":note, "payloadFormat":"XML"})
+            }
+            _ => return access_point(request, before),
+        };
+        (200, body.to_string())
+    }))
+    .await;
+    service::put_channel(&db, outgoing_sapi_channel(endpoint))
+        .await
+        .unwrap();
+    let received = receive_documents(
+        &db,
+        writer.actor,
+        &api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(received.failures.is_empty(), "{:?}", received.failures);
+    assert_eq!(received.documents.len(), 2);
+    for doc in received.documents {
+        assert!(doc.import_error.is_empty(), "{}", doc.import_error);
+        assert!(doc.settled && doc.archive_id.is_some());
+        assert_eq!(doc.sender_participant_id, "0245:2020654321");
+        assert_eq!(doc.receiver_participant_id, "0245:2020123456");
+        let [code, contract, process, seller, buyer]: [String; 5] = super::values(
+            &db, PROFILE, "received_invoices", doc.record_id.unwrap(), &[
+                "Type code", "Specification ID", "Business process", "Seller electronic address", "Buyer electronic address",
+            ],
+        ).await.try_into().unwrap();
+        assert_eq!(
+            code,
+            if doc.provider_document_id == "sb-invoice" {
+                "389"
+            } else {
+                "261"
+            }
+        );
+        assert_eq!(contract, presets::SELF_BILLING);
+        assert_eq!(process, presets::SELF_BILLING_PROCESS);
+        assert_eq!(seller, "2020123456");
+        assert_eq!(buyer, "2020654321");
+    }
+}

@@ -11,7 +11,7 @@ pub(super) fn validate(
     format: &Format,
     content: &str,
     today: Date,
-) -> Result<Checked, Status> {
+) -> Result<(xml::XmlElement, Checked), Status> {
     let document = xml::parse(content)?;
     let mut checked = format.check(&document, today);
     checked.requires_provider = true;
@@ -26,5 +26,5 @@ pub(super) fn validate(
             });
         }
     }
-    Ok(checked)
+    Ok((document, checked))
 }
