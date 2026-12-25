@@ -400,7 +400,9 @@ pub(crate) async fn apply_in_batch(
         raw.insert(key.clone(), value.to_string());
     }
     let filled = Filled::parse(&template, document, date, &raw)?;
-    let generated = generate(&template, &filled).await?;
+    let generated = super::evaluate::generate_with_signs(
+        &template, &filled, super::evaluate::Negative::ReverseSide,
+    ).await?;
     let mut inserted_ids = Vec::new();
     if let Some(writer) = writer {
         for row in &generated.rows {

@@ -190,6 +190,20 @@ enum Pending {
 }
 
 pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Generated, Status> {
+    generate_with_signs(template, filled, Negative::Reject).await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Negative {
+    Reject,
+    ReverseSide,
+}
+
+pub(super) async fn generate_with_signs(
+    template: &Template,
+    filled: &Filled,
+    negative: Negative,
+) -> Result<Generated, Status> {
     let currency = template.target.currency.as_str();
     let script_inputs = filled.script_inputs();
     let mut pending = Vec::new();
@@ -257,7 +271,18 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
         if money.is_zero() {
             continue;
         }
-        let posting_line = match line.side {
+        let (side, money) = if matches!(negative, Negative::ReverseSide)
+            && money.amount().is_sign_negative()
+        {
+            let side = match line.side {
+                AccountSide::Debit => AccountSide::Credit,
+                AccountSide::Credit => AccountSide::Debit,
+            };
+            (side, IsoMoney::from_decimal(money.amount().abs(), money.currency()))
+        } else {
+            (line.side, money)
+        };
+        let posting_line = match side {
             AccountSide::Debit => PostingLine::debit(account, money, String::new()),
             AccountSide::Credit => PostingLine::credit(account, money, String::new()),
         }
