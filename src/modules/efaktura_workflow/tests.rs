@@ -98,6 +98,7 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     seed(s, w, &c, seller).await;
     first_order(s, w, p).await;
     years(s, w, p).await;
+    confirm_year(s, w).await;
     purchase(s, w, p, seller).await;
     deposit(s, w, p).await;
     settle(s, w, p).await;
@@ -209,7 +210,7 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
                     text(format!("Product {i}")),
                 ),
                 (
-                    &a.item_id.as_ref().unwrap().name,
+                    &warehouse.item_number.as_ref().unwrap().name,
                     Cell::Integer(100 + i as i64),
                 ),
             ],
@@ -358,6 +359,26 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
     compare(s, w, p, order, ids[0]).await;
 }
 async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) {
+    let (c, _) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
+    let id = |name| c.get(&role(name)).unwrap().id;
+    let doc = c.snapshot(&mut conn, CLERK, &[id(DOCS)].into(), &[]).await.unwrap();
+    let doc = doc.rows(id(DOCS)).unwrap().iter()
+        .find(|row| c.read(row, "Sent").unwrap().link_id() == Some(sent)).unwrap();
+    let payment = api::Request {
+        document: doc.id,
+        amount: amount("1"),
+        date: "2027-01-19".into(),
+        ..command(p, Action::Pay)
+    };
+    assert_eq!(attempt(s, &payment, CLERK, w).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition);
+    let account = insert(s, w, &c, &role(ACCOUNTS), &[
+        ("Invoice", link(sent)), ("Account name", text("Manual")),
+    ]).await;
+    let attachment = insert(s, w, &c, &role("einvoice_attachments"), &[
+        ("Invoice", link(sent)), ("Document ID", text("Details")),
+    ]).await;
     let mut request = api::Request {
         order,
         sent,
@@ -376,8 +397,15 @@ async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) 
     request.action = Action::Refill.into();
     request.apply = true;
     attempt(s, &request, CLERK, w).await.unwrap();
+    let files = id("einvoice_attachments");
+    let rows = c.snapshot(&mut conn, CLERK, &[id(ACCOUNTS), files].into(), &[]).await.unwrap();
+    assert!(rows.row(id(ACCOUNTS), account).is_ok());
+    assert!(rows.row(files, attachment).is_ok());
     request.action = Action::Discard.into();
     attempt(s, &request, CLERK, w).await.unwrap();
+    let rows = c.snapshot(&mut conn, CLERK, &[id(ACCOUNTS), files].into(), &[]).await.unwrap();
+    assert!(rows.row(id(ACCOUNTS), account).is_err());
+    assert!(rows.row(files, attachment).is_err());
 }
 async fn years(s: &grpc::Service, w: &Writer, p: &str) {
     let (_, setup) = load(s, p).await;
@@ -391,6 +419,10 @@ async fn years(s: &grpc::Service, w: &Writer, p: &str) {
     )
     .await
     .unwrap();
+    let blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    for name in [PAIRS, RULES] {
+        assert!(blueprint["tables"].as_array().unwrap().iter().any(|t| t["name"] == name));
+    }
     import(s, w, "fiscal_two", &exported.blueprint_json).await;
     td::copy_profile(
         &s.db,
@@ -408,10 +440,20 @@ async fn years(s: &grpc::Service, w: &Writer, p: &str) {
             .await
             .unwrap()
             .unwrap();
+        assert!(!copy.confirmed);
         assert_ne!(copy.orders, setup.orders);
         assert_eq!(invoice::mapping(&copy).unwrap().source, copy.orders);
     }
 }
+async fn confirm_year(s: &grpc::Service, w: &Writer) {
+    let p = "fiscal_two";
+    let (c, settings) = load(s, p).await;
+    assert!(!settings.confirmed);
+    let error = attempt(s, &command(p, Action::Create), CLERK, w).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    seed(s, w, &c, 1).await;
+}
+
 async fn issue(s: &grpc::Service, c: &Catalog, advance: i64) {
     let mut conn = s.db.acquire().await.unwrap();
     let sent = c.get(&role(SENT)).unwrap().id;
@@ -497,9 +539,11 @@ async fn purchase(s: &grpc::Service, w: &Writer, p: &str, own: i64) {
                 ("Seller country", text("SK")),
                 ("Buyer", link(own)),
                 ("Currency code", text("EUR")),
-                ("Tax exclusive total", eur(total)),
-                ("Tax inclusive total", eur(total)),
-                ("Payable amount", eur(total)),
+                ("Tax exclusive total", eur(if code == "380" { "123" } else { total })),
+                ("Tax inclusive total", eur(if code == "380" { "123" } else { total })),
+                ("Prepaid amount", eur(if code == "380" { "23.01" } else { "0" })),
+                ("Rounding amount", eur(if code == "380" { "0.01" } else { "0" })),
+                ("Payable amount", eur(if code == "381" { "-20" } else { total })),
             ],
         )
         .await;
@@ -531,15 +575,28 @@ async fn purchase(s: &grpc::Service, w: &Writer, p: &str, own: i64) {
         docs.push(doc);
         r.profile = "fiscal_two".into();
         assert!(attempt(s, &r, CLERK, w).await.is_err());
-        if code == "384" {
-            continue;
+        if code != "380" {
+            let receipt = api::Request { document: doc, ..command(p, Action::Receive) };
+            assert!(attempt(s, &receipt, CLERK, w).await.is_err());
         }
         let book = api::Request {
             document: doc,
             ..command(p, Action::Book)
         };
+        if code == "384" {
+            assert!(attempt(s, &book, CLERK, w).await.is_err());
+            continue;
+        }
         let booked = do_it(s, w, &book).await;
-        assert_eq!(booked.posting.as_ref().unwrap().rows.len(), 2);
+        let entries = &booked.posting.as_ref().unwrap().rows;
+        if code == "380" {
+            assert_eq!(entries.len(), 3);
+            for n in ["123.01", "23.01", "100"] {
+                assert!(entries.iter().any(|r| r.amount == amount(n)));
+            }
+        } else {
+            assert_eq!(entries.len(), 2);
+        }
         assert!(attempt(s, &book, CLERK, w).await.is_err());
         if code == "381" {
             do_it(
@@ -648,6 +705,7 @@ async fn deposit(s: &grpc::Service, w: &Writer, p: &str) {
     )
     .await;
     assert!(same.documents[0].selected);
+    assert_eq!(same.draft.unwrap().payable, amount("-86.50"));
     let buyer = snapshot
         .row(orders.id, order)
         .unwrap()
@@ -768,10 +826,6 @@ async fn settle(s: &grpc::Service, w: &Writer, p: &str) {
     let (_, setup) = load(s, p).await;
     let mut balances = std::collections::BTreeMap::new();
     for (year, number, n) in [(p, "A37", "123"), ("fiscal_two", "F37", "1107")] {
-        if year != p {
-            let (c, _) = load(s, year).await;
-            seed(s, w, &c, 1).await;
-        }
         let view = do_it(s, w, &command(year, Action::Dashboard)).await;
         let doc = view.states.iter().find(|v| v.label == number).unwrap();
         assert_eq!(doc.total, amount(n));
@@ -882,6 +936,24 @@ async fn outside(s: &grpc::Service, w: &Writer, p: &str) {
         .unwrap();
     assert_ne!(preview.draft.unwrap().zero_rule, outside.id);
     r.zero_rule = outside.id;
+    let advance = api::Request {
+        order,
+        number: "X0".into(),
+        zero_rule: outside.id,
+        parts: vec![api::AdvancePart {
+            gross: amount("20"),
+            rate: "0".into(),
+            ..Default::default()
+        }],
+        ..command(p, Action::Advance)
+    };
+    let sent = do_it(s, w, &advance).await.ids[0];
+    issue(s, &c, sent).await;
+    let combined = do_it(s, w, &r).await.draft.unwrap();
+    assert_eq!(combined.taxes.len(), 1);
+    assert_eq!(combined.payable, amount("-10"));
+    assert!(combined.taxes[0].rate.is_empty());
+    r.selected = true;
     r.apply = true;
     let draft = do_it(s, w, &r).await.draft.unwrap();
     assert!(draft.taxes[0].rate.is_empty());
@@ -988,6 +1060,15 @@ async fn credit(s: &grpc::Service, w: &Writer, p: &str) {
             .unwrap()
             .document
     };
+    let advance = view.states.iter().find(|v| v.label == "X0").unwrap();
+    assert_eq!(advance.next(), api::Next::Payment);
+    assert!(advance.offsets.is_empty());
+    let skip = api::Request {
+        document: advance.document,
+        ..command(p, Action::Book)
+    };
+    assert_eq!(attempt(s, &skip, CLERK, w).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition);
     let docs = [doc("X1"), doc("D1")];
     let mut sides = vec![];
     for document in docs {
