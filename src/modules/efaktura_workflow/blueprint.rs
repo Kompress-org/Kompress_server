@@ -19,6 +19,7 @@ pub(super) fn bind(c: &Catalog, s: &mut api::Settings, mode: Mode) -> Result<Ref
         }
     }
     for col in [
+        &mut s.country,
         &mut s.register,
         &mut s.tax_id,
         &mut s.registration_id,
@@ -57,7 +58,9 @@ pub(super) fn bind(c: &Catalog, s: &mut api::Settings, mode: Mode) -> Result<Ref
         for col in [
             &mut x.card_item,
             &mut x.card_date,
-            &mut x.card_price,
+            &mut x.card_rate,
+            &mut x.card_supplier,
+            &mut x.card_number,
             &mut x.receipt_card,
             &mut x.receipt_quantity,
             &mut x.receipt_price,
@@ -81,15 +84,15 @@ pub(super) fn bind(c: &Catalog, s: &mut api::Settings, mode: Mode) -> Result<Ref
         }
         b.mapping(n.mapping.as_mut().ok_or_else(invalid)?)?;
     }
-    for rule in &s.rules {
-        if rule.direction() == api::Direction::Unspecified
-            || !s
-                .mappings
-                .iter()
-                .any(|m| m.purpose() == api::Purpose::Booking && m.name == rule.mapping)
-        {
+    api::Unit::try_from(s.unit).map_err(|_| invalid())?;
+    let mut ledgers = std::collections::HashSet::new();
+    for a in &s.accounts {
+        if !ledgers.insert(api::Ledger::try_from(a.ledger).map_err(|_| invalid())?) {
             return Err(invalid());
         }
+    }
+    for t in &s.templates {
+        api::Posting::try_from(t.kind).map_err(|_| invalid())?;
     }
     Ok(b.refs)
 }

@@ -54,6 +54,13 @@ pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
             find(PAIRS, "Firm", read(need(&x.buyer)?), "eFaktúra firm"),
         ),
         ("Issue date", date.clone()),
+        (
+            "Due date",
+            val(Kind::Offset(Box::new(Offset {
+                date: Some(Box::new(date.clone())),
+                days: s.due_days,
+            }))),
+        ),
         ("Delivery date", date.clone()),
         ("Tax point date", date),
     ];
@@ -91,7 +98,7 @@ pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
         ("Invoice", parent.clone()),
         ("Line ID", val(Kind::Counter(true))),
         ("Item", read(need(&x.item)?)),
-        ("Unit", fixed(text("C62"))),
+        ("Unit", fixed(text(unit(s.unit())))),
         ("Quantity", read(need(&x.quantity)?)),
         ("Unit price", read(need(&x.price)?)),
         ("VAT row", val(Kind::EarlierStep(1))),
@@ -135,4 +142,13 @@ pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
         }),
     });
     Ok(())
+}
+pub(super) fn unit(unit: api::Unit) -> &'static str {
+    match unit {
+        api::Unit::Piece => "C62",
+        api::Unit::Kg => "KGM",
+        api::Unit::Metre => "MTR",
+        api::Unit::Litre => "LTR",
+        api::Unit::Hour => "HUR",
+    }
 }

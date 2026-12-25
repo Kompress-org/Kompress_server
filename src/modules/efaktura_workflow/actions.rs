@@ -310,3 +310,11 @@ pub(super) async fn attempt(
     }
     Ok(x.out)
 }
+
+pub(super) fn problem(key: &'static str, label: impl ToString) -> tonic::Status {
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        key,
+        &[("v0", label.to_string())],
+    )
+}

@@ -18,6 +18,7 @@ pub(super) enum Status {
     Refused,
     Locked,
     Waiting,
+    Unknown,
 }
 pub(super) fn status(c: Cell) -> Result<Status> {
     Ok(match c.to_string().as_str() {
@@ -25,7 +26,8 @@ pub(super) fn status(c: Cell) -> Result<Status> {
         "accepted" | "delivered" | "undelivered" | "refused by buyer" => Status::Issued,
         "refused" => Status::Refused,
         "locked" => Status::Locked,
-        "unknown" | "sent" => Status::Waiting,
+        "unknown" => Status::Unknown,
+        "sent" => Status::Waiting,
         _ => return Err(invalid()),
     })
 }
@@ -89,7 +91,7 @@ fn add_part(x: &mut Run<'_>, vat: Planned, base: IsoMoney, deduct: bool) -> Resu
             ("Invoice", link(-1)),
             ("Line ID", text(n)),
             ("Item", text(crate::i18n::text("server-workflow-advance"))),
-            ("Unit", text("C62")),
+            ("Unit", text(starter::unit(x.s.unit()))),
             (
                 "Quantity",
                 Cell::Decimal(if deduct { (-1).into() } else { 1.into() }),
@@ -160,7 +162,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         if x.action != Action::Differences
             && status(x.value(&current[0], "Status")?)? != Status::Draft
         {
-            return Err(invalid());
+            return Err(problem("server-wf-draft", x.value(&current[0], "Number")?));
         }
         if matches!(x.action, Action::Refill | Action::Differences)
             && x.value(order, "Final")? != Cell::Integer(1)
@@ -299,7 +301,17 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
                 Cell::Money(v) => Some(money_to_proto(&v)),
                 _ => None,
             };
+            let year = x.value(d, "Year")?.to_string();
+            let same = year == r.profile
+                && x.linked(ORDERS, "Sent", id)?
+                    .iter()
+                    .any(|o| x.value(o, "Order").ok().and_then(|v| v.link_id()) == Some(r.order));
+            if creating && !r.selected && same {
+                requested.insert(id);
+            }
             deduct.push(api::Document {
+                selected: requested.contains(&id),
+                year,
                 id,
                 number: x.value(a, "Number")?.to_string(),
                 counted,

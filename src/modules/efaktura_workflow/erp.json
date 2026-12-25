@@ -198,15 +198,6 @@
       "name": "Datum",
       "id": 0
     },
-    "card_price": {
-      "table": {
-        "name": "Skladova_karta",
-        "id": 0,
-        "global": false
-      },
-      "name": "Nakupna_cena",
-      "id": 0
-    },
     "receipt_card": {
       "table": {
         "name": "Prijem",
@@ -260,8 +251,81 @@
       },
       "name": "Tovar",
       "id": 0
+    },
+    "card_number": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Karty",
+      "id": 0
+    },
+    "card_rate": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "DPH %",
+      "id": 0
+    },
+    "card_supplier": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "Dodavatel",
+      "id": 0
     }
   },
   "mappings": [],
-  "rules": []
+  "due_days": 14,
+  "unit": 0,
+  "confirmed": false,
+  "accounts": [
+    {
+      "ledger": 0,
+      "number": "311"
+    },
+    {
+      "ledger": 1,
+      "number": "604"
+    },
+    {
+      "ledger": 2,
+      "number": "343"
+    },
+    {
+      "ledger": 3,
+      "number": "324"
+    },
+    {
+      "ledger": 4,
+      "number": "321"
+    },
+    {
+      "ledger": 5,
+      "number": "131"
+    },
+    {
+      "ledger": 6,
+      "number": "314"
+    },
+    {
+      "ledger": 7,
+      "number": "221"
+    }
+  ],
+  "templates": [],
+  "country": {
+    "table": {
+      "name": "adresar",
+      "id": 0,
+      "global": true
+    },
+    "name": "Stat",
+    "id": 0
+  }
 }
