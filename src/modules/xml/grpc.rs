@@ -160,8 +160,7 @@ impl Xml for XmlService {
             .await?;
         if !template.rules.is_empty() {
             let role = rbac::role_of(&self.db_pool, &request).await?;
-            let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
-            super::links::authorize(&mut connection, &role, &template.rules).await?;
+            template.authorize_link_targets(&self.db_pool, &role).await?;
         }
         let writer = self.writer(actor).await?;
         Ok(Response::new(
@@ -221,8 +220,9 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::list_imports(&self.db_pool, input).await?,
+            service::list_imports(&self.db_pool, input, &role).await?,
         ))
     }
 
@@ -241,8 +241,9 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::get_import(&self.db_pool, &input.profile_name, input.id).await?,
+            service::get_import(&self.db_pool, &input.profile_name, input.id, &role).await?,
         ))
     }
 
@@ -262,8 +263,9 @@ impl Xml for XmlService {
             action::UPDATE,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::revise_import(&self.db_pool, &input.profile_name, input.id, actor).await?,
+            service::revise_import(&self.db_pool, &input.profile_name, input.id, actor, &role).await?,
         ))
     }
 }

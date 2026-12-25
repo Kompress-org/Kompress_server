@@ -7,6 +7,7 @@ use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
+use super::links::UnfilledLink;
 use super::read::{Misfit, MisfitKind, Misfits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
@@ -45,7 +46,7 @@ pub(crate) struct Kept<'a> {
     pub mapping_name: &'a str,
     pub outcome: Outcome,
     pub record_id: Option<i64>,
-    pub unfilled_links: &'a [api::XmlUnfilledLink],
+    pub(super) unfilled_links: &'a [UnfilledLink],
     pub misfits: &'a Misfits,
     pub error: &'a str,
     pub xml: &'a str,
@@ -78,7 +79,40 @@ pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Resul
 const COLUMNS: &str = "kept.id, kept.mapping_name, definition.table_name, kept.outcome,
      kept.record_id, kept.unfilled_links, kept.problems, kept.problem_count, kept.error, kept.imported_at, kept.revised_at";
 
-fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
+pub(super) struct StoredImport {
+    pub import: api::XmlImport,
+    reports: Vec<UnfilledLink>,
+}
+
+impl StoredImport {
+    /// The importing caller already had to be able to read every target.
+    pub(super) fn into_proto(mut self) -> api::XmlImport {
+        self.import.unfilled_links = self.reports.into_iter().map(UnfilledLink::into_proto).collect();
+        self.import
+    }
+}
+
+/// A mapping may have changed or disappeared since this document was kept.
+/// Check the original target identities against today's grants in one batch.
+pub(super) async fn restrict_reports(
+    pool: &sqlx::PgPool,
+    role: &str,
+    imports: &mut [StoredImport],
+) -> Result<(), Status> {
+    let ids = imports.iter().flat_map(|item| item.reports.iter().map(|report| report.target_id))
+        .collect::<std::collections::BTreeSet<_>>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids = ids.into_iter().collect::<Vec<_>>();
+    let readable = crate::auth::rbac::guard::readable_table_definitions(pool, role, &ids).await?;
+    for item in imports {
+        item.reports.retain(|report| readable.contains(&report.target_id));
+    }
+    Ok(())
+}
+
+fn decode(row: &sqlx::postgres::PgRow) -> Result<StoredImport, Status> {
     let outcome: Outcome = row.try_get("outcome").map_err(crate::error::internal)?;
     let problems: sqlx::types::Json<Vec<Misfit>> =
         row.try_get("problems").map_err(crate::error::internal)?;
@@ -89,7 +123,7 @@ fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
         row.try_get("imported_at").map_err(crate::error::internal)?;
     let revised_at: Option<jiff_sqlx::Timestamp> =
         row.try_get("revised_at").map_err(crate::error::internal)?;
-    Ok(api::XmlImport {
+    let import = api::XmlImport {
         id: row.try_get("id").map_err(crate::error::internal)?,
         mapping_name: row
             .try_get("mapping_name")
@@ -97,8 +131,7 @@ fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
         table_name: row.try_get("table_name").map_err(crate::error::internal)?,
         outcome: outcome.to_proto() as i32,
         record_id: row.try_get("record_id").map_err(crate::error::internal)?,
-        unfilled_links: row.try_get::<sqlx::types::Json<Vec<api::XmlUnfilledLink>>, _>("unfilled_links")
-            .map_err(crate::error::internal)?.0,
+        unfilled_links: Vec::new(),
         problems: problems
             .0
             .into_iter()
@@ -124,14 +157,17 @@ fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
         revised_at: revised_at
             .map(|at| at.to_jiff().to_string())
             .unwrap_or_default(),
-    })
+    };
+    let reports: sqlx::types::Json<Vec<UnfilledLink>> =
+        row.try_get("unfilled_links").map_err(crate::error::internal)?;
+    Ok(StoredImport { import, reports: reports.0 })
 }
 
-pub(crate) async fn get(
+pub(super) async fn get(
     connection: &mut PgConnection,
     schema_id: i64,
     id: i64,
-) -> Result<api::XmlImport, Status> {
+) -> Result<StoredImport, Status> {
     // Only the COLUMNS constant is interpolated.
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM xml_imports kept
@@ -144,7 +180,7 @@ pub(crate) async fn get(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(not_found)?;
-    to_proto(&row)
+    decode(&row)
 }
 
 pub(crate) async fn xml(connection: &mut PgConnection, id: i64) -> Result<String, Status> {
@@ -155,13 +191,13 @@ pub(crate) async fn xml(connection: &mut PgConnection, id: i64) -> Result<String
 }
 
 /// Imports into a table, newest first, older than `before`.
-pub(crate) async fn page(
+pub(super) async fn page(
     connection: &mut PgConnection,
     table_id: i64,
     needs_revision: bool,
     before: Option<i64>,
     limit: i64,
-) -> Result<Vec<api::XmlImport>, Status> {
+) -> Result<Vec<StoredImport>, Status> {
     // Only the COLUMNS constant is interpolated.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM xml_imports kept
@@ -180,7 +216,7 @@ pub(crate) async fn page(
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)?;
-    rows.iter().map(to_proto).collect()
+    rows.iter().map(decode).collect()
 }
 
 pub(crate) async fn revise(

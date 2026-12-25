@@ -39,7 +39,8 @@ pub(crate) struct LinkTarget {
     pub(crate) target_id: i64,
     pub(crate) target_table: String,
     read_source: String,
-    live: &'static str,
+    source: crate::catalog::shared::table_source::TableSource,
+    active: tokio::sync::OnceCell<String>,
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
@@ -47,6 +48,26 @@ pub(crate) struct LinkTarget {
     /// Every column of the target under its public name, for an import that
     /// matches the link by one of them.
     pub(crate) columns: Vec<(String, DisplayColumn)>,
+}
+
+impl LinkTarget {
+    /// Compile the owner path once per rule. The predicate still reads the
+    /// current retirement state on every lookup.
+    async fn active_candidates(&self, connection: &mut PgConnection) -> Result<String, Status> {
+        let mut active = if self.source.storage.as_ref().is_none_or(|storage| storage.deletion.is_soft_delete()) {
+            "candidate.deleted = FALSE".to_owned()
+        } else {
+            "TRUE".to_owned()
+        };
+        if self.source.has_retirement_columns() {
+            let view = crate::tables_data::RetirementView::load(connection, self.target_id, &self.source).await?;
+            active.push_str(&format!(
+                " AND NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = candidate.id AND retired.retired_at IS NOT NULL)",
+                view.relation,
+            ));
+        }
+        Ok(active)
+    }
 }
 
 /// A physical column of a link's target.
@@ -279,8 +300,9 @@ pub(crate) async fn find_link(
 ) -> Result<LabelMatch, Status> {
     let (columns, matched_column, label, ids_by_label) = match search {
         LinkSearch::Values { predicate, parameters } => {
+            let active = link.active.get_or_try_init(|| link.active_candidates(connection)).await?;
             let sql = format!("SELECT id FROM {} candidate WHERE {} AND {} LIMIT 2",
-                link.read_source, link.live, predicate.0);
+                link.read_source, active, predicate.0);
             let ids = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), parameters)
                 .fetch_all(connection).await.map_err(crate::error::internal)?;
             return Ok(match ids.as_slice() {
@@ -358,11 +380,8 @@ pub(crate) async fn load_link_targets(
             target_id,
             target_table: row.target_table,
             read_source: source.read_sql(),
-            live: if source.storage.as_ref().is_none_or(|storage| storage.deletion.is_soft_delete()) {
-                "deleted = FALSE"
-            } else {
-                "TRUE"
-            },
+            source,
+            active: tokio::sync::OnceCell::new(),
             display_columns: display_columns(&columns, &row.row_display_columns)?,
             columns,
         });

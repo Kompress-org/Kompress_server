@@ -51,6 +51,48 @@ fn is_both(direction: &Direction) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct PortableLinkPair {
+    target_column: String,
+    source_column: String,
+    enclosing_table: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PortableLinkRule {
+    table: String,
+    link_column: String,
+    pairs: Vec<PortableLinkPair>,
+}
+
+impl PortableLinkRule {
+    fn from_proto(rule: api::XmlLinkRule) -> Self {
+        Self {
+            table: rule.table,
+            link_column: rule.link_column,
+            pairs: rule.pairs.into_iter().map(|pair| PortableLinkPair {
+                target_column: pair.target_column,
+                source_column: pair.source_column,
+                enclosing_table: pair.enclosing_table,
+            }).collect(),
+        }
+    }
+
+    pub(super) fn to_proto(&self) -> api::XmlLinkRule {
+        api::XmlLinkRule {
+            table: self.table.clone(),
+            link_column: self.link_column.clone(),
+            pairs: self.pairs.iter().map(|pair| api::XmlLinkPair {
+                target_column: pair.target_column.clone(),
+                source_column: pair.source_column.clone(),
+                enclosing_table: pair.enclosing_table.clone(),
+            }).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PortableMapping {
     pub name: String,
     pub table: String,
@@ -58,7 +100,7 @@ pub(crate) struct PortableMapping {
     #[serde(default)]
     pub namespaces: Vec<PortableNamespace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub link_rules: Vec<api::XmlLinkRule>,
+    pub link_rules: Vec<PortableLinkRule>,
     pub nodes: Vec<PortableNode>,
 }
 
@@ -66,7 +108,8 @@ impl PortableMapping {
     fn from_mapping(resolved: Mapping) -> Result<Self, Status> {
         let mapping = resolved.to_proto("");
         Ok(Self {
-            link_rules: resolved.rules.iter().map(super::links::Rule::to_proto).collect(),
+            link_rules: resolved.rules.iter()
+                .map(|rule| PortableLinkRule::from_proto(rule.to_proto())).collect(),
             name: mapping.name,
             table: mapping.table_name,
             root: mapping.root_element,
@@ -157,8 +200,9 @@ pub(crate) async fn apply(
 ) -> Result<(), Status> {
     let mut catalog = Catalog::new(schema_id);
     for mapping in mappings {
+        let rules = mapping.link_rules.iter().map(PortableLinkRule::to_proto).collect::<Vec<_>>();
         let (mapping, _) = storage::resolve_definition(
-            &mut *connection, &mut catalog, &mapping.to_proto(profile), &mapping.link_rules,
+            &mut *connection, &mut catalog, &mapping.to_proto(profile), &rules,
         ).await?;
         storage::save(&mut *connection, schema_id, &mapping).await?;
     }

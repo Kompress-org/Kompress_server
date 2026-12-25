@@ -268,10 +268,43 @@ pub(super) async fn load(
     resolve(connection, catalog, &rules).await
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MissReason {
+    None,
+    Several,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct UnfilledLink {
+    pub target_id: i64,
+    pub row_id: i64,
+    table: String,
+    link_column: String,
+    values: Vec<api::XmlSearchValue>,
+    reason: MissReason,
+}
+
+impl UnfilledLink {
+    pub(super) fn into_proto(self) -> api::XmlUnfilledLink {
+        let reason = match self.reason {
+            MissReason::None => api::XmlLinkMiss::None,
+            MissReason::Several => api::XmlLinkMiss::Several,
+        };
+        api::XmlUnfilledLink {
+            table: self.table,
+            row_id: self.row_id,
+            link_column: self.link_column,
+            values: self.values,
+            reason: reason as i32,
+        }
+    }
+}
+
 pub(super) enum Resolution {
     Empty,
     Found(i64),
-    Miss(api::XmlUnfilledLink),
+    Miss(UnfilledLink),
 }
 
 pub(super) async fn lookup(
@@ -343,15 +376,16 @@ pub(super) async fn lookup(
     };
     let reason = match find_link(connection, &rule.target, search).await? {
         LabelMatch::Unique(id) => return Ok(Resolution::Found(id)),
-        LabelMatch::Missing => api::XmlLinkMiss::None,
-        LabelMatch::Ambiguous => api::XmlLinkMiss::Several,
+        LabelMatch::Missing => MissReason::None,
+        LabelMatch::Ambiguous => MissReason::Several,
     };
-    Ok(Resolution::Miss(api::XmlUnfilledLink {
+    Ok(Resolution::Miss(UnfilledLink {
+        target_id: rule.target.target_id,
         table: rule.table.name.clone(),
         row_id: 0,
         link_column: rule.target.display_name.clone(),
         values,
-        reason: reason as i32,
+        reason,
     }))
 }
 

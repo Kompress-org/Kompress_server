@@ -385,6 +385,18 @@ impl Template {
         })
     }
 
+    pub(crate) async fn authorize_link_targets(
+        &self,
+        db: &crate::db::DatabaseContext,
+        role: &str,
+    ) -> Result<(), Status> {
+        if self.rules.is_empty() {
+            return Ok(());
+        }
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        super::links::authorize(&mut connection, role, &self.rules).await
+    }
+
     /// Every table an export reads: the scopes and the rows they link to.
     pub(crate) fn read_tables(&self) -> BTreeSet<&str> {
         self.scopes

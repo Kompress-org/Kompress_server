@@ -95,13 +95,10 @@ async fn import(db: &DatabaseContext, writer: &Writer, xml: &str) -> api::Import
     let kept = response.import.as_ref().unwrap();
     assert_eq!(kept.outcome(), api::XmlImportOutcome::Exact, "{kept:?}");
     assert!(!kept.needs_revision && kept.problems.is_empty());
-    assert_eq!(
-        service::get_import(db, PROFILE, kept.id)
-            .await
-            .unwrap()
-            .import,
-        response.import
-    );
+    let mut connection = db.acquire().await.unwrap();
+    let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+    let stored = crate::modules::xml::imports::get(&mut connection, schema, kept.id).await.unwrap();
+    assert_eq!(stored.into_proto(), *kept);
     response
 }
 
@@ -308,7 +305,8 @@ async fn blueprint_round_trip_and_invalid_rules(pool: sqlx::PgPool) {
             .await
             .unwrap();
         assert_eq!(
-            blueprint::capture(&mut tx, schema).await.unwrap()[0].link_rules,
+            blueprint::capture(&mut tx, schema).await.unwrap()[0].link_rules
+                .iter().map(|rule| rule.to_proto()).collect::<Vec<_>>(),
             rules
         );
     }
@@ -363,3 +361,5 @@ async fn csv_column_still_refuses_missing_and_ambiguous_values(pool: sqlx::PgPoo
     }
     assert_ne!(titles[0], titles[1]);
 }
+
+mod lookup;

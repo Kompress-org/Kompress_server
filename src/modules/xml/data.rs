@@ -21,7 +21,7 @@ use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::tables_data::operations::get_table_data::decode_column_value;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
-    IncomingRow, TransactionalInsert, insert_row_in_transaction,
+    IncomingRow, MappedLinks, TransactionalInsert, insert_row_in_transaction,
 };
 
 type Values = HashMap<String, String>;
@@ -278,7 +278,7 @@ pub(crate) struct Writer {
 }
 
 pub(crate) struct Inserted {
-    pub unfilled_links: Vec<common::proto::kompress::xml::XmlUnfilledLink>,
+    pub(super) unfilled_links: Vec<super::links::UnfilledLink>,
     pub record_id: i64,
     /// Inserted ids per scope.
     pub ids: BTreeMap<usize, Vec<i64>>,
@@ -291,13 +291,45 @@ struct Inserter<'a> {
     profile: &'a str,
     template: &'a Template,
     ancestors: Vec<(i64, PhysicalRow<Cell>)>,
-    unfilled_links: Vec<common::proto::kompress::xml::XmlUnfilledLink>,
+    unfilled_links: Vec<super::links::UnfilledLink>,
     cache: LinkDisplayCache,
     ids: BTreeMap<usize, Vec<i64>>,
     /// Columns of each scope's table by physical name, loaded once.
     columns: HashMap<i64, HashMap<String, TableColumnMapping>>,
     /// Columns of each scope's table that a module binding reads as text.
     text_inputs: HashMap<i64, HashSet<String>>,
+}
+
+struct RowLinks<'a> {
+    table_id: i64,
+    rules: &'a [super::links::Rule],
+    timezone: &'a str,
+    ancestors: &'a mut Vec<(i64, PhysicalRow<Cell>)>,
+    keep: bool,
+    reports: &'a mut Vec<super::links::UnfilledLink>,
+}
+
+#[tonic::async_trait]
+impl MappedLinks for RowLinks<'_> {
+    async fn resolve(
+        &mut self,
+        connection: &mut PgConnection,
+        row: &PhysicalRow<Cell>,
+    ) -> Result<Vec<(String, i64)>, Status> {
+        use super::links::{Resolution, lookup};
+        let mut found = Vec::new();
+        for rule in self.rules.iter().filter(|rule| rule.table.id == self.table_id) {
+            match lookup(connection, rule, row, self.ancestors, self.timezone).await? {
+                Resolution::Found(id) => found.push((rule.target.link_name.clone(), id)),
+                Resolution::Miss(report) => self.reports.push(report),
+                Resolution::Empty => {}
+            }
+        }
+        if self.keep {
+            self.ancestors.push((self.table_id, row.clone()));
+        }
+        Ok(found)
+    }
 }
 
 impl Inserter<'_> {
@@ -371,22 +403,22 @@ impl Inserter<'_> {
         if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
             data.insert(link.clone(), Cell::Link { id: parent, version: None });
         }
-        let mut data = PhysicalRow::from_storage(data);
+        let data = PhysicalRow::from_storage(data);
         let first = self.unfilled_links.len();
-        for rule in self.template.rules.iter().filter(|rule| rule.table.id == scope_def.table_id) {
-            use super::links::{Resolution, lookup};
-            match lookup(tx, rule, &data, &self.ancestors, &self.writer.timezone).await? {
-                Resolution::Found(id) => {
-                    data.insert(rule.target.link_name.clone(), Cell::Link { id, version: None });
-                }
-                Resolution::Miss(report) => self.unfilled_links.push(report),
-                Resolution::Empty => {}
-            }
-        }
         let keep = !self.template.rules.is_empty() && !record.children.is_empty();
-        if keep {
-            self.ancestors.push((scope_def.table_id, data.clone()));
-        }
+        let mut links = RowLinks {
+            table_id: scope_def.table_id,
+            rules: &self.template.rules,
+            timezone: &self.writer.timezone,
+            ancestors: &mut self.ancestors,
+            keep,
+            reports: &mut self.unfilled_links,
+        };
+        let row = if self.template.rules.is_empty() {
+            IncomingRow::MappedInputs(data)
+        } else {
+            IncomingRow::MappedWithLinks(data, &mut links)
+        };
         let response = insert_row_in_transaction(
             self.db,
             tx,
@@ -394,7 +426,7 @@ impl Inserter<'_> {
                 profile_name: self.profile.to_string(),
                 table_name: scope_def.table_name.clone(),
                 // Keys come from the mapping, which stores physical columns.
-                row: IncomingRow::MappedInputs(data),
+                row,
                 actor: self.writer.actor,
                 user_timezone: self.writer.timezone.clone(),
                 phone_country: None,
