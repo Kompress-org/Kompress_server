@@ -47,7 +47,7 @@ pub(super) fn build(s: &mut api::Settings) -> Result<()> {
     let own = find(
         PAIRS,
         "Our firm",
-        fixed(Cell::Boolean(true)),
+        fixed(Cell::Integer(1)),
         "eFaktúra firm",
     );
     let mut header = vec![

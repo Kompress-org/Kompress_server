@@ -164,7 +164,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
             return Err(invalid());
         }
         if matches!(x.action, Action::Refill | Action::Differences)
-            && x.value(order, "Final")? != Cell::Boolean(true)
+            && x.value(order, "Final")? != Cell::Integer(1)
         {
             return Err(invalid());
         }
@@ -178,7 +178,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     if x.action == Action::Create
         && x.linked(ORDERS, "Order", r.order)?
             .iter()
-            .any(|o| matches!(x.value(o, "Final"), Ok(Cell::Boolean(true))))
+            .any(|o| matches!(x.value(o, "Final"), Ok(Cell::Integer(1))))
     {
         return Err(crate::i18n::status(
             tonic::Code::AlreadyExists,
@@ -340,7 +340,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     if creating {
         let mut values = vec![("Order", link(r.order)), ("Sent", link(-1))];
         if !advance {
-            values.push(("Final", Cell::Boolean(true)));
+            values.push(("Final", Cell::Integer(1)));
         }
         x.add(ORDERS, &values)?;
     }

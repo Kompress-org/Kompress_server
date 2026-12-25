@@ -42,7 +42,7 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
         if !x
             .linked(ORDERS, "Order", order.id)?
             .iter()
-            .any(|r| matches!(x.value(r, "Final"), Ok(Cell::Boolean(true))))
+            .any(|r| matches!(x.value(r, "Final"), Ok(Cell::Integer(1))))
         {
             states.push(State {
                 order: order.id,
@@ -64,7 +64,7 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
                 state.status = x.value(row, "Status")?.to_string();
                 state.advance = x.value(row, "Type code")? == text("388");
                 if let Some(order) = x.linked(ORDERS, "Sent", row.id)?.first() {
-                    state.final_invoice = matches!(x.value(order, "Final")?, Cell::Boolean(true));
+                    state.final_invoice = matches!(x.value(order, "Final")?, Cell::Integer(1));
                     state.order = x.value(order, "Order")?.link_id().unwrap_or_default();
                 }
             } else {
@@ -324,7 +324,7 @@ pub(super) fn year_view(
         };
         for row in data.rows(links)? {
             if c.read(row, "Order")?.link_id() != Some(order.id)
-                || c.read(row, "Final")? != Cell::Boolean(true)
+                || c.read(row, "Final")? != Cell::Integer(1)
             {
                 continue;
             }

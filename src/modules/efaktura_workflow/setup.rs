@@ -102,7 +102,7 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
             vec![
                 unique(reference("Firm", &need(&s.firms)?.name)),
                 required(unique(reference("eFaktúra firm", "einvoice_adresar"))),
-                unique(field("Our firm", "boolean")),
+                unique(field("Our firm", "int")),
             ],
             &[],
         ),
@@ -137,7 +137,7 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
             vec![
                 required(reference("Order", &need(&s.orders)?.name)),
                 required(sent()),
-                field("Final", "boolean"),
+                field("Final", "int"),
                 lookup("Number", "Sent", "Number"),
                 lookup("Type code", "Sent", "Type code"),
                 lookup("Status", "Sent", "Status"),
@@ -358,13 +358,13 @@ pub(super) async fn install(
         if !data
             .rows(fid)?
             .iter()
-            .any(|r| matches!(c.read(r, "Our firm"), Ok(Cell::Boolean(true))))
+            .any(|r| matches!(c.read(r, "Our firm"), Ok(Cell::Integer(1))))
         {
             plan.rows.push(c.planned(
                 &firms,
                 &[
                     ("eFaktúra firm", link(seller)),
-                    ("Our firm", Cell::Boolean(true)),
+                    ("Our firm", Cell::Integer(1)),
                 ],
             )?);
         }

@@ -69,7 +69,7 @@ impl Run<'_> {
     }
     pub fn own(&self) -> Result<i64> {
         for row in self.rows(PAIRS)? {
-            if matches!(self.value(row, "Our firm")?, Cell::Boolean(true)) {
+            if matches!(self.value(row, "Our firm")?, Cell::Integer(1)) {
                 return self
                     .value(row, "eFaktúra firm")?
                     .link_id()

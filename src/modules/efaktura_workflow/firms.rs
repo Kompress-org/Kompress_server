@@ -61,7 +61,7 @@ pub(super) fn pair(x: &mut Run<'_>) -> Result<()> {
         fields.push(("Firm", link(r.firm)))
     }
     if r.own {
-        fields.push(("Our firm", Cell::Boolean(true)))
+        fields.push(("Our firm", Cell::Integer(1)))
     }
     x.add(PAIRS, &fields)?;
     Ok(())

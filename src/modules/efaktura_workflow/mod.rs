@@ -100,7 +100,7 @@ impl Capability for WorkflowCapability {
             })
             .collect::<Result<Vec<_>>>()?;
         let condition = if names.len() == 1 {
-            format!("{} IS FALSE", names[0])
+            format!("{} <> 1", names[0])
         } else {
             format!("num_nonnulls({}) <> 1", names.join(","))
         };
