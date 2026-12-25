@@ -326,6 +326,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
     for table in &mut blueprint.tables {
         validate_declaration_columns(table)?;
+        table.validations.sort_by_key(|rule| canonical_alias(&rule.column));
         // Scripts in the order export gives them, so a file listing them
         // in another order still matches the imported table.
         table
@@ -1516,6 +1517,7 @@ fn declare_from_recipe(
             });
         }
     }
+    table.validations.sort_by_key(|rule| canonical_alias(&rule.column));
     Ok(table)
 }
 
