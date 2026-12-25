@@ -48,6 +48,7 @@ fn currency(root: Node<'_>, issues: &mut Vec<Issue>) {
 pub(super) enum Deadline {
     AsConfigured,
     Payment(Option<Date>),
+    Issue(Option<Date>),
 }
 
 pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline {
@@ -69,10 +70,12 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline 
                 message: "An advance invoice records money already received. Enter the receipt under Prepaid amount and verify that the balance is zero.".into(),
             });
         }
-        let payment = point.and_then(|node| node.text().ok()?.parse::<Date>().ok());
-        if point.is_none() {
-            issues.push(error("cbc:TaxPointDate", "Enter the date the advance payment was received as the VAT point date."));
-        } else if payment.zip(issued).is_some_and(|(date, issued)| date > issued) {
+        // For a same-day receipt the issue date also identifies the payment date.
+        let Some(point) = point else {
+            return Deadline::Issue(issued);
+        };
+        let payment = point.text().ok().and_then(|value| value.parse::<Date>().ok());
+        if payment.zip(issued).is_some_and(|(date, issued)| date > issued) {
             issues.push(error("cbc:TaxPointDate", "The payment date cannot follow the issue date of its tax invoice."));
         }
         return Deadline::Payment(payment);

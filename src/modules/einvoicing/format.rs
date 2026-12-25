@@ -255,7 +255,8 @@ impl Format {
         super::presets::check_document(document, &mut issues);
         let deadline = tax::check(document, &mut issues);
         let due_date = match deadline {
-            tax::Deadline::Payment(date) => date.and_then(|date| date.checked_add(jiff::Span::new().days(15)).ok()),
+            tax::Deadline::Payment(date) | tax::Deadline::Issue(date) =>
+                date.and_then(|date| date.checked_add(jiff::Span::new().days(15)).ok()),
             tax::Deadline::AsConfigured => self.configured_deadline(document, &mut issues),
         };
         if let Some(due) = due_date
@@ -265,6 +266,7 @@ impl Format {
                 severity: Severity::Warning,
                 path: match deadline {
                     tax::Deadline::Payment(_) => "cbc:TaxPointDate".into(),
+                    tax::Deadline::Issue(_) => "cbc:IssueDate".into(),
                     tax::Deadline::AsConfigured => self.deadline_path.clone(),
                 },
                 message: format!("the sending deadline passed on {due}"),

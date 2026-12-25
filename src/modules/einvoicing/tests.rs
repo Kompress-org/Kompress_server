@@ -1572,19 +1572,24 @@ pub(super) mod database {
 </Invoice>"#;
 
     #[test]
-    fn advance_invoices_count_from_payment_and_require_a_tax_point() {
+    fn advance_invoices_count_from_payment_or_the_same_day_issue_date() {
         let format = super::Format::from_proto(&peppol_format()).unwrap();
         let check = |xml: &str| format.check(&super::parse(xml).unwrap(), date(2027, 1, 21));
         let change_kind = |code: &str| EXPECTED.replace(">380<", &format!(">{code}<"));
         let advance = change_kind("388");
         assert!(!check(&change_kind("386")).can_send());
-        assert!(!check(&advance).can_send());
+        let same_day = check(&advance);
+        assert!(same_day.can_send());
+        assert_eq!(same_day.due_date, Some(date(2027, 1, 20)));
+        assert!(same_day.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
+            && issue.severity == super::Severity::Warning));
         assert!(!check(&EXPECTED.replace(">2027-01-05</cbc:ActualDeliveryDate>", ">2027-01-03</cbc:ActualDeliveryDate>")).can_send());
         let with_payment = |date: &str| advance.replace(
             "<cbc:DocumentCurrencyCode>",
             &format!("<cbc:TaxPointDate>{date}</cbc:TaxPointDate><cbc:DocumentCurrencyCode>"),
         );
         assert!(!check(&with_payment("2027-01-06")).can_send());
+        assert_eq!(check(&with_payment("2027-01-05")).due_date, same_day.due_date);
         let result = check(&with_payment("2027-01-03"));
         assert!(result.can_send());
         assert_eq!(result.due_date, Some(date(2027, 1, 18)));
