@@ -589,13 +589,12 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "value": "1"
           },
           {
             "column": "Due date",
             "direction": "export",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate",
-            "via_column": "Invoice"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -2116,13 +2115,12 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "value": "1"
           },
           {
             "column": "Due date",
             "direction": "export",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate",
-            "via_column": "Invoice"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -4713,7 +4711,7 @@
           },
           {
             "column": "Due date",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -5183,7 +5181,15 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "einvoice_accounts"
+      "name": "einvoice_accounts",
+      "scripts": [
+        {
+          "column": "Payment means",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(begin \"30\")"
+        }
+      ]
     },
     {
       "columns": [

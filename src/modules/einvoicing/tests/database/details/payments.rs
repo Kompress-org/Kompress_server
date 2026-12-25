@@ -10,6 +10,10 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
     type_over(&db, "einvoices", credit, &[
         ("Due date", "2027-02-20"), ("Payment terms", "Within 14 days"),
     ]).await;
+    let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+    let xml = service::export(&db, PROFILE, &template, credit).await.unwrap();
+    assert!(xml.contains("<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>"));
+    assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     insert(&db, PROFILE, "einvoice_accounts", &[
         ("Invoice", &credit.to_string()), ("Payment means", "30"),
         ("IBAN", "SK1"), ("Account name", "Refunds"),
@@ -25,14 +29,11 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
         ],
     )
     .await;
-    let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING)
-        .await
-        .unwrap();
     let xml = service::export(&db, PROFILE, &template, credit)
         .await
         .unwrap();
     assert_eq!(xml.matches("<cac:PaymentMeans>").count(), 2);
-    assert!(xml.contains("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>"));
+    assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     assert!(xml.contains("<cbc:Note>Within 14 days</cbc:Note>"));
     assert!(xml.contains("<cbc:Name>Refunds</cbc:Name>"));
     assert!(xml.find(">SK1<").unwrap() < xml.find(">SK2<").unwrap());
