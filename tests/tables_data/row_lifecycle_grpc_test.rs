@@ -2467,7 +2467,7 @@ mod copied_fields_grpc;
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn copy_relinks_rows_across_invoice_branches_and_recalculates_both_rates() {
+async fn copy_relinks_rows_review_across_invoice_branches_and_recalculates_both_rates() {
     use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition, LinkMode};
     use common::proto::kompress::tables_data::RecordDuplicateRequest;
     use crate::common::{link_cell, money_cell};
@@ -2481,10 +2481,19 @@ async fn copy_relinks_rows_across_invoice_branches_and_recalculates_both_rates()
     f.define("rates", vec![column("invoice", "link(invoices)"), column("rate", "text"), money("taxable")]).await;
     server::table_definition::add_table_columns(&f.pool, AddTableColumnsRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(),
-        columns: vec![column("VAT row", "link(rates)"), projected("saved rate", "VAT row", "rate", LinkMode::Copied)],
+        columns: vec![
+            ColumnDefinition { required: true, ..column("VAT row", "link(rates)") },
+            projected("saved rate", "VAT row", "rate", LinkMode::Copied),
+        ],
         ..Default::default()
     }).await.unwrap();
-    f.define("discounts", vec![column("line", "link(lines)"), column("VAT row", "link(rates)")]).await;
+    server::table_definition::add_table_columns(&f.pool, AddTableColumnsRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(),
+        columns: vec![column("main line", "link(lines)")], ..Default::default()
+    }).await.unwrap();
+    f.define("discounts", vec![
+        column("line", "link(lines)"), ColumnDefinition { unique: true, ..column("VAT row", "link(rates)") },
+    ]).await;
     f.set_policy("lines", owned_by("invoice")).await.unwrap();
     f.set_policy("rates", owned_by("invoice")).await.unwrap();
     f.set_policy("discounts", owned_by("line")).await.unwrap();
@@ -2502,6 +2511,7 @@ async fn copy_relinks_rows_across_invoice_branches_and_recalculates_both_rates()
     }
     f.post("discounts", vec![("line", link_cell(lines[0])), ("VAT row", link_cell(low))]).await.unwrap();
     f.put("rates", high, vec![("rate", text("23"))]).await.unwrap();
+    f.put("invoices", invoice, vec![("main line", link_cell(lines[0]))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let mut args = RecordDuplicateRequest {
@@ -2509,8 +2519,14 @@ async fn copy_relinks_rows_across_invoice_branches_and_recalculates_both_rates()
         id: invoice, expected_revision: f.revision("invoices", invoice).await,
         data: common::cell_input::value_writes([("title".into(), text("DB-3"))]), ..Default::default()
     };
-    args.preview_token = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner().preview_token;
+    let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
+    assert!(preview.rows[0].changes.iter().any(|change| change.column == "main line"));
+    assert!(preview.rows.iter().filter(|row| row.table_name == "rates")
+        .all(|row| row.changes.iter().all(|change| change.column != "taxable")));
+    args.preview_token = preview.preview_token;
     let copy = service.duplicate_record(duplicate_confirmation(writer, args, Uuid::new_v4())).await.unwrap().into_inner();
+    assert_eq!(f.read("invoices", copy.new_id, "main line").await, "");
+    assert_eq!(f.read("invoices", invoice, "main line").await, lines[0].to_string());
     let rates = duplicate_ids(&f, "rates").await;
     let all = duplicate_ids(&f, "lines").await;
     assert_eq!((rates.len(), all.len()), (4, 6));
@@ -2592,4 +2608,84 @@ async fn copy_relinks_rows_rejects_a_required_link_to_an_omitted_posting() {
     let error = service.preview_record_duplicate(authenticated(writer, args)).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("notes") && error.message().contains("receipt"), "{error}");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn copy_relinks_rows_review_posts_through_a_copied_link_to_a_new_row() {
+    use common::proto::kompress::table_definition::{ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, LinkMode};
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::{copied, integer};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("goods", vec![
+        column("name", "text"), ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+    ]).await;
+    f.define("cards", vec![column("goods", "link(goods)")]).await;
+    let mut quantity = column("quantity", "int");
+    quantity.ledger_postings.push(LedgerPostingDefinition {
+        link_column: "goods".into(), target_column: "stock".into(),
+        direction: LedgerPostingDirection::Add.into(), ..Default::default()
+    });
+    f.define("receipts", vec![
+        copied("card", "cards"), projected("goods", "card", "goods", LinkMode::Copied), quantity,
+    ]).await;
+    f.set_policy("cards", owned_by("goods")).await.unwrap();
+    f.set_policy("receipts", owned_by("card")).await.unwrap();
+    let goods = f.post("goods", vec![("name", text("Chair"))]).await.unwrap();
+    let card = f.post("cards", vec![("goods", link_cell(goods))]).await.unwrap();
+    f.post("receipts", vec![("card", link_cell(card)), ("quantity", integer(4))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "goods".into(), include_posting_children: true,
+        id: goods, expected_revision: f.revision("goods", goods).await, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
+    let receipt = preview.rows.iter().find(|row| row.table_name == "receipts").unwrap();
+    assert_eq!(receipt.movements.len(), 1);
+    assert_eq!(receipt.movements[0].target_id, None);
+    assert!(receipt.changes.iter().all(|change| change.column != "goods"));
+    args.preview_token = preview.preview_token;
+    let copy = service.duplicate_record(duplicate_confirmation(writer, args, Uuid::new_v4())).await.unwrap().into_inner();
+    let new_receipt = duplicate_ids(&f, "receipts").await[1];
+    assert_eq!(f.read("receipts", new_receipt, "goods").await, copy.new_id.to_string());
+    assert_eq!(f.read("goods", copy.new_id, "stock").await, "4");
+    assert_eq!(f.read("goods", goods, "stock").await, "4");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn copy_relinks_rows_review_clears_a_copied_link_to_a_deleted_sibling() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::copied;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("invoices", vec![column("title", "text")]).await;
+    f.define("rates", vec![column("invoice", "link(invoices)"), column("rate", "text")]).await;
+    f.define("lines", vec![column("invoice", "link(invoices)"), copied("VAT row", "rates")]).await;
+    f.set_policy("rates", owned_by("invoice")).await.unwrap();
+    f.set_policy("lines", owned_by("invoice")).await.unwrap();
+    let invoice = f.post("invoices", vec![("title", text("FA-10"))]).await.unwrap();
+    let rate = f.post("rates", vec![("invoice", link_cell(invoice)), ("rate", text("23"))]).await.unwrap();
+    let line = f.post("lines", vec![("invoice", link_cell(invoice)), ("VAT row", link_cell(rate))]).await.unwrap();
+    f.snapshot("rates", rate).await.unwrap();
+    f.delete("rates", rate).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(),
+        id: invoice, expected_revision: f.revision("invoices", invoice).await, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
+    assert!(preview.omitted.is_empty());
+    let reviewed = preview.rows.iter().find(|row| row.table_name == "lines").unwrap();
+    assert!(reviewed.changes.iter().any(|change| change.column == "VAT row"));
+    args.preview_token = preview.preview_token;
+    service.duplicate_record(duplicate_confirmation(writer, args, Uuid::new_v4())).await.unwrap();
+    let new_line = duplicate_ids(&f, "lines").await[1];
+    assert_eq!(f.read("lines", new_line, "VAT row").await, "");
+    assert_eq!(f.read("lines", line, "VAT row").await, rate.to_string());
 }
