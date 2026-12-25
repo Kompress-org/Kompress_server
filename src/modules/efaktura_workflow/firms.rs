@@ -22,47 +22,29 @@ pub(super) fn matches(x: &Run<'_>, firm: &Record) -> Result<Vec<i64>> {
     }
     Ok(vec![])
 }
-pub(super) fn pair(x: &mut Run<'_>) -> Result<()> {
-    let r = x.r;
-    let firm = if r.firm > 0 {
-        Some(x.data.row(need(&x.s.firms)?.id, r.firm)?)
-    } else {
-        None
-    };
-    if let Some(f) = firm {
-        x.out.parties = matches(x, f)?;
-    }
-    let party = if r.party > 0 {
-        x.row(PARTIES, r.party)?;
-        link(r.party)
-    } else if let [id] = x.out.parties.as_slice() {
-        link(*id)
-    } else {
-        let f = firm.ok_or_else(invalid)?;
-        let mut fields = vec![];
-        for (target, column) in [
-            ("Firma", &x.s.register),
-            ("DIC", &x.s.tax_id),
-            ("ICO", &x.s.registration_id),
-            ("Nazov", &need(&x.s.starter)?.firm_name),
-            ("Ucet", &x.s.bank_account),
-        ] {
-            if let Some(c) = column {
-                let value = f.read(c)?;
-                if !value.is_empty() {
-                    fields.push((target, value));
-                }
+pub(super) fn fields(s: &api::Settings, f: &Record) -> Result<Vec<(&'static str, Cell)>> {
+    let mut fields = vec![];
+    for (target, column) in [
+        ("Firma", &s.register),
+        ("DIC", &s.tax_id),
+        ("ICO", &s.registration_id),
+        ("Nazov", &need(&s.starter)?.firm_name),
+        ("Ucet", &s.bank_account),
+        ("Stat", &s.country),
+    ] {
+        if let Some(c) = column {
+            let value = f.read(c)?;
+            if !value.is_empty() {
+                fields.push((target, value));
             }
         }
-        x.add(PARTIES, &fields)?
-    };
-    let mut fields = vec![("eFaktúra firm", party)];
-    if r.firm > 0 {
-        fields.push(("Firm", link(r.firm)))
     }
-    if r.own {
-        fields.push(("Our firm", Cell::Integer(1)))
-    }
-    x.add(PAIRS, &fields)?;
-    Ok(())
+    Ok(fields)
+}
+pub(super) fn choice(c: &Catalog, row: &Record) -> Result<api::Party> {
+    Ok(api::Party {
+        id: row.id,
+        name: c.read(row, "Nazov")?.to_string(),
+        iban: c.read(row, "Ucet")?.to_string(),
+    })
 }

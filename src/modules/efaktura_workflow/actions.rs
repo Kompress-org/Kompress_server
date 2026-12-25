@@ -142,14 +142,7 @@ pub(super) async fn attempt(
             )?;
             if a != Action::Discard {
                 access(&[PARTIES, RULES], &[])?;
-                access(
-                    &[PAIRS],
-                    if matches!(a, Action::Create | Action::Advance) {
-                        &[INSERT]
-                    } else {
-                        &[]
-                    },
-                )?;
+                access(&[PAIRS], &[])?;
                 let mut m = invoice::mapping(&s)?.clone();
                 let mut b = c.binder(Mode::Resolve);
                 b.mapping(&mut m)?;
@@ -313,7 +306,7 @@ pub(super) async fn attempt(
     if x.out.preview.is_none() {
         x.finish(&mut batch, &[]).await?;
     }
-    if r.apply && x.plan.questions.is_empty() {
+    if r.apply && a != Action::Differences && x.plan.questions.is_empty() {
         batch.commit().await?;
     }
     Ok(x.out)

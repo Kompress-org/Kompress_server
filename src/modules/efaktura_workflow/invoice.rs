@@ -36,39 +36,6 @@ fn set(c: &Catalog, row: &mut Planned, key: &str, v: Cell) -> Result<()> {
         .insert(c.field(&column(need(&row.table)?, key))?.id, v);
     Ok(())
 }
-fn auto_pair(x: &mut Run<'_>, buyer: i64) -> Result<Option<Planned>> {
-    if !x.linked(PAIRS, "Firm", buyer)?.is_empty() {
-        return Ok(None);
-    }
-    let firm = x.data.row(need(&x.s.firms)?.id, buyer)?;
-    let matches = firms::matches(x, firm)?;
-    let [party] = matches.as_slice() else {
-        x.out.parties = matches;
-        if let Some(c) = &need(&x.s.starter)?.firm_name {
-            x.out.firms.push(api::Party {
-                id: buyer,
-                name: firm.read(c)?.to_string(),
-                paired: 0,
-            });
-        }
-        return Ok(None);
-    };
-    let pair = x.make(
-        PAIRS,
-        &[
-            ("Firm", link(buyer)),
-            ("eFaktúra firm", link(*party)),
-            ("Our firm", Cell::Empty),
-        ],
-    )?;
-    let id = x.id(PAIRS)?;
-    x.data.0.entry(id).or_default().push(Record {
-        table: id,
-        id: -1,
-        cells: pair.cells.clone(),
-    });
-    Ok(Some(pair))
-}
 fn existing(x: &Run<'_>) -> Result<Vec<Record>> {
     let mut rows = vec![x.row(SENT, x.r.sent)?.clone()];
     for child in [VAT, LINES, ACCOUNTS, REFS] {
@@ -186,12 +153,8 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
             "server-workflow-final",
         ));
     }
-    let order = x.data.row(need(&x.s.orders)?.id, r.order)?;
+    let order = x.data.row(need(&x.s.orders)?.id, r.order)?.clone();
     let fields = need(&x.s.starter)?;
-    let buyer = order
-        .read(need(&fields.buyer)?)?
-        .link_id()
-        .ok_or_else(invalid)?;
     let origin = fields
         .sales_reference
         .as_ref()
@@ -204,7 +167,27 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     } else {
         origin
     };
-    let auto = if creating { auto_pair(x, buyer)? } else { None };
+    let buyer = order
+        .read(need(&fields.buyer)?)?
+        .link_id()
+        .ok_or_else(|| problem("server-wf-buyer", &origin))?;
+    let number_column = need(&fields.number)?.clone();
+    let stored = order.read(&number_column)?;
+    let fill = stored.is_empty() && x.action == Action::Create;
+    if fill {
+        crate::auth::rbac::authorize_catalogue_on(
+            b.connection(),
+            who,
+            order.table,
+            crate::auth::rbac::action::UPDATE,
+        )
+        .await?;
+    }
+    let mut draft = prepare::run(x, b, who, &order, buyer, &origin).await?;
+    if !x.plan.questions.is_empty() {
+        x.out.draft = Some(draft);
+        return Ok(());
+    }
     if !creating && x.action == Action::Refill && x.value(&current[0], "Type code")? != text("380")
     {
         return Err(invalid());
@@ -233,34 +216,112 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
             .ok_or_else(invalid)?,
         "eFaktúra firm",
     )?;
+    x.out.currency = currency.clone();
+    let mut sequence = Sequence::default();
+    let mut used = BTreeSet::new();
+    for row in x.rows(SENT)? {
+        if x.value(row, "Seller")?.link_id() == Some(own) {
+            let number = x.value(row, "Number")?.to_string();
+            sequence.see(&number);
+            if creating || row.id != r.sent {
+                used.insert(number);
+            }
+        }
+    }
+    let number = if !r.number.is_empty() {
+        r.number.clone()
+    } else if advance || stored.is_empty() {
+        sequence.next()?
+    } else {
+        stored.to_string()
+    };
+    if used.contains(&number) && x.action != Action::Differences {
+        return Err(problem("server-wf-number", number));
+    }
+    let date = if r.date.is_empty() {
+        order.read(need(&need(&x.s.starter)?.date)?)?.to_string()
+    } else {
+        r.date.clone()
+    };
+    let date = if date.is_empty() {
+        jiff::Zoned::now().date()
+    } else {
+        date.parse::<jiff::civil::Date>().map_err(|_| invalid())?
+    };
+    let delivery = if r.delivery.is_empty() {
+        date
+    } else {
+        r.delivery.parse().map_err(|_| invalid())?
+    };
+    use jiff::ToSpan;
+    let due = if r.due.is_empty() {
+        date.checked_add(i64::from(x.s.due_days).days())
+            .map_err(|_| invalid())?
+    } else {
+        r.due.parse().map_err(|_| invalid())?
+    };
+    draft.number = number.clone();
+    draft.date = date.to_string();
+    draft.delivery = delivery.to_string();
+    draft.due = due.to_string();
     for row in &mut x.plan.rows {
         match need(&row.table)?.name.as_str() {
             SENT => {
                 set(&x.c, row, "Currency code", text(&currency))?;
+                set(&x.c, row, "Number", text(&number))?;
+                for (field, v) in [
+                    ("Issue date", date),
+                    ("Delivery date", delivery),
+                    ("Tax point date", delivery),
+                    ("Due date", due),
+                ] {
+                    set(&x.c, row, field, Cell::Temporal(v.to_string()))?;
+                }
                 if advance {
                     set(&x.c, row, "Type code", text("388"))?;
-                    set(&x.c, row, "Number", text(&r.number))?;
                 }
             }
             ACCOUNTS => {
                 set(&x.c, row, "IBAN", iban.clone())?;
-                if advance {
-                    set(&x.c, row, "Payment ID", text(&r.number))?;
-                }
+                set(&x.c, row, "Payment ID", text(&number))?;
             }
             _ => {}
         }
     }
     if advance {
         if r.parts.is_empty() {
-            return Err(invalid());
+            if r.apply {
+                return Err(invalid());
+            }
+            x.out.draft = Some(draft);
+            x.plan.rows.clear();
+            return Ok(());
         }
+        use rust_decimal::Decimal;
         for p in &r.parts {
-            let vat = vat_row(x, x.row(RULES, p.rule)?, true)?;
+            let rate = prepare::decimal(&p.rate)?;
+            let rule = x
+                .rows(RULES)?
+                .iter()
+                .find(|row| matches!(x.value(row,"Rate"),Ok(Cell::Decimal(v)) if v==rate))
+                .ok_or_else(invalid)?;
+            let vat = vat_row(x, rule, true)?;
+            let gross = read_money_proto_in(p.gross.as_ref(), &currency)?;
+            let factor = rate
+                .checked_div(Decimal::from(100))
+                .and_then(|v| v.checked_add(Decimal::ONE))
+                .ok_or_else(invalid)?;
+            let base = IsoMoney::from_decimal(
+                gross.amount().checked_div(factor).ok_or_else(invalid)?,
+                gross.currency(),
+            );
             add_part(
                 x,
                 vat,
-                read_money_proto_in(p.base.as_ref(), &currency)?,
+                round_money(
+                    base,
+                    common::proto::kompress::table_definition::MoneyRounding::HalfUp,
+                ),
                 false,
             )?;
         }
@@ -345,9 +406,6 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         }
         x.out.documents = deduct;
     }
-    if let Some(pair) = auto {
-        x.plan.rows.push(pair)
-    }
     if creating {
         let mut values = vec![("Order", link(r.order)), ("Sent", link(-1))];
         if !advance {
@@ -356,19 +414,61 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         x.add(ORDERS, &values)?;
     }
     let refs = current.iter().collect::<Vec<_>>();
-    x.out.preview = Some(x.plan.preview(&x.c, &refs)?);
-    if !r.apply || x.action == Action::Differences {
+    let mut preview = x.plan.preview(&x.c, &refs)?;
+    preview.rows.retain(|row| {
+        !row.changes.is_empty() && row.table.as_ref().is_some_and(|t| t.name != ORDERS)
+    });
+    x.out.preview = Some(preview);
+    if x.action == Action::Differences || (!creating && !r.apply) {
         return Ok(());
     }
-    x.out.ids = x.plan.apply(&x.c, b, x.w, &refs).await?;
+    let ids = x.plan.apply(&x.c, b, x.w, &refs).await?;
     crate::tables_data::operations::live_results::settle(b.transaction(), Some(x.w.actor)).await?;
     let data =
-        x.c.snapshot(b.connection(), who, &[x.id(SENT)?].into(), &[])
-            .await?;
-    let row = data.row(x.id(SENT)?, x.out.ids[0])?;
+        x.c.snapshot(
+            b.connection(),
+            who,
+            &[x.id(SENT)?, x.id(LINES)?, x.id(VAT)?].into(),
+            &[],
+        )
+        .await?;
+    let row = data.row(x.id(SENT)?, ids[0])?;
     let mut plan = Plan::default();
     plan.rows.push(document(&x.c, row, true, own, &origin)?);
     plan.apply(&x.c, b, x.w, &docs.iter().collect::<Vec<_>>())
         .await?;
+    if fill {
+        let mut edit = Plan::default();
+        edit.rows
+            .push(x.c.planned(need(&x.s.orders)?, &[(&number_column.name, text(&number))])?);
+        edit.apply(&x.c, b, x.w, &[&order]).await?;
+    }
+    draft.payable = documents::amount(x.value(row, "Payable amount")?);
+    for line in data.rows(x.id(LINES)?)? {
+        if x.value(line, "Invoice")?.link_id() != Some(row.id) {
+            continue;
+        }
+        draft.lines.push(api::Line {
+            name: x.value(line, "Item")?.to_string(),
+            quantity: x.value(line, "Quantity")?.to_string(),
+            price: documents::amount(x.value(line, "Unit price")?),
+            rate: x.value(line, "VAT rate")?.to_string(),
+            total: documents::amount(x.value(line, "Line amount")?),
+        });
+    }
+    for line in data.rows(x.id(VAT)?)? {
+        if x.value(line, "Invoice")?.link_id() != Some(row.id) {
+            continue;
+        }
+        draft.taxes.push(api::Tax {
+            rate: x.value(line, "VAT rate")?.to_string(),
+            base: documents::amount(x.value(line, "Taxable amount")?),
+            tax: documents::amount(x.value(line, "Tax amount")?),
+        });
+    }
+    x.out.draft = Some(draft);
+    if r.apply {
+        x.out.ids = ids;
+    }
     Ok(())
 }

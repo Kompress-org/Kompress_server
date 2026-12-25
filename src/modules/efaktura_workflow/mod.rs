@@ -4,6 +4,7 @@ mod booking;
 mod documents;
 mod firms;
 mod invoice;
+mod prepare;
 mod receive;
 mod starter;
 use actions::*;

@@ -6,7 +6,7 @@ fn stage(state: &mut State, p: Phase, next: Next) {
     state.phase = p.into();
     state.next = next.into();
 }
-fn amount(cell: Cell) -> Option<common::proto::kompress::common::Money> {
+pub(super) fn amount(cell: Cell) -> Option<common::proto::kompress::common::Money> {
     if let Cell::Money(m) = cell {
         Some(money_to_proto(&m))
     } else {
