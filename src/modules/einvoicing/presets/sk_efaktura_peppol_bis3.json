@@ -358,38 +358,46 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
             "direction": "export",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "einvoice_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Tender reference",
@@ -1884,38 +1892,46 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
             "direction": "export",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "einvoice_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Tender reference",
@@ -4378,45 +4394,49 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "received_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document ID scheme",
-            "path": "cac:AdditionalDocumentReference/cbc:ID/@schemeID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID/@schemeID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
-          },
-          {
-            "column": "Project reference",
-            "path": "cac:ProjectReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Seller electronic address",

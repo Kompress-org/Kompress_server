@@ -8,10 +8,12 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
     build_preset(&db).await;
     let [_, _, credit, _] = fill_credit_note(&db).await;
     type_over(&db, "einvoices", credit, &[
-        ("Due date", "2027-02-20"), ("Payment terms", "Within 14 days"),
+        ("Due date", "2027-02-20"), ("Payment terms", "Within 14 days"), ("Project reference", "P-77"),
     ]).await;
     let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
     let xml = service::export(&db, PROFILE, &template, credit).await.unwrap();
+    assert!(xml.contains("<cbc:ID>P-77</cbc:ID>"));
+    assert!(xml.contains("<cbc:DocumentTypeCode>50</cbc:DocumentTypeCode>"));
     assert!(xml.contains("<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>"));
     assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     insert(&db, PROFILE, "einvoice_accounts", &[
