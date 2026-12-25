@@ -330,7 +330,7 @@ async fn verifies_company_and_sends_exact_bytes_with_stable_key() {
 }
 
 #[tokio::test]
-async fn silent_inbox_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
+async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
     let (url,requests)=mock(vec![
         json(r#"{"documents":[{"id":15,"updated_at":"2026-12-01T10:00:00Z","approval":"pending"}],"nextCursor":"page+/=","hasMore":true}"#),
         json(r#"{"documents":[{"id":15,"updated_at":"2026-12-01T10:00:02Z","approval":"approved"}],"nextCursor":"last","hasMore":false}"#),
@@ -381,7 +381,7 @@ async fn silent_inbox_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
     assert!(requests[1].contains("cursor=page%2B%2F%3D"));
     assert!(!requests[1].contains("updatedSince"));
     assert!(requests[2].starts_with("GET /api/v1/inbox/15/evidence "));
-    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml?silentDownload=true "));
+    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml "));
     assert!(requests[4].contains("excludeDrafts=true"));
     assert!(requests[6].starts_with("GET /api/v1/invoices/812/evidence/receipt "));
 }
