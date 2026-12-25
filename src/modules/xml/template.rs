@@ -442,6 +442,19 @@ fn settle(element: &mut Element) -> Result<bool, Status> {
             .attributes
             .iter()
             .any(|attribute| attribute.slot.import.is_some());
+    for child in &mut element.children {
+        if child.parent_value && (!child.children.is_empty() || !child.attributes.is_empty()) {
+            return Err(invalid_mapping("parent:: needs a plain text element"));
+        }
+        let child_imports = settle(child)?;
+        match &mut child.repeat {
+            Some(repeat) => {
+                repeat.imports &= child_imports;
+                imports |= repeat.imports;
+            }
+            None => imports |= child_imports && !child.parent_value,
+        }
+    }
     for child in element.children.iter().filter(|child| child.repeat.is_some()) {
         let siblings = element.children.iter()
             .filter(|sibling| sibling.matches(child.namespace.as_deref(), &child.name.local))
@@ -467,19 +480,6 @@ fn settle(element: &mut Element) -> Result<bool, Status> {
                 "'{}': a repeat must follow all fixed occurrences in order",
                 child.name
             )));
-        }
-    }
-    for child in &mut element.children {
-        if child.parent_value && (!child.children.is_empty() || !child.attributes.is_empty()) {
-            return Err(invalid_mapping("parent:: needs a plain text element"));
-        }
-        let child_imports = settle(child)?;
-        match &mut child.repeat {
-            Some(repeat) => {
-                repeat.imports &= child_imports;
-                imports |= repeat.imports;
-            }
-            None => imports |= child_imports && !child.parent_value,
         }
     }
     Ok(imports)

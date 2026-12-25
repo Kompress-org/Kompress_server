@@ -255,6 +255,11 @@ fn constant_child_selects_a_fixed_reference_in_any_position() {
         assert_eq!(extracted.record.children[&2].len(), 1);
         assert_eq!(extracted.record.children[&2][0].values["2"], "A");
     }
+    // A repeat that only exports needs no constant to tell its rows apart.
+    mapping.nodes.retain(|node| node.path != Path::parse("cac:Ref/cbc:Type").unwrap());
+    assert!(Template::compile(&mapping).is_err());
+    mapping.nodes.last_mut().unwrap().direction = Direction::Export;
+    Template::compile(&mapping).unwrap();
 }
 
 #[test]
