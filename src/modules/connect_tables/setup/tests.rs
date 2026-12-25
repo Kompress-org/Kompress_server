@@ -90,13 +90,36 @@ pub(in crate::modules::connect_tables) async fn import_year(
     actor: Uuid,
     year: &str,
 ) {
-    import(
-        db,
-        "global",
-        include_str!("../../einvoicing/presets/sk_efaktura_peppol_bis3.json").into(),
-        actor,
-    )
-    .await;
+    // Keep the received invoice mapping and its ordinary tables. Outbound
+    // formats, delivery channels and the sender's address book are unrelated.
+    let mut received: serde_json::Value = serde_json::from_str(include_str!(
+        "../../einvoicing/presets/sk_efaktura_peppol_bis3.json"
+    ))
+    .unwrap();
+    let mapping = received["profile"]["xml_mappings"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|m| m["name"] == "Peppol invoice (received)")
+        .unwrap();
+    mapping.as_object_mut().unwrap().remove("link_rules");
+    let mapping = mapping.take();
+    received["profile"] = serde_json::json!({"xml_mappings": [mapping]});
+    received["modules"] = serde_json::json!(["company_directory", "xml"]);
+    let tables = received["tables"].as_array_mut().unwrap();
+    tables.retain(|t| t["name"].as_str().unwrap().starts_with("received_"));
+    let invoices = tables
+        .iter_mut()
+        .find(|t| t["name"] == "received_invoices")
+        .unwrap();
+    invoices.as_object_mut().unwrap().remove("scripts");
+    invoices["columns"].as_array_mut().unwrap().retain(|c| {
+        !matches!(
+            c["name"].as_str(),
+            Some("Seller" | "Buyer" | "Counted amount")
+        )
+    });
+    import(db, "global", received.to_string(), actor).await;
     let path = std::env::var("CONNECT_ERP").unwrap();
     let mut blueprint: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

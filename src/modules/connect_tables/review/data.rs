@@ -40,6 +40,7 @@ pub(super) struct Relation {
     types: HashMap<String, FieldType>,
     fields: HashSet<String>,
     select: String,
+    active: String,
 }
 
 impl Relation {
@@ -91,7 +92,7 @@ impl Filter {
 
     fn sql(self, relation: &Relation) -> Result<(String, PgArguments)> {
         let mut args = PgArguments::default();
-        let mut sql = "NOT r.deleted".to_string();
+        let mut sql = relation.active.clone();
         if let Some(id) = self.id {
             args.add(id).map_err(crate::error::internal)?;
             sql.push_str(" AND r.id = $1");
@@ -201,6 +202,14 @@ impl<'a> Store<'a> {
             .collect();
         let fields = types.keys().cloned().collect();
         let select = stored_row_select(self.db, table, &fields, &types, &columns, "r.").await?;
+        let mut active = "NOT r.deleted".to_owned();
+        if source.has_retirement_columns() {
+            let view = crate::tables_data::RetirementView::load(self.db, table, &source).await?;
+            active.push_str(&format!(
+                " AND NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = r.id AND retired.retired_at IS NOT NULL)",
+                view.relation,
+            ));
+        }
         let r = Arc::new(Relation {
             source,
             columns,
@@ -209,6 +218,7 @@ impl<'a> Store<'a> {
             types,
             fields,
             select,
+            active,
         });
         self.relations.insert(table, r.clone());
         Ok(r)
