@@ -8,8 +8,14 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
     build_preset(&db).await;
     let [_, _, credit, _] = fill_credit_note(&db).await;
     type_over(&db, "einvoices", credit, &[
-        ("Due date", "2027-02-20"), ("Payment terms", "Within 14 days"),
+        ("Due date", "2027-02-20"), ("Payment terms", "Within 14 days"), ("Project reference", "P-77"),
     ]).await;
+    let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+    let xml = service::export(&db, PROFILE, &template, credit).await.unwrap();
+    assert!(xml.contains("<cbc:ID>P-77</cbc:ID>"));
+    assert!(xml.contains("<cbc:DocumentTypeCode>50</cbc:DocumentTypeCode>"));
+    assert!(xml.contains("<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>"));
+    assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     insert(&db, PROFILE, "einvoice_accounts", &[
         ("Invoice", &credit.to_string()), ("Payment means", "30"),
         ("IBAN", "SK1"), ("Account name", "Refunds"),
@@ -25,14 +31,11 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
         ],
     )
     .await;
-    let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING)
-        .await
-        .unwrap();
     let xml = service::export(&db, PROFILE, &template, credit)
         .await
         .unwrap();
     assert_eq!(xml.matches("<cac:PaymentMeans>").count(), 2);
-    assert!(xml.contains("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>"));
+    assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     assert!(xml.contains("<cbc:Note>Within 14 days</cbc:Note>"));
     assert!(xml.contains("<cbc:Name>Refunds</cbc:Name>"));
     assert!(xml.find(">SK1<").unwrap() < xml.find(">SK2<").unwrap());
@@ -55,12 +58,13 @@ async fn card_and_sepa_debit_do_not_emit_empty_accounts(pool: sqlx::PgPool) {
     assert!(!card.contains("PartyIdentification"));
     type_over(&db, "einvoice_accounts", 1, &[
         ("Payment means", "59"), ("Card last 4 to 6 digits", ""), ("Card network ID", ""),
-        ("Mandate reference", "M1"), ("Debited account", "SK1"),
+        ("Mandate reference", "M1"), ("Debited account", "SK1"), ("IBAN", "SK3112000000198742637541"),
     ]).await;
     type_over(&db, "einvoices", invoice, &[("SEPA creditor ID", "SK2")]).await;
     let debit = service::export(&db, PROFILE, &template, invoice).await.unwrap();
     assert!(debit.contains(r#"<cbc:ID schemeID="SEPA">SK2</cbc:ID>"#));
     assert!(debit.contains("<cbc:ID>M1</cbc:ID>"));
     assert!(debit.contains("<cbc:ID>SK1</cbc:ID>"));
+    assert!(debit.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>"));
     assert!(!debit.contains("CardAccount"));
 }

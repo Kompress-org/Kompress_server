@@ -32,6 +32,63 @@ fn column<'a>(parent: &'a Element, name: &str) -> Result<&'a str, Status> {
     }
 }
 
+// Purpose is local to the reference, so it has no XML path. Resolve its
+// two-choice domain, never an editable label or the current formula result.
+async fn purpose_column(connection: &mut sqlx::PgConnection, table: i64) -> Result<Option<String>, Status> {
+    let rules = crate::table_validation::runtime::load_runtime_validations(connection, table).await?;
+    let mut candidates = rules.into_iter().filter_map(|(column, rule)| {
+        let options = rule.allowed_values?.values;
+        (options.len() == 2 && ["advance", "change"].iter().all(|value| options.iter().any(|item| item == value)))
+            .then_some(column)
+    });
+    let purpose = candidates.next();
+    Ok(purpose.filter(|_| candidates.next().is_none()))
+}
+
+pub(in crate::modules::einvoicing) struct Binding {
+    scope: usize,
+    owner: String,
+    original_link: String,
+    purpose: String,
+}
+
+pub(in crate::modules::einvoicing) async fn binding(
+    connection: &mut sqlx::PgConnection,
+    template: &xml::service::Template,
+) -> Result<Option<Binding>, Status> {
+    let root = &template.root;
+    if storage::type_column(template).is_err() || column(root, "ID").is_err() || column(root, "IssueDate").is_err() {
+        return Ok(None);
+    }
+    let mut binding = None;
+    for field in root.children.iter().filter(|field| field.matches(Some(CAC), "BillingReference")) {
+        let Some(repeat) = field.repeat.filter(|repeat| repeat.exports) else { continue };
+        let references = &template.scopes[repeat.scope];
+        if references.parent != Some(0) || references.via.is_some() {
+            continue;
+        }
+        let Some(owner) = &references.link else { continue };
+        let Ok(reference) = child(field, CAC, "InvoiceDocumentReference") else { continue };
+        let Ok(number) = column(reference, "ID") else { continue };
+        let original_link = sqlx::query_scalar::<_, String>(
+            "SELECT link.physical_name FROM table_definition_columns output
+             JOIN table_definition_link_projections p ON p.output_column_id = output.id
+             JOIN table_definition_columns link ON link.id = p.link_column_id
+             JOIN table_definition_links target ON target.column_id = link.id
+             WHERE output.table_definition_id = $1 AND output.physical_name = $2
+               AND target.linked_table_id = $3 AND link.physical_name <> $4",
+        ).bind(references.table_id).bind(number).bind(template.scopes[0].table_id).bind(owner)
+            .fetch_optional(&mut *connection).await.map_err(crate::error::database)?;
+        let Some(original_link) = original_link else { continue };
+        let Some(purpose) = purpose_column(connection, references.table_id).await? else { continue };
+        if binding.is_some() {
+            return Ok(None);
+        }
+        binding = Some(Binding { scope: repeat.scope, owner: owner.clone(), original_link, purpose });
+    }
+    Ok(binding)
+}
+
 fn unavailable() -> Status {
     crate::i18n::status(
         tonic::Code::FailedPrecondition,
@@ -82,8 +139,12 @@ pub(in crate::modules::einvoicing) async fn create(
         let profile = &request.profile_name;
         let schema = super::require_enabled(&mut tx, profile).await?;
         let (table, record, xml, digest, mapping) = sqlx::query_as::<_, (i64, i64, String, String, String)>(
-            "SELECT source_table_id, record_id, xml, document_sha256, route->>'mapping' FROM einvoicing_deliveries
-             WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT sandbox AND NOT retried",
+            "SELECT d.source_table_id, d.record_id, d.xml, d.document_sha256, d.route->>'mapping'
+             FROM einvoicing_deliveries d
+             JOIN einvoicing_channels c ON c.id = d.channel_id
+             JOIN xml_mappings m ON m.id = c.mapping_id AND m.table_id = d.source_table_id
+             WHERE d.schema_id = $1 AND d.id = $2 AND d.status = 'accepted' AND NOT d.sandbox AND NOT d.retried
+             FOR SHARE OF c, m",
         ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
             .map_err(crate::error::database)?.ok_or_else(unavailable)?;
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
@@ -101,47 +162,49 @@ pub(in crate::modules::einvoicing) async fn create(
         if template.scopes[0].table_id != table {
             return Err(unavailable());
         }
-        let root = &template.root;
-        let repeat = |name| {
-            let repeat = child(root, CAC, name)?.repeat.filter(|repeat| repeat.exports).ok_or_else(unavailable)?;
-            let scope = &template.scopes[repeat.scope];
-            if scope.parent != Some(0) || scope.via.is_some() {
-                return Err(unavailable());
-            }
-            Ok(scope)
-        };
-        let references = repeat("BillingReference")?;
+        let Binding { scope, owner, original_link, purpose } =
+            binding(&mut tx, &template).await?.ok_or_else(unavailable)?;
+        let references = &template.scopes[scope];
         rbac::authorize_catalogue_on(&mut tx, role, references.table_id, action::INSERT).await?;
-        let owner = references.link.as_ref().ok_or_else(unavailable)?;
-        let number = column(child(child(root, CAC, "BillingReference")?, CAC, "InvoiceDocumentReference")?, "ID")?;
-        // The reference number is copied through the link to the original.
-        let original_link: String = sqlx::query_scalar(
-            "SELECT link.physical_name FROM table_definition_columns output
-             JOIN table_definition_link_projections p ON p.output_column_id = output.id
-             JOIN table_definition_columns link ON link.id = p.link_column_id
-             JOIN table_definition_links target ON target.column_id = link.id
-             WHERE output.table_definition_id = $1 AND output.physical_name = $2
-               AND target.linked_table_id = $3 AND link.physical_name <> $4",
-        ).bind(references.table_id).bind(number).bind(table).bind(owner)
-            .fetch_optional(&mut *tx).await.map_err(crate::error::database)?.ok_or_else(unavailable)?;
-
+        let root = &template.root;
         let names = ColumnNames::from_mappings(&load_table_column_mappings(&mut *tx, table, &[])
             .await.map_err(crate::error::database)?)?;
-        let blank = CellWrite::from(Cell::Empty.to_proto());
-        let mut data = std::collections::HashMap::from([
-            (names.alias(storage::type_column(&template)?)?.to_owned(), Cell::Text(code.into()).to_proto().into()),
-            (names.alias(column(root, "ID")?)?.to_owned(), blank.clone()),
-            (names.alias(column(root, "IssueDate")?)?.to_owned(), blank.clone()),
-        ]);
+        let defaults = crate::tables_data::operations::value_overrides::targets(&mut *tx, table).await?;
+        let mut data = std::collections::HashMap::new();
+        let mut set = |physical: &str, value: Cell| -> Result<(), Status> {
+            let write = if defaults.contains_key(physical) {
+                CellWrite::manual(value.to_proto())
+            } else {
+                CellWrite::from(value.to_proto())
+            };
+            data.insert(names.alias(physical)?.to_owned(), write);
+            Ok(())
+        };
+        set(storage::type_column(&template)?, Cell::Text(code.into()))?;
+        set(column(root, "ID")?, Cell::Empty)?;
+        set(column(root, "IssueDate")?, Cell::Empty)?;
         let mut omitted = Vec::new();
         if kind == api::DraftKind::CreditNote {
-            let period = child(root, CAC, "InvoicePeriod")?;
-            for field in [column(root, "DueDate")?, column(child(root, CAC, "Delivery")?, "ActualDeliveryDate")?,
-                column(root, "TaxPointDate")?, column(period, "StartDate")?, column(period, "EndDate")?]
-            {
-                data.insert(names.alias(field)?.to_owned(), blank.clone());
+            for (parent, name) in [
+                (None, "DueDate"), (None, "TaxPointDate"), (Some("Delivery"), "ActualDeliveryDate"),
+                (Some("InvoicePeriod"), "StartDate"), (Some("InvoicePeriod"), "EndDate"),
+            ] {
+                let Some(group) = parent.map_or(Some(root), |group| child(root, CAC, group).ok()) else { continue };
+                if let Ok(field) = column(group, name) {
+                    set(field, Cell::Empty)?;
+                }
             }
-            omitted.extend([references.table_id, repeat("AdditionalDocumentReference")?.table_id, repeat("PaymentMeans")?.table_id]);
+            for field in &root.children {
+                if ["BillingReference", "AdditionalDocumentReference", "PaymentMeans"].iter()
+                    .any(|name| field.matches(Some(CAC), name))
+                    && let Some(repeat) = field.repeat.filter(|repeat| repeat.exports)
+                {
+                    let scope = &template.scopes[repeat.scope];
+                    if scope.parent == Some(0) && scope.via.is_none() {
+                        omitted.push(scope.table_id);
+                    }
+                }
+            }
         }
         let request = RecordDuplicateRequest {
             profile_name: profile.clone(),
@@ -162,6 +225,7 @@ pub(in crate::modules::einvoicing) async fn create(
                 row: IncomingRow::MappedInputs(PhysicalRow::from_storage(std::collections::HashMap::from([
                     (owner.clone(), link(copy.id)),
                     (original_link, link(record)),
+                    (purpose, Cell::Text("change".into())),
                 ]))),
                 actor,
                 user_timezone: preferences.timezone.clone(),

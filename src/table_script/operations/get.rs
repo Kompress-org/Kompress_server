@@ -54,6 +54,10 @@ pub async fn get_table_scripts(
         let mut response_dependencies = Vec::with_capacity(dependencies.len());
         for dependency in dependencies {
             let target_table = dependency.target_table_name.clone();
+            let presence_only = matches!(
+                &dependency.context,
+                ScriptDependencyContext::ColumnAccess { presence_only: true, .. }
+            );
             // A dependency's column belongs to the table it points at, and
             // its first argument is a link on the table the script is on.
             // Both are stored by real name and both are named back here.
@@ -112,6 +116,7 @@ pub async fn get_table_scripts(
                 via_table,
                 link_column: dependency.link_column.unwrap_or_default(),
                 name_in_script,
+                presence_only,
             });
         }
 

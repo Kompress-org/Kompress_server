@@ -158,7 +158,7 @@ pub(super) mod database {
             rules.push(api::Rule {
                 message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
                 ..super::rule(
-                    &format!("cac:{party}/cac:Party/cbc:EndpointID/@schemeID"),
+                    &format!("cac:{party}/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID"),
                     false,
                     &["0245"],
                     Warning,
@@ -287,6 +287,21 @@ pub(super) mod database {
                 assert_eq!(values(&db, PROFILE, table, id, &["Counted amount"]).await, [counted]);
             }
         }
+        for (code, expected) in [("81", "-24.00"), ("83", "-24.00"), ("532", "-24.00"), ("386", "0.00"), ("71", "0.00")] {
+            let id = insert(&db, PROFILE, RECEIVED, &[
+                ("Number", code), ("Type code", code), ("Currency code", "EUR"),
+                ("Seller country", "AT"), ("Tax inclusive total", "24"),
+            ]).await;
+            assert_eq!(values(&db, PROFILE, RECEIVED, id, &["Counted amount"]).await, [expected]);
+        }
+        let invoice = insert(&db, PROFILE, "einvoices", &[("Number", "VAT-O"), ("Currency code", "EUR")]).await;
+        assert!(try_type_over(&db, PROFILE, "einvoices", invoice, &[("VAT currency code", "CZK")]).await.is_err());
+        for (category, expected) in [("O", "0.00"), ("S", "")] {
+            let vat = insert(&db, PROFILE, "einvoice_vat", &[
+                ("Invoice", &invoice.to_string()), ("VAT category", category), ("Taxable amount", "20"),
+            ]).await;
+            assert_eq!(values(&db, PROFILE, "einvoice_vat", vat, &["Tax amount"]).await, [expected]);
+        }
         let foreign = insert(&db, PROFILE, RECEIVED, &[
             ("Number", "AT-384"), ("Type code", "384"), ("Currency code", "EUR"),
             ("Seller country", "AT"), ("Tax inclusive total", "100"),
@@ -319,6 +334,22 @@ pub(super) mod database {
         import_blueprint(&db, "next_year", &blueprint, writer.actor).await;
         let other = insert(&db, "next_year", "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let link = insert(&db, PROFILE, "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "payments".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Bill".into(), field_type: "link(invoices_for_year)".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Status".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Bill".into(), source_column: "Current status".into(),
+                        mode: td::LinkMode::Lookup.into(), ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+        let payment = insert(&db, PROFILE, "payments", &[("Bill", &link.to_string())]).await;
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
         let mut tx = db.begin().await.unwrap();
@@ -327,6 +358,7 @@ pub(super) mod database {
         ).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(status().await, ["locked"]);
+        assert_eq!(values(&db, PROFILE, "payments", payment, &["Status"]).await, ["locked"]);
         assert_eq!(values(&db, "next_year", "invoices_for_year", other, &["Current status"]).await, ["locked"]);
     }
 
@@ -342,11 +374,11 @@ pub(super) mod database {
             ("261", self_billing::CREDIT.2),
         ] {
             type_over(&db, "einvoices", record, &[("Type code", code)]).await;
-            let (schema, mut channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+            let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
             let template = crate::modules::xml::service::template(&db, PROFILE, &channel.mapping).await.unwrap();
             let mut connection = db.acquire().await.unwrap();
-            service::select_layout(&mut connection, schema, &mut channel, record, template).await.unwrap();
-            assert_eq!(channel.mapping, expected, "{code}");
+            let (layout, _) = service::select_layout(&mut connection, schema, &channel, record, template).await.unwrap();
+            assert_eq!(layout.mapping, expected, "{code}");
         }
         let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
         channel.layouts[0].type_codes.push("261".into());
@@ -610,7 +642,7 @@ pub(super) mod database {
       </cac:PartyTaxScheme>
       <cac:PartyLegalEntity>
         <cbc:RegistrationName>Dodávateľ s.r.o.</cbc:RegistrationName>
-        <cbc:CompanyID>12345678</cbc:CompanyID>
+        <cbc:CompanyID schemeID="0158">12345678</cbc:CompanyID>
       </cac:PartyLegalEntity>
     </cac:Party>
   </cac:AccountingSupplierParty>
@@ -627,7 +659,7 @@ pub(super) mod database {
       </cac:PostalAddress>
       <cac:PartyLegalEntity>
         <cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>
-        <cbc:CompanyID>87654321</cbc:CompanyID>
+        <cbc:CompanyID schemeID="0158">87654321</cbc:CompanyID>
       </cac:PartyLegalEntity>
     </cac:Party>
   </cac:AccountingCustomerParty>
@@ -726,6 +758,16 @@ pub(super) mod database {
         assert_eq!(result.due_date, Some(date(2027, 1, 18)));
         assert!(result.issues.iter().any(|issue| issue.path == "cbc:TaxPointDate"
             && issue.severity == super::Severity::Warning));
+    }
+
+    #[test]
+    fn corrections_follow_the_vat_country_before_the_postal_address() {
+        let offers = |xml: &str| service::draft::choices(&super::parse(xml).unwrap())
+            .iter().any(|(kind, _)| *kind == api::DraftKind::Correction);
+        assert!(offers(EXPECTED));
+        assert!(!offers(&EXPECTED.replace("SK2020123456", "CZ2020123456")));
+        assert!(offers(&EXPECTED.replacen(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>", 1)));
+        assert!(!offers(&EXPECTED.replace(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>")));
     }
 
     #[test]
@@ -852,10 +894,10 @@ pub(super) mod database {
         actor: Option<uuid::Uuid>,
         today: jiff::civil::Date,
     ) -> Result<api::SendDocumentResponse, tonic::Status> {
-        let (schema, mut channel) = service::load_channel(db, &request.profile_name, &request.channel).await?;
+        let (schema, channel) = service::load_channel(db, &request.profile_name, &request.channel).await?;
         let template = crate::modules::xml::service::template(db, &request.profile_name, &channel.mapping).await?;
-        let template = service::select_layout(
-            &mut *db.acquire().await.unwrap(), schema, &mut channel, request.record_id, template,
+        let (_, template) = service::select_layout(
+            &mut *db.acquire().await.unwrap(), schema, &channel, request.record_id, template,
         ).await?;
         let xml = crate::modules::xml::service::export(db, &request.profile_name, &template, request.record_id).await?;
         let xml_sha256 = crate::digest::sha256_hex(xml.as_bytes());
@@ -1040,7 +1082,7 @@ pub(super) mod database {
             if code != "EUR" {
                 let xml = xml::export(&db, profile, &template, invoice).await.unwrap();
                 let format = super::Format::from_proto(&peppol_format()).unwrap();
-                assert!(!format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
+                assert!(format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
                 try_type_over(&db, profile, "einvoices", invoice, &[
                     ("VAT currency code", "EUR"), ("VAT in EUR", "1.25"),
                 ]).await.unwrap();
@@ -1358,7 +1400,7 @@ pub(super) mod database {
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -1419,7 +1461,7 @@ pub(super) mod database {
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
             sandbox: false,
-            channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
+            channel: &saved, layout: saved.primary_layout(), schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -1620,7 +1662,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1654,7 +1696,7 @@ pub(super) mod database {
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1686,7 +1728,7 @@ pub(super) mod database {
         let xml = checked.xml;
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1907,7 +1949,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -2529,7 +2571,7 @@ pub(super) mod database {
         use crate::modules::accounting;
 
         let mut tx = db.begin().await.unwrap();
-        let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+        let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, PROFILE).await.unwrap().unwrap();
         // The XML fixture already created this profile. A table default cannot initialize its books.
         crate::capabilities::runtime::configuration::set_accounting_currency(&mut tx, schema_id, "EUR")
             .await.unwrap();
@@ -2896,7 +2938,16 @@ pub(super) mod database {
         use crate::auth::rbac;
         use crate::modules::xml::service as xml;
         let (db, writer) = setup(&pool, &[]).await;
-        build_preset(&db).await;
+        let mut preset: serde_json::Value = serde_json::from_str(&local_setup()).unwrap();
+        let references = preset["tables"].as_array_mut().unwrap().iter_mut()
+            .find(|table| table["name"] == "einvoice_references").unwrap();
+        references["scripts"][0]["script"] = r#"(begin "advance")"#.into();
+        let header = preset["tables"].as_array_mut().unwrap().iter_mut()
+            .find(|table| table["name"] == "einvoices").unwrap();
+        header["scripts"].as_array_mut().unwrap().push(serde_json::json!({
+            "column": "Number", "enforcement": "overridable", "description": "", "script": r#"(begin "AUTO")"#,
+        }));
+        import_blueprint(&db, PROFILE, &preset.to_string(), writer.actor).await;
         let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
             &pool, PROFILE, "einvoice_attachments",
         ).await.unwrap().table_definition_id;
@@ -2939,7 +2990,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(original.as_bytes());
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
             sandbox: false,
-            schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: record,
+            schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
         }).await.unwrap().unwrap();
         tx.commit().await.unwrap();
@@ -2956,6 +3007,8 @@ pub(super) mod database {
             id: delivery.id, status: storage::DeliveryStatus::Accepted, http_status: 200,
             response: "OK", provider_document_id: "issued",
         }).await.unwrap();
+        let actions = service::list_deliveries(&db, PROFILE, CHANNEL, record).await.unwrap();
+        assert_eq!(actions[0].draft_kinds.len(), 2);
         let first = create(&credit).await.unwrap();
         assert_eq!(create(&credit).await.unwrap(), first);
         let corrected = create(&request(api::DraftKind::Correction)).await.unwrap();
@@ -2997,7 +3050,7 @@ pub(super) mod database {
         account.participant_id = "0245:2020654321".into();
         service::put_channel(&db, account).await.unwrap();
         let (schema, channel) = service::load_channel(&db, "global", CHANNEL).await.unwrap();
-        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456")]).await;
+        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456"), ("Stat", "SK")]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let receipt = async |provider_id: &str, xml: &str| {
             let mut tx = db.begin().await.unwrap();
@@ -3307,10 +3360,15 @@ pub(super) mod database {
         build_preset(&db).await;
         let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let record_id = fill_invoice(&db, PROFILE, "").await;
-        let check = service::check_document(&db, &api::CheckDocumentRequest {
+        use crate::modules::einvoicing::local_validation::{LocalCheck, Report};
+        let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
+        type_over(&db, "einvoices", record_id, &[("Seller street", "")]).await;
+        let check = service::check_with_validator(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
-        }, None, date(2027, 1, 10)).await.unwrap();
+        }, None, date(2027, 1, 10), None, async |xml| {
+            assert!(!xml.contains("Hlavná 1"));
+            LocalCheck::Attempted(Some(Report::fixture(Some(super::Severity::Error))))
+        }).await.unwrap();
         assert!(!check.can_send);
         assert_eq!(check.freeze_state(), RowFreezeState::Open);
         type_over(&db, "einvoices", record_id, &[("Number", "FIX-1")]).await;
@@ -3418,7 +3476,7 @@ pub(super) mod database {
             &mut connection,
             storage::BeginDelivery {
                 sandbox: false,
-                channel: &channel,
+                channel: &channel, layout: channel.primary_layout(),
                 schema_id,
                 table_id: channel.table_id,
                 source_table_ids: &[channel.table_id],

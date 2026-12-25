@@ -296,8 +296,7 @@ impl Ipostar<'_> {
         if !evidence.receiver_id.eq_ignore_ascii_case(participant) {
             return Err(Failure::account_mismatch());
         }
-        let mut url = self.url(&["inbox", id, "xml"]);
-        url.query_pairs_mut().append_pair("silentDownload", "true");
+        let url = self.url(&["inbox", id, "xml"]);
         let xml = self.request(url, Request::Xml).await?.body;
         let metadata = json!({
             "documentId":id,

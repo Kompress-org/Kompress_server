@@ -50,6 +50,9 @@ fn self_billing_matches_the_buyers_outbound_and_sellers_inbound_accounts() {
         );
         assert!(routing::Metadata::for_sender(&doc, Timestamp::UNIX_EPOCH, SELLER).is_err());
         assert!(belongs(&received).is_ok());
+        received.xml = received.xml.replace(SELF_BILLING, &format!("{SELF_BILLING}#extend#urn:test"));
+        received.xml_sha256 = crate::digest::sha256_hex(received.xml.as_bytes());
+        assert!(belongs(&received).is_ok());
         received.receiver = BUYER.into();
         assert!(belongs(&received).is_err());
         received.receiver = SELLER.into();

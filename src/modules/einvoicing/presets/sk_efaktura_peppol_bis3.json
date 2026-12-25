@@ -82,7 +82,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -91,7 +91,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             }
@@ -130,7 +130,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -139,7 +139,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -185,7 +185,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -194,7 +194,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             }
@@ -233,7 +233,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -242,7 +242,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -358,38 +358,46 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
             "direction": "export",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "einvoice_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Tender reference",
@@ -403,8 +411,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -454,6 +461,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -478,8 +490,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -519,6 +530,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -589,13 +605,12 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "value": "1"
           },
           {
             "column": "Due date",
             "direction": "export",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate",
-            "via_column": "Invoice"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -1173,8 +1188,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -1224,6 +1238,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -1248,8 +1267,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -1289,6 +1307,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -1885,38 +1908,46 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
             "direction": "export",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "einvoice_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Tender reference",
@@ -1930,8 +1961,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -1981,6 +2011,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -2005,8 +2040,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -2046,6 +2080,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -2116,13 +2155,12 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "value": "1"
           },
           {
             "column": "Due date",
             "direction": "export",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate",
-            "via_column": "Invoice"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -2701,8 +2739,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -2752,6 +2789,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -2776,8 +2818,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -2817,6 +2858,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -4380,45 +4426,49 @@
             "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
+            "column": "Project reference",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "value": "50"
+          },
+          {
             "column": "Invoice",
-            "path": "cac:AdditionalDocumentReference",
+            "path": "cac:AdditionalDocumentReference[2]",
             "repeat_table": "received_attachments"
           },
           {
             "column": "Document ID",
-            "path": "cac:AdditionalDocumentReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID"
           },
           {
             "column": "Document ID scheme",
-            "path": "cac:AdditionalDocumentReference/cbc:ID/@schemeID"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:ID/@schemeID"
           },
           {
             "column": "Document type code",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
-            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+            "path": "cac:AdditionalDocumentReference[2]/cbc:DocumentDescription"
           },
           {
             "column": "Content",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
           },
           {
             "column": "MIME type",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
           },
           {
             "column": "File name",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
           },
           {
             "column": "URI",
-            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
-          },
-          {
-            "column": "Project reference",
-            "path": "cac:ProjectReference/cbc:ID"
+            "path": "cac:AdditionalDocumentReference[2]/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Seller electronic address",
@@ -4713,7 +4763,7 @@
           },
           {
             "column": "Due date",
-            "path": "cac:PaymentMeans/cbc:PaymentDueDate"
+            "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
           },
           {
             "column": "Payment ID",
@@ -5183,7 +5233,15 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "einvoice_accounts"
+      "name": "einvoice_accounts",
+      "scripts": [
+        {
+          "column": "Payment means",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(begin \"30\")"
+        }
+      ]
     },
     {
       "columns": [
@@ -5305,6 +5363,10 @@
           "name": "Register entry"
         },
         {
+          "field_type": "text",
+          "name": "Registration ID scheme"
+        },
+        {
           "field_type": "currency",
           "name": "Currency code"
         }
@@ -5339,10 +5401,16 @@
           "script": "(steel_get_column \"DIC\")"
         },
         {
+          "column": "Registration ID scheme",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (and (has-var? \"ICO\") (equal? (steel_get_column \"Stat\") \"SK\")) \"0158\" void)"
+        },
+        {
           "column": "Electronic address scheme",
           "description": "",
           "enforcement": "overridable",
-          "script": "(begin \"0245\")"
+          "script": "(if (equal? (steel_get_column \"Stat\") \"SK\") \"0245\" void)"
         }
       ]
     },
@@ -5890,7 +5958,7 @@
           "column": "Tax amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-mul (steel_get_column \"Taxable amount\") (decimal-div (steel_get_column \"VAT rate\") 100))"
+          "script": "(if (has-var? \"VAT rate\") (money-mul (steel_get_column \"Taxable amount\") (decimal-div (steel_get_column \"VAT rate\") 100)) (if (equal? (steel_get_column \"VAT category\") \"O\") (money-mul (steel_get_column \"Taxable amount\") 0) void))"
         },
         {
           "column": "Taxable amount",
@@ -6293,6 +6361,15 @@
             "link_column": "Seller",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Registration ID scheme"
+          },
+          "name": "Seller registration ID scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "IC DPH"
           },
           "name": "Seller vat id"
@@ -6383,6 +6460,15 @@
             "link_column": "Buyer",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Registration ID scheme"
+          },
+          "name": "Buyer registration ID scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "IC DPH"
           },
           "name": "Buyer vat id"
@@ -6434,7 +6520,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "strict",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (money-mul (steel_get_column \"Tax inclusive total\") 0) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\")))"
         },
         {
           "column": "Discount total",
@@ -6499,6 +6585,18 @@
             "required": true
           },
           "column": "Currency code"
+        },
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "EUR"
+              ]
+            }
+          },
+          "column": "VAT currency code"
         },
         {
           "changes": {
@@ -7131,7 +7229,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") 0) void) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
+          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))) void) (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))))"
         }
       ],
       "unique_groups": [
