@@ -129,6 +129,7 @@ pub(crate) struct Template {
     /// The mapping's name.
     pub name: String,
     pub root: Element,
+    pub(super) rules: Vec<super::links::Rule>,
     pub scopes: Vec<Scope>,
     pub namespaces: Vec<(String, String)>,
 }
@@ -234,6 +235,7 @@ impl Template {
         }
 
         let mut root = Element::new(mapping.root.clone(), root_namespace, 1);
+        let mut imported = BTreeSet::new();
         for (ordinal, node) in mapping.nodes.iter().enumerate() {
             let mut element = &mut root;
             for (depth, step) in node.path.elements.iter().enumerate() {
@@ -361,6 +363,7 @@ impl Template {
                         node.path
                     )));
                 }
+                imported.insert((scope, import.clone()));
                 slot.import = Some(import);
             }
             if slot.is_empty() {
@@ -371,12 +374,28 @@ impl Template {
             }
         }
         settle(&mut root)?;
+        for rule in &mapping.rules {
+            rule.validate(&scopes, &imported)?;
+        }
         Ok(Self {
             name: mapping.name.clone(),
             root,
             scopes,
+            rules: mapping.rules.clone(),
             namespaces: mapping.namespaces.clone(),
         })
+    }
+
+    pub(crate) async fn authorize_link_targets(
+        &self,
+        db: &crate::db::DatabaseContext,
+        role: &str,
+    ) -> Result<(), Status> {
+        if self.rules.is_empty() {
+            return Ok(());
+        }
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        super::links::authorize(&mut connection, role, &self.rules).await
     }
 
     /// Every table an export reads: the scopes and the rows they link to.

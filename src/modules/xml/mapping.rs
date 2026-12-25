@@ -112,6 +112,7 @@ pub(crate) struct Mapping {
     pub table: TableRef,
     pub root: Name,
     pub namespaces: Vec<(String, String)>,
+    pub(super) rules: Vec<super::links::Rule>,
     pub nodes: Vec<Node>,
 }
 
@@ -133,7 +134,15 @@ impl Mapping {
                 Source::Column { .. } | Source::Constant(_) => {}
             }
         }
+        ids.extend(self.rules.iter().map(|rule| rule.target.target_id));
         ids
+    }
+
+    pub(super) fn definition(&self, profile: &str) -> api::XmlMappingDefinition {
+        api::XmlMappingDefinition {
+            mapping: Some(self.to_proto(profile)),
+            link_rules: self.rules.iter().map(super::links::Rule::to_proto).collect(),
+        }
     }
 
     pub(crate) fn to_proto(&self, profile_name: &str) -> api::XmlMapping {

@@ -1976,6 +1976,7 @@ server-template-da479c300751 = Link '{ $v0 }' display value must be text
 server-template-ea8abcd4e8cf = Link '{ $v0 }' has no row in '{ $v1 }' displayed as '{ $v2 }'
 server-template-5ef19c2b0b32 = Link '{ $v0 }' matches more than one row in '{ $v1 }' displayed as '{ $v2 }'; give the row id instead
 server-import-link-match-missing = Link '{ $link }' does not say what its text is matched by
+server-xml-link-rule = Check the rule for link “{ $link }”. Use a separate link and compare imported columns of the same type as the target columns.
 server-import-link-match-column = Link '{ $link }' cannot be matched by column '{ $column }' of '{ $table }'
 server-import-link-match-unreadable = Matching link '{ $link }' by a column takes read access to '{ $table }'
 server-import-link-match-none = Link '{ $link }' has no row in '{ $table }' where '{ $column }' is '{ $value }'

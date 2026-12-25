@@ -50,6 +50,7 @@ fn value(table_id: i64, physical: &str) -> Source {
 fn invoice_mapping() -> Mapping {
     let invoices = table(1, "invoices");
     Mapping {
+        rules: Vec::new(),
         name: "invoice".into(),
         table: invoices.clone(),
         root: Name::parse("Invoice").unwrap(),
@@ -966,7 +967,7 @@ pub(crate) mod database {
             let kept = rejected.import.unwrap();
             assert!(!kept.error.is_empty());
             assert!(kept.needs_revision);
-            let stored = service::get_import(&db, PROFILE, kept.id).await.unwrap();
+            let stored = service::get_import(&db, PROFILE, kept.id, crate::auth::rbac::SUPERADMIN).await.unwrap();
             assert_eq!(stored.xml, unreadable);
         }
         let rows_after: i64 = sqlx::query_scalar("SELECT count(*) FROM xml_imports")
@@ -990,6 +991,7 @@ pub(crate) mod database {
                     needs_revision: true,
                     ..Default::default()
                 },
+                crate::auth::rbac::SUPERADMIN,
             )
             .await
             .unwrap()
@@ -997,7 +999,7 @@ pub(crate) mod database {
             .len()
         }
         assert_eq!(needing_revision(&db).await, 4);
-        let revised = service::revise_import(&db, PROFILE, kept.id, writer.actor)
+        let revised = service::revise_import(&db, PROFILE, kept.id, writer.actor, crate::auth::rbac::SUPERADMIN)
             .await
             .unwrap();
         assert!(!revised.needs_revision);

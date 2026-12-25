@@ -57,7 +57,8 @@ impl Capability for XmlCapability {
         let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT column_meta.id FROM table_definition_columns column_meta
              WHERE column_meta.table_definition_id = $1
-               AND EXISTS (SELECT 1 FROM xml_mapping_nodes node WHERE node.column_id = column_meta.id OR node.via_column_id = column_meta.id)
+               AND (EXISTS (SELECT 1 FROM xml_mapping_nodes node WHERE node.column_id = column_meta.id OR node.via_column_id = column_meta.id)
+                    OR EXISTS (SELECT 1 FROM xml_link_pairs pair WHERE column_meta.id IN (pair.link_id, pair.source_id, pair.target_id)))
              ORDER BY column_meta.id",
             table_definition_id,
         )
@@ -95,6 +96,11 @@ impl Capability for XmlCapability {
             let used: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)
                      OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1)
+                     OR EXISTS (
+                         SELECT 1 FROM xml_link_pairs pair
+                         JOIN table_definition_columns target ON target.id = pair.target_id
+                         WHERE target.table_definition_id = $1
+                     )
                      OR EXISTS (
                          SELECT 1 FROM xml_mapping_nodes node
                          JOIN table_definition_links link ON link.column_id = node.via_column_id

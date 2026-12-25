@@ -39,6 +39,8 @@ pub(crate) struct LinkTarget {
     pub(crate) target_id: i64,
     pub(crate) target_table: String,
     read_source: String,
+    source: crate::catalog::shared::table_source::TableSource,
+    active: tokio::sync::OnceCell<String>,
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
@@ -46,6 +48,26 @@ pub(crate) struct LinkTarget {
     /// Every column of the target under its public name, for an import that
     /// matches the link by one of them.
     pub(crate) columns: Vec<(String, DisplayColumn)>,
+}
+
+impl LinkTarget {
+    /// Compile the owner path once per rule. The predicate still reads the
+    /// current retirement state on every lookup.
+    async fn active_candidates(&self, connection: &mut PgConnection) -> Result<String, Status> {
+        let mut active = if self.source.storage.as_ref().is_none_or(|storage| storage.deletion.is_soft_delete()) {
+            "candidate.deleted = FALSE".to_owned()
+        } else {
+            "TRUE".to_owned()
+        };
+        if self.source.has_retirement_columns() {
+            let view = crate::tables_data::RetirementView::load(connection, self.target_id, &self.source).await?;
+            active.push_str(&format!(
+                " AND NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = candidate.id AND retired.retired_at IS NOT NULL)",
+                view.relation,
+            ));
+        }
+        Ok(active)
+    }
 }
 
 /// A physical column of a link's target.
@@ -74,6 +96,7 @@ type LabelKey = (i64, Option<String>);
 
 #[derive(Clone, Copy)]
 pub(crate) enum LabelMatch {
+    Missing,
     Unique(i64),
     Ambiguous,
 }
@@ -195,22 +218,12 @@ pub(crate) async fn resolve_label(
     label: &str,
     ids_by_label: Option<&mut LabelMatches>,
 ) -> Result<i64, Status> {
-    let key = (link.target_id, matched_column.map(|_| columns[0].name.clone()));
-    let owned;
-    let labels: &HashMap<String, LabelMatch> = match ids_by_label {
-        Some(cache) => match cache.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(label_index(connection, link, columns).await?),
-        },
-        None => {
-            owned = label_index(connection, link, columns).await?;
-            &owned
-        }
-    };
-    let target_row_id = match labels.get(label) {
-        Some(LabelMatch::Unique(id)) => *id,
+    let target_row_id = match find_link(connection, link, LinkSearch::Label {
+        columns, matched_column, label, ids_by_label,
+    }).await? {
+        LabelMatch::Unique(id) => id,
         found => {
-            let none = found.is_none();
+            let none = matches!(found, LabelMatch::Missing);
             let status = match matched_column {
                 Some(column) => crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -265,6 +278,57 @@ pub(crate) async fn resolve_label(
     Ok(target_row_id)
 }
 
+pub(crate) enum LinkSearch<'a> {
+    Label {
+        columns: &'a [DisplayColumn],
+        matched_column: Option<&'a str>,
+        label: &'a str,
+        ids_by_label: Option<&'a mut LabelMatches>,
+    },
+    Values {
+        predicate: sqlx::AssertSqlSafe<String>,
+        parameters: sqlx::postgres::PgArguments,
+    },
+}
+
+/// Labels use the bulk import index. Typed predicates run on the current
+/// transaction so they also see rows just written by this document.
+pub(crate) async fn find_link(
+    connection: &mut PgConnection,
+    link: &LinkTarget,
+    search: LinkSearch<'_>,
+) -> Result<LabelMatch, Status> {
+    let (columns, matched_column, label, ids_by_label) = match search {
+        LinkSearch::Values { predicate, parameters } => {
+            let active = link.active.get_or_try_init(|| link.active_candidates(connection)).await?;
+            let sql = format!("SELECT id FROM {} candidate WHERE {} AND {} LIMIT 2",
+                link.read_source, active, predicate.0);
+            let ids = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), parameters)
+                .fetch_all(connection).await.map_err(crate::error::internal)?;
+            return Ok(match ids.as_slice() {
+                [] => LabelMatch::Missing,
+                [id] => LabelMatch::Unique(*id),
+                _ => LabelMatch::Ambiguous,
+            });
+        }
+        LinkSearch::Label { columns, matched_column, label, ids_by_label } =>
+            (columns, matched_column, label, ids_by_label),
+    };
+    let key = (link.target_id, matched_column.map(|_| columns[0].name.clone()));
+    let owned;
+    let labels: &HashMap<String, LabelMatch> = match ids_by_label {
+        Some(cache) => match cache.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(label_index(connection, link, columns).await?),
+        },
+        None => {
+            owned = label_index(connection, link, columns).await?;
+            &owned
+        }
+    };
+    Ok(labels.get(label).copied().unwrap_or(LabelMatch::Missing))
+}
+
 async fn label_index(
     connection: &mut PgConnection,
     link: &LinkTarget,
@@ -309,14 +373,15 @@ pub(crate) async fn load_link_targets(
     for row in rows {
         let target_id = row.target_id;
         let columns = target_columns(&mut *connection, target_id).await?;
+        let source = crate::catalog::shared::table_source::load(&mut *connection, target_id).await?;
         links.push(LinkTarget {
             link_name: row.link_name,
             display_name: row.display_name,
             target_id,
             target_table: row.target_table,
-            read_source: crate::catalog::shared::table_source::load(&mut *connection, target_id)
-                .await?
-                .read_sql(),
+            read_source: source.read_sql(),
+            source,
+            active: tokio::sync::OnceCell::new(),
             display_columns: display_columns(&columns, &row.row_display_columns)?,
             columns,
         });
