@@ -24,13 +24,21 @@ pub(in crate::modules::einvoicing) fn domestic_party(root: Node<'_>, party: &'st
 
 pub(super) enum Deadline {
     AsConfigured,
+    Unknown,
     Payment(Option<Date>),
     Issue(Option<Date>),
 }
 
 pub(super) fn deadline(document: &XmlElement) -> Deadline {
     let root = Node(document);
-    if DocumentType::of(document) == Some(DocumentType::TaxInvoice) && domestic_party(root, "AccountingSupplierParty") {
+    use DocumentType as D;
+    let kind = DocumentType::of(document);
+    if matches!(kind, Some(D::Correction | D::DebitNote | D::SelfBilledDebitNote
+        | D::CreditNote | D::FactoredCreditNote | D::SelfBilledCreditNote))
+    {
+        return Deadline::Unknown;
+    }
+    if kind == Some(D::TaxInvoice) && domestic_party(root, "AccountingSupplierParty") {
         let issued = root.value("IssueDate").ok().and_then(|value| value.parse::<Date>().ok());
         let point = root.children(CBC, "TaxPointDate").next();
         // For a same-day receipt the issue date also identifies the payment date.

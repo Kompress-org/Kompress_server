@@ -158,7 +158,7 @@ pub(super) mod database {
             rules.push(api::Rule {
                 message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
                 ..super::rule(
-                    &format!("cac:{party}/cac:Party/cbc:EndpointID/@schemeID"),
+                    &format!("cac:{party}/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID"),
                     false,
                     &["0245"],
                     Warning,

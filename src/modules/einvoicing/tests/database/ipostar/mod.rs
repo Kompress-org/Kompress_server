@@ -129,6 +129,7 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
     for code in invoices::TYPES {
         let doc = invoice(&db, sender, sender, code, date, Case::Kind(code), invoices::Validator::Fixture).await;
         assert!(doc.check.can_send, "{code}{}", report::issues(&doc.check));
+        assert_eq!(doc.check.due_date.is_empty(), matches!(code, "381" | "383" | "384" | "396" | "80" | "84" | "527" | "261"));
         let request = api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
             xml_sha256: doc.check.xml_sha256, ..Default::default()

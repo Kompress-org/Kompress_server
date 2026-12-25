@@ -82,7 +82,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -91,7 +91,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             }
@@ -130,7 +130,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -139,7 +139,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -185,7 +185,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -194,7 +194,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             }
@@ -233,7 +233,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -242,7 +242,7 @@
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
             },
@@ -411,8 +411,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -486,8 +485,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -1180,8 +1178,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -1255,8 +1252,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -1945,8 +1941,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -2020,8 +2015,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -2715,8 +2709,7 @@
           {
             "column": "Seller electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "SEPA creditor ID",
@@ -2790,8 +2783,7 @@
           {
             "column": "Buyer electronic address scheme",
             "direction": "export",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245"
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID"
           },
           {
             "column": "Buyer street",
@@ -5368,7 +5360,7 @@
           "column": "Electronic address scheme",
           "description": "",
           "enforcement": "overridable",
-          "script": "(begin \"0245\")"
+          "script": "(if (equal? (steel_get_column \"Stat\") \"SK\") \"0245\" void)"
         }
       ]
     },
