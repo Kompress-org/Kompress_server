@@ -102,6 +102,7 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     deposit(s, w, p).await;
     settle(s, w, p).await;
     outside(s, w, p).await;
+    credit(s, w, p).await;
 }
 async fn load(s: &grpc::Service, p: &str) -> (Catalog, api::Settings) {
     let mut conn = s.db.acquire().await.unwrap();
@@ -886,4 +887,146 @@ async fn outside(s: &grpc::Service, w: &Writer, p: &str) {
     assert!(draft.taxes[0].rate.is_empty());
     assert_eq!(draft.taxes[0].tax, amount("0"));
     assert_eq!(draft.payable, amount("10"));
+}
+async fn credit(s: &grpc::Service, w: &Writer, p: &str) {
+    let (c, _) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
+    let id = |name| c.get(&role(name)).unwrap().id;
+    let data = c
+        .snapshot(&mut conn, CLERK, &[id(SENT), id(ORDERS)].into(), &[])
+        .await
+        .unwrap();
+    let read = |row, name| c.read(row, name).unwrap();
+    let original = data
+        .rows(id(SENT))
+        .unwrap()
+        .iter()
+        .find(|row| read(row, "Number") == text("X1"))
+        .unwrap();
+    let order = data
+        .rows(id(ORDERS))
+        .unwrap()
+        .iter()
+        .find(|row| read(row, "Sent").link_id() == Some(original.id))
+        .and_then(|row| read(row, "Order").link_id())
+        .unwrap();
+    issue(s, &c, original.id).await;
+    let note = insert(
+        s,
+        w,
+        &c,
+        &role(SENT),
+        &[
+            ("Number", text("D1")),
+            ("Type code", text("381")),
+            ("Issue date", Cell::Temporal("2027-01-22".into())),
+            ("Currency code", text("EUR")),
+            ("Seller", read(original, "Seller")),
+            ("Buyer", read(original, "Buyer")),
+        ],
+    )
+    .await;
+    let vat = insert(
+        s,
+        w,
+        &c,
+        &role(VAT),
+        &[
+            ("Invoice", link(note)),
+            ("VAT category", text("O")),
+            ("Tax amount", eur("0")),
+        ],
+    )
+    .await;
+    insert(
+        s,
+        w,
+        &c,
+        &role(LINES),
+        &[
+            ("Invoice", link(note)),
+            ("Line ID", text(1)),
+            ("Item", text("Returned")),
+            ("Quantity", Cell::Decimal(1.into())),
+            ("Unit price", eur("10")),
+            ("VAT row", link(vat)),
+        ],
+    )
+    .await;
+    insert(
+        s,
+        w,
+        &c,
+        &role(REFS),
+        &[
+            ("Invoice", link(note)),
+            ("Original invoice", link(original.id)),
+            ("Purpose", text("change")),
+        ],
+    )
+    .await;
+    issue(s, &c, note).await;
+    let view = do_it(s, w, &command(p, Action::Dashboard)).await;
+    let waiting = view.states.iter().find(|v| v.label == "D1").unwrap();
+    assert_eq!(waiting.next(), api::Next::Claim);
+    assert_eq!(waiting.order, order);
+    do_it(
+        s,
+        w,
+        &api::Request {
+            sent: note,
+            order,
+            ..command(p, Action::Take)
+        },
+    )
+    .await;
+    let view = do_it(s, w, &command(p, Action::Dashboard)).await;
+    let doc = |number: &str| {
+        view.states
+            .iter()
+            .find(|v| v.label == number)
+            .unwrap()
+            .document
+    };
+    let docs = [doc("X1"), doc("D1")];
+    let mut sides = vec![];
+    for document in docs {
+        let booked = do_it(
+            s,
+            w,
+            &api::Request {
+                document,
+                ..command(p, Action::Book)
+            },
+        )
+        .await;
+        let mut rows = booked.posting.unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.amount == amount("10")));
+        rows.sort_by_key(|r| r.side);
+        sides.push(rows.into_iter().map(|r| r.account).collect::<Vec<_>>());
+    }
+    sides[1].reverse();
+    assert_eq!(sides[0], sides[1]);
+    let view = do_it(s, w, &command(p, Action::Dashboard)).await;
+    let state = view.states.iter().find(|v| v.document == docs[1]).unwrap();
+    assert_eq!(state.next(), api::Next::SetOff);
+    do_it(
+        s,
+        w,
+        &api::Request {
+            document: docs[0],
+            other_document: docs[1],
+            date: "2027-01-23".into(),
+            amount: amount("10"),
+            ..command(p, Action::Offset)
+        },
+    )
+    .await;
+    let view = do_it(s, w, &command(p, Action::Dashboard)).await;
+    for document in docs {
+        let state = view.states.iter().find(|v| v.document == document).unwrap();
+        assert_eq!(state.unpaid, amount("0"));
+        assert_eq!(state.phase(), api::Phase::Paid);
+    }
 }
