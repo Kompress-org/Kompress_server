@@ -6,10 +6,10 @@ use common::proto::kompress::einvoicing::Preset;
 use super::format::{Issue, Severity};
 use super::received::{CAC, CREDIT_NOTE, INVOICE};
 use super::ubl::Node;
+use crate::modules::xml::XmlElement;
 
 mod document_type;
-pub(super) use document_type::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
-use crate::modules::xml::XmlElement;
+pub(super) use document_type::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS, check_document};
 
 pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bis3.json");
 
