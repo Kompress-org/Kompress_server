@@ -254,6 +254,7 @@ pub(crate) async fn import(
 /// A document kept in the import history, with its rows when it was
 /// imported.
 pub(crate) struct KeptImport {
+    pub rejection: Option<tonic::Code>,
     pub import_id: i64,
     /// Why nothing was imported.
     pub error: String,
@@ -331,6 +332,7 @@ pub(crate) async fn import_kept_on(
     .await?;
     let error = error.to_string();
     Ok(KeptImport {
+        rejection: attempt.as_ref().err().map(Status::code),
         import_id,
         error,
         pending: attempt.ok().map(|(inserted, _)| PendingImport {

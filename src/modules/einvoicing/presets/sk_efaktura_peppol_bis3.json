@@ -6356,6 +6356,14 @@
           "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (money-mul total 0) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
         }
       ],
+      "unique_groups": [
+        {
+          "columns": [
+            "Seller",
+            "Number"
+          ]
+        }
+      ],
       "validations": [
         {
           "changes": {
@@ -6996,6 +7004,16 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul total 0) (void)) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
+        }
+      ],
+      "unique_groups": [
+        {
+          "columns": [
+            "Seller electronic address scheme",
+            "Seller electronic address",
+            "Number",
+            "Issue date"
+          ]
         }
       ]
     },

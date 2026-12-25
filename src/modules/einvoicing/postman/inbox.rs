@@ -439,7 +439,12 @@ impl Inbox<'_> {
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
                 let imported = self.import(&mut tx, &claimed).await?;
-                (Some(imported.import_id), imported.error, imported.pending)
+                let error = if imported.rejection == Some(tonic::Code::AlreadyExists) {
+                    crate::i18n::text("server-27d1d4b6dceb")
+                } else {
+                    imported.error
+                };
+                (Some(imported.import_id), error, imported.pending)
             }
             Err(error) => (None, error, None),
         };
