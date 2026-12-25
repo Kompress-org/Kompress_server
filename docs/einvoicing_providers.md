@@ -38,6 +38,8 @@ the correction. A credit note has its own lines.
 See [Slovak VAT and advances](einvoicing_advances.md) for foreign currency
 invoices, tax point dates, payment receipts and deductions on final invoices.
 See [Invoice details](einvoicing_details.md) for additional billing fields.
+See [Document types and channels](einvoicing_billing_types.md) for debit notes,
+factoring, Self-Billing and profiles that already use an earlier preset.
 
 If the server stops after saving the provider’s answer, a background task
 retries the lock change and any missing archive entry about once a minute.
