@@ -1,5 +1,6 @@
 use super::*;
-use crate::{auth::rbac::SUPERADMIN, table_definition as td};
+use crate::{auth::rbac, table_definition as td};
+const CLERK: &str = "accountant";
 use common::proto::kompress::table_definition as proto;
 
 async fn import(s: &grpc::Service, w: &Writer, p: &str, json: &str) {
@@ -44,6 +45,19 @@ async fn insert(
 #[sqlx::test(migrations = false)]
 async fn workflow_from_erp(pool: sqlx::PgPool) {
     let (db, actor) = crate::modules::xml::tests::database::setup(&pool, &[]).await;
+    sqlx::query(
+        "INSERT INTO role_permissions(role,object,action)
+        SELECT role,'data:*',action FROM unnest(ARRAY['guest','accountant']) role
+        CROSS JOIN unnest(ARRAY['read','insert','update','delete']) action",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO role_permissions(role,object,action) VALUES ('guest','data:global/einvoices','deny_insert')")
+        .execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() {
+        rbac::reload(&pool).await.unwrap();
+    }
     let (indexer, _receiver) = tokio::sync::mpsc::channel(256);
     let service = grpc::Service { db, indexer };
     let s = &service;
@@ -166,7 +180,7 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         action: Action::Create.into(),
         ..Default::default()
     };
-    let preview = attempt(s, &request, SUPERADMIN, w)
+    let preview = attempt(s, &request, CLERK, w)
         .await
         .unwrap()
         .preview
@@ -174,15 +188,21 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     assert!(!preview.questions.is_empty());
     insert(s, w, &c, &role(PARTIES), &[("Firma", link(reg))]).await;
     request.apply = true;
-    assert!(attempt(s, &request, "no_access", w).await.is_err());
-    let ids = attempt(s, &request, SUPERADMIN, w).await.unwrap().ids;
+    assert_eq!(
+        attempt(s, &request, rbac::GUEST, w)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+    let ids = attempt(s, &request, CLERK, w).await.unwrap().ids;
     assert_eq!(ids.len(), 9);
-    assert!(attempt(s, &request, SUPERADMIN, w).await.is_err());
+    assert!(attempt(s, &request, CLERK, w).await.is_err());
     let id = |name| c.get(&role(name)).unwrap().id;
     let data = c
         .snapshot(
             &mut conn,
-            SUPERADMIN,
+            CLERK,
             &[id(SENT), id(VAT), id(LINES), id(ACCOUNTS)].into(),
             &[],
         )
@@ -201,7 +221,7 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     request.action = Action::Differences.into();
     request.apply = false;
     assert!(
-        attempt(s, &request, SUPERADMIN, w)
+        attempt(s, &request, CLERK, w)
             .await
             .unwrap()
             .preview
@@ -211,9 +231,9 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     );
     request.action = Action::Refill.into();
     request.apply = true;
-    attempt(s, &request, SUPERADMIN, w).await.unwrap();
+    attempt(s, &request, CLERK, w).await.unwrap();
     request.action = Action::Discard.into();
-    attempt(s, &request, SUPERADMIN, w).await.unwrap();
+    attempt(s, &request, CLERK, w).await.unwrap();
     let exported = td::export_profile_blueprint(
         &s.db,
         proto::ExportProfileBlueprintRequest {
@@ -280,9 +300,9 @@ async fn purchase(
         apply: true,
         ..Default::default()
     };
-    let doc = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
+    let doc = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
     r.profile = "fiscal_two".into();
-    assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+    assert!(attempt(s, &r, CLERK, w).await.is_err());
     r.action = Action::Pay.into();
     r.document = doc;
     r.date = "2027-01-09".into();
@@ -291,12 +311,12 @@ async fn purchase(
         r.amount = Some(common::iso_money::money_to_proto(
             &common::iso_money::money_from_strings("EUR", v).unwrap(),
         ));
-        attempt(s, &r, SUPERADMIN, w).await.unwrap();
+        attempt(s, &r, CLERK, w).await.unwrap();
     }
     let mut conn = s.db.acquire().await.unwrap();
     let id = c.get(&role(DOCS)).unwrap().id;
     let data = c
-        .snapshot(&mut conn, SUPERADMIN, &[id].into(), &[])
+        .snapshot(&mut conn, CLERK, &[id].into(), &[])
         .await
         .unwrap();
     assert_eq!(
@@ -363,7 +383,7 @@ async fn purchase(
     r.action = Action::Book.into();
     r.apply = false;
     assert_eq!(
-        attempt(s, &r, SUPERADMIN, w)
+        attempt(s, &r, CLERK, w)
             .await
             .unwrap()
             .posting
@@ -373,10 +393,10 @@ async fn purchase(
         2
     );
     r.apply = true;
-    r.booking = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
-    assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+    r.booking = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
+    assert!(attempt(s, &r, CLERK, w).await.is_err());
     r.action = Action::Undo.into();
-    attempt(s, &r, SUPERADMIN, w).await.unwrap();
+    attempt(s, &r, CLERK, w).await.unwrap();
     r.action = Action::Receive.into();
     for i in 1..=2 {
         r.line = insert(
@@ -394,10 +414,10 @@ async fn purchase(
         )
         .await;
         r.item = if i == 1 { item } else { 0 };
-        let received = attempt(s, &r, SUPERADMIN, w).await.unwrap();
+        let received = attempt(s, &r, CLERK, w).await.unwrap();
         assert_eq!(received.item, item);
         assert_eq!(received.ids.len(), if i == 1 { 4 } else { 3 });
-        assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+        assert!(attempt(s, &r, CLERK, w).await.is_err());
     }
 }
 async fn advances(
@@ -411,7 +431,7 @@ async fn advances(
     let mut conn = s.db.acquire().await.unwrap();
     let rule = c.get(&role(RULES)).unwrap().id;
     let data = c
-        .snapshot(&mut conn, SUPERADMIN, &[rule].into(), &[])
+        .snapshot(&mut conn, CLERK, &[rule].into(), &[])
         .await
         .unwrap();
     let standard = data
@@ -434,7 +454,7 @@ async fn advances(
         apply: true,
         ..Default::default()
     };
-    let advance = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
+    let advance = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
     let sent = c.get(&role(SENT)).unwrap().id;
     let delivery = common::proto::kompress::tables_data::RecordDelivery::Delivered as i32;
     sqlx::query("INSERT INTO einvoicing_deliveries(channel_id,schema_id,source_table_id,source_table_ids,record_id,idempotency_key,request_sha256,route,status,record_delivery,document_sha256)
@@ -504,14 +524,14 @@ async fn advances(
             apply: true,
             ..Default::default()
         },
-        SUPERADMIN,
+        CLERK,
         w,
     )
     .await
     .unwrap()
     .ids[0];
     let data = catalog
-        .snapshot(&mut conn, SUPERADMIN, &[sent].into(), &[])
+        .snapshot(&mut conn, CLERK, &[sent].into(), &[])
         .await
         .unwrap();
     for id in [final_id, advance] {

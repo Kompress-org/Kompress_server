@@ -158,6 +158,14 @@ pub(super) async fn attempt(
                 let mut m = invoice::mapping(&s)?.clone();
                 let mut b = c.binder(Mode::Resolve);
                 b.mapping(&mut m)?;
+                if m.steps.len() != 4 || need(&m.source)?.id != need(&s.orders)?.id {
+                    return Err(invalid());
+                }
+                for (step, expected) in m.steps.iter().zip([SENT, VAT, LINES, ACCOUNTS]) {
+                    if need(&step.target)?.id != c.get(&role(expected))?.id {
+                        return Err(invalid());
+                    }
+                }
                 reads.extend(b.refs.tables);
                 reads.insert(need(&s.firms)?.id);
             }
@@ -201,6 +209,15 @@ pub(super) async fn attempt(
             .clone();
             let mut b = c.binder(Mode::Resolve);
             b.mapping(&mut m)?;
+            let warehouse = need(&s.warehouse)?;
+            let card = need(&need(&warehouse.card_item)?.table)?;
+            if m.steps.len() != 2
+                || need(&m.source)?.id != c.get(&role(INLINES))?.id
+                || need(&m.steps[0].target)?.id != card.id
+                || need(&m.steps[1].target)?.id != need(&s.receipts)?.id
+            {
+                return Err(invalid());
+            }
             reads.extend(b.refs.tables);
             reads.insert(need(&s.items)?.id);
             writes.extend(b.refs.targets.into_iter().map(|t| (t, INSERT)));

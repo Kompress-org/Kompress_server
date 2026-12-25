@@ -312,6 +312,15 @@ pub(super) async fn install(
     }
     changes.follow(batch.transaction(), Some(w.actor)).await?;
     let mut plan = Plan::default();
+    for target in [RULES, PAIRS] {
+        rbac::authorize_catalogue_on(
+            batch.connection(),
+            rbac::SUPERADMIN,
+            c.get(&role(target))?.id,
+            action::INSERT,
+        )
+        .await?;
+    }
     if created.contains("workflow_vat_rules") {
         for (rate, category, code) in [
             (23, "S", ""),
@@ -341,10 +350,11 @@ pub(super) async fn install(
             .snapshot(
                 batch.connection(),
                 rbac::SUPERADMIN,
-                &[fid].into(),
+                &[fid, c.get(&role(PARTIES))?.id].into(),
                 &[(fid, action::INSERT)],
             )
             .await?;
+        data.row(c.get(&role(PARTIES))?.id, seller)?;
         if !data
             .rows(fid)?
             .iter()
