@@ -21,6 +21,7 @@ BEGIN
            NEW.table_name,
            NEW.columns,
            NEW.indexes,
+           NEW.unique_groups,
            NEW.table_kind,
            NEW.is_global,
            NEW.default_currency,
@@ -35,6 +36,7 @@ BEGIN
            OLD.table_name,
            OLD.columns,
            OLD.indexes,
+           OLD.unique_groups,
            OLD.table_kind,
            OLD.is_global,
            OLD.default_currency,
@@ -67,6 +69,7 @@ CREATE TABLE table_definitions (
     -- tables no superadmin declared (module and system tables).
     recipe JSONB,
     indexes JSONB NOT NULL,
+    unique_groups JSONB NOT NULL DEFAULT '[]',
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system_editable', 'system_locked')),
     is_global BOOLEAN NOT NULL DEFAULT FALSE,
     default_currency TEXT,

@@ -22,6 +22,7 @@ struct TableRecord {
     table_name: String,
     columns: serde_json::Value,
     indexes: serde_json::Value,
+    unique_groups: serde_json::Value,
     row_display_columns: Vec<String>,
     table_kind: ManagedTableKind,
     schema_id: i64,
@@ -74,7 +75,7 @@ pub async fn get_profile_details(
         TableRecord,
         r#"
         SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
-               definition.indexes, definition.row_display_columns,
+               definition.indexes, definition.unique_groups, definition.row_display_columns,
                definition.lifecycle_policy->>'owner_link_column' AS "owner_link?",
                definition.table_kind AS "table_kind: ManagedTableKind",
                definition.schema_id, definition.is_global,
@@ -586,6 +587,9 @@ pub async fn get_profile_details(
             columns.retain(|column| visibility.is_visible(&column.name));
             column_behaviors.retain(|name, _| visibility.is_visible(name));
             scripts.retain(|script| visibility.is_visible(&script.target_column));
+            let mut unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup> =
+                serde_json::from_value(rec.unique_groups).map_err(crate::error::internal)?;
+            unique_groups.retain(|group| group.columns.iter().all(|name| visibility.is_visible(name)));
             indexes.retain(|name| visibility.is_visible(name));
             let row_display_columns = rec
                 .row_display_columns
@@ -647,6 +651,7 @@ pub async fn get_profile_details(
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
                 indexes,
+                unique_groups,
                 carry_rules: Some((&CarryRules {
                     defaults: carry_rules_by_table.remove(&rec.id).unwrap_or_default(),
                     mine: my_carry_rules_by_table.remove(&rec.id),

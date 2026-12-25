@@ -98,6 +98,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -561,6 +562,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -765,6 +767,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -1157,6 +1160,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -1350,6 +1354,7 @@ async fn setup_test_schema_via_handler(
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

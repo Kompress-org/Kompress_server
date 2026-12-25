@@ -52,6 +52,7 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
             field_type: "text".to_string(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -264,6 +265,7 @@ async fn test_empty_table_count(#[future] pool: DatabaseContext) {
             field_type: "text".to_string(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

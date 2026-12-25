@@ -627,6 +627,12 @@ async fn remove_columns(
         .iter()
         .map(|column| column.display_name.as_str())
         .collect::<HashSet<_>>();
+    let mut groups = super::unique_groups::load(tx, table.id).await?;
+    let count = groups.len();
+    groups.retain(|group| !group.columns.iter().any(|name| removed_names.contains(name.as_str())));
+    if groups.len() != count {
+        super::unique_groups::replace(tx, table.id, schema_name, table_name, groups).await?;
+    }
     crate::table_interaction::repo::guard_or_cascade_column_removal(
         tx,
         table.id,

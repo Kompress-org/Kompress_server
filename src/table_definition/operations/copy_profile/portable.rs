@@ -571,6 +571,7 @@ fn validate_declaration_references(
     if table
         .indexes
         .iter()
+        .chain(table.unique_groups.iter().flat_map(|group| &group.columns))
         .any(|index| created.column(table, index).is_none())
     {
         return Err(crate::i18n::status_args(
@@ -1438,6 +1439,7 @@ fn declare_from_recipe(
         default_currency: contract.default_currency.clone(),
         columns: recipe.columns,
         generated_aliases: recipe.generated_aliases,
+        unique_groups: contract.unique_groups.clone(),
         indexes: serde_json::from_value(contract.indexes_json.clone())
             .map_err(|error| export_error(&contract.name, error))?,
         row_display_columns: contract.row_display_columns.clone(),
@@ -1703,6 +1705,7 @@ async fn load_table_contract(
         root_table,
         columns_json: table.columns,
         indexes_json: table.indexes,
+        unique_groups: super::super::unique_groups::load(tx, id).await?,
         row_display_columns: table.row_display_columns,
         default_currency: table.default_currency,
         columns,
@@ -2243,7 +2246,7 @@ fn table_differences(
     for (differs, part) in [
         (expected.validations != actual.validations, BlueprintTablePart::Validations),
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
-        (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
+        (expected.indexes != actual.indexes || expected.unique_groups != actual.unique_groups, BlueprintTablePart::Indexes),
         (
             expected.lifecycle_policy != actual.lifecycle_policy
                 || expected.qr_input_config != actual.qr_input_config
@@ -2284,7 +2287,7 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "field validations differ"
     } else if expected.scripts != actual.scripts {
         "Steel scripts differ"
-    } else if expected.indexes != actual.indexes {
+    } else if expected.indexes != actual.indexes || expected.unique_groups != actual.unique_groups {
         "indexes differ"
     } else if expected.lifecycle_policy != actual.lifecycle_policy {
         "lifecycle policy differs"
@@ -2995,6 +2998,7 @@ async fn create_tables(
             definition
         }).collect();
         request.indexes = Vec::new();
+        request.unique_groups.clear();
         request.row_display_columns = Vec::new();
         request.generated_aliases = creation_aliases(table, &made, &modules)?;
         crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
@@ -3153,6 +3157,10 @@ async fn create_tables(
                 tx, id, physical, false,
             )
             .await?;
+        }
+        if !table.unique_groups.is_empty() {
+            super::super::unique_groups::replace(tx, id, scope_name(table, target),
+                &table.name, table.unique_groups.clone()).await?;
         }
         if !table.indexes.is_empty() {
             let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -3926,6 +3934,7 @@ mod tests {
             )
             .unwrap(),
             indexes_json: serde_json::json!([]),
+            unique_groups: Vec::new(),
             row_display_columns: Vec::new(),
             default_currency: None,
             columns,

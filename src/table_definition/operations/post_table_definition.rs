@@ -35,6 +35,7 @@ pub(crate) struct PreparedTableDefinition {
     stored_columns: Vec<ColumnDeclaration>,
     sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
+    unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     /// Linked table name and the column naming the link, in column order.
     links: Vec<(String, String)>,
     row_display_columns: Vec<String>,
@@ -639,6 +640,7 @@ fn prepare_table_definition_with_scope(
         default_currency,
         stored_columns,
         sql_columns,
+        unique_groups: request.unique_groups,
         indexes,
         links,
         row_display_columns,
@@ -730,6 +732,7 @@ pub(crate) async fn execute_table_definition(
         default_currency,
         mut stored_columns,
         mut sql_columns,
+        unique_groups,
         indexes,
         links,
         row_display_columns,
@@ -905,6 +908,10 @@ pub(crate) async fn execute_table_definition(
         table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+    if !unique_groups.is_empty() {
+        super::unique_groups::replace(tx, created_table.table_definition_id,
+            &managed_table.profile_name, &managed_table.table_name, unique_groups).await?;
+    }
     if matches!(
         table_kind,
         ManagedTableKind::Dynamic | ManagedTableKind::SystemEditable

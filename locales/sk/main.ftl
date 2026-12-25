@@ -3445,3 +3445,8 @@ server-data-menu-conflict = DataMenu sa zmenilo na inom zariadení. Pred uložen
 server-postman-remote-evidence = Poskytovateľ vrátil neplatný doklad o prenose alebo potvrdenie AS4, ktoré sa nepodarilo priradiť k tomuto prenosu.
 server-accounting-amount-column = Ak chcete účtovať na účet v cudzej mene, nastavte accounting_amount_column na stĺpec MONEY v účtovnej mene.
 server-accounting-amount-missing = { $v0 } záznamov do konca obdobia nemá sumu v účtovnej mene a nie je zaúčtovaných: { $v1 }. Pred uzavretím sumu doplňte.
+
+server-group-invalid = V každej skupine vyberte aspoň dva rôzne stĺpce. Každú kombináciu použite iba raz.
+server-group-existing = Niektoré riadky už majú rovnaké hodnoty v stĺpcoch „{ $v0 }“. Najprv odstráňte duplicity.
+server-group-duplicate = Iný riadok už obsahuje túto kombináciu hodnôt v stĺpcoch „{ $v0 }“.
+server-group-help = Zmeňte aspoň jednu hodnotu v stĺpcoch „{ $v0 }“.

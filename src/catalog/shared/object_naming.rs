@@ -82,6 +82,11 @@ pub fn column_unique_index_name(table_name: &str, physical_name: &str) -> String
     format!("idx_{table_name}_{physical_name}_uq")
 }
 
+/// The position in the stored list identifies a group even after alias changes.
+pub fn group_unique_index_name(table_name: &str, position: u32) -> String {
+    format!("idx_{table_name}_ug{position}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

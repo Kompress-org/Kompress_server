@@ -377,12 +377,28 @@ pub fn duplicate_value_status(
     error: &sqlx::Error,
     table_name: &str,
     mappings: &[TableColumnMapping],
+    groups: &[common::proto::kompress::table_definition::UniqueGroup],
 ) -> Option<Status> {
     let database_error = error.as_database_error()?;
     if database_error.code().as_deref() != Some(UNIQUE_VIOLATION) {
         return None;
     }
     let index_name = database_error.constraint()?;
+    if let Some((_, group)) = groups.iter().enumerate().find(|(position, _)| {
+        super::object_naming::group_unique_index_name(table_name, *position as u32) == index_name
+    }) {
+        let column = group.columns.join(", ");
+        let args = &[("v0", column.clone())];
+        return Some(common::grpc_error::with_import_row_problem(crate::i18n::status_args(
+            tonic::Code::AlreadyExists, "server-group-duplicate", args,
+        ), &common::proto::kompress::tables_data::ImportRowProblem {
+            title: crate::i18n::text_args("server-import-unique-title", &[]),
+            column,
+            database: crate::i18n::text_args("server-group-duplicate", args),
+            help: crate::i18n::text_args("server-group-help", args),
+            ..Default::default()
+        }));
+    }
     let mapping = mappings.iter().find(|mapping| {
         column_unique_index_name(table_name, &mapping.physical_name) == index_name
     })?;

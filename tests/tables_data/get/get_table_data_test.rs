@@ -143,6 +143,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
             ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         },
