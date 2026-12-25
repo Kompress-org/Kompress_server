@@ -678,6 +678,8 @@ fn queries_match_every_sibling_unless_indexed() {
         query("cac:Line/cbc:Quantity/@unitCode").values(&document),
         ["C62", "KGM"]
     );
+    assert_eq!(query("cac:Line[cbc:ID='Item A']/cbc:Quantity/@unitCode").values(&document), ["C62"]);
+    assert!(query("cac:Line[cbc:ID='Other']/cbc:Quantity/@unitCode").values(&document).is_empty());
     // Required checks look at every parent: each line, the root once.
     let per_line = query("cac:Line/cbc:Note").find(&document);
     assert_eq!(per_line.len(), 2);
