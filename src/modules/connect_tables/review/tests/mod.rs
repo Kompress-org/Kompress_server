@@ -83,6 +83,15 @@ fn columns_and_prices_use_their_own_rules() {
         rounded,
         Cell::Money(common::iso_money::money_from_strings("EUR", "0.33").unwrap())
     );
+    let box_price = calculate(
+        Operation::Divide,
+        Cell::Money(common::iso_money::money_from_strings("EUR", "10.00").unwrap()),
+        Cell::Integer(96),
+    ).unwrap();
+    let expected = |amount| Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap());
+    assert_eq!(box_price, expected("0.10416667"));
+    let total = calculate(Operation::Multiply, box_price, Cell::Integer(96)).unwrap();
+    assert_eq!(evaluate::fit(total, &column).unwrap(), expected("10.00"));
     column.currency = Some("USD".into());
     assert!(evaluate::fit(price, &column).is_err());
 }

@@ -134,9 +134,9 @@ async fn receive_preset(pool: PgPool) {
         .replace("<a:TaxTotal>", "<a:Delivery><b:ActualDeliveryDate>2026-11-29</b:ActualDeliveryDate></a:Delivery><a:TaxTotal>")
         .replace("</b:Name>", "</b:Name><a:SellersItemIdentification><b:ID>A1</b:ID></a:SellersItemIdentification>")
         .replace("H87\">2", "XBX\">1")
-        .replace(">20.00<", ">10.00<")
-        .replace(">24.00<", ">12.30<")
-        .replace(">4.00<", ">2.30<")
+        .replace(">20.00<", ">9.60<")
+        .replace(">24.00<", ">11.81<")
+        .replace(">4.00<", ">2.21<")
         .replace(">20</b:Percent>", ">23</b:Percent>");
 
     // The same eight digits identify a different Slovak firm in both tables.
@@ -234,11 +234,11 @@ async fn receive_preset(pool: PgPool) {
         initial.rows[1].source_row.to_string()
     );
     assert_eq!(stored[column(receipt, 1)], "96");
-    assert_eq!(stored[column(receipt, 2)], "0.10416667");
+    assert_eq!(stored[column(receipt, 2)], "0.10");
     assert_eq!(stored[column(receipt, 3)], "2026-11-29");
     // The other money column is the total computed by the blueprint's script.
     let total = total_column(&f, receipt).await;
-    assert_eq!(stored[&total], "10.00");
+    assert_eq!(stored[&total], "9.60");
 
     let same_unit = invoice(xml.replace("{NUMBER}", "Receipt-2")).await;
     let remembered = f.preview(&same_unit).await.unwrap();
@@ -254,8 +254,8 @@ async fn receive_preset(pool: PgPool) {
             .replace("Stuhl", "Chair")
             .replace(">S<", ">AE<")
             .replace(">23</b:Percent>", ">0</b:Percent>")
-            .replace(">12.30<", ">10.00<")
-            .replace(">2.30<", ">0.00<"),
+            .replace(">11.81<", ">9.60<")
+            .replace(">2.21<", ">0.00<"),
     )
     .await;
     let other = f.preview(&pieces).await.unwrap();

@@ -1,14 +1,11 @@
 use super::*;
 use crate::{
-    catalog::{
-        repo::tables,
-        shared::{schema_qualifier::qualified_table_name, table_data_state::table_has_rows},
-    },
+    catalog::{repo::tables, shared::table_data_state::table_has_rows},
     modules::xml::tests::database::{self, PROFILE},
     table_definition as td,
 };
 use common::proto::kompress::table_definition as proto;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
@@ -209,11 +206,23 @@ async fn receipt_roundtrip(pool: PgPool) {
     drop(conn);
 
     let item = current.groups[1].targets[0].table.as_ref().unwrap();
-    let relation = qualified_table_name(year, &item.name);
-    sqlx::query(AssertSqlSafe(format!(
-        "INSERT INTO {relation} DEFAULT VALUES"
-    )))
-    .execute(&pool)
+    let (indexer, _rx) = tokio::sync::mpsc::channel(16);
+    let name = current.groups[1].targets[0].pairs[1]
+        .column
+        .as_ref()
+        .unwrap();
+    crate::tables_data::post_table_data(
+        db.pool(),
+        common::proto::kompress::tables_data::PostTableDataRequest {
+            profile_name: year.into(),
+            table_name: item.name.clone(),
+            data: common::cell_input::value_writes([(
+                name.name.clone(),
+                crate::catalog::shared::cell::Cell::Text("Sample".into()).to_proto(),
+            )]),
+        },
+        &indexer,
+    )
     .await
     .unwrap();
     let exported = td::export_profile_blueprint(
