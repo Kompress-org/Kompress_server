@@ -2790,6 +2790,7 @@ server-duplicate-stale = Zdrojový nebo propojený záznam se změnil. Znovu zko
 server-duplicate-unsupported = Kopírovat lze pouze běžné záznamy s platnou strukturou vlastnictví.
 server-duplicate-hidden = Nemáte oprávnění ke kontrole všech polí této kopie.
 server-duplicate-limit = Kopie by obsahovala více než { $limit } záznamů. Nebyly vytvořeny žádné záznamy.
+server-duplicate-required-link = Zkontrolujte tabulku „{ $table }“. Povinný odkaz „{ $column }“ nemá v kopii dostupný cíl.
 server-duplicate-input = Pole „{ $column }“ při kopírování tohoto záznamu nelze upravit.
 server-lookup-retarget = Před změnou odkazu „{ $column }“ odemkněte záznam.
 server-owner-required = Každý nesmazaný řádek musí odkazovat na existujícího vlastníka. Před zapnutím vlastnictví doplňte chybějící odkazy.
