@@ -30,11 +30,15 @@ async fn data(f: &Fixture, result: &api::Allowed, target: &api::Target) -> HashM
         .iter()
         .find(|row| row.table == target.table)
         .unwrap();
+    stored_row(f, written).await
+}
+
+async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<String, String> {
     tables_data::get_table_data(
         &f.api.db,
         GetTableDataRequest {
             profile_name: YEAR.into(),
-            table_name: target.table.as_ref().unwrap().name.clone(),
+            table_name: written.table.as_ref().unwrap().name.clone(),
             id: written.row,
         },
     )
@@ -52,7 +56,7 @@ async fn receipt_preset_from_put_to_allow(pool: PgPool) {
         .unwrap();
 }
 
-async fn receive_preset(pool: PgPool) {
+async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     setup::tests::import_year(&db, writer.actor, YEAR).await;
     let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
@@ -97,6 +101,11 @@ async fn receive_preset(pool: PgPool) {
         api: ReviewService { db, indexer },
         actor,
     };
+    (f, writer, saved)
+}
+
+async fn receive_preset(pool: PgPool) {
+    let (f, writer, saved) = installed(pool).await;
     let db = &f.api.db;
     let group = &saved.groups[1];
     let firm = &saved.groups[0].targets[0];
@@ -220,13 +229,8 @@ async fn receive_preset(pool: PgPool) {
     assert_eq!(stored[column(receipt, 1)], "96");
     assert_eq!(stored[column(receipt, 3)], "2026-11-29");
     // The other money column is the total computed by the blueprint's script.
-    let total = columns::by_table(db.pool(), receipt.table.as_ref().unwrap().id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|c| c.field_type.is_money() && c.display_name != column(receipt, 2))
-        .unwrap();
-    assert_eq!(stored[&total.display_name], "10.00");
+    let total = total_column(&f, receipt).await;
+    assert_eq!(stored[&total], "10.00");
 
     let same_unit = invoice(xml.replace("{NUMBER}", "Receipt-2")).await;
     let remembered = f.preview(&same_unit).await.unwrap();
@@ -283,4 +287,136 @@ async fn receive_preset(pool: PgPool) {
     );
     let result = f.allow(&pieces, &answered).await.unwrap();
     assert!(result.rows.iter().all(|r| r.table != item.table));
+}
+
+async fn total_column(f: &Fixture, receipt: &api::Target) -> String {
+    columns::by_table(f.api.db.pool(), receipt.table.as_ref().unwrap().id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.field_type.is_money() && c.display_name != column(receipt, 2))
+        .unwrap()
+        .display_name
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
+#[serial_test::serial]
+async fn whole_invoice_discount_reaches_the_receipts(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), discounts(pool))
+        .await
+        .unwrap();
+}
+
+async fn discounts(pool: PgPool) {
+    let (f, writer, saved) = installed(pool).await;
+    let db = &f.api.db;
+    let group = &saved.groups[1];
+    let item = &group.targets[0];
+    let receipt = &group.targets[2];
+    let total = total_column(&f, receipt).await;
+    let item_id = f
+        .insert(
+            YEAR,
+            &item.table.as_ref().unwrap().name,
+            &[(column(item, 1), text("Chair"))],
+        )
+        .await;
+    sqlx::query(
+        "INSERT INTO company_directory (schema_id, name, country_code, vat_id)
+         SELECT id, 'Supplier', 'AT', 'ATU12345678' FROM schemas WHERE name = 'global'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let template = service::template(db, "global", "Peppol invoice (received)")
+        .await
+        .unwrap();
+
+    let original = include_str!("../../../einvoicing/tests/database/ipostar/fixtures/foreign.xml");
+    let (header, _) = original.split_once("<a:InvoiceLine>").unwrap();
+    for (number, rate, amounts, expected) in [
+        (
+            "Discount",
+            "<b:Percent>23</b:Percent>",
+            [(60, 23), (40, 23), (10, 5)],
+            ["54.00", "36.00", "10.00"],
+        ),
+        ("Thirds", "", [(10, 23); 3], ["6.67", "6.66", "6.67"]),
+    ] {
+        let changes = format!(
+            r#"
+          <a:AllowanceCharge>
+            <b:ChargeIndicator>false</b:ChargeIndicator><b:Amount currencyID="EUR">10.00</b:Amount>
+            <a:TaxCategory><b:ID>S</b:ID>{rate}<a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:TaxCategory>
+          </a:AllowanceCharge>
+          <a:AllowanceCharge>
+            <b:ChargeIndicator>true</b:ChargeIndicator><b:Amount currencyID="EUR">5.00</b:Amount>
+            <a:TaxCategory><b:ID>S</b:ID><b:Percent>23</b:Percent><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:TaxCategory>
+          </a:AllowanceCharge>
+          <a:TaxTotal>"#
+        );
+        let mut xml = header
+            .replace("{DIC}", "2020000001")
+            .replace("{NUMBER}", number)
+            .replace("<a:TaxTotal>", &changes);
+        for (i, (amount, rate)) in amounts.into_iter().enumerate() {
+            xml.push_str(&format!(r#"
+              <a:InvoiceLine><b:ID>L{i}</b:ID><b:InvoicedQuantity unitCode="H87">1</b:InvoicedQuantity>
+                <b:LineExtensionAmount currencyID="EUR">{amount}.00</b:LineExtensionAmount>
+                <a:Item><b:Name>Chair {i}</b:Name>
+                  <a:ClassifiedTaxCategory><b:ID>S</b:ID><b:Percent>{rate}</b:Percent><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:ClassifiedTaxCategory>
+                </a:Item>
+              </a:InvoiceLine>"#));
+        }
+        xml.push_str("</Invoice>");
+        let imported = service::import(db, &f.api.indexer, &writer, "global", &template, &xml)
+            .await
+            .unwrap();
+        let mut request = api::ReviewRequest {
+            profile: YEAR.into(),
+            connection: saved.name.clone(),
+            source: imported.record.unwrap().record_id,
+            answers: vec![],
+        };
+        let preview = f.preview(&request).await.unwrap();
+        for row in preview.rows.iter().filter(|row| row.group == group.key) {
+            request.answers.push(api::Answer {
+                group: group.key.clone(),
+                source_row: row.source_row,
+                rows: [(item.key.clone(), item_id)].into(),
+                ..Default::default()
+            });
+        }
+        let shown = f.preview(&request).await.unwrap();
+        assert!(shown.complete);
+        if !rate.is_empty() {
+            let part = api::Field {
+                name: "Zľava z celej faktúry".into(),
+                value: Some(
+                    Cell::Money(common::iso_money::money_from_strings("EUR", "-6.00").unwrap())
+                        .to_proto(),
+                ),
+            };
+            assert!(shown.rows[1].source.contains(&part));
+            assert!(
+                !shown.rows[3]
+                    .source
+                    .iter()
+                    .any(|field| field.name == part.name)
+            );
+            let mut skipped = request.clone();
+            skipped.answers[1].choice = api::Choice::LeaveOut.into();
+            let skipped = f.preview(&skipped).await.unwrap();
+            assert!(skipped.rows[1].source.contains(&part));
+        }
+        let allowed = f.allow(&request, &shown).await.unwrap();
+        let mut totals = vec![];
+        for written in &allowed.rows {
+            if written.table == receipt.table {
+                totals.push(stored_row(&f, written).await[&total].clone());
+            }
+        }
+        assert_eq!(totals, expected);
+    }
 }

@@ -23,6 +23,8 @@ pub(super) struct Eval<'a, 'db> {
     pub store: &'a mut Store<'db>,
     pub root: &'a Record,
     pub source: &'a Record,
+    pub sources: &'a [Record],
+    pub parts: Vec<api::Field>,
     pub answer: &'a api::Answer,
     pub rows: HashMap<String, Cell>,
     pub defaults: HashMap<String, Cell>,
@@ -236,7 +238,7 @@ impl Eval<'_, '_> {
         Ok(values)
     }
 
-    async fn meets(&mut self, conditions: &[api::Condition]) -> Result<bool> {
+    pub(super) async fn meets(&mut self, conditions: &[api::Condition]) -> Result<bool> {
         let tests = super::sources::conditions(self.store, conditions).await?;
         Ok(tests.iter().all(|(id, allowed)| {
             self.root
@@ -343,6 +345,7 @@ impl Eval<'_, '_> {
                     .await?
                     .agreed()
                     .map_or(Cell::Empty, |row| link(row.id)),
+                Reduced(spec) => self.reduced(spec).await?,
                 Child(child) => {
                     let via = need(&child.via)?;
                     let rows = self

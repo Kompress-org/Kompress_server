@@ -2,6 +2,7 @@ mod data;
 mod evaluate;
 pub(crate) mod grpc;
 mod plan;
+mod reduced;
 mod select;
 mod sources;
 mod write;

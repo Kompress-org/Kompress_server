@@ -25,6 +25,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         rows: HashMap::new(),
         asks: HashMap::new(),
         in_initial: false,
+        each: false,
     };
     scope.conditions(&def.conditions)?;
     let mut sources = HashSet::from([source.id]);
@@ -44,6 +45,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             None => source,
         };
         scope.current = current.id;
+        scope.each = group.each.is_some();
         scope.asks.clear();
         let main = group
             .targets

@@ -130,6 +130,7 @@ pub(super) struct Scope<'a> {
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
     pub in_initial: bool,
+    pub each: bool,
 }
 
 impl Scope<'_> {
@@ -216,6 +217,23 @@ impl Scope<'_> {
                 let table = self.child(require(&child.via)?)?;
                 self.matches(&child.find, table)?;
                 Type::from(self.catalog.column(require(&child.column)?, table)?)
+            }
+            Kind::Reduced(reduced) => {
+                if !self.each {
+                    return Err(invalid());
+                }
+                let table = self.child(require(&reduced.via)?)?;
+                let amount = self
+                    .catalog
+                    .column(require(&reduced.amount)?, self.current)?;
+                let part = self.catalog.column(require(&reduced.column)?, table)?;
+                if !amount.field_type.is_money() || !part.field_type.is_money() {
+                    return Err(problem("server-connect-type", name));
+                }
+                let ty = Type::from(amount);
+                Type::from(part).fits(&ty, name)?;
+                self.matches(&reduced.find, table)?;
+                ty
             }
             Kind::Fixed(value) => Type::literal(value, expected, name)?,
             Kind::Ask(ask) => {

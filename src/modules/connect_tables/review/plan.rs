@@ -118,7 +118,8 @@ impl Plan {
         let mut numbers = HashMap::new();
         let mut earlier = HashMap::new();
         for group in &scope.definition.groups {
-            for source in doc.rows(&root, group) {
+            let sources = doc.rows(&root, group);
+            for source in sources {
                 let state = doc.state(source);
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),
@@ -136,6 +137,8 @@ impl Plan {
                         store,
                         root: &root,
                         source,
+                        sources,
+                        parts: vec![],
                         answer,
                         numbers: &mut numbers,
                         rows: earlier.clone(),
@@ -146,6 +149,7 @@ impl Plan {
                     if group.each.is_none() {
                         earlier = eval.rows;
                     }
+                    row.source.extend(eval.parts);
                     row.questions = eval.questions;
                     plan.review.complete &= !row.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {

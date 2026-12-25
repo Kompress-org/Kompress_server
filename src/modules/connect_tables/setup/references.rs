@@ -141,6 +141,15 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
             column(&mut child.column, table, Role::Existing, f)?;
             matches(&mut child.find, table, source, f)?;
         }
+        Kind::Reduced(reduced) => {
+            let amount = reduced.amount.as_mut().ok_or_else(invalid)?;
+            f(Reference::Column(amount), Role::Existing)?;
+            let via = reduced.via.as_mut().ok_or_else(invalid)?;
+            f(Reference::Column(via), Role::Existing)?;
+            let table = via.table.as_ref().ok_or_else(invalid)?;
+            column(&mut reduced.column, table, Role::Existing, f)?;
+            matches(&mut reduced.find, table, source, f)?;
+        }
         Kind::Ask(ask) => {
             if let Some(initial) = &mut ask.initial {
                 value(initial, source, f)?;

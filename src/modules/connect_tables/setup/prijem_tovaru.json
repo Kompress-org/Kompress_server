@@ -186,7 +186,17 @@
             {
               "column": {"name": "Cena"},
               "value": {"kind": {"Divide": {
-                "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Line amount"}}},
+                "left": {"kind": {"Reduced": {
+                  "amount": {"table": {"name": "received_lines", "global": true}, "name": "Line amount"},
+                  "via": {"table": {"name": "received_discounts", "global": true}, "name": "Invoice"},
+                  "column": {"name": "Amount"},
+                  "find": [{"pairs": [
+                    {"column": {"name": "Charge"}, "value": {"kind": {"Fixed": {"kind": {"Text": "false"}}}}},
+                    {"column": {"name": "VAT category"}, "value": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "VAT category"}}}},
+                    {"column": {"name": "VAT rate"}, "value": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "VAT rate"}}}}
+                  ]}],
+                  "label": "Zľava z celej faktúry"
+                }}},
                 "right": {"kind": {"Multiply": {
                   "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Quantity"}}},
                   "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
