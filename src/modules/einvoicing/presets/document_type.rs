@@ -65,13 +65,9 @@ impl DocumentType {
     }
 
     pub(super) fn reference_issue(self, root: Node<'_>) -> Option<Issue> {
-        if matches!(
-            self,
-            Self::DebitNote
-                | Self::SelfBilledDebitNote
-                | Self::SelfBilledCreditNote
-                | Self::FactoredCreditNote
-        ) {
+        // Every credit note format already requires the reference and ID.
+        // On invoices this is conditional on the type code.
+        if matches!(self, Self::DebitNote | Self::SelfBilledDebitNote) {
             let mut references = root.children(CAC, "BillingReference").peekable();
             if references.peek().is_none()
                 || references.any(|reference| {

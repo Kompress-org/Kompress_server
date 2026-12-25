@@ -96,3 +96,29 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
         assert!(checked.can_send(), "{:?}", checked.issues);
     }
 }
+
+#[test]
+fn a_buyer_reference_does_not_replace_a_credit_notes_preceding_invoice() {
+    let format = Format::from_proto(&credit_note_format()).unwrap();
+    let source = expected_credit_note();
+    let start = source.find("<cac:BillingReference>").unwrap();
+    let end = source.find("</cac:BillingReference>").unwrap() + "</cac:BillingReference>".len();
+    for code in ["381", "396", "81", "83", "532"] {
+        for reference in [
+            "",
+            "<cac:BillingReference/>",
+            "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>",
+        ] {
+            let mut xml = source.clone();
+            xml.replace_range(start..end, reference);
+            let doc = parse(&xml.replace(">381<", &format!(">{code}<"))).unwrap();
+            let checked = format.check(&doc, date(2027, 2, 4));
+            assert!(
+                checked
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.starts_with("cac:BillingReference"))
+            );
+        }
+    }
+}

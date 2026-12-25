@@ -570,6 +570,12 @@
             },
             {
               "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
               "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
               "required": true,
               "severity": "error"

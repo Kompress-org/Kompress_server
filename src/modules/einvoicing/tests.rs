@@ -586,7 +586,11 @@ pub(super) mod database {
                 *rule = super::rule(&rule.path, false, &["381", "396", "81", "83", "532"], api::Severity::Error);
             }
         }
-        for path in ["cac:BillingReference", "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"] {
+        for path in [
+            "cac:BillingReference",
+            "cac:BillingReference/cac:InvoiceDocumentReference",
+            "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
+        ] {
             format.rules.push(api::Rule {
                 message: "A credit note must name the original invoice (§ 71(2) of the VAT Act)".into(),
                 ..super::rule(path, true, &[], api::Severity::Error)
