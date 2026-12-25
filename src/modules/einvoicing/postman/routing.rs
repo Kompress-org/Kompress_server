@@ -136,6 +136,9 @@ pub(in crate::modules::einvoicing) async fn validate(
         .validate(participant, xml)
         .await
         .map_err(|failure| {
+            if failure.retry_after_seconds.is_some() {
+                return super::super::provider_failed(failure);
+            }
             let key = match failure.kind {
                 FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
                 _ => "server-invoice-provider-unavailable",

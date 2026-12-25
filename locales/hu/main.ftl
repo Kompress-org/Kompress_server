@@ -3230,6 +3230,7 @@ server-receipt-envelope = A szolgáltató érvénytelen XML dokumentumborítéko
 server-postman-ipostar = Használja az iPoštár vállalati API kulcsát. A Peppol azonosítóját a kikapcsolt csatorna tesztelésével tudhatja meg.
 server-postman-config = Használja az iPoštár alapértelmezett címét egyéni fejlécek nélkül. Bekapcsolás előtt adja meg a Peppol azonosítóját.
 server-postman-document-limit = A bizonylat mérete { $bytes } bájt, a tételek száma { $lines }. A szolgáltató legfeljebb { $mb } MB méretű és { $max } tételes bizonylatot fogad el.
+server-postman-retry = { $message } Próbálja újra { $seconds } másodperc múlva.
 server-postman-disabled = A csatorna ki van kapcsolva. A dokumentumok cseréjéhez kapcsolja be.
 server-postman-route = A korábbi küldések megőrzéséhez hozzon létre új csatornát az új célhoz.
 server-postman-changed = A csatorna vagy a szinkronizálás állapota megváltozott. Frissítse az adatokat, majd próbálja újra.

@@ -79,8 +79,18 @@ impl Pacer {
         }
     }
 
+    fn observe(&self, status: StatusCode, retry_after: Option<u64>) {
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (retry_after.is_some() && matches!(status, StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT))
+        {
+            self.backoff(retry_after);
+        }
+    }
+
     fn backoff(&self, retry_after: Option<u64>) {
-        let until = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
+        let now = Instant::now();
+        let until = now.checked_add(Duration::from_secs(retry_after.unwrap_or(1)))
+            .unwrap_or(now + REQUEST_TIMEOUT);
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next = Some(next.map_or(until, |pending| pending.max(until)));
     }
@@ -195,9 +205,7 @@ impl<'a> Ipostar<'a> {
             .headers()
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            PACER.backoff(retry_after);
-        }
+        PACER.observe(status, retry_after);
         let xml = xml_response && status == StatusCode::OK;
         if xml {
             let mime = response

@@ -248,7 +248,7 @@ pub(in crate::modules::einvoicing) fn initial(
         status: if tracking.is_some() { DeliveryStatus::Submitted } else { status },
         tracking,
         http_status: outcome.http_status,
-        response: outcome.response,
+        response: super::super::retry_message(outcome.response, outcome.retry_after_seconds),
         provider_document_id: outcome.provider_document_id,
     }
 }

@@ -102,13 +102,14 @@ async fn pacing_wait_releases_slot_and_observes_later_backoff() {
     assert_eq!(pacer.connections.available_permits(), 1);
     assert!(pacer.next.try_lock().is_ok());
 
-    pacer.backoff(Some(4));
-    pacer.backoff(Some(1));
+    pacer.observe(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some(4));
+    pacer.observe(reqwest::StatusCode::CONFLICT, Some(5));
+    pacer.observe(reqwest::StatusCode::TOO_MANY_REQUESTS, Some(1));
     tokio::time::advance(Duration::from_secs(2)).await;
     assert!(waiting.as_mut().poll(&mut context).is_pending());
     assert_eq!(pacer.connections.available_permits(), 1);
     drop(waiting.await.unwrap());
-    assert!(Instant::now() >= start + Duration::from_secs(4));
+    assert!(Instant::now() >= start + Duration::from_secs(5));
 }
 
 #[tokio::test(start_paused = true)]

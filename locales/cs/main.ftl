@@ -3230,6 +3230,7 @@ server-receipt-envelope = Poskytovatel vrátil neplatnou obálku dokladu XML.
 server-postman-ipostar = Použijte firemní klíč API z iPoštára. Své Peppol ID zjistíte otestováním vypnutého kanálu.
 server-postman-config = Použijte výchozí adresu iPoštára bez vlastních hlaviček. Před zapnutím kanálu zadejte své Peppol ID.
 server-postman-document-limit = Doklad má { $bytes } bajtů a počet položek je { $lines }. Poskytovatel přijímá nejvýše { $mb } MB a { $max } položek.
+server-postman-retry = { $message } Zkuste to znovu za { $seconds } sekund.
 server-postman-disabled = Kanál je vypnutý. Před výměnou dokladů ho zapněte.
 server-postman-route = Pro nový cíl vytvořte nový kanál, aby se zachovala dosavadní odeslání.
 server-postman-changed = Kanál nebo stav synchronizace se změnil. Obnovte údaje a zkuste to znovu.
