@@ -1,121 +1,3 @@
-use super::{Document, Mapping, before, node, outgoing};
-
-pub(super) fn add(mapping: &mut Mapping, doc: Document) {
-    before(
-        mapping,
-        "cac:OrderReference",
-        [
-            node("cac:InvoicePeriod/cbc:StartDate", "Period start"),
-            node("cac:InvoicePeriod/cbc:EndDate", "Period end"),
-        ],
-    );
-    before(
-        mapping,
-        "cac:BillingReference",
-        [node(
-            "cac:OrderReference/cbc:SalesOrderID",
-            "Sales order reference",
-        )],
-    );
-    let tender = || node("cac:OriginatorDocumentReference/cbc:ID", "Tender reference");
-    let mut references = vec![
-        node("cac:DespatchDocumentReference/cbc:ID", "Delivery note"),
-        node("cac:ReceiptDocumentReference/cbc:ID", "Receipt reference"),
-    ];
-    // CreditNote declares OriginatorDocumentReference after supporting documents.
-    if doc != Document::Credit {
-        references.push(tender());
-    }
-    references.push(node(
-        "cac:ContractDocumentReference/cbc:ID",
-        "Contract reference",
-    ));
-    before(mapping, "cac:AdditionalDocumentReference", references);
-    before(
-        mapping,
-        "cac:AccountingSupplierParty",
-        [if doc == Document::Credit {
-            tender()
-        } else {
-            node("cac:ProjectReference/cbc:ID", "Project reference")
-        }],
-    );
-    if doc == Document::Credit {
-        let path = "cac:BillingReference[2]";
-        before(
-            mapping,
-            "cac:DespatchDocumentReference",
-            [
-                outgoing(path, &doc.table("references"), doc.parent()),
-                node(
-                    &format!("{path}/cac:InvoiceDocumentReference/cbc:ID"),
-                    "Original invoice number",
-                ),
-                node(
-                    &format!("{path}/cac:InvoiceDocumentReference/cbc:IssueDate"),
-                    "Original issue date",
-                ),
-            ],
-        );
-    }
-
-    let location = |rest: &str| format!("cac:Delivery/cac:DeliveryLocation/{rest}");
-    let mut delivery = Vec::new();
-    if doc == Document::Credit {
-        delivery.push(node("cac:Delivery/cbc:ActualDeliveryDate", "Delivery date"));
-    }
-    delivery.extend([
-        node(&location("cbc:ID"), "Delivery location ID"),
-        node(&location("cac:Address/cbc:StreetName"), "Delivery street"),
-        node(&location("cac:Address/cbc:CityName"), "Delivery city"),
-        node(
-            &location("cac:Address/cbc:PostalZone"),
-            "Delivery postal code",
-        ),
-        node(
-            &location("cac:Address/cac:Country/cbc:IdentificationCode"),
-            "Delivery country",
-        ),
-        node(
-            "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name",
-            "Delivery name",
-        ),
-    ]);
-    before(
-        mapping,
-        if doc == Document::Credit {
-            "cac:TaxTotal"
-        } else {
-            "cac:PaymentMeans"
-        },
-        delivery,
-    );
-
-    let line = if doc == Document::Credit {
-        "cac:CreditNoteLine"
-    } else {
-        "cac:InvoiceLine"
-    };
-    before(
-        mapping,
-        &format!("{line}/cac:Item"),
-        [
-            node(
-                &format!("{line}/cac:InvoicePeriod/cbc:StartDate"),
-                "Period start",
-            ),
-            node(
-                &format!("{line}/cac:InvoicePeriod/cbc:EndDate"),
-                "Period end",
-            ),
-            node(
-                &format!("{line}/cac:OrderLineReference/cbc:LineID"),
-                "Order line reference",
-            ),
-        ],
-    );
-}
-
 #[sqlx::test(migrations = false)]
 async fn credit_note_keeps_first_and_additional_invoices_in_order(pool: sqlx::PgPool) {
     use super::super::{
@@ -129,17 +11,17 @@ async fn credit_note_keeps_first_and_additional_invoices_in_order(pool: sqlx::Pg
         insert(
             &db,
             PROFILE,
-            "einvoice_credit_note_references",
+            "einvoice_references",
             &[
-                ("Credit note", &credit.to_string()),
-                ("Original invoice number", number),
+                ("Invoice", &credit.to_string()),
+                ("Original invoice number", number), ("Purpose", "change"),
             ],
         )
         .await;
     }
     type_over(
         &db,
-        "einvoice_credit_notes",
+        "einvoices",
         credit,
         &[
             ("Contract reference", "Contract X"),
@@ -150,7 +32,7 @@ async fn credit_note_keeps_first_and_additional_invoices_in_order(pool: sqlx::Pg
     .await;
     type_over(
         &db,
-        "einvoice_credit_note_lines",
+        "einvoice_lines",
         line,
         &[("Order line reference", "A2")],
     )

@@ -1,27 +1,3 @@
-use super::{Document, Mapping, before, node, outgoing};
-
-pub(super) fn add(mapping: &mut Mapping, doc: Document) {
-    let group = "cac:AdditionalDocumentReference";
-    let file = format!("{group}/cac:Attachment/cbc:EmbeddedDocumentBinaryObject");
-    before(
-        mapping,
-        "cac:AccountingSupplierParty",
-        [
-            outgoing(group, &doc.table("attachments"), doc.parent()),
-            node(&format!("{group}/cbc:ID"), "Document ID"),
-            node(&format!("{group}/cbc:DocumentTypeCode"), "Document type code"),
-            node(&format!("{group}/cbc:DocumentDescription"), "Description"),
-            node(&file, "Content"),
-            node(&format!("{file}/@mimeCode"), "MIME type"),
-            node(&format!("{file}/@filename"), "File name"),
-            node(
-                &format!("{group}/cac:Attachment/cac:ExternalReference/cbc:URI"),
-                "URI",
-            ),
-        ],
-    );
-}
-
 #[sqlx::test(migrations = false)]
 async fn embeds_original_file_and_keeps_external_reference_separate(pool: sqlx::PgPool) {
     use super::super::{MAPPING, PROFILE, build_preset, insert, setup};
@@ -68,8 +44,8 @@ async fn credit_note_project_is_a_typed_reference_without_a_file(pool: sqlx::PgP
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let [_, _, credit, _] = fill_credit_note(&db).await;
-    insert(&db, PROFILE, "einvoice_credit_note_attachments", &[
-        ("Credit note", &credit.to_string()), ("Document ID", "Project X"), ("Document type code", "50"),
+    insert(&db, PROFILE, "einvoice_attachments", &[
+        ("Invoice", &credit.to_string()), ("Document ID", "Project X"), ("Document type code", "50"),
     ]).await;
     let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
     let xml = service::export(&db, PROFILE, &template, credit).await.unwrap();

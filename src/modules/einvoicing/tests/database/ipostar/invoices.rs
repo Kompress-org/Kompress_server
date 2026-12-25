@@ -93,16 +93,20 @@ pub(super) async fn invoice(
         fields.extend([
             ("Note", "Ďakujeme"),
             ("Order reference", "OBJ-12"),
-            ("Payment means", "30"),
-            ("Payment ID", "20270001"),
-            ("IBAN", "SK3112000000198742637541"),
-            ("Payment provider ID", "TATRSKBX"),
         ]);
-    } else {
-        fields.push(("Payment means", "10"));
     }
     let record_id = insert(db, PROFILE, "einvoices", &fields).await;
     let id = record_id.to_string();
+    let mut account = vec![("Invoice", id.as_str())];
+    if matches!(case, Case::Mixed | Case::Filled) {
+        account.extend([
+            ("Payment means", "30"), ("Payment ID", "20270001"),
+            ("IBAN", "SK3112000000198742637541"), ("Payment provider ID", "TATRSKBX"),
+        ]);
+    } else {
+        account.push(("Payment means", "10"));
+    }
+    insert(db, PROFILE, "einvoice_accounts", &account).await;
     // One line per VAT row. The last two columns are expected net and VAT.
     let (lines, totals): (&[(&str, &str, &str, &str, &str)], _) = match case {
         Case::Mixed => (
@@ -259,31 +263,32 @@ async fn check_document(
 
 pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date: Date) -> Document {
     let number = &values(db, PROFILE, "einvoices", original.id, &["Number"]).await[0];
-    let note = insert(db, PROFILE, "einvoice_credit_notes", &[
-        ("Number", &format!("DB-{number}")),
-        ("Issue date", &date.to_string()),
-        ("Original invoice", &original.id.to_string()),
+    let parties = values(db, PROFILE, "einvoices", original.id, &["Seller", "Buyer"]).await;
+    let note = insert(db, PROFILE, "einvoices", &[
+        ("Number", &format!("DB-{number}")), ("Issue date", &date.to_string()),
+        ("Type code", "381"), ("Buyer reference", "SANDBOX"),
+        ("Seller", &parties[0]), ("Buyer", &parties[1]),
     ]).await;
-    let vat = insert(db, PROFILE, "einvoice_credit_note_vat", &[
-        ("Credit note", &note.to_string()),
-        ("Original VAT row", &original.vats[0].to_string()),
+    insert(db, PROFILE, "einvoice_references", &[
+        ("Invoice", &note.to_string()), ("Original invoice", &original.id.to_string()), ("Purpose", "change"),
     ]).await;
-    let line = insert(db, PROFILE, "einvoice_credit_note_lines", &[
-        ("Credit note", &note.to_string()),
-        ("Original line", &original.lines[0].to_string()),
-        ("VAT row", &vat.to_string()),
-        ("Quantity", "1"),
+    let vat = insert(db, PROFILE, "einvoice_vat", &[
+        ("Invoice", &note.to_string()), ("VAT category", "S"), ("VAT rate", "23"),
+    ]).await;
+    let line = insert(db, PROFILE, "einvoice_lines", &[
+        ("Invoice", &note.to_string()), ("Item", CHAIRS), ("Line ID", "1"),
+        ("VAT row", &vat.to_string()), ("Quantity", "1"), ("Unit price", "10.00"), ("Unit", "H87"),
     ]).await;
     let totals = ["10.00", "2.30", "12.30"];
     assert_eq!(
-        values(db, PROFILE, "einvoice_credit_note_lines", line, &["Item", "Unit price", "Line amount"]).await,
+        values(db, PROFILE, "einvoice_lines", line, &["Item", "Unit price", "Line amount"]).await,
         [CHAIRS, "10.00", "10.00"]
     );
     assert_eq!(
-        values(db, PROFILE, "einvoice_credit_note_vat", vat, &["Taxable amount", "Tax amount"]).await,
+        values(db, PROFILE, "einvoice_vat", vat, &["Taxable amount", "Tax amount"]).await,
         ["10.00", "2.30"]
     );
-    assert_eq!(values(db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, totals);
+    assert_eq!(values(db, PROFILE, "einvoices", note, &TOTALS).await, totals);
     let check = check_document(db, CREDIT_NOTE_CHANNEL, note, date, true, original.validator).await;
     assert!(check.can_send, "Credit note failed{}", report::issues(&check));
     let xml = &check.xml;

@@ -60,8 +60,8 @@ fn slovak_billing_exclusions_apply_only_to_invoices_from_slovak_suppliers() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn exemption_code_flows_to_corrections_and_copied_credit_vat_rows(pool: sqlx::PgPool) {
-    use super::{CORRECTION_MAPPING, fill_invoice, insert, self_billing};
+async fn exemption_code_is_shared_by_the_four_layouts(pool: sqlx::PgPool) {
+    use super::{fill_invoice, self_billing};
 
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
@@ -69,27 +69,15 @@ async fn exemption_code_flows_to_corrections_and_copied_credit_vat_rows(pool: sq
     type_over(&db, "einvoice_vat", 1, &[
         ("VAT category", "E"), ("VAT rate", "0"), ("Exemption reason code", "VATEX-EU-132"),
     ]).await;
-    let correction = insert(&db, PROFILE, "einvoice_corrections", &[
-        ("Original invoice", &invoice.to_string()), ("Number", "OP-1"), ("Issue date", "2027-01-06"),
-    ]).await;
-    let credit = insert(&db, PROFILE, "einvoice_credit_notes", &[
-        ("Original invoice", &invoice.to_string()), ("Number", "DB-1"), ("Issue date", "2027-01-07"),
-    ]).await;
-    let vat = insert(&db, PROFILE, "einvoice_credit_note_vat", &[
-        ("Credit note", &credit.to_string()), ("Original VAT row", "1"),
-    ]).await;
-    insert(&db, PROFILE, "einvoice_credit_note_lines", &[
-        ("Credit note", &credit.to_string()), ("Original line", "1"),
-        ("VAT row", &vat.to_string()), ("Quantity", "1"),
-    ]).await;
+    let credit = invoice;
     for (mapping, record) in [
-        (MAPPING, invoice), (CORRECTION_MAPPING, correction), (CREDIT_NOTE_MAPPING, credit),
+        (MAPPING, invoice), (CREDIT_NOTE_MAPPING, credit),
         (self_billing::INVOICE.2, invoice), (self_billing::CREDIT.2, credit),
     ] {
         if mapping == self_billing::INVOICE.2 {
             type_over(&db, "einvoices", invoice, &[("Type code", "389")]).await;
         } else if mapping == self_billing::CREDIT.2 {
-            type_over(&db, "einvoice_credit_notes", credit, &[("Type code", "261")]).await;
+            type_over(&db, "einvoices", credit, &[("Type code", "261")]).await;
         }
         let template = xml::template(&db, PROFILE, mapping).await.unwrap();
         let doc = xml::export(&db, PROFILE, &template, record).await.unwrap();
@@ -117,13 +105,9 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
     type_over(&db, "einvoices", id, &[("Type code", "383")]).await;
     let doc = xml::export(&db, PROFILE, &invoice, id).await.unwrap();
     assert!(!format.check(&parse(&doc).unwrap(), today).can_send());
-    type_over(
-        &db,
-        "einvoices",
-        id,
-        &[("Original invoice number", "INV-99")],
-    )
-    .await;
+    super::insert(&db, PROFILE, "einvoice_references", &[
+        ("Invoice", &id.to_string()), ("Original invoice number", "INV-99"), ("Purpose", "change"),
+    ]).await;
     let doc = xml::export(&db, PROFILE, &invoice, id).await.unwrap();
     assert!(doc.contains("<cbc:InvoiceTypeCode>383</cbc:InvoiceTypeCode>"));
     assert!(format.check(&parse(&doc).unwrap(), today).can_send());
@@ -131,7 +115,7 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
     for (table, record, mapping, code, format) in [
         ("einvoices", id, MAPPING, "393", peppol_format()),
         (
-            "einvoice_credit_notes",
+            "einvoices",
             note,
             CREDIT_NOTE_MAPPING,
             "396",

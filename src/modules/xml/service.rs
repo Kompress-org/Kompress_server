@@ -154,8 +154,6 @@ pub(crate) async fn export_record_on(
 
 pub(crate) struct ExportedRecord {
     pub xml: String,
-    /// Before explicitly requested changes, for comparison to archived source data.
-    pub unmodified: Option<String>,
     pub table_id: i64,
     pub linked_repeats: std::collections::BTreeSet<(i64, Option<i64>)>,
 }
@@ -188,14 +186,9 @@ async fn render_record_on(
     template: &Template,
     record_id: i64,
 ) -> Result<ExportedRecord, Status> {
-    let mut loaded = data::load_record(connection, template, record_id).await?;
-    let (xml, unmodified) = match crate::modules::einvoicing::correction_export(template, &mut loaded.record)? {
-        Some(projected) => projected,
-        None => (render(template, &loaded.record)?, None),
-    };
+    let loaded = data::load_record(connection, template, record_id).await?;
     Ok(ExportedRecord {
-        xml,
-        unmodified,
+        xml: render(template, &loaded.record)?,
         table_id: template.scopes[0].table_id,
         linked_repeats: loaded.linked_repeats,
     })

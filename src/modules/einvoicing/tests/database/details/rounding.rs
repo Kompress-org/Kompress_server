@@ -1,17 +1,3 @@
-use super::super::amount;
-use super::{Document, Mapping, before};
-
-pub(super) fn add(mapping: &mut Mapping, _doc: Document) {
-    before(
-        mapping,
-        "cac:LegalMonetaryTotal/cbc:PayableAmount",
-        amount(
-            "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount",
-            "Rounding amount",
-        ),
-    );
-}
-
 #[sqlx::test(migrations = false)]
 async fn rounding_and_prepayment_affect_only_payable(pool: sqlx::PgPool) {
     use super::super::{MAPPING, PROFILE, build_preset, fill_invoice, setup, type_over, values};

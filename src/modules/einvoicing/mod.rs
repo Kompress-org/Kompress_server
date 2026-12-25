@@ -29,7 +29,6 @@ mod transport;
 mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
-pub(crate) use service::correction_export;
 use local_validation::LocalValidators;
 pub(crate) use storage::{DeliveryHold, delivery_hold, record_delivery};
 

@@ -48,10 +48,7 @@ async fn missing_buyer_name_is_reported_before_any_freeze(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let id = fill_invoice(&db, PROFILE, "2020123456").await;
-    let buyer = values(&db, PROFILE, "einvoices", id, &["Buyer"]).await[0]
-        .parse()
-        .unwrap();
-    type_over(&db, "einvoice_parties", buyer, &[("Name", "")]).await;
+    type_over(&db, "einvoices", id, &[("Buyer name", "")]).await;
 
     let dir = tempfile::tempdir().unwrap();
     let helper = crate::modules::einvoicing::LocalValidators::test_helper(
@@ -86,13 +83,7 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
     let report = result.official_validation.unwrap();
     assert_eq!(report.issues[0].rule_id, "BR-07");
     assert_eq!(report.issues[0].message, "Missing buyer name");
-    type_over(
-        &db,
-        "einvoice_parties",
-        buyer,
-        &[("Name", "Odberateľ a.s.")],
-    )
-    .await;
+    type_over(&db, "einvoices", id, &[("Buyer name", "Odberateľ a.s.")]).await;
     type_over(&db, "einvoices", id, &[("Number", "FIXED")]).await;
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -192,7 +183,7 @@ async fn credit_notes_and_buyer_issued_documents_require_a_local_report(pool: sq
     for ((name, format, mapping), table, record, code, sender) in [
         (
             (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
-            "einvoice_credit_notes",
+            "einvoices",
             note,
             "381",
             "0245:2020123456",
@@ -206,7 +197,7 @@ async fn credit_notes_and_buyer_issued_documents_require_a_local_report(pool: sq
         ),
         (
             self_billing::CREDIT,
-            "einvoice_credit_notes",
+            "einvoices",
             note,
             "261",
             "0245:2020654321",

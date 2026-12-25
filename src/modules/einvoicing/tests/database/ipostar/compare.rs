@@ -104,7 +104,7 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         compare(name, &source[name], &payment[target]);
     }
     for role in ["Seller", "Buyer"] {
-        let party = row(db, "einvoice_parties", source[role].parse().unwrap()).await;
+        let party = row(db, "einvoice_adresar", source[role].parse().unwrap()).await;
         for (name, target) in [
             ("Name", "name"),
             ("Registration ID", "registration ID"),

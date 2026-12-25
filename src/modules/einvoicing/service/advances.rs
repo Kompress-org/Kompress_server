@@ -46,7 +46,7 @@ fn used() -> Issue {
     )
 }
 
-fn key(seller: &str, number: &str) -> String {
+pub(super) fn key(seller: &str, number: &str) -> String {
     crate::digest::sha256_hex(format!("{}\0{number}", seller.to_ascii_lowercase()).as_bytes())
 }
 

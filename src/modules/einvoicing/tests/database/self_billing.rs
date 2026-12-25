@@ -1,8 +1,8 @@
 //! The buyer uses the same editable records as a supplier. Reuse all of the
 //! Billing fields but make selecting a self-billed type an explicit choice.
 use super::{
-    DatabaseContext, PROFILE, api, credit_note_format, credit_note_mapping, peppol_format,
-    peppol_mapping, presets, service, xml_api,
+    PROFILE, api, credit_note_format, peppol_format,
+    presets, service,
 };
 use crate::modules::xml::service as xml;
 
@@ -16,44 +16,6 @@ pub(super) const CREDIT: (&str, &str, &str) = (
     "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
     "Peppol self-billing credit note",
 );
-
-fn mapping(mut mapping: xml_api::XmlMapping, name: &str) -> xml_api::XmlMapping {
-    mapping.name = name.into();
-    for node in &mut mapping.nodes {
-        match node.path.as_str() {
-            "cbc:CustomizationID" => node.value = presets::SELF_BILLING.into(),
-            "cbc:ProfileID" => node.value = presets::SELF_BILLING_PROCESS.into(),
-            "cbc:InvoiceTypeCode" | "cbc:CreditNoteTypeCode" => node.value.clear(),
-            "cbc:Note" => node.value = presets::SELF_BILLING_NOTE.into(),
-            _ => {}
-        }
-    }
-    mapping
-}
-
-fn format(mut format: api::Format, name: &str) -> api::Format {
-    format.name = name.into();
-    format.description =
-        "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement."
-            .into();
-    let contract = format.rules.iter_mut().find(|rule| rule.path == "cbc:CustomizationID").unwrap();
-    contract.allowed_values = vec![presets::SELF_BILLING.into()];
-    format
-}
-
-pub(super) async fn install(db: &DatabaseContext) {
-    for ((_, format_name, mapping_name), base_format, base_mapping) in [
-        (INVOICE, peppol_format(), peppol_mapping(PROFILE)),
-        (CREDIT, credit_note_format(), credit_note_mapping(PROFILE)),
-    ] {
-        xml::put_mapping(db, mapping(base_mapping, mapping_name))
-            .await
-            .unwrap();
-        service::put_format(db, format(base_format, format_name))
-            .await
-            .unwrap();
-    }
-}
 
 #[sqlx::test(migrations = false)]
 async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: sqlx::PgPool) {
@@ -69,7 +31,7 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         (INVOICE, "einvoices", id, peppol_format(), MAPPING, "389"),
         (
             CREDIT,
-            "einvoice_credit_notes",
+            "einvoices",
             note,
             credit_note_format(),
             CREDIT_NOTE_MAPPING,
@@ -102,7 +64,7 @@ async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::
     };
     let (db, writer) = setup(&pool, &[]).await;
     let profile = "buyer";
-    import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+    import_blueprint(&db, profile, &super::local_setup(), writer.actor).await;
     let invoice = fill_invoice(&db, profile, "2020123456").await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
     let (name, format, mapping) = INVOICE;
@@ -137,15 +99,9 @@ async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::
             .iter()
             .any(|issue| issue.path.starts_with("cac:BillingReference"))
     );
-    try_type_over(
-        &db,
-        profile,
-        "einvoices",
-        invoice,
-        &[("Original invoice number", "SB-41")],
-    )
-    .await
-    .unwrap();
+    super::insert(&db, profile, "einvoice_references", &[
+        ("Invoice", &invoice.to_string()), ("Original invoice number", "SB-41"), ("Purpose", "change"),
+    ]).await;
     let checked = super::local_gate::fixture_check(&db, &request, None, today)
         .await
         .unwrap();
@@ -201,7 +157,7 @@ async fn seller_receives_self_billed_invoice_and_credit_without_swapping_legal_r
     type_over(&db, "einvoices", id, &[("Type code", "389")]).await;
     type_over(
         &db,
-        "einvoice_credit_notes",
+        "einvoices",
         credit,
         &[("Type code", "261")],
     )
