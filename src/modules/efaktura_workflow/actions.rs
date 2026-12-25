@@ -166,6 +166,7 @@ pub(super) async fn attempt(
             access(
                 &[
                     SENT, RECEIVED, DOCS, PAYMENTS, BOOKINGS, ORDERS, GOODS, INLINES, REFS, PAIRS,
+                    PARTIES, RULES,
                 ],
                 &[],
             )?;

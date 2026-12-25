@@ -64,6 +64,7 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
                 state.status = x.value(row, "Status")?.to_string();
                 state.advance = x.value(row, "Type code")? == text("388");
                 if let Some(order) = x.linked(ORDERS, "Sent", row.id)?.first() {
+                    state.final_invoice = matches!(x.value(order, "Final")?, Cell::Boolean(true));
                     state.order = x.value(order, "Order")?.link_id().unwrap_or_default();
                 }
             } else {
@@ -78,6 +79,7 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
                 continue;
             };
             state.document = doc.id;
+            state.year = x.value(doc, "Year")?.to_string();
             let local = x.value(doc, "Year")? == text(&x.r.profile);
             state.unpaid = amount(x.value(doc, "Unpaid")?);
             for payment in x.linked(PAYMENTS, "Document", doc.id)? {
@@ -161,6 +163,27 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
             paired,
         });
     }
+    let options = |table, key| {
+        x.rows(table)?
+            .iter()
+            .map(|r| {
+                Ok(api::Party {
+                    id: r.id,
+                    name: x.value(r, key)?.to_string(),
+                    paired: 0,
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    let rules = options(RULES, "Name")?;
+    let directory = options(PARTIES, "Nazov")?;
+    x.out.currency = x
+        .own()
+        .and_then(|id| x.value(x.row(PARTIES, id)?, "Currency code"))
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    x.out.directory = directory;
+    x.out.vat_rules = rules;
     x.out.states = states;
     x.out.firms = firms;
     Ok(())
