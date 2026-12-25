@@ -2932,6 +2932,11 @@ pub(super) mod database {
         let references = preset["tables"].as_array_mut().unwrap().iter_mut()
             .find(|table| table["name"] == "einvoice_references").unwrap();
         references["scripts"][0]["script"] = r#"(begin "advance")"#.into();
+        let header = preset["tables"].as_array_mut().unwrap().iter_mut()
+            .find(|table| table["name"] == "einvoices").unwrap();
+        header["scripts"].as_array_mut().unwrap().push(serde_json::json!({
+            "column": "Number", "enforcement": "overridable", "description": "", "script": r#"(begin "AUTO")"#,
+        }));
         import_blueprint(&db, PROFILE, &preset.to_string(), writer.actor).await;
         let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
             &pool, PROFILE, "einvoice_attachments",

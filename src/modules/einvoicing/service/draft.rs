@@ -139,12 +139,20 @@ pub(in crate::modules::einvoicing) async fn create(
 
         let names = ColumnNames::from_mappings(&load_table_column_mappings(&mut *tx, table, &[])
             .await.map_err(crate::error::database)?)?;
-        let blank = CellWrite::from(Cell::Empty.to_proto());
-        let mut data = std::collections::HashMap::from([
-            (names.alias(storage::type_column(&template)?)?.to_owned(), Cell::Text(code.into()).to_proto().into()),
-            (names.alias(column(root, "ID")?)?.to_owned(), blank.clone()),
-            (names.alias(column(root, "IssueDate")?)?.to_owned(), blank.clone()),
-        ]);
+        let defaults = crate::tables_data::operations::value_overrides::targets(&mut *tx, table).await?;
+        let mut data = std::collections::HashMap::new();
+        let mut set = |physical: &str, value: Cell| -> Result<(), Status> {
+            let write = if defaults.contains_key(physical) {
+                CellWrite::manual(value.to_proto())
+            } else {
+                CellWrite::from(value.to_proto())
+            };
+            data.insert(names.alias(physical)?.to_owned(), write);
+            Ok(())
+        };
+        set(storage::type_column(&template)?, Cell::Text(code.into()))?;
+        set(column(root, "ID")?, Cell::Empty)?;
+        set(column(root, "IssueDate")?, Cell::Empty)?;
         let mut omitted = Vec::new();
         if kind == api::DraftKind::CreditNote {
             for (parent, name) in [
@@ -153,7 +161,7 @@ pub(in crate::modules::einvoicing) async fn create(
             ] {
                 let Some(group) = parent.map_or(Some(root), |group| child(root, CAC, group).ok()) else { continue };
                 if let Ok(field) = column(group, name) {
-                    data.insert(names.alias(field)?.to_owned(), blank.clone());
+                    set(field, Cell::Empty)?;
                 }
             }
             for field in &root.children {
