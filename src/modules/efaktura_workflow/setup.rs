@@ -220,11 +220,12 @@ pub(super) async fn install(
         if let Ok(existing) = c.get(&t) {
             for col in &def.columns {
                 let actual = c.field(&column(existing, &col.name))?;
-                if let Some(target) = col
-                    .field_type
-                    .strip_prefix("link(")
-                    .and_then(|x| x.strip_suffix(')'))
-                {
+                if col.linked_value.is_some() {
+                    continue;
+                }
+                let expected =
+                    common::field_type::FieldType::parse(&col.field_type).map_err(|_| invalid())?;
+                if let Some(target) = expected.link_target() {
                     let linked = c
                         .links
                         .get(&actual.id)
@@ -233,6 +234,8 @@ pub(super) async fn install(
                     if linked.name != target {
                         return Err(invalid());
                     }
+                } else if actual.field_type != expected {
+                    return Err(invalid());
                 }
             }
             continue;
@@ -248,11 +251,32 @@ pub(super) async fn install(
     }
     let c = Catalog::load(batch.connection(), p).await?;
     let mut changes = ScriptChanges::default();
+    // Paid always supplies a zero in the workflow row's own currency, even
+    // when an incoming correction has no counted amount.
+    let signed = |via: &str| {
+        let counted = format!(r#"(steel_get_column "{via}" "Counted amount")"#);
+        let payable = format!(r#"(steel_get_column "{via}" "Payable amount")"#);
+        let zero = r#"(money-mul (steel_get_column "Paid") 0)"#;
+        format!(
+            "(if (money? {counted}) (if (money-gt {counted} {zero}) {payable} (if (money-lt {counted} {zero}) (money-mul {payable} -1) {zero})) {zero})"
+        )
+    };
+    let to_pay = format!(
+        r#"(if (money? (steel_get_column "Sent" "Payable amount")) {} (if (money? (steel_get_column "Received" "Payable amount")) {} (money-mul (steel_get_column "Paid") 0)))"#,
+        signed("Sent"),
+        signed("Received")
+    );
     for (t, k, script, enforcement) in [
         (
             "workflow_documents",
             "Paid",
             r#"(steel_related_aggregate "sum" "workflow_payments" "Amount" "workflow_payments")"#,
+            ScriptEnforcement::Strict,
+        ),
+        (
+            "workflow_documents",
+            "To pay",
+            to_pay.as_str(),
             ScriptEnforcement::Strict,
         ),
         (

@@ -116,23 +116,6 @@ fn vat_row(x: &Run<'_>, source: &Record, rule: bool) -> Result<Planned> {
     }
     x.make(VAT, &fields)
 }
-pub(super) fn payable(c: &Catalog, row: &Record) -> Result<Cell> {
-    let currency = c.read(row, "Currency code")?.to_string();
-    let zero = zero(&currency)?;
-    let Cell::Money(counted) = c.read(row, "Counted amount")? else {
-        return Ok(Cell::Money(zero));
-    };
-    let Cell::Money(pay) = c.read(row, "Payable amount")? else {
-        return Ok(Cell::Money(zero));
-    };
-    Ok(Cell::Money(if counted.amount().is_zero() {
-        zero
-    } else if counted.amount().is_sign_negative() {
-        subtract(zero, pay)?
-    } else {
-        pay
-    }))
-}
 pub(super) fn document(
     c: &Catalog,
     row: &Record,
@@ -151,7 +134,6 @@ pub(super) fn document(
             ("Direction", text(if sale { "sale" } else { "purchase" })),
             ("Firm", firm),
             ("Currency code", c.read(row, "Currency code")?),
-            ("To pay", payable(c, row)?),
         ],
     )
 }
@@ -178,6 +160,11 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         current = existing(x)?;
         if x.action != Action::Differences
             && status(x.value(&current[0], "Status")?)? != Status::Draft
+        {
+            return Err(invalid());
+        }
+        if matches!(x.action, Action::Refill | Action::Differences)
+            && x.value(order, "Final")? != Cell::Boolean(true)
         {
             return Err(invalid());
         }
@@ -217,6 +204,10 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         origin
     };
     let auto = if creating { auto_pair(x, buyer)? } else { None };
+    if !creating && x.action == Action::Refill && x.value(&current[0], "Type code")? != text("380")
+    {
+        return Err(invalid());
+    }
     let mut m = mapping(&x.s)?.clone();
     let advance = x.action == Action::Advance;
     if advance {
@@ -234,12 +225,13 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     if currency.is_empty() {
         currency = "EUR".into()
     }
-    let order = x.data.row(need(&x.s.orders)?.id, r.order)?;
-    let buyer = order
-        .read(need(&need(&x.s.starter)?.buyer)?)?
-        .link_id()
-        .ok_or_else(invalid)?;
-    let party = x.value(x.linked(PAIRS, "Firm", buyer)?[0], "eFaktúra firm")?;
+    let party = x.value(
+        x.linked(PAIRS, "Firm", buyer)?
+            .first()
+            .copied()
+            .ok_or_else(invalid)?,
+        "eFaktúra firm",
+    )?;
     for row in &mut x.plan.rows {
         match need(&row.table)?.name.as_str() {
             SENT => {
@@ -259,6 +251,9 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         }
     }
     if advance {
+        if r.parts.is_empty() {
+            return Err(invalid());
+        }
         for p in &r.parts {
             let vat = vat_row(x, x.row(RULES, p.rule)?, true)?;
             add_part(
