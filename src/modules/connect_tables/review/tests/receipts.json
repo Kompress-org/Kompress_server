@@ -1,0 +1,57 @@
+{
+  "name": "receive",
+  "source": {"name": "review_documents", "global": true},
+  "conditions": [{"column": {"name": "Type"}, "values": ["380"]}],
+  "groups": [
+    {
+      "key": "supplier", "main": "firm",
+      "targets": [{
+        "key": "firm", "table": {"name": "review_firms"}, "can_create": true,
+        "find": [{
+          "only_when": [{"column": {"name": "Type"}, "values": ["380"]}],
+          "pairs": [{"column": {"name": "Tax"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}}]
+        }],
+        "pairs": [{"column": {"name": "Tax"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}}]
+      }]
+    },
+    {
+      "key": "goods", "main": "receipt", "can_leave_out": true,
+      "each": {"table": {"name": "review_lines", "global": true}, "name": "Document"},
+      "link_back": {"name": "Line"},
+      "targets": [
+        {
+          "key": "item", "table": {"name": "review_items"},
+          "reached_by": {"table": {"name": "review_cards"}, "name": "Item"},
+          "remember": {
+            "table": {"name": "review_memory"},
+            "keys": [
+              {"column": {"name": "Firm"}, "value": {"kind": {"Row": "firm"}}},
+              {"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": {"name": "review_lines", "global": true}, "name": "Code"}}}}
+            ],
+            "row": {"name": "Item"},
+            "inputs": [{"ask": "pieces", "column": {"name": "Pieces"}}]
+          }
+        },
+        {
+          "key": "card", "table": {"name": "review_cards"}, "can_create": true,
+          "reached_by": {"table": {"name": "prijem"}, "name": "Card"},
+          "pairs": [
+            {"column": {"name": "Item"}, "value": {"kind": {"Row": "item"}}},
+            {"column": {"name": "Firm"}, "value": {"kind": {"Row": "firm"}}},
+            {"column": {"name": "Number"}, "value": {"kind": {"Ask": {"key": "number", "suggest_next": true}}}}
+          ]
+        },
+        {
+          "key": "receipt", "table": {"name": "prijem"}, "can_create": true,
+          "pairs": [
+            {"column": {"name": "Card"}, "value": {"kind": {"Row": "card"}}},
+            {"column": {"name": "Quantity"}, "value": {"kind": {"Multiply": {
+              "left": {"kind": {"Source": {"table": {"name": "review_lines", "global": true}, "name": "Quantity"}}},
+              "right": {"kind": {"Ask": {"key": "pieces", "initial": {"kind": {"Decimal": "1"}}}}}
+            }}}}
+          ]
+        }
+      ]
+    }
+  ]
+}

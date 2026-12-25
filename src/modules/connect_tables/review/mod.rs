@@ -6,6 +6,9 @@ mod select;
 mod sources;
 mod write;
 
+#[cfg(test)]
+mod tests;
+
 use crate::catalog::shared::cell::Cell;
 use common::proto::kompress::connect_tables as api;
 use tonic::{Code, Status};
