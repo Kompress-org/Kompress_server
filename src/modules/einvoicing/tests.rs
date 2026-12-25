@@ -395,7 +395,7 @@ pub(super) mod database {
             super::rule(
                 "cbc:InvoiceTypeCode",
                 false,
-                &["380", "386"],
+                &["380", "388"],
                 Error,
             ),
             required("cbc:DocumentCurrencyCode"),
@@ -1343,6 +1343,27 @@ pub(super) mod database {
     </cac:Price>
   </cac:InvoiceLine>
 </Invoice>"#;
+
+    #[test]
+    fn advance_invoices_count_from_payment_and_require_a_tax_point() {
+        let format = super::Format::from_proto(&peppol_format()).unwrap();
+        let check = |xml: &str| format.check(&super::parse(xml).unwrap(), date(2027, 1, 21));
+        let change_kind = |code: &str| EXPECTED.replace(">380<", &format!(">{code}<"));
+        let advance = change_kind("388");
+        assert!(!check(&change_kind("386")).can_send());
+        assert!(!check(&advance).can_send());
+        assert!(!check(&EXPECTED.replace(">2027-01-05</cbc:ActualDeliveryDate>", ">2027-01-03</cbc:ActualDeliveryDate>")).can_send());
+        let with_payment = |date: &str| advance.replace(
+            "<cbc:DocumentCurrencyCode>",
+            &format!("<cbc:TaxPointDate>{date}</cbc:TaxPointDate><cbc:DocumentCurrencyCode>"),
+        );
+        assert!(!check(&with_payment("2027-01-06")).can_send());
+        let result = check(&with_payment("2027-01-03"));
+        assert!(result.can_send());
+        assert_eq!(result.due_date, Some(date(2027, 1, 18)));
+        assert!(result.issues.iter().any(|issue| issue.path == "cbc:TaxPointDate"
+            && issue.severity == super::Severity::Warning));
+    }
 
     #[test]
     fn peppol_requires_a_buyer_or_purchase_order_reference() {

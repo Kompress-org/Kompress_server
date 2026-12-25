@@ -255,8 +255,28 @@ impl Format {
         if let Some(issue) = super::presets::peppol_reference_issue(document) {
             issues.push(issue);
         }
-        tax::check(document, &mut issues);
-        let due_date = self.deadline.as_ref().and_then(|deadline| {
+        let deadline = tax::check(document, &mut issues);
+        let due_date = match deadline {
+            tax::Deadline::Payment(date) => date.and_then(|date| date.checked_add(jiff::Span::new().days(15)).ok()),
+            tax::Deadline::AsConfigured => self.configured_deadline(document, &mut issues),
+        };
+        if let Some(due) = due_date
+            && today > due
+        {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                path: match deadline {
+                    tax::Deadline::Payment(_) => "cbc:TaxPointDate".into(),
+                    tax::Deadline::AsConfigured => self.deadline_path.clone(),
+                },
+                message: format!("the sending deadline passed on {due}"),
+            });
+        }
+        Checked { issues, due_date, requires_provider: false, official: None }
+    }
+
+    fn configured_deadline(&self, document: &XmlElement, issues: &mut Vec<Issue>) -> Option<Date> {
+        self.deadline.as_ref().and_then(|deadline| {
             let value = deadline
                 .values(document)
                 .into_iter()
@@ -274,16 +294,6 @@ impl Format {
                     None
                 }
             }
-        });
-        if let Some(due) = due_date
-            && today > due
-        {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                path: self.deadline_path.clone(),
-                message: format!("the sending deadline passed on {due}"),
-            });
-        }
-        Checked { issues, due_date, requires_provider: false, official: None }
+        })
     }
 }

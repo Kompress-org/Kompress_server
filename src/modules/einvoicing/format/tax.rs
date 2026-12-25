@@ -78,32 +78,46 @@ fn currency(root: Node<'_>, issues: &mut Vec<Issue>) {
                                 == euros.amount().is_sign_negative()))
         });
     if !valid {
-        issues.push(error("cac:TaxTotal[2]/cbc:TaxAmount","For a foreign currency invoice, enter EUR as the VAT currency and the converted VAT total in EUR with the same sign as the original VAT."));
+        issues.push(error(
+            "cac:TaxTotal[2]/cbc:TaxAmount",
+            "For a foreign currency invoice, enter EUR as the VAT currency and the converted VAT total in EUR with the same sign as the original VAT.",
+        ));
     }
 }
 
-pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) {
+pub(super) enum Deadline {
+    AsConfigured,
+    Payment(Option<Date>),
+}
+
+pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline {
     let root = Node(document);
-    if DocumentType::of(document).is_none() || !domestic_supplier(root) {
-        return;
+    let Some(kind) = DocumentType::of(document).filter(|_| domestic_supplier(root)) else {
+        return Deadline::AsConfigured;
     }
     currency(root, issues);
+    let point = root.value("TaxPointDate").ok().and_then(|value| value.parse::<Date>().ok());
+    if kind == DocumentType::TaxInvoice {
+        if point.is_none() {
+            issues.push(error("cbc:TaxPointDate", "Enter the date the advance payment was received as the VAT point date."));
+        } else if let Some(issued) = root.value("IssueDate").ok().and_then(|value| value.parse::<Date>().ok())
+            && point.is_some_and(|date| date > issued)
+        {
+            issues.push(error("cbc:TaxPointDate", "The payment date cannot follow the issue date of its tax invoice."));
+        }
+        return Deadline::Payment(point);
+    }
     let delivery = root
         .one(CAC, "Delivery")
         .and_then(|node| node.value("ActualDeliveryDate"))
         .ok();
     let known_difference = delivery.is_some() && delivery != root.value("IssueDate").ok();
-    let point = root.children(CBC, "TaxPointDate").next();
-    if (known_difference || point.is_some())
-        && root
-            .value("TaxPointDate")
-            .ok()
-            .and_then(|value| value.parse::<Date>().ok())
-            .is_none()
+    if (known_difference || root.children(CBC, "TaxPointDate").next().is_some()) && point.is_none()
     {
         issues.push(error(
             "cbc:TaxPointDate",
             "Enter the VAT point date when the supply date differs from the issue date.",
         ));
     }
+    Deadline::AsConfigured
 }
