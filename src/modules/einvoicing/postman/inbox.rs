@@ -482,13 +482,12 @@ fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
         // Let the XML import record the parse error.
         return Ok(());
     };
-    let supplier = routing::participant(&doc, "AccountingSupplierParty")?;
-    let customer = routing::participant(&doc, "AccountingCustomerParty")?;
+    let (sender, recipient) = routing::participants(&doc)?;
     let receiver = &claimed.receiver;
-    if !customer.eq_ignore_ascii_case(receiver) {
-        return Err(format!("The document is addressed to {customer}, but the channel receives for {receiver}."));
+    if !recipient.eq_ignore_ascii_case(receiver) {
+        return Err(format!("The document is addressed to {recipient}, but the channel receives for {receiver}."));
     }
-    for (field, participant) in [("senderParticipantId", supplier), ("receiverParticipantId", customer)] {
+    for (field, participant) in [("senderParticipantId", sender), ("receiverParticipantId", recipient)] {
         if let Some(value) = claimed.metadata.get(field)
             && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&participant))
         {
@@ -497,3 +496,6 @@ fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod self_billing;
