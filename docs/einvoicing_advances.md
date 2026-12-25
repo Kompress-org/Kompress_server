@@ -27,9 +27,10 @@ extra fields empty.
 ## Record a taxed advance
 
 1. In `einvoices`, give the receipt its own **Number** and set **Type code**
-   to `388`. Use the day the payment arrived as **Tax point date**. Enter
-   the actual **Issue date**. The sending reminder counts 15 days from
-   the receipt of payment, independently of the customer’s **Due date**.
+   to `388`. Enter the actual **Issue date**. If payment arrived that day,
+   **Tax point date** can stay empty. The reminder then uses the issue date.
+   For an earlier payment enter its actual date as **Tax point date**.
+   The reminder counts 15 days from payment, independently of **Due date**.
 2. Enter the advance in `einvoice_vat` and `einvoice_lines`. For example,
    100.00 EUR net at 23% gives 23.00 EUR VAT and 123.00 EUR gross.
 3. Enter the received 123.00 EUR as **Prepaid amount** on this receipt.
@@ -44,9 +45,9 @@ extra fields empty.
    If entering **Original issue date**, use the receipt’s issue date.
    For each additional receipt, add one `einvoice_references` row linked
    through **Invoice** to the final invoice. List each receipt once.
-3. For each VAT base on each receipt, add a separate `einvoice_lines` row
-   on the final invoice. Use **Quantity** `-1`, **Price base quantity** `1`
-   and a positive **Unit price** equal to that original net base. Link
+3. For each portion you deduct, add one `einvoice_lines` row per receipt
+   and VAT category and rate. Use **Quantity** `-1`, **Price base quantity**
+   `1` and a positive **Unit price** equal to that net portion. Link
    **VAT row** to a row on the final invoice with the original category
    and rate, even if the new supply uses a different rate.
 4. Leave **Prepaid amount** at zero unless there is a separate untaxed
@@ -58,11 +59,17 @@ extra fields empty.
 For a payment without a tax invoice, enter just **Prepaid amount** on
 the final invoice. It reduces the payable amount and leaves VAT unchanged.
 
+For a partial deduction of 40.00 EUR net from that receipt, use a negative
+line with a unit price of 40.00 EUR. The remaining 60.00 EUR net is available
+for a later final invoice. Repeat the original reference on that invoice.
+Each rate and category has its own balance. When different amounts could
+be assigned to more than one receipt at the same rate, use separate final
+invoices so the assignment is clear.
+
 **Check** matches local advances using the profile, seller’s electronic
 address and receipt number. It compares the negative lines to the issued
-XML. A production send reserves the full advance until a confirmed refusal
-releases it. While the outcome is uncertain, reconcile or retry that send.
+XML. A production send reserves the amounts immediately. A confirmed refusal
+releases them. While the outcome is uncertain, reconcile or retry that send.
 Sandbox sends do not spend a production advance. References to documents
 issued elsewhere are exported, but their amounts and prior use must be
-checked separately. The preset does not create deduction lines automatically
-or split one taxed advance across several final invoices.
+checked separately. Enter deduction lines manually.

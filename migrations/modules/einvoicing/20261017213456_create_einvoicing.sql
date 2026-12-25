@@ -80,10 +80,9 @@ CREATE TABLE einvoicing_deliveries (
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
     -- For a Slovak 388, identify the supplier and invoice number across
-    -- mappings. The final submission owns the deduction until refused.
+    -- mappings. Every deduction names the accepted receipt and its VAT base.
     advance_key TEXT,
     advance_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
-    advance_settled_by BIGINT REFERENCES einvoicing_deliveries(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -101,6 +100,18 @@ CREATE INDEX einvoicing_advance_idx ON einvoicing_deliveries (schema_id, advance
 CREATE UNIQUE INDEX einvoicing_advance_number_idx ON einvoicing_deliveries (schema_id, advance_key)
     WHERE advance_key IS NOT NULL AND NOT retried AND NOT advance_sandbox
       AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
+
+-- The ordinal identifies one VAT subtotal in the immutable accepted XML.
+-- A retry keeps the original allocation available for audit.
+CREATE TABLE einvoicing_advance_allocations (
+    advance_id BIGINT NOT NULL REFERENCES einvoicing_deliveries(id) ON DELETE CASCADE,
+    delivery_id BIGINT NOT NULL REFERENCES einvoicing_deliveries(id) ON DELETE CASCADE,
+    vat_ordinal INTEGER NOT NULL,
+    net NUMERIC NOT NULL,
+    currency TEXT NOT NULL,
+    PRIMARY KEY (advance_id, vat_ordinal, delivery_id)
+);
+CREATE INDEX einvoicing_advance_delivery_idx ON einvoicing_advance_allocations (delivery_id);
 
 CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)
     WHERE status = 'accepted' AND archive_id IS NULL;

@@ -7,6 +7,7 @@ use crate::modules::xml::tests::database::{PROFILE, setup};
 
 const REFERENCE: &str = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>ADV-1</cbc:ID><cbc:IssueDate>2027-01-05</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>";
 const LINE: &str = r#"<cac:InvoiceLine>
+    <cbc:ID>3</cbc:ID>
     <cbc:InvoicedQuantity unitCode="C62">-1</cbc:InvoicedQuantity>
     <cbc:LineExtensionAmount currencyID="EUR">-150.00</cbc:LineExtensionAmount>
     <cac:Item><cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23.0</cbc:Percent></cac:ClassifiedTaxCategory></cac:Item>
@@ -78,16 +79,20 @@ fn match_one_line_per_base_including_identical_advances_and_old_rates() {
     let check = |lines: &str, copies: usize| {
         let document = xml::parse(&final_invoice(REFERENCE, lines)).unwrap();
         let mut issues = Vec::new();
-        check_lines(
-            Node(&document),
-            "EUR",
-            (0..copies).flat_map(|_| expected()).collect(),
-            &mut issues,
-        );
+        let requested = deductions(Node(&document), "EUR", &mut issues);
+        let originals = (0..copies).map(|id| (id as i64, expected())).collect();
+        if let Err(error) = Usage::default().allocate(originals, requested) {
+            issues.push(error);
+        }
         issues
     };
     assert!(check(&old_rate, 1).is_empty());
     assert!(check(&old_rate.repeat(2), 2).is_empty());
+    let partial = old_rate.replace("150.00", "60.00");
+    assert!(check(&partial, 1).is_empty());
+    assert!(check(&partial.repeat(2), 2).is_empty());
+    assert!(!check(&format!("{partial}{old_rate}"), 2).is_empty());
+    assert!(!check(&old_rate.replace("150.00", "150.01"), 1).is_empty());
     assert!(!check(&old_rate.repeat(2), 1).is_empty());
     assert!(!check(&old_rate, 2).is_empty());
     assert!(!check(LINE, 1).is_empty());
@@ -134,12 +139,8 @@ fn repeated_reference_is_an_error_and_a_separate_prepayment_is_a_warning() {
     let amount = final_invoice(REFERENCE, LINE)
         .replace(">0.00</cbc:PrepaidAmount>", ">1.50</cbc:PrepaidAmount>");
     let mut issues = Vec::new();
-    check_lines(
-        Node(&xml::parse(&amount).unwrap()),
-        "EUR",
-        expected,
-        &mut issues,
-    );
+    let requested = deductions(Node(&xml::parse(&amount).unwrap()), "EUR", &mut issues);
+    assert!(Usage::default().allocate(vec![(1, expected)], requested).is_ok());
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].severity, Severity::Warning);
 }
@@ -243,7 +244,8 @@ async fn concurrent_finals_retry_refusal_and_sandbox_share_one_production_deduct
     let final_plan = plan(&mut connection, schema, &channel, 2, &doc, &mut issues)
         .await
         .unwrap();
-    assert_eq!(final_plan.deductions, vec![receipt]);
+    assert_eq!(final_plan.deductions.len(), 1);
+    assert_eq!(final_plan.deductions[0].advance, receipt);
     assert!(issues.is_empty());
     drop(connection);
     let duplicate = pending(&pool, schema, &channel, 5, &original).await;
@@ -287,4 +289,68 @@ async fn concurrent_finals_retry_refusal_and_sandbox_share_one_production_deduct
     assert!(claim(&pool, schema, &final_plan, other, false).await);
     status(&pool, schema, other, DeliveryStatus::Accepted).await;
     assert!(!claim(&pool, schema, &final_plan, retry, false).await);
+}
+
+fn portion(number: &str, amount: &str) -> String {
+    final_invoice(REFERENCE, &LINE.replace("150.00", amount)).replace("FA-2027-0001", number)
+}
+
+async fn prepare(
+    pool: &sqlx::PgPool,
+    schema: i64,
+    channel: &Channel,
+    record: i64,
+    document: &str,
+) -> Result<Plan, Vec<Issue>> {
+    let mut issues = Vec::new();
+    let mut connection = pool.acquire().await.unwrap();
+    let plan = plan(
+        &mut connection, schema, channel, record, &xml::parse(document).unwrap(), &mut issues,
+    ).await.unwrap();
+    if issues.iter().any(|issue| issue.severity == Severity::Error) {
+        return Err(issues);
+    }
+    Ok(plan)
+}
+
+async fn submit(
+    pool: &sqlx::PgPool,
+    schema: i64,
+    channel: &Channel,
+    record: i64,
+    document: &str,
+    result: DeliveryStatus,
+) -> i64 {
+    let plan = prepare(pool, schema, channel, record, document).await.ok().unwrap();
+    let id = pending(pool, schema, channel, record, document).await;
+    assert!(claim(pool, schema, &plan, id, false).await);
+    status(pool, schema, id, result).await;
+    id
+}
+
+async fn with_advance(pool: &sqlx::PgPool) -> (i64, Channel) {
+    let (db, _) = setup(pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let mut connection = db.acquire().await.unwrap();
+    let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+    let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+    drop(connection);
+    submit(pool, schema, &channel, 1, &advance(), DeliveryStatus::Accepted).await;
+    (schema, channel)
+}
+
+#[sqlx::test(migrations = false)]
+async fn partial_finals_reserve_only_their_own_net_amount(pool: sqlx::PgPool) {
+    let (schema, channel) = with_advance(&pool).await;
+    let over = portion("F3", "90.01");
+    let stale = prepare(&pool, schema, &channel, 3, &over).await.ok().unwrap();
+    let first = portion("F1", "60.00");
+    let id = submit(&pool, schema, &channel, 2, &first, DeliveryStatus::Submitted).await;
+    assert!(prepare(&pool, schema, &channel, 3, &over).await.is_err());
+    let other = pending(&pool, schema, &channel, 3, &over).await;
+    assert!(!claim(&pool, schema, &stale, other, false).await);
+    status(&pool, schema, id, DeliveryStatus::Accepted).await;
+    let rest = portion("F2", "90.00");
+    submit(&pool, schema, &channel, 4, &rest, DeliveryStatus::Accepted).await;
+    assert!(prepare(&pool, schema, &channel, 5, &portion("F4", "0.01")).await.is_err());
 }

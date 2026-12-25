@@ -2,7 +2,7 @@
 //! Read the original VAT bases from the issued XML, never from an editable
 //! table or an item description.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use common::iso_money::{IsoMoney, parse_decimal_exact};
 use rust_decimal::Decimal;
@@ -17,13 +17,16 @@ use crate::modules::einvoicing::{
     ubl::Node,
 };
 
+mod allocations;
 #[cfg(test)]
 mod tests;
+
+use allocations::{Allocation, Usage};
 
 #[derive(Default)]
 pub(super) struct Plan {
     issued: Option<String>,
-    deductions: Vec<i64>,
+    deductions: Vec<Allocation>,
 }
 
 fn issue(message: &str) -> Issue {
@@ -36,7 +39,7 @@ fn issue(message: &str) -> Issue {
 
 fn used() -> Issue {
     issue(
-        "Another final invoice already uses this advance. Check its delivery before deducting the advance again.",
+        "This deduction exceeds the available advance for the selected VAT category and rate. Check earlier deliveries and pending deductions.",
     )
 }
 
@@ -69,25 +72,34 @@ fn references<'a>(root: Node<'a>, seller: &str) -> Result<BTreeMap<String, Refer
     Ok(references)
 }
 
-#[derive(Eq, Hash, PartialEq)]
-struct Base {
-    net: IsoMoney,
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Vat {
     category: String,
     rate: Option<Decimal>,
 }
 
-impl Base {
-    fn new(net: IsoMoney, category: Node<'_>) -> Option<Self> {
+impl Vat {
+    fn of(category: Node<'_>) -> Option<Self> {
         let rate = if category.children(CBC, "Percent").next().is_some() {
             Some(parse_decimal_exact(category.value("Percent").ok()?).ok()?)
         } else {
             None
         };
         Some(Self {
-            net,
             category: category.value("ID").ok()?.into(),
             rate,
         })
+    }
+}
+
+struct Base {
+    net: IsoMoney,
+    vat: Vat,
+}
+
+impl Base {
+    fn new(net: IsoMoney, category: Node<'_>) -> Option<Self> {
+        Some(Self { net, vat: Vat::of(category)? })
     }
 
     fn negative_line(line: Node<'_>, currency: &str) -> Option<Self> {
@@ -151,27 +163,12 @@ fn bases(
     Ok(bases)
 }
 
-fn check_lines(root: Node<'_>, currency: &str, expected: Vec<Base>, issues: &mut Vec<Issue>) {
-    if expected.is_empty() {
-        return;
-    }
-    // Two advances may have identical bases. Each needs its own line.
-    let mut remaining = HashMap::new();
-    for base in expected {
-        *remaining.entry(base).or_insert(0_u32) += 1;
-    }
+fn deductions(root: Node<'_>, currency: &str, issues: &mut Vec<Issue>) -> Vec<Base> {
+    let mut requested = Vec::new();
     for line in root.children(CAC, "InvoiceLine") {
-        let Some(count) =
-            Base::negative_line(line, currency).and_then(|base| remaining.get_mut(&base))
-        else {
+        let Some(base) = Base::negative_line(line, currency) else {
             continue;
         };
-        if *count == 0 {
-            issues.push(issue(
-                "A negative line deducts the same advance VAT base twice.",
-            ));
-            return;
-        }
         let quantity = line
             .value("InvoicedQuantity")
             .ok()
@@ -180,18 +177,13 @@ fn check_lines(root: Node<'_>, currency: &str, expected: Vec<Base>, issues: &mut
             .one(CAC, "Price")
             .ok()
             .and_then(|price| price.money("PriceAmount", currency));
-        if quantity != Some(-Decimal::ONE)
-            || !price.is_some_and(|price| *price.amount() > Decimal::ZERO)
-        {
+        if quantity != Some(-Decimal::ONE) || price != Some(base.net) {
             issues.push(issue(
-                "Use quantity -1 and a positive price for each deducted advance VAT base.",
+                "Use quantity -1 and the positive net amount of this deduction as the unit price.",
             ));
-            return;
+            continue;
         }
-        *count -= 1;
-    }
-    if remaining.values().any(|count| *count > 0) {
-        issues.push(issue("Deduct each advance VAT base once with quantity -1, a positive price, and the original net amount, VAT category and rate."));
+        requested.push(base);
     }
     if let Ok(total) = root.one(CAC, "LegalMonetaryTotal")
         && total
@@ -204,6 +196,7 @@ fn check_lines(root: Node<'_>, currency: &str, expected: Vec<Base>, issues: &mut
             message: "Include only additional untaxed payments in Prepaid amount. Negative lines already deduct the referenced advances.".into(),
         });
     }
+    requested
 }
 
 #[derive(sqlx::FromRow)]
@@ -214,7 +207,7 @@ struct Original {
     document_sha256: String,
     status: String,
     sandbox: bool,
-    used_elsewhere: bool,
+    advance_sandbox: bool,
 }
 
 pub(super) async fn plan(
@@ -259,30 +252,23 @@ pub(super) async fn plan(
     // do not identify a local advance. Keep them as ordinary BT-25s.
     let originals = sqlx::query_as::<_, Original>(
         "SELECT DISTINCT ON (d.advance_key) d.id, d.advance_key, d.xml, d.document_sha256, d.status,
-                COALESCE(c.sandbox, FALSE) AS sandbox, f.id IS NOT NULL AS used_elsewhere
+                COALESCE(c.sandbox, FALSE) AS sandbox, d.advance_sandbox
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = $2
-         LEFT JOIN einvoicing_deliveries f ON f.schema_id = d.schema_id AND f.id = d.advance_settled_by
-              AND NOT f.retried AND f.status NOT IN ('rejected', 'tested')
-              AND (f.source_table_id, f.record_id) <> ($3, $4)
-         WHERE d.schema_id = $1 AND d.advance_key = ANY($5) AND NOT d.retried
+         WHERE d.schema_id = $1 AND d.advance_key = ANY($3) AND NOT d.retried
          ORDER BY d.advance_key, (d.advance_sandbox = COALESCE(c.sandbox, FALSE)) DESC,
                   (d.status IN ('accepted', 'tested')) DESC, d.id DESC",
     )
-    .bind(schema).bind(channel.id).bind(channel.table_id).bind(record)
+    .bind(schema).bind(channel.id)
     .bind(references.keys().cloned().collect::<Vec<_>>())
     .fetch_all(connection).await.map_err(crate::error::database)?;
     let mut expected = Vec::new();
     for original in originals {
         let status = DeliveryStatus::parse(&original.status)?;
-        if !(status == DeliveryStatus::Accepted
-            || original.sandbox && status == DeliveryStatus::Tested)
+        if !(status == DeliveryStatus::Accepted && !original.advance_sandbox
+            || original.sandbox && original.advance_sandbox && status == DeliveryStatus::Tested)
         {
             issues.push(issue("A local advance must be accepted before it can be deducted. Sandbox receipts can only be used in the sandbox."));
-            continue;
-        }
-        if original.used_elsewhere && !original.sandbox {
-            issues.push(used());
             continue;
         }
         if crate::digest::sha256_hex(original.xml.as_bytes()) != original.document_sha256 {
@@ -297,20 +283,25 @@ pub(super) async fn plan(
             &buyer,
             currency,
         ) {
-            Ok(bases) => {
-                expected.extend(bases);
-                plan.deductions.push(original.id);
-            }
+            Ok(bases) => expected.push((original.id, bases)),
             Err(error) => issues.push(error),
         }
     }
-    check_lines(root, currency, expected, issues);
+    if !expected.is_empty() {
+        let ids = expected.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let usage = Usage::load(connection, schema, &ids, Some((channel.table_id, record))).await?;
+        let requested = deductions(root, currency, issues);
+        match usage.allocate(expected, requested) {
+            Ok(claims) => plan.deductions = claims,
+            Err(error) => issues.push(error),
+        }
+    }
     Ok(plan)
 }
 
 impl Plan {
     /// Run in the same transaction as the pending submission, before sending.
-    /// Updating the original serializes competing claims. A refused attempt
+    /// Locking the originals serializes competing claims. A refused attempt
     /// releases its claim, and an exact replay takes over its predecessor's.
     pub(super) async fn reserve(
         &self,
@@ -340,25 +331,7 @@ impl Plan {
             result.map_err(crate::error::database)?;
         }
         if !sandbox && !self.deductions.is_empty() {
-            let reserved = sqlx::query(
-                "UPDATE einvoicing_deliveries d SET advance_settled_by = $2
-                 WHERE d.schema_id = $1 AND d.id = ANY($3) AND d.status = 'accepted'
-                   AND NOT d.advance_sandbox AND NOT d.retried
-                   AND (d.advance_settled_by IS NULL OR EXISTS (
-                       SELECT 1 FROM einvoicing_deliveries f
-                       WHERE f.schema_id = $1 AND f.id = d.advance_settled_by
-                         AND (f.retried OR f.status IN ('rejected', 'tested'))
-                   ))",
-            )
-            .bind(schema)
-            .bind(submission)
-            .bind(&self.deductions)
-            .execute(connection)
-            .await
-            .map_err(crate::error::database)?;
-            if reserved.rows_affected() != self.deductions.len() as u64 {
-                return Ok(Some(used()));
-            }
+            return allocations::reserve(connection, schema, submission, &self.deductions).await;
         }
         Ok(None)
     }
