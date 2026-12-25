@@ -19,6 +19,7 @@ use crate::modules::carry_manual::CarryManualCapability;
 use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::connect_tables::ConnectTablesCapability;
 use crate::modules::xml::XmlCapability;
 
 pub(crate) enum ModuleIndexProjection {
@@ -31,6 +32,7 @@ pub(crate) enum ModuleIndexProjection {
     CarryManual(<CarryManualCapability as Capability>::IndexProjection),
     CarryAccounts(<CarryAccountsCapability as Capability>::IndexProjection),
     LegalArchive(<LegalArchiveCapability as Capability>::IndexProjection),
+    ConnectTables(<ConnectTablesCapability as Capability>::IndexProjection),
     Xml(<XmlCapability as Capability>::IndexProjection),
     Einvoicing(<EinvoicingCapability as Capability>::IndexProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::IndexProjection),
@@ -64,6 +66,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::CarryManual(module) => IndexProjection::apply(module, row_id, row),
             Self::CarryAccounts(module) => IndexProjection::apply(module, row_id, row),
             Self::LegalArchive(module) => IndexProjection::apply(module, row_id, row),
+            Self::ConnectTables(module) => IndexProjection::apply(module, row_id, row),
             Self::Xml(module) => IndexProjection::apply(module, row_id, row),
             Self::Einvoicing(module) => IndexProjection::apply(module, row_id, row),
             Self::BankReconciliation(module) => IndexProjection::apply(module, row_id, row),
@@ -86,6 +89,7 @@ pub(crate) enum ModulePublicProjection {
     CarryManual(<CarryManualCapability as Capability>::PublicProjection),
     CarryAccounts(<CarryAccountsCapability as Capability>::PublicProjection),
     LegalArchive(<LegalArchiveCapability as Capability>::PublicProjection),
+    ConnectTables(<ConnectTablesCapability as Capability>::PublicProjection),
     Xml(<XmlCapability as Capability>::PublicProjection),
     Einvoicing(<EinvoicingCapability as Capability>::PublicProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::PublicProjection),
@@ -108,6 +112,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::CarryManual(module) => PublicProjection::apply(module, row_id, output),
             Self::CarryAccounts(module) => PublicProjection::apply(module, row_id, output),
             Self::LegalArchive(module) => PublicProjection::apply(module, row_id, output),
+            Self::ConnectTables(module) => PublicProjection::apply(module, row_id, output),
             Self::Xml(module) => PublicProjection::apply(module, row_id, output),
             Self::Einvoicing(module) => PublicProjection::apply(module, row_id, output),
             Self::BankReconciliation(module) => PublicProjection::apply(module, row_id, output),
@@ -129,6 +134,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::CarryManual(module) => module.row_display_columns(columns),
             Self::CarryAccounts(module) => module.row_display_columns(columns),
             Self::LegalArchive(module) => module.row_display_columns(columns),
+            Self::ConnectTables(module) => module.row_display_columns(columns),
             Self::Xml(module) => module.row_display_columns(columns),
             Self::Einvoicing(module) => module.row_display_columns(columns),
             Self::BankReconciliation(module) => module.row_display_columns(columns),

@@ -23,6 +23,7 @@ use crate::modules::carry_manual::CarryManualCapability;
 use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::connect_tables::ConnectTablesCapability;
 use crate::modules::xml::XmlCapability;
 
 use std::sync::Arc;
@@ -124,6 +125,7 @@ pub(crate) enum ModuleValueBinding {
     CarryManual(<CarryManualCapability as Capability>::ValueBinding),
     CarryAccounts(<CarryAccountsCapability as Capability>::ValueBinding),
     LegalArchive(<LegalArchiveCapability as Capability>::ValueBinding),
+    ConnectTables(<ConnectTablesCapability as Capability>::ValueBinding),
     Xml(<XmlCapability as Capability>::ValueBinding),
     Einvoicing(<EinvoicingCapability as Capability>::ValueBinding),
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
@@ -146,6 +148,7 @@ impl ModuleValueBinding {
             Self::CarryManual(module) => ValueBinding::add_input_names(module, names),
             Self::CarryAccounts(module) => ValueBinding::add_input_names(module, names),
             Self::LegalArchive(module) => ValueBinding::add_input_names(module, names),
+            Self::ConnectTables(module) => ValueBinding::add_input_names(module, names),
             Self::Xml(module) => ValueBinding::add_input_names(module, names),
             Self::Einvoicing(module) => ValueBinding::add_input_names(module, names),
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
@@ -168,6 +171,7 @@ impl ModuleValueBinding {
             Self::CarryManual(module) => ValueBinding::import_binding(module),
             Self::CarryAccounts(module) => ValueBinding::import_binding(module),
             Self::LegalArchive(module) => ValueBinding::import_binding(module),
+            Self::ConnectTables(module) => ValueBinding::import_binding(module),
             Self::Xml(module) => ValueBinding::import_binding(module),
             Self::Einvoicing(module) => ValueBinding::import_binding(module),
             Self::BankReconciliation(module) => ValueBinding::import_binding(module),
@@ -190,6 +194,7 @@ impl ModuleValueBinding {
             Self::CarryManual(module) => ValueBinding::expose_name(module, name),
             Self::CarryAccounts(module) => ValueBinding::expose_name(module, name),
             Self::LegalArchive(module) => ValueBinding::expose_name(module, name),
+            Self::ConnectTables(module) => ValueBinding::expose_name(module, name),
             Self::Xml(module) => ValueBinding::expose_name(module, name),
             Self::Einvoicing(module) => ValueBinding::expose_name(module, name),
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
@@ -234,6 +239,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::LegalArchive(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::ConnectTables(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Xml(module) => {
@@ -295,6 +303,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::LegalArchive(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::ConnectTables(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Xml(module) => {
@@ -422,6 +433,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::LegalArchive(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::ConnectTables(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

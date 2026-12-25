@@ -27,6 +27,7 @@ static MODULES: &[Module] = &[
     Module::CarryAccounts(crate::modules::carry_accounts::CarryAccountsCapability::Basic),
     Module::CarryAccounts(crate::modules::carry_accounts::CarryAccountsCapability::Exact),
     Module::CarryManual(crate::modules::carry_manual::CarryManualCapability),
+    Module::ConnectTables(crate::modules::connect_tables::ConnectTablesCapability),
     Module::Xml(crate::modules::xml::XmlCapability),
     // After xml: its channels reference XML mappings.
     Module::Einvoicing(crate::modules::einvoicing::EinvoicingCapability),

@@ -17,12 +17,14 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::connect_tables::ConnectTablesCapability;
 use crate::modules::xml::XmlCapability;
 
 pub(crate) enum ModuleBlueprint {
     Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
     Pricing(<PricingCapability as Capability>::ProfileBlueprint),
+    ConnectTables(<ConnectTablesCapability as Capability>::ProfileBlueprint),
     Xml(<XmlCapability as Capability>::ProfileBlueprint),
     Einvoicing(<EinvoicingCapability as Capability>::ProfileBlueprint),
     Sales(<SalesCapability as Capability>::ProfileBlueprint),
@@ -36,6 +38,7 @@ pub(crate) enum ModuleImportPlan {
     Accounting(Vec<BlueprintStep<<<AccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     ExchangeRates(Vec<BlueprintStep<<<ExchangeRatesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Pricing(Vec<BlueprintStep<<<PricingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    ConnectTables(Vec<BlueprintStep<<<ConnectTablesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Xml(Vec<BlueprintStep<<<XmlCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Einvoicing(Vec<BlueprintStep<<<EinvoicingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Sales(Vec<BlueprintStep<<<SalesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
@@ -50,6 +53,7 @@ impl ModuleImportPlan {
             Self::Accounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::ExchangeRates(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Pricing(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::ConnectTables(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Xml(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Einvoicing(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Sales(steps) => steps.iter().map(BlueprintStep::action).collect(),
@@ -89,6 +93,7 @@ impl ModuleImportPlan {
             Self::Accounting(steps) => execute_steps(steps, tx, phase, context).await,
             Self::ExchangeRates(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Pricing(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::ConnectTables(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Xml(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Einvoicing(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Sales(steps) => execute_steps(steps, tx, phase, context).await,
@@ -106,6 +111,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::template_count(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::template_count(module, settings),
             Self::Pricing(module) => ProfileBlueprint::template_count(module, settings),
+            Self::ConnectTables(module) => ProfileBlueprint::template_count(module, settings),
             Self::Xml(module) => ProfileBlueprint::template_count(module, settings),
             Self::Einvoicing(module) => ProfileBlueprint::template_count(module, settings),
             Self::Sales(module) => ProfileBlueprint::template_count(module, settings),
@@ -131,6 +137,9 @@ impl ModuleBlueprint {
                 ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
             Self::Pricing(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
+            Self::ConnectTables(module) => {
                 ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
             Self::Xml(module) => {
@@ -159,6 +168,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::fields(module),
             Self::Pricing(module) => ProfileBlueprint::fields(module),
+            Self::ConnectTables(module) => ProfileBlueprint::fields(module),
             Self::Xml(module) => ProfileBlueprint::fields(module),
             Self::Einvoicing(module) => ProfileBlueprint::fields(module),
             Self::Sales(module) => ProfileBlueprint::fields(module),
@@ -173,6 +183,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::table_fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::table_fields(module),
             Self::Pricing(module) => ProfileBlueprint::table_fields(module),
+            Self::ConnectTables(module) => ProfileBlueprint::table_fields(module),
             Self::Xml(module) => ProfileBlueprint::table_fields(module),
             Self::Einvoicing(module) => ProfileBlueprint::table_fields(module),
             Self::Sales(module) => ProfileBlueprint::table_fields(module),
@@ -187,6 +198,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Pricing(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::ConnectTables(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Xml(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Einvoicing(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Sales(module) => ProfileBlueprint::provisioned_local_tables(module),
@@ -206,6 +218,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::accounting_currency(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::accounting_currency(module, settings),
             Self::Pricing(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::ConnectTables(module) => ProfileBlueprint::accounting_currency(module, settings),
             Self::Xml(module) => ProfileBlueprint::accounting_currency(module, settings),
             Self::Einvoicing(module) => ProfileBlueprint::accounting_currency(module, settings),
             Self::Sales(module) => ProfileBlueprint::accounting_currency(module, settings),
@@ -228,6 +241,7 @@ impl ModuleBlueprint {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::Pricing(module) => ProfileBlueprint::validate_table(module, table, settings),
+            Self::ConnectTables(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::Xml(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::Einvoicing(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::Sales(module) => ProfileBlueprint::validate_table(module, table, settings),
@@ -252,6 +266,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::ExchangeRates(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::Pricing(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::ConnectTables(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::Xml(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::Einvoicing(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::Sales(module) => ProfileBlueprint::binding_column(module, table, role),
@@ -272,6 +287,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::creates_before(module, earlier, later),
             Self::ExchangeRates(module) => ProfileBlueprint::creates_before(module, earlier, later),
             Self::Pricing(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::ConnectTables(module) => ProfileBlueprint::creates_before(module, earlier, later),
             Self::Xml(module) => ProfileBlueprint::creates_before(module, earlier, later),
             Self::Einvoicing(module) => ProfileBlueprint::creates_before(module, earlier, later),
             Self::Sales(module) => ProfileBlueprint::creates_before(module, earlier, later),
@@ -290,6 +306,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::validate(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::validate(module, settings),
             Self::Pricing(module) => ProfileBlueprint::validate(module, settings),
+            Self::ConnectTables(module) => ProfileBlueprint::validate(module, settings),
             Self::Xml(module) => ProfileBlueprint::validate(module, settings),
             Self::Einvoicing(module) => ProfileBlueprint::validate(module, settings),
             Self::Sales(module) => ProfileBlueprint::validate(module, settings),
@@ -307,6 +324,7 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::normalize(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize(module, settings),
             Self::Pricing(module) => ProfileBlueprint::normalize(module, settings),
+            Self::ConnectTables(module) => ProfileBlueprint::normalize(module, settings),
             Self::Xml(module) => ProfileBlueprint::normalize(module, settings),
             Self::Einvoicing(module) => ProfileBlueprint::normalize(module, settings),
             Self::Sales(module) => ProfileBlueprint::normalize(module, settings),
@@ -332,6 +350,7 @@ impl ModuleBlueprint {
             Self::Pricing(module) => {
                 ProfileBlueprint::export(module, tx, schema_id, table_ids).await
             }
+            Self::ConnectTables(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::Xml(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::Einvoicing(module) => {
                 ProfileBlueprint::export(module, tx, schema_id, table_ids).await
@@ -360,6 +379,7 @@ impl ModuleBlueprint {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::Pricing(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
+            Self::ConnectTables(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::Xml(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::Einvoicing(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::Sales(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
@@ -389,6 +409,9 @@ impl ModuleBlueprint {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::Pricing(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::ConnectTables(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::Xml(module) => {
@@ -428,6 +451,7 @@ impl ModuleBlueprint {
             Self::Pricing(module) => {
                 ModuleImportPlan::Pricing(module.plan(tx, context, settings).await?)
             }
+            Self::ConnectTables(module) => ModuleImportPlan::ConnectTables(module.plan(tx, context, settings).await?),
             Self::Xml(module) => ModuleImportPlan::Xml(module.plan(tx, context, settings).await?),
             Self::Einvoicing(module) => {
                 ModuleImportPlan::Einvoicing(module.plan(tx, context, settings).await?)
