@@ -334,6 +334,22 @@ pub(super) mod database {
         import_blueprint(&db, "next_year", &blueprint, writer.actor).await;
         let other = insert(&db, "next_year", "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let link = insert(&db, PROFILE, "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "payments".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Bill".into(), field_type: "link(invoices_for_year)".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Status".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Bill".into(), source_column: "Current status".into(),
+                        mode: td::LinkMode::Lookup.into(), ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+        let payment = insert(&db, PROFILE, "payments", &[("Bill", &link.to_string())]).await;
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
         let mut tx = db.begin().await.unwrap();
@@ -342,6 +358,7 @@ pub(super) mod database {
         ).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(status().await, ["locked"]);
+        assert_eq!(values(&db, PROFILE, "payments", payment, &["Status"]).await, ["locked"]);
         assert_eq!(values(&db, "next_year", "invoices_for_year", other, &["Current status"]).await, ["locked"]);
     }
 

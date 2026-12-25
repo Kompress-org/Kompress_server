@@ -147,11 +147,13 @@ async fn validate_deactivation(
         FROM table_definitions definition
         LEFT JOIN table_definition_columns column_definition
             ON column_definition.table_definition_id = definition.id
+           AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = column_definition.id AND p.mode = $3)
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
         WHERE definition.schema_id = $1 AND binding.owner_module IS DISTINCT FROM $2
         "#,
         context.schema_id,
         module.id(),
+        common::proto::kompress::table_definition::LinkMode::Lookup as i16,
     )
     .fetch_all(&mut **tx)
     .await

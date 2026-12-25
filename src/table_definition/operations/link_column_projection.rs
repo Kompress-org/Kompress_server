@@ -378,11 +378,10 @@ async fn resolve_for_existing_table(
                 )
             })?;
     let row = sqlx::query!(
-        r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
+        r#"SELECT target.id AS target_id, target.table_name
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
         source_table_id,
         &projection.link_column,
@@ -405,7 +404,6 @@ async fn resolve_for_existing_table(
         projection,
         row.target_id,
         row.table_name,
-        row.schema_name,
     )
     .await
 }
@@ -421,9 +419,8 @@ async fn resolve_target_column(
         .await
         .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
     let row = sqlx::query!(
-        r#"SELECT target.id, target.table_name, target_schema.name AS schema_name
+        r#"SELECT target.id, target.table_name
            FROM table_definitions target
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE target.deleted = FALSE AND target.canonical_table_name = $2
              AND (target.schema_id = $1 OR (target.is_global = TRUE AND $3 = FALSE))
            ORDER BY target.is_global ASC LIMIT 1"#,
@@ -446,7 +443,6 @@ async fn resolve_target_column(
         projection,
         row.id,
         row.table_name,
-        row.schema_name,
     )
     .await
 }
@@ -456,7 +452,6 @@ async fn resolve_source_column(
     mut projection: ProjectionDefinition,
     target_table_id: i64,
     source_table: String,
-    source_schema: String,
 ) -> Result<ResolvedProjection, Status> {
     if common::alias::canonical_table_name(&source_table) == common::company_registry::DIRECTORY_TABLE {
         projection.mode = common::proto::kompress::table_definition::LinkMode::Copied;
@@ -501,6 +496,20 @@ async fn resolve_source_column(
     if projection.mode == common::proto::kompress::table_definition::LinkMode::Lookup
         && crate::capabilities::registry().column_types().any(|spec| spec.describes(&field_type))
     {
+        let source_schema: String = sqlx::query_scalar(
+            "WITH RECURSIVE sources(id) AS (
+                 SELECT $1::bigint
+                 UNION
+                 SELECT p.source_column_id FROM sources s
+                 JOIN table_definition_link_projections p ON p.output_column_id = s.id AND p.mode = $2
+             )
+             SELECT profile.name FROM sources s
+             JOIN table_definition_columns c ON c.id = s.id
+             JOIN table_definitions t ON t.id = c.table_definition_id
+             JOIN schemas profile ON profile.id = t.schema_id
+             WHERE NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = s.id AND p.mode = $2)",
+        ).bind(row.id).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+            .fetch_one(&mut **tx).await.map_err(crate::error::database)?;
         crate::capabilities::for_profile_on(&mut **tx, &source_schema).await?
             .validate_field_types([&field_type])?;
     }
