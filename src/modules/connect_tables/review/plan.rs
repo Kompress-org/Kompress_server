@@ -169,9 +169,9 @@ impl Plan {
                         && !input(value, None)?.is_empty()
                         && !row.targets.iter().any(|target| {
                             target.key == typed.target && target.row == 0
-                                && target.cells.iter().any(|cell| {
+                                && (target.needs_choice || target.cells.iter().any(|cell| {
                                     cell.column.as_ref().is_some_and(|c| c.id == typed.column)
-                                })
+                                }))
                         })
                     {
                         return Err(invalid());
@@ -318,8 +318,13 @@ impl Plan {
         for input in &config.inputs {
             if let Some(q) = eval.questions.iter().find(|q| q.key == input.ask) {
                 let column = relation.column(need(&input.column)?.id)?;
-                let value = super::evaluate::input(need(&q.value)?, Some(column))?;
-                values.insert(column.id, fit(value, column)?);
+                let value = fit(super::evaluate::input(need(&q.value)?, Some(column))?, column)?;
+                if !value.is_empty() && (eval.answer.inputs.contains_key(&input.ask)
+                    || eval.defaults.get(&input.ask).is_some_and(|v| !v.is_empty()))
+                {
+                    memory.inputs.insert(input.ask.clone(), value.clone());
+                }
+                values.insert(column.id, value);
             }
         }
         let edit = Edit {
@@ -327,11 +332,12 @@ impl Plan {
             row: memory.old.as_ref().map(|r| r.id),
             values,
         };
-        if let Some((_, entry)) = self
+        if let Some((prior, entry)) = self
             .memories
             .iter_mut()
             .find(|(prior, e)| e.table.id == table.id && prior.keys == memory.keys)
         {
+            prior.inputs = memory.inputs;
             *entry = edit;
         } else {
             self.memories.push((memory, edit));
@@ -387,7 +393,10 @@ impl Plan {
             let mapping = relation.column(column.id)?;
             let expr = need(&pair.value)?;
             let before = old.map(|r| r.read(column)).transpose()?;
-            let question = matches!(&expr.kind, Some(api::value::Kind::Ask(_)));
+            let (question, next) = match &expr.kind {
+                Some(api::value::Kind::Ask(ask)) => (true, ask.suggest_next),
+                _ => (false, false),
+            };
             let typed = eval.answer.typed.iter()
                 .find(|t| t.target == target.key && t.column == column.id)
                 .and_then(|t| t.value.as_ref())
@@ -401,10 +410,19 @@ impl Plan {
                 }
                 eval.show_parts(expr).await?;
                 value
-            } else if question && before.as_ref().is_some_and(|v| !v.is_empty()) {
+            } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
             } else {
-                eval.value(expr, Some(column)).await?
+                let asked = eval.questions.len();
+                let value = eval.value(expr, Some(column)).await?;
+                match &before {
+                    // The row already answers what the source leaves open.
+                    Some(old) if question && value.is_empty() && !old.is_empty() => {
+                        eval.questions.truncate(asked);
+                        old.clone()
+                    }
+                    _ => value,
+                }
             };
             if let Cell::Money(amount) = &suggested
                 && let Some(currency) = mapping.currency.as_deref()

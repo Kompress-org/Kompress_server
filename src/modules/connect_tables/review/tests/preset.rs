@@ -365,6 +365,35 @@ async fn receive_preset(pool: PgPool) {
     assert_eq!(data(&f, &result, receipt).await[column(receipt, 2)], "1.10");
     assert!(result.rows.iter().all(|r| r.table != item.table));
 
+    // Goods entered by hand before the invoice came, on a card with another VAT rate.
+    let name = |target: &api::Target, i: usize| target.pairs[i].column.as_ref().unwrap().name.clone();
+    let stock = &group.targets[1];
+    let firm = target(&remembered, "firm").row;
+    let by_hand = f.insert(YEAR, "Skladova_karta", &[
+        (&name(stock, 0), link(item_id)), (&name(stock, 1), link(firm)), (&name(stock, 2), Cell::Decimal(dec!(19))),
+    ]).await;
+    let by_hand = f.insert(YEAR, "Prijem", &[
+        (&name(receipt, 0), link(by_hand)), (&name(receipt, 1), Cell::Decimal(dec!(96))),
+    ]).await;
+    let mut same_unit = same_unit;
+    let asked = f.preview(&same_unit).await.unwrap();
+    assert!(!asked.complete && target(&asked, "receipt").needs_choice);
+    assert_eq!(target(&asked, "receipt").candidates[0].row, by_hand);
+    same_unit.answers.push(api::Answer {
+        group: group.key.clone(),
+        source_row: asked.rows[1].source_row,
+        choice: api::Choice::Link.into(),
+        main_rows: vec![by_hand],
+        ..Default::default()
+    });
+    let linked = f.preview(&same_unit).await.unwrap();
+    assert!(linked.complete);
+    let rate = &target(&linked, "card").cells[2];
+    assert_eq!(rate.state(), api::CellState::Different);
+    assert!(!rate.accepted);
+    assert_eq!(rate.before, Some(Cell::Decimal(dec!(19)).to_proto()));
+    assert_eq!(rate.after, Some(Cell::Decimal(dec!(23)).to_proto()));
+
     let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
         .fetch_one(db).await.unwrap();
     let setup = SetupService { db: db.clone() };
@@ -513,6 +542,11 @@ async fn discounts(pool: PgPool) {
                     .iter()
                     .any(|field| field.name == part.name)
             );
+            let mut boxes = request.clone();
+            boxes.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(96)).to_proto());
+            let boxes = f.preview(&boxes).await.unwrap();
+            assert_eq!(boxes.rows[2].questions.iter().find(|q| q.key == "pieces").unwrap().value,
+                Some(Cell::Decimal(dec!(96)).to_proto()));
             let mut skipped = request.clone();
             skipped.answers[1].choice = api::Choice::LeaveOut.into();
             let skipped = f.preview(&skipped).await.unwrap();

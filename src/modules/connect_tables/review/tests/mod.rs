@@ -199,9 +199,17 @@ async fn receive(pool: PgPool) {
     let existing = f.delivery(item, firm, "009", 48).await;
     assert!(f.allow(&second, &initial).await.is_err());
     let fresh = f.preview(&second).await.unwrap();
-    assert_eq!(target(&fresh, "receipt").candidates[0].row, existing);
+    // Goods entered by hand may be the same delivery, so nothing is preselected.
+    let open = target(&fresh, "receipt");
+    assert_eq!(open.candidates[0].row, existing);
+    assert!(open.needs_choice && open.cells.is_empty() && !fresh.complete);
+    assert_eq!(fresh.rows[1].choice(), api::Choice::Unspecified);
+    let mut create = second.clone();
+    create.answers[0].choice = api::Choice::Create.into();
+    let create = f.preview(&create).await.unwrap();
+    assert!(create.complete);
     assert!(
-        fresh.rows[1]
+        create.rows[1]
             .questions
             .iter()
             .any(|q| q.key == "number" && q.value == Some(text("010").to_proto()))
@@ -405,6 +413,7 @@ async fn receive(pool: PgPool) {
     assert!(target(&no_memory, "item").needs_choice);
     assert_eq!(quantity(target(&no_memory, "receipt")).after, Some(Cell::Decimal(dec!(5)).to_proto()));
     again.answers[0].rows.insert("item".into(), item);
+    again.answers[0].choice = api::Choice::Create.into();
     let allowed = f.allow(&again, &f.preview(&again).await.unwrap()).await.unwrap();
     assert!(allowed.rows.iter().all(|r| r.table.as_ref().unwrap().name != "review_memory"));
 
@@ -413,6 +422,7 @@ async fn receive(pool: PgPool) {
         .await;
     let mut left = f.invoice("380", "B").await;
     left.answers[0].rows.insert("item".into(), item);
+    left.answers[0].choice = api::Choice::Create.into();
     let mut right = api::ReviewRequest {
         profile: OTHER.into(),
         ..left.clone()

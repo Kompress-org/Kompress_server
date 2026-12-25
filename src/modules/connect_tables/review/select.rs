@@ -16,6 +16,8 @@ pub(super) struct Memory {
     pub keys: Values,
     pub old: Option<Record>,
     pub retired: bool,
+    // Answers the person typed or confirmed before, by ask key.
+    pub inputs: HashMap<String, Cell>,
 }
 
 pub(super) struct Selected {
@@ -65,7 +67,7 @@ impl Eval<'_, '_> {
             include_retired: true,
             ..Filter::equal(&keys)
         }).await?.is_empty();
-        Ok(Memory { keys, old, retired })
+        Ok(Memory { keys, old, retired, inputs: HashMap::new() })
     }
 
     // Follow reached_by backwards from a picked receipt, then its card.
@@ -150,10 +152,11 @@ impl Eval<'_, '_> {
                 let column = need(&remember.row)?.id;
                 // The first line may already have picked or planned this item.
                 if !main && !leave_out && pick.row.is_none()
-                    && let Some((_, edit)) = pending.iter()
+                    && let Some((prior, edit)) = pending.iter()
                         .find(|(prior, edit)| prior.keys == memory.keys && edit.table.id == owner)
                     && let Some(id) = edit.values.get(&column).and_then(Cell::link_id)
                 {
+                    self.defaults.extend(prior.inputs.clone());
                     pick.memory = Some(memory);
                     pick.needs_choice = false;
                     if id > 0 {
@@ -215,7 +218,7 @@ impl Eval<'_, '_> {
         }
         self.follow(group, &mut picks).await?;
         let main = picks.get_mut(&group.main).ok_or_else(invalid)?;
-        let effective = if let Some(row) = &main.row {
+        let mut effective = if let Some(row) = &main.row {
             if let Some(back) = &group.link_back
                 && !row.read(back)?.is_empty()
             {
@@ -235,7 +238,13 @@ impl Eval<'_, '_> {
             Choice::Create
         };
         if group.link_back.is_some() {
-            main.candidates.extend(self.fitting(group).await?);
+            let open = self.fitting(group).await?;
+            // The goods may already be in one of these. Only the person knows.
+            if choice == Choice::Unspecified && effective == Choice::Create && !open.is_empty() {
+                main.needs_choice = true;
+                effective = Choice::Unspecified;
+            }
+            main.candidates.extend(open);
         }
         Ok(Selected {
             choice: effective,
