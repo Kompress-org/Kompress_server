@@ -341,13 +341,6 @@ impl DependencyGraph {
                     dependency.target_table_id == table_id,
                 )?);
             }
-            // An explicit has-var? test lets a formula handle an absent
-            // own-row value. Keep its dependency for ordering and refresh.
-            for input in inputs.clone() {
-                if let Input::Presence(column) = input {
-                    inputs.remove(&Input::SameRow(column));
-                }
-            }
             inputs.remove(&Input::SameRow(output.clone()));
             columns.push(DerivedColumn {
                 output: output.clone(),

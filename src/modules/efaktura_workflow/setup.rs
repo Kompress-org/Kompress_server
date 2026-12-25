@@ -309,11 +309,12 @@ pub(super) async fn install(
     let signed = |via: &str| {
         let counted = format!(r#"(steel_get_column "{via} Counted amount")"#);
         let payable = format!(r#"(steel_get_column "{via} Payable amount")"#);
+        let magnitude = format!("(money-abs {payable})");
         format!(
             r#"(if (has-var? "{via} Counted amount")
-                        (if (money-gt {counted} {zero}) {payable}
-                            (if (money-lt {counted} {zero}) (money-mul {payable} -1) {zero}))
-                        {zero})"#
+                    (if (money-gt {counted} {zero}) {magnitude}
+                        (if (money-lt {counted} {zero}) (money-mul {magnitude} -1) {zero}))
+                    {zero})"#
         )
     };
     let to_pay = format!(
