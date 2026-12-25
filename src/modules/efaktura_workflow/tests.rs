@@ -843,12 +843,24 @@ async fn outside(s: &grpc::Service, w: &Writer, p: &str) {
     )
     .await;
     let goods = need(&need(&a.parent).unwrap().table).unwrap();
+    let card = need(
+        &need(&need(&setup.warehouse).unwrap().card_item)
+            .unwrap()
+            .table,
+    )
+    .unwrap();
+    let card_id = insert(s, w, &c, card, &[]).await;
+    let card_link = c.columns[&goods.id]
+        .iter()
+        .find(|f| c.links.get(&f.id) == Some(&card.id))
+        .unwrap();
     insert(
         s,
         w,
         &c,
         goods,
         &[
+            (&card_link.display_name, link(card_id)),
             (&need(&a.parent).unwrap().name, link(order)),
             (&need(&a.quantity).unwrap().name, Cell::Decimal(1.into())),
             (&need(&a.price).unwrap().name, eur("10")),
