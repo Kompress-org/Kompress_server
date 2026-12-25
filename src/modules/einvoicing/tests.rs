@@ -2997,6 +2997,8 @@ pub(super) mod database {
             id: delivery.id, status: storage::DeliveryStatus::Accepted, http_status: 200,
             response: "OK", provider_document_id: "issued",
         }).await.unwrap();
+        let actions = service::list_deliveries(&db, PROFILE, CHANNEL, record).await.unwrap();
+        assert_eq!(actions[0].draft_kinds.len(), 2);
         let first = create(&credit).await.unwrap();
         assert_eq!(create(&credit).await.unwrap(), first);
         let corrected = create(&request(api::DraftKind::Correction)).await.unwrap();
