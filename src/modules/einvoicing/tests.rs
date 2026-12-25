@@ -117,6 +117,7 @@ pub(super) mod database {
     mod details;
     mod document_types;
     mod ipostar;
+    mod self_billing;
 
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -1204,10 +1205,13 @@ pub(super) mod database {
         service::put_format(db, correction_format()).await.unwrap();
         service::put_format(db, peppol_format()).await.unwrap();
         service::put_format(db, credit_note_format()).await.unwrap();
+        self_billing::install(db).await;
         for (name, format, mapping) in [
             (CHANNEL, FORMAT, MAPPING),
             (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
             (CORRECTION_CHANNEL, CORRECTION_FORMAT, CORRECTION_MAPPING),
+            self_billing::INVOICE,
+            self_billing::CREDIT,
         ] {
             service::put_channel(
                 db,
@@ -1294,7 +1298,7 @@ pub(super) mod database {
         }
         let channels = exported["profile"]["einvoicing"]["channels"].as_array().unwrap();
         assert_eq!(channels.iter().map(|channel| channel["name"].as_str().unwrap()).collect::<Vec<_>>(),
-            [CHANNEL, CREDIT_NOTE_CHANNEL, CORRECTION_CHANNEL]);
+            [CHANNEL, CREDIT_NOTE_CHANNEL, CORRECTION_CHANNEL, self_billing::INVOICE.0, self_billing::CREDIT.0]);
         if std::env::var_os("UPDATE_EINVOICING_PRESETS").is_some() {
             std::fs::write(
                 concat!(

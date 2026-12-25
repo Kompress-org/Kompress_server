@@ -39,6 +39,26 @@
           "name": "eFaktúra oprava",
           "participant_id": "",
           "protocol": "sapi_sk"
+        },
+        {
+          "disabled": false,
+          "endpoint": "",
+          "format": "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
+          "headers": [],
+          "mapping": "Peppol self-billing invoice",
+          "name": "eFaktúra samofaktúra",
+          "participant_id": "",
+          "protocol": "sapi_sk"
+        },
+        {
+          "disabled": false,
+          "endpoint": "",
+          "format": "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
+          "headers": [],
+          "mapping": "Peppol self-billing credit note",
+          "name": "eFaktúra samofaktúra dobropis",
+          "participant_id": "",
+          "protocol": "sapi_sk"
         }
       ],
       "formats": [
@@ -877,6 +897,528 @@
             },
             {
               "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country",
+              "required": true,
+              "severity": "error"
+            }
+          ]
+        },
+        {
+          "deadline_days": 15,
+          "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
+          "description": "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement.",
+          "name": "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
+          "namespaces": [
+            {
+              "prefix": "",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+            },
+            {
+              "prefix": "cac",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            },
+            {
+              "prefix": "cbc",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            }
+          ],
+          "root_element": "Invoice",
+          "rules": [
+            {
+              "allowed_values": [
+                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
+              ],
+              "path": "cbc:CustomizationID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
+              ],
+              "path": "cbc:ProfileID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:IssueDate",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:InvoiceTypeCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "389",
+                "527"
+              ],
+              "path": "cbc:InvoiceTypeCode",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:DocumentCurrencyCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:AccountingCustomerParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:TaxTotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            }
+          ]
+        },
+        {
+          "deadline_days": 0,
+          "description": "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement.",
+          "name": "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
+          "namespaces": [
+            {
+              "prefix": "",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
+            },
+            {
+              "prefix": "cac",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            },
+            {
+              "prefix": "cbc",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            }
+          ],
+          "root_element": "CreditNote",
+          "rules": [
+            {
+              "allowed_values": [
+                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
+              ],
+              "path": "cbc:CustomizationID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
+              ],
+              "path": "cbc:ProfileID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:IssueDate",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:CreditNoteTypeCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "261"
+              ],
+              "path": "cbc:CreditNoteTypeCode",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:DocumentCurrencyCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:AccountingCustomerParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:TaxTotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:CreditedQuantity",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Item/cbc:Name",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
+              "path": "cac:BillingReference",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
               "required": true,
               "severity": "error"
             }
@@ -2404,6 +2946,1489 @@
           {
             "column": "Note",
             "path": "cbc:Note"
+          },
+          {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
+          },
+          {
+            "column": "Currency code",
+            "path": "cbc:DocumentCurrencyCode"
+          },
+          {
+            "column": "VAT currency code",
+            "path": "cbc:TaxCurrencyCode"
+          },
+          {
+            "column": "Buyer reference",
+            "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Period start",
+            "path": "cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order reference",
+            "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Sales order reference",
+            "path": "cac:OrderReference/cbc:SalesOrderID"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:BillingReference[2]",
+            "repeat_table": "einvoice_references"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Delivery note",
+            "path": "cac:DespatchDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Receipt reference",
+            "path": "cac:ReceiptDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Tender reference",
+            "path": "cac:OriginatorDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Contract reference",
+            "path": "cac:ContractDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_attachments"
+          },
+          {
+            "column": "Document ID",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Document type code",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+          },
+          {
+            "column": "Description",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
+            "column": "Project reference",
+            "path": "cac:ProjectReference/cbc:ID"
+          },
+          {
+            "column": "Seller electronic address",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
+          },
+          {
+            "column": "Seller electronic address scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245"
+          },
+          {
+            "column": "Seller street",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Seller city",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Seller postal code",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Seller country",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Seller vat id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Seller name",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Seller registration id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Seller legal information",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
+          },
+          {
+            "column": "Seller contact",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Seller telephone",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Seller email",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Buyer electronic address",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
+          },
+          {
+            "column": "Buyer electronic address scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245"
+          },
+          {
+            "column": "Buyer street",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Buyer city",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Buyer postal code",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Buyer country",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Buyer vat id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Buyer name",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Buyer registration id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer contact",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Buyer telephone",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Buyer email",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Payee identifier",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "column": "Payee identifier scheme",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID"
+          },
+          {
+            "column": "Payee name",
+            "path": "cac:PayeeParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payee registration ID",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Payee registration scheme",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Delivery location ID",
+            "path": "cac:Delivery/cac:DeliveryLocation/cbc:ID"
+          },
+          {
+            "column": "Delivery street",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:StreetName"
+          },
+          {
+            "column": "Delivery city",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:CityName"
+          },
+          {
+            "column": "Delivery postal code",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:PostalZone"
+          },
+          {
+            "column": "Delivery country",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Delivery name",
+            "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "Card last four digits",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
+          },
+          {
+            "column": "Card network ID",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID"
+          },
+          {
+            "column": "Card holder",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:HolderName"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Mandate reference",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cbc:ID"
+          },
+          {
+            "column": "Debited account",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:PaymentMeans[2]",
+            "repeat_table": "einvoice_accounts"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Payment terms",
+            "path": "cac:PaymentTerms/cbc:Note"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:AllowanceCharge",
+            "repeat_table": "einvoice_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Tax total",
+            "path": "cac:TaxTotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:TaxTotal/cac:TaxSubtotal",
+            "repeat_table": "einvoice_vat"
+          },
+          {
+            "column": "Taxable amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Tax amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "VAT in EUR",
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Line total",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Discount total",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount/@currencyID"
+          },
+          {
+            "column": "Charge total",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount/@currencyID"
+          },
+          {
+            "column": "Prepaid amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Rounding amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount/@currencyID"
+          },
+          {
+            "column": "Payable amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:InvoiceLine",
+            "repeat_table": "einvoice_lines"
+          },
+          {
+            "column": "Line ID",
+            "path": "cac:InvoiceLine/cbc:ID"
+          },
+          {
+            "column": "Line note",
+            "path": "cac:InvoiceLine/cbc:Note"
+          },
+          {
+            "column": "Quantity",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
+          },
+          {
+            "column": "Unit",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+            "value": "C62"
+          },
+          {
+            "column": "Line amount",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Period start",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order line reference",
+            "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
+            "column": "Line",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge",
+            "repeat_table": "einvoice_line_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Description",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Description"
+          },
+          {
+            "column": "Item",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "Buyer item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:BuyersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "Seller item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:SellersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "EAN",
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID",
+            "value": "0160"
+          },
+          {
+            "column": "Origin country",
+            "path": "cac:InvoiceLine/cac:Item/cac:OriginCountry/cbc:IdentificationCode"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Unit price",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Price base quantity",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity"
+          },
+          {
+            "column": "Unit",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
+            "value": "C62"
+          }
+        ],
+        "root": "Invoice",
+        "table": "einvoices"
+      },
+      {
+        "name": "Peppol self-billing credit note",
+        "namespaces": [
+          {
+            "prefix": "",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
+          },
+          {
+            "prefix": "cac",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+          },
+          {
+            "prefix": "cbc",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          }
+        ],
+        "nodes": [
+          {
+            "path": "cbc:CustomizationID",
+            "value": "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
+          },
+          {
+            "path": "cbc:ProfileID",
+            "value": "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
+          },
+          {
+            "column": "Number",
+            "path": "cbc:ID"
+          },
+          {
+            "column": "Issue date",
+            "path": "cbc:IssueDate"
+          },
+          {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
+          },
+          {
+            "column": "Type code",
+            "path": "cbc:CreditNoteTypeCode"
+          },
+          {
+            "column": "Note",
+            "path": "cbc:Note",
+            "value": "vyhotovenie faktúry odberateľom"
+          },
+          {
+            "column": "Currency code",
+            "path": "cbc:DocumentCurrencyCode"
+          },
+          {
+            "column": "VAT currency code",
+            "path": "cbc:TaxCurrencyCode"
+          },
+          {
+            "column": "Buyer reference",
+            "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Period start",
+            "path": "cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order reference",
+            "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Sales order reference",
+            "path": "cac:OrderReference/cbc:SalesOrderID"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:BillingReference[2]",
+            "repeat_table": "einvoice_credit_note_references"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Delivery note",
+            "path": "cac:DespatchDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Receipt reference",
+            "path": "cac:ReceiptDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Contract reference",
+            "path": "cac:ContractDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_credit_note_attachments"
+          },
+          {
+            "column": "Document ID",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Document type code",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+          },
+          {
+            "column": "Description",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
+            "column": "Tender reference",
+            "path": "cac:OriginatorDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Seller electronic address",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
+          },
+          {
+            "column": "Seller electronic address scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245"
+          },
+          {
+            "column": "Seller street",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Seller city",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Seller postal code",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Seller country",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Seller vat id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Seller name",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Seller registration id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Seller legal information",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
+          },
+          {
+            "column": "Seller contact",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Seller telephone",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Seller email",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Buyer electronic address",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
+          },
+          {
+            "column": "Buyer electronic address scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245"
+          },
+          {
+            "column": "Buyer street",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Buyer city",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Buyer postal code",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Buyer country",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Buyer vat id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Buyer name",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Buyer registration id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer contact",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Buyer telephone",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Buyer email",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Payee identifier",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "column": "Payee identifier scheme",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID"
+          },
+          {
+            "column": "Payee name",
+            "path": "cac:PayeeParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payee registration ID",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Payee registration scheme",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Delivery location ID",
+            "path": "cac:Delivery/cac:DeliveryLocation/cbc:ID"
+          },
+          {
+            "column": "Delivery street",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:StreetName"
+          },
+          {
+            "column": "Delivery city",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:CityName"
+          },
+          {
+            "column": "Delivery postal code",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:PostalZone"
+          },
+          {
+            "column": "Delivery country",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Delivery name",
+            "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Due date",
+            "path": "cac:PaymentMeans/cbc:PaymentDueDate"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "Card last four digits",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
+          },
+          {
+            "column": "Card network ID",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID"
+          },
+          {
+            "column": "Card holder",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:HolderName"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Mandate reference",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cbc:ID"
+          },
+          {
+            "column": "Debited account",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:PaymentMeans[2]",
+            "repeat_table": "einvoice_credit_note_accounts"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Payment terms",
+            "path": "cac:PaymentTerms/cbc:Note"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:AllowanceCharge",
+            "repeat_table": "einvoice_credit_note_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Tax total",
+            "path": "cac:TaxTotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID"
+          },
+          {
+            "column": "Credit note",
+            "path": "cac:TaxTotal/cac:TaxSubtotal",
+            "repeat_table": "einvoice_credit_note_vat"
+          },
+          {
+            "column": "Taxable amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Tax amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "VAT in EUR",
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Line total",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Discount total",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount/@currencyID"
+          },
+          {
+            "column": "Charge total",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount/@currencyID"
+          },
+          {
+            "column": "Prepaid amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Rounding amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount/@currencyID"
+          },
+          {
+            "column": "Payable amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID"
+          },
+          {
+            "column": "Credit note",
+            "path": "cac:CreditNoteLine",
+            "repeat_table": "einvoice_credit_note_lines"
+          },
+          {
+            "column": "Line ID",
+            "path": "cac:CreditNoteLine/cbc:ID"
+          },
+          {
+            "column": "Line note",
+            "path": "cac:CreditNoteLine/cbc:Note"
+          },
+          {
+            "column": "Quantity",
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity"
+          },
+          {
+            "column": "Unit",
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
+            "value": "C62"
+          },
+          {
+            "column": "Line amount",
+            "path": "cac:CreditNoteLine/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cbc:LineExtensionAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Period start",
+            "path": "cac:CreditNoteLine/cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:CreditNoteLine/cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order line reference",
+            "path": "cac:CreditNoteLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
+            "column": "Line",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge",
+            "repeat_table": "einvoice_credit_note_line_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Description",
+            "path": "cac:CreditNoteLine/cac:Item/cbc:Description"
+          },
+          {
+            "column": "Item",
+            "path": "cac:CreditNoteLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "Buyer item ID",
+            "path": "cac:CreditNoteLine/cac:Item/cac:BuyersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "Seller item ID",
+            "path": "cac:CreditNoteLine/cac:Item/cac:SellersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "EAN",
+            "path": "cac:CreditNoteLine/cac:Item/cac:StandardItemIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:CreditNoteLine/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID",
+            "value": "0160"
+          },
+          {
+            "column": "Origin country",
+            "path": "cac:CreditNoteLine/cac:Item/cac:OriginCountry/cbc:IdentificationCode"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Unit price",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Price base quantity",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity"
+          },
+          {
+            "column": "Unit",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode",
+            "value": "C62"
+          }
+        ],
+        "root": "CreditNote",
+        "table": "einvoice_credit_notes"
+      },
+      {
+        "name": "Peppol self-billing invoice",
+        "namespaces": [
+          {
+            "prefix": "",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+          },
+          {
+            "prefix": "cac",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+          },
+          {
+            "prefix": "cbc",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          }
+        ],
+        "nodes": [
+          {
+            "path": "cbc:CustomizationID",
+            "value": "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
+          },
+          {
+            "path": "cbc:ProfileID",
+            "value": "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
+          },
+          {
+            "column": "Number",
+            "path": "cbc:ID"
+          },
+          {
+            "column": "Issue date",
+            "path": "cbc:IssueDate"
+          },
+          {
+            "column": "Due date",
+            "path": "cbc:DueDate"
+          },
+          {
+            "column": "Type code",
+            "path": "cbc:InvoiceTypeCode"
+          },
+          {
+            "column": "Note",
+            "path": "cbc:Note",
+            "value": "vyhotovenie faktúry odberateľom"
           },
           {
             "column": "Tax point date",
