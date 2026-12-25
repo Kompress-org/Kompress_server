@@ -36,7 +36,18 @@ fn set(c: &Catalog, row: &mut Planned, key: &str, v: Cell) -> Result<()> {
         .insert(c.field(&column(need(&row.table)?, key))?.id, v);
     Ok(())
 }
-fn add_part(x: &mut Run<'_>, vat: Planned, base: IsoMoney, deduct: bool) -> Result<()> {
+fn normalize_vat(c: &Catalog, row: &mut Planned, category: i64, currency: &str) -> Result<()> {
+    if row.cells.get(&category) == Some(&text("O")) {
+        set(c, row, "VAT rate", Cell::Empty)?;
+        // An absent rate suppresses the formula. Its tax is still a known zero.
+        set(c, row, "Tax amount", Cell::Money(zero(currency)?))?;
+    }
+    Ok(())
+}
+
+fn add_part(x: &mut Run<'_>, mut vat: Planned, base: IsoMoney, deduct: bool) -> Result<()> {
+    let category = x.c.field(&column(&role(VAT), "VAT category"))?.id;
+    normalize_vat(&x.c, &mut vat, category, &x.out.currency)?;
     let vat = x.plan.push(vat, true);
     let n = x
         .plan
@@ -277,7 +288,9 @@ pub(super) async fn run(
     draft.date = date.to_string();
     draft.delivery = delivery.to_string();
     draft.due = due.to_string();
+    let category = x.c.field(&column(&role(VAT), "VAT category"))?.id;
     for row in &mut x.plan.rows {
+        normalize_vat(&x.c, row, category, &currency)?;
         match need(&row.table)?.name.as_str() {
             SENT => {
                 set(&x.c, row, "Currency code", text(&currency))?;
@@ -422,15 +435,6 @@ pub(super) async fn run(
             return Err(invalid());
         }
         x.out.documents = deduct;
-    }
-    let category = x.c.field(&column(&role(VAT), "VAT category"))?.id;
-    for row in &mut x.plan.rows {
-        if row.cells.get(&category) == Some(&text("O")) {
-            set(&x.c, row, "VAT rate", Cell::Empty)?;
-            // The preset suppresses a formula with an absent rate. Outside
-            // the scope of VAT the amount is still a known monetary zero.
-            set(&x.c, row, "Tax amount", Cell::Money(zero(&currency)?))?;
-        }
     }
     if creating {
         let mut values = vec![("Order", link(r.order)), ("Sent", link(-1))];
