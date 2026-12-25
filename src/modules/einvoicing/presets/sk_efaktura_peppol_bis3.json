@@ -5309,6 +5309,26 @@
       ],
       "global": true,
       "name": "einvoice_adresar",
+      "option_aliases": {
+        "Firma source": [
+          {
+            "canonical_value": "cz",
+            "display_alias": "Czechia (ARES)"
+          },
+          {
+            "canonical_value": "international",
+            "display_alias": "International (GLEIF)"
+          },
+          {
+            "canonical_value": "manual",
+            "display_alias": "Manual entry"
+          },
+          {
+            "canonical_value": "sk",
+            "display_alias": "Slovakia (RPO)"
+          }
+        ]
+      },
       "scripts": [
         {
           "column": "Electronic address",
@@ -5790,8 +5810,7 @@
                 "change",
                 "advance"
               ]
-            },
-            "required": true
+            }
           },
           "column": "Purpose"
         }
@@ -6402,6 +6421,12 @@
           "script": "(steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Surcharge\" \"einvoice_discounts\")"
         },
         {
+          "column": "Counted amount",
+          "description": "",
+          "enforcement": "strict",
+          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (money-mul (steel_get_column \"Tax inclusive total\") 0) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
+        },
+        {
           "column": "Discount total",
           "description": "",
           "enforcement": "overridable",
@@ -6448,12 +6473,6 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Tax amount\" \"einvoice_vat\")"
-        },
-        {
-          "column": "Counted amount",
-          "description": "",
-          "enforcement": "strict",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (money-mul (steel_get_column \"Tax inclusive total\") 0) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
         }
       ],
       "unique_groups": [
@@ -6490,8 +6509,7 @@
                 "527",
                 "261"
               ]
-            },
-            "required": true
+            }
           },
           "column": "Type code"
         }
