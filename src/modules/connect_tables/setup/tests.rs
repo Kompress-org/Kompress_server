@@ -86,6 +86,7 @@ pub(in crate::modules::connect_tables) async fn import_year(
     db: &DatabaseContext,
     actor: Uuid,
     year: &str,
+    selected: Option<&api::Connection>,
 ) {
     // Keep the received invoice mapping and its ordinary tables. Outbound
     // formats, delivery channels and the sender's address book are unrelated.
@@ -124,6 +125,24 @@ pub(in crate::modules::connect_tables) async fn import_year(
     let path = std::env::var("CONNECT_ERP").unwrap();
     let mut blueprint: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    // Round-tripping imports three years in a single test. Keep the actual
+    // table definitions, without provisioning unrelated modules each time.
+    // Review and approval use the complete fiscal profile.
+    if let Some(def) = selected {
+        let names = def
+            .groups
+            .iter()
+            .flat_map(|group| &group.targets)
+            .map(|target| target.table.as_ref().unwrap().name.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        blueprint["tables"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|table| names.contains(table["name"].as_str().unwrap()));
+        blueprint["profile"] = serde_json::json!({"is_active":true});
+        blueprint["module_tables"] = serde_json::json!([]);
+        blueprint["modules"] = serde_json::json!([]);
+    }
     blueprint["modules"]
         .as_array_mut()
         .unwrap()
@@ -134,12 +153,11 @@ pub(in crate::modules::connect_tables) async fn import_year(
 async fn receipt_roundtrip(pool: PgPool) {
     let (db, writer) = database::setup(&pool, &[]).await;
     let year = "year_one";
-    import_year(&db, writer.actor, year).await;
-
-    let mut tx = db.begin().await.unwrap();
-    let schema = enabled(&mut tx, year).await.unwrap();
     let mut def: api::Connection =
         serde_json::from_str(include_str!("prijem_tovaru.json")).unwrap();
+    import_year(&db, writer.actor, year, Some(&def)).await;
+    let mut tx = db.begin().await.unwrap();
+    let schema = enabled(&mut tx, year).await.unwrap();
     def.profile = year.into();
     let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Preset)
         .await

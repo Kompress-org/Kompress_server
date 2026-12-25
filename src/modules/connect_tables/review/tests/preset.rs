@@ -58,7 +58,7 @@ async fn receipt_preset_from_put_to_allow(pool: PgPool) {
 
 async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
-    setup::tests::import_year(&db, writer.actor, YEAR).await;
+    setup::tests::import_year(&db, writer.actor, YEAR, None).await;
     let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
         .fetch_one(&db)
         .await
