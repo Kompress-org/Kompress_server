@@ -3442,4 +3442,372 @@ pub(super) mod database {
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::NotFound);
     }
+
+    fn plan_contains(plan: &serde_json::Value, key: &str, expected: &str) -> bool {
+        if plan.get(key).and_then(serde_json::Value::as_str) == Some(expected) {
+            return true;
+        }
+        plan.get("Plans")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|children| children.iter().any(|child| plan_contains(child, key, expected)))
+    }
+
+    async fn create_status_test_channel(pool: &sqlx::PgPool, schema_id: i64, table_id: i64) -> i64 {
+        let format_id: i64 = sqlx::query_scalar(
+            "INSERT INTO einvoicing_formats (name, root_element) VALUES ('Status Test Format', 'Invoice') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mapping_id: i64 = sqlx::query_scalar(
+            "INSERT INTO xml_mappings (schema_id, name, table_id, root_element) VALUES ($1, 'Status Test Mapping', $2, 'Invoice') RETURNING id",
+        )
+        .bind(schema_id)
+        .bind(table_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO einvoicing_channels (schema_id, name, format_id, mapping_id, protocol) VALUES ($1, 'Status Test Channel', $2, $3, 'sapi_sk') RETURNING id",
+        )
+        .bind(schema_id)
+        .bind(format_id)
+        .bind(mapping_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn live_invoice_status_covers_all_cases_and_ignores_sandbox(pool: sqlx::PgPool) {
+        use crate::catalog::shared::{
+            column_mapping, schema_qualifier::quote_identifier, table_resolution, table_source,
+        };
+        use sqlx::{Column, Row};
+
+        let (db, _writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        crate::table_definition::post_table_definition(
+            &db,
+            td::PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: "status_cases".into(),
+                columns: vec![
+                    td::ColumnDefinition {
+                        name: "Number".into(),
+                        field_type: "text".into(),
+                        ..Default::default()
+                    },
+                    td::ColumnDefinition {
+                        name: "Status".into(),
+                        field_type: "einvoice_status".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let resolved = table_resolution::resolve_visible_table(&db, PROFILE, "status_cases")
+            .await
+            .unwrap();
+        let table_id = resolved.table_definition_id;
+        let schema_id = resolved.schema_id;
+        let source = table_source::load(&pool, table_id).await.unwrap();
+        let mappings = column_mapping::load_table_column_mappings(&db, table_id, &[])
+            .await
+            .unwrap();
+        let names = mappings
+            .into_iter()
+            .map(|c| (c.display_name, c.physical_name))
+            .collect::<HashMap<_, _>>();
+        let number_col = quote_identifier(&names["Number"]);
+        let status_col = quote_identifier(&names["Status"]);
+        let physical = source.physical_relation();
+        let read_sql = source.read_sql();
+        let channel_id = create_status_test_channel(&pool, schema_id, table_id).await;
+
+        let insert_case = async |number: &str, freeze_state: &str| -> i64 {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {physical} ({number_col}, freeze_state) VALUES ($1, $2) RETURNING id"
+            )))
+            .bind(number)
+            .bind(freeze_state)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let insert_delivery = async |record_id: i64,
+                                     status: &str,
+                                     delivery: RecordDelivery,
+                                     sandbox: bool,
+                                     retried: bool,
+                                     age_minutes: i32| {
+            sqlx::query(
+                "INSERT INTO einvoicing_deliveries (
+                     channel_id, schema_id, source_table_id, source_table_ids, record_id,
+                     idempotency_key, request_sha256, route, status, record_delivery,
+                     document_sha256, advance_sandbox, retried, created_at
+                 ) VALUES (
+                     $1, $2, $3, ARRAY[$3], $4,
+                     gen_random_uuid(), 'req', '{}'::jsonb, $5, $6,
+                     'doc', $7, $8, CURRENT_TIMESTAMP - ($9 * INTERVAL '1 minute')
+                 )",
+            )
+            .bind(channel_id)
+            .bind(schema_id)
+            .bind(table_id)
+            .bind(record_id)
+            .bind(status)
+            .bind(delivery as i32)
+            .bind(sandbox)
+            .bind(retried)
+            .bind(age_minutes)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+
+        // 1. open without delivery -> draft
+        let id_draft = insert_case("draft", "open").await;
+        // 2. open with accepted delivery -> draft
+        let id_draft_with_deliv = insert_case("draft-deliv", "open").await;
+        insert_delivery(id_draft_with_deliv, "accepted", RecordDelivery::Accepted, false, false, 0).await;
+        // 3. frozen without delivery -> locked
+        let id_locked = insert_case("locked", "frozen").await;
+        // 4. frozen with only sandbox delivery -> locked (sandbox ignored)
+        let id_sandbox_only = insert_case("sandbox-only", "frozen").await;
+        insert_delivery(id_sandbox_only, "accepted", RecordDelivery::Accepted, true, false, 0).await;
+        // 5. frozen with waiting -> sent
+        let id_sent = insert_case("sent", "frozen").await;
+        insert_delivery(id_sent, "pending", RecordDelivery::Waiting, false, false, 0).await;
+        // 6. frozen with timed-out pending (> 15 min) -> unknown
+        let id_timeout = insert_case("timeout", "frozen").await;
+        insert_delivery(id_timeout, "pending", RecordDelivery::Waiting, false, false, 16).await;
+        // 7. frozen with delivered -> delivered
+        let id_delivered = insert_case("delivered", "frozen").await;
+        insert_delivery(id_delivered, "accepted", RecordDelivery::Delivered, false, false, 0).await;
+        // 8. sealed with accepted -> accepted
+        let id_accepted = insert_case("accepted", "sealed").await;
+        insert_delivery(id_accepted, "accepted", RecordDelivery::Accepted, false, false, 0).await;
+        // 9. frozen with undelivered -> undelivered
+        let id_undelivered = insert_case("undelivered", "frozen").await;
+        insert_delivery(id_undelivered, "accepted", RecordDelivery::Undelivered, false, false, 0).await;
+        // 10. frozen with receiver refused -> refused by buyer
+        let id_buyer_refused = insert_case("buyer-refused", "frozen").await;
+        insert_delivery(id_buyer_refused, "accepted", RecordDelivery::ReceiverRefused, false, false, 0).await;
+        // 11. frozen with rejected + active manual freeze lock -> refused
+        let id_refused = insert_case("refused", "frozen").await;
+        sqlx::query(
+            "INSERT INTO table_row_locks (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, locked_at)
+             VALUES ($1, $2, $3, 'manual', 'freeze', 'frozen', CURRENT_TIMESTAMP - INTERVAL '5 minutes')",
+        )
+        .bind(schema_id)
+        .bind(table_id)
+        .bind(id_refused)
+        .execute(&pool)
+        .await
+        .unwrap();
+        insert_delivery(id_refused, "rejected", RecordDelivery::Refused, false, false, 0).await;
+        // 12. frozen with rejected but no manual freeze lock -> locked (refusal forgotten on unlock)
+        let id_refused_unlocked = insert_case("refused-unlocked", "frozen").await;
+        insert_delivery(id_refused_unlocked, "rejected", RecordDelivery::Refused, false, false, 0).await;
+        // 13. frozen with unknown -> unknown
+        let id_unknown = insert_case("unknown", "frozen").await;
+        insert_delivery(id_unknown, "unconfirmed", RecordDelivery::Unknown, false, false, 0).await;
+        // 14. sealed without delivery -> unknown
+        let id_sealed_none = insert_case("sealed-none", "sealed").await;
+        // 15. older accepted + newer sandbox refused -> accepted (sandbox ignored)
+        let id_newer_sandbox = insert_case("newer-sandbox", "frozen").await;
+        insert_delivery(id_newer_sandbox, "accepted", RecordDelivery::Accepted, false, false, 1).await;
+        insert_delivery(id_newer_sandbox, "rejected", RecordDelivery::Refused, true, false, 0).await;
+        // 16. older delivered + newer retried accepted -> delivered (retried ignored)
+        let id_newer_retried = insert_case("newer-retried", "frozen").await;
+        insert_delivery(id_newer_retried, "accepted", RecordDelivery::Delivered, false, false, 1).await;
+        insert_delivery(id_newer_retried, "accepted", RecordDelivery::Accepted, false, true, 0).await;
+        // 17. frozen with tested -> locked
+        let id_tested = insert_case("tested", "frozen").await;
+        insert_delivery(id_tested, "accepted", RecordDelivery::Tested, false, false, 0).await;
+
+        let expected = [
+            (id_draft, "draft"),
+            (id_draft_with_deliv, "draft"),
+            (id_locked, "locked"),
+            (id_sandbox_only, "locked"),
+            (id_sent, "sent"),
+            (id_timeout, "unknown"),
+            (id_delivered, "delivered"),
+            (id_accepted, "accepted"),
+            (id_undelivered, "undelivered"),
+            (id_buyer_refused, "refused by buyer"),
+            (id_refused, "refused"),
+            (id_refused_unlocked, "locked"),
+            (id_unknown, "unknown"),
+            (id_sealed_none, "unknown"),
+            (id_newer_sandbox, "accepted"),
+            (id_newer_retried, "delivered"),
+            (id_tested, "locked"),
+        ];
+        for (id, want) in expected {
+            let got: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {status_col} FROM {read_sql} live WHERE id = $1"
+            )))
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(got, want, "status mismatch for row id={id}");
+        }
+
+        // Column order and names must stay identical to the physical table.
+        let physical_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM {physical} WHERE id = $1"
+        )))
+        .bind(id_draft)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let live_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM {read_sql} live WHERE id = $1"
+        )))
+        .bind(id_draft)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let physical_cols: Vec<&str> = physical_row.columns().iter().map(Column::name).collect();
+        let live_cols: Vec<&str> = live_row.columns().iter().map(Column::name).collect();
+        assert_eq!(live_cols, physical_cols);
+
+        // Child row writes lock the target with FOR KEY SHARE OF ..., which
+        // PostgreSQL rejects if live_source has an outer join in FROM.
+        let mut tx = pool.begin().await.unwrap();
+        let locked_status: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {status_col} FROM {read_sql} live WHERE live.id = $1 AND live.deleted = FALSE FOR KEY SHARE OF live"
+        )))
+        .bind(id_accepted)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(locked_status, "accepted");
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn live_invoice_status_uses_indexes_and_skips_unused_delivery_lookups(pool: sqlx::PgPool) {
+        use crate::catalog::shared::{
+            column_mapping, schema_qualifier::quote_identifier, table_resolution, table_source,
+        };
+
+        let (db, _writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        crate::table_definition::post_table_definition(
+            &db,
+            td::PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: "status_indexed".into(),
+                columns: vec![
+                    td::ColumnDefinition {
+                        name: "Number".into(),
+                        field_type: "text".into(),
+                        ..Default::default()
+                    },
+                    td::ColumnDefinition {
+                        name: "Status".into(),
+                        field_type: "einvoice_status".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let resolved = table_resolution::resolve_visible_table(&db, PROFILE, "status_indexed")
+            .await
+            .unwrap();
+        let table_id = resolved.table_definition_id;
+        let schema_id = resolved.schema_id;
+        let source = table_source::load(&pool, table_id).await.unwrap();
+        let mappings = column_mapping::load_table_column_mappings(&db, table_id, &[])
+            .await
+            .unwrap();
+        let names = mappings
+            .into_iter()
+            .map(|c| (c.display_name, c.physical_name))
+            .collect::<HashMap<_, _>>();
+        let number_col = quote_identifier(&names["Number"]);
+        let physical = source.physical_relation();
+        let read_sql = source.read_sql();
+        let channel_id = create_status_test_channel(&pool, schema_id, table_id).await;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {physical} ({number_col}, freeze_state)
+             SELECT 'INV-' || g, 'frozen' FROM generate_series(1, 2000) g"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO einvoicing_deliveries (
+                 channel_id, schema_id, source_table_id, source_table_ids, record_id,
+                 idempotency_key, request_sha256, route, status, record_delivery, document_sha256
+             )
+             SELECT $1, $2, $3, ARRAY[$3], g,
+                    gen_random_uuid(), 'req-' || g, '{}'::jsonb, 'accepted', 3, 'doc-' || g
+             FROM generate_series(1, 2000) g",
+        )
+        .bind(channel_id)
+        .bind(schema_id)
+        .bind(table_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("ANALYZE {physical}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("ANALYZE einvoicing_deliveries")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // One invoice by id must use indexes on both the invoice table and deliveries.
+        let one_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM {read_sql} live WHERE id = 1 AND NOT deleted"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(one_plan[0]["Plan"]["Actual Rows"], 1);
+        assert!(
+            !plan_contains(&one_plan[0]["Plan"], "Node Type", "Seq Scan"),
+            "unexpected Seq Scan in single-row plan: {}",
+            one_plan[0]["Plan"]
+        );
+
+        // COUNT(*) must not touch einvoicing_deliveries at all.
+        let count_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM {read_sql} live WHERE NOT deleted"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !plan_contains(&count_plan[0]["Plan"], "Relation Name", "einvoicing_deliveries"),
+            "COUNT(*) should not scan einvoicing_deliveries: {}",
+            count_plan[0]["Plan"]
+        );
+
+        // A select that does not reference Status must not touch einvoicing_deliveries.
+        let no_status_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT id, {number_col} FROM {read_sql} live WHERE NOT deleted ORDER BY id LIMIT 50"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !plan_contains(&no_status_plan[0]["Plan"], "Relation Name", "einvoicing_deliveries"),
+            "select without Status should not scan einvoicing_deliveries: {}",
+            no_status_plan[0]["Plan"]
+        );
+    }
 }

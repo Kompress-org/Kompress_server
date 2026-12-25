@@ -45,6 +45,7 @@ impl CompiledSource {
 
 struct CatalogTable {
     source: TableSource,
+    columns: Vec<String>,
     projections: Vec<CatalogProjection>,
     invoice_status: Option<String>,
 }
@@ -90,6 +91,13 @@ async fn load_selected(
     include_deleted: bool,
     replacement: Option<TableSource>,
 ) -> Result<TableSource, Status> {
+    let (replacement_schema, replacement_relation) = replacement
+        .as_ref()
+        .map(|source| match &source.storage {
+            Some(storage) => (Some(storage.schema.as_str()), Some(storage.relation.as_str())),
+            None => (Some(source.schema.as_str()), Some(source.relation.as_str())),
+        })
+        .unwrap_or((None, None));
     let rows = sqlx::query!(
         r#"WITH RECURSIVE root AS (SELECT definition.id FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
               WHERE ($2 OR definition.deleted = FALSE)
@@ -112,6 +120,7 @@ async fn load_selected(
                    AND dependency.physical_name = source.currency_source_column)
          )
          SELECT definition.id, (SELECT id FROM root) AS "root_id!", definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage AS "storage?",
+                physical_columns.names AS "columns!",
                 output.physical_name AS "output?", output.field_type AS "field_type?", link_column.physical_name AS "link?",
                 link.version_column_name AS "version_column_name?", projection.mode AS "projection_mode?", source_column.physical_name AS "source?",
                 source_column.currency_column AS "currency_column?", source_column.currency_fill AS "currency_fill?",
@@ -126,6 +135,18 @@ async fn load_selected(
          JOIN table_definitions definition ON definition.id = reachable.id
          JOIN schemas schema ON schema.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(ARRAY(
+                 SELECT attr.attname::TEXT
+                 FROM pg_namespace ns
+                 JOIN pg_class rel ON rel.relnamespace = ns.oid
+                 JOIN pg_attribute attr ON attr.attrelid = rel.oid
+                 WHERE ns.nspname = COALESCE(CASE WHEN definition.id = (SELECT id FROM root) THEN $6::TEXT END, binding.storage->>'schema', schema.name)
+                   AND rel.relname = COALESCE(CASE WHEN definition.id = (SELECT id FROM root) THEN $7::TEXT END, binding.storage->>'relation', definition.table_name)
+                   AND attr.attnum > 0 AND NOT attr.attisdropped
+                 ORDER BY attr.attnum
+             ), ARRAY[]::TEXT[]) AS names
+         ) physical_columns
          LEFT JOIN table_definition_columns output ON output.table_definition_id = definition.id
            AND (output.field_type = $5 OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = output.id))
          LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
@@ -140,6 +161,7 @@ async fn load_selected(
          LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
          ORDER BY definition.id, output.ordinal"#,
         table_id, include_deleted, profile, table, common::field_type::FieldType::EinvoiceStatus.name(),
+        replacement_schema, replacement_relation,
     ).fetch_all(executor).await.map_err(crate::error::internal)?;
     let table_id: i64 = rows.first().ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?
         .root_id;
@@ -153,7 +175,7 @@ async fn load_selected(
                 row.table_name,
                 row.storage,
             )?;
-            catalog.insert(id, CatalogTable { source, projections: Vec::new(), invoice_status: None });
+            catalog.insert(id, CatalogTable { source, columns: row.columns, projections: Vec::new(), invoice_status: None });
         }
         if let Some(output) = row.output {
             if row.target_id.is_none() {
@@ -219,7 +241,13 @@ fn compile_table(
     let physical = owner.physical_relation();
     let mut pending = table.projections.iter().collect::<Vec<_>>();
     let mut select = match &table.invoice_status {
-        Some(column) => crate::modules::einvoicing::schema::live_source(table_id, owner.schema_id, &physical, column),
+        Some(column) => crate::modules::einvoicing::schema::live_source(
+            table_id,
+            owner.schema_id,
+            &physical,
+            &table.columns,
+            column,
+        ),
         None => format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate()),
     };
     let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
