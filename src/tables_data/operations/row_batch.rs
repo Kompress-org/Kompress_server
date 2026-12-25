@@ -58,6 +58,16 @@ impl<'a> RowBatch<'a> {
         &mut self.tx
     }
 
+    /// Start collecting module-specific writes after ordinary rows in another
+    /// profile. Never drop pending module checks from an earlier group.
+    pub(crate) fn begin_module_writes(&mut self, options: RowOptions) -> Result<(), Status> {
+        if !self.options.values().module_ids().is_empty() {
+            return Err(crate::error::internal("The batch already has module-specific writes"));
+        }
+        self.options = options;
+        Ok(())
+    }
+
     pub(crate) async fn insert(&mut self, insert: TransactionalInsert<'_>) -> Result<i64, Status> {
         let profile_name = insert.profile_name.clone();
         let table_name = insert.table_name.clone();
