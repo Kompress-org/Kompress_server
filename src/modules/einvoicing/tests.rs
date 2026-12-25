@@ -115,6 +115,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 
 pub(super) mod database {
     mod details;
+    mod document_types;
     mod ipostar;
 
     use std::collections::HashMap;
@@ -410,7 +411,10 @@ pub(super) mod database {
             super::rule(
                 "cbc:InvoiceTypeCode",
                 false,
-                &["380", "388"],
+                &[
+                    "380", "388", "383", "393", "80", "82", "84", "102", "218", "219", "331",
+                    "382", "395", "553", "575", "623", "780", "817", "870", "875", "876", "877",
+                ],
                 Error,
             ),
             required("cbc:DocumentCurrencyCode"),
@@ -557,7 +561,7 @@ pub(super) mod database {
         for node in &mut mapping.nodes {
             node.path = credit_note_path(&node.path);
             if node.path == "cbc:CreditNoteTypeCode" {
-                *node = constant("cbc:CreditNoteTypeCode", "381");
+                *node = with_default("cbc:CreditNoteTypeCode", "Type code", "381");
             }
             if node.via_column == "Invoice" {
                 node.via_column = "Credit note".into();
@@ -579,7 +583,7 @@ pub(super) mod database {
         for rule in &mut format.rules {
             rule.path = credit_note_path(&rule.path);
             if rule.path == "cbc:CreditNoteTypeCode" && !rule.required {
-                *rule = super::rule(&rule.path, false, &["381"], api::Severity::Error);
+                *rule = super::rule(&rule.path, false, &["381", "396", "81", "83", "532"], api::Severity::Error);
             }
         }
         for path in ["cac:BillingReference", "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"] {
@@ -743,7 +747,8 @@ pub(super) mod database {
             "Payment terms", "Account name", "Card last four digits", "Card network ID",
             "Card holder", "Mandate reference", "Debited account", "Seller contact",
             "Seller telephone", "Seller email", "Buyer contact", "Buyer telephone",
-            "Buyer email",
+            "Buyer email", "Payee identifier", "Payee identifier scheme", "Payee name",
+            "Payee registration ID", "Payee registration scheme",
         ] {
             copy(name, "Original invoice", name, true);
         }
@@ -893,6 +898,11 @@ pub(super) mod database {
                 ("Buyer contact", "text"),
                 ("Buyer telephone", "text"),
                 ("Buyer email", "text"),
+                ("Payee identifier", "text"),
+                ("Payee identifier scheme", "text"),
+                ("Payee name", "text"),
+                ("Payee registration ID", "text"),
+                ("Payee registration scheme", "text"),
                 ("Rounding amount", "money"),
                 ("Line total", "money"),
                 ("Discount total", "money"),
@@ -952,6 +962,7 @@ pub(super) mod database {
                 ("Number", "text"),
                 ("Issue date", "date"),
                 ("Tax point date", "date"),
+                ("Type code", "text"),
                 ("Original invoice", "copied link(einvoices)"),
                 ("Original invoice number", "Original invoice > Number"),
                 ("Original issue date", "Original invoice > Issue date"),
@@ -959,6 +970,11 @@ pub(super) mod database {
                 ("Buyer", "Original invoice > Buyer"),
                 ("Buyer reference", "Original invoice > Buyer reference"),
                 ("Order reference", "Original invoice > Order reference"),
+                ("Payee identifier", "Original invoice > Payee identifier"),
+                ("Payee identifier scheme", "Original invoice > Payee identifier scheme"),
+                ("Payee name", "Original invoice > Payee name"),
+                ("Payee registration ID", "Original invoice > Payee registration ID"),
+                ("Payee registration scheme", "Original invoice > Payee registration scheme"),
                 ("Note", "text"),
                 ("Tax exclusive total", "money"),
                 ("Tax total", "money"),

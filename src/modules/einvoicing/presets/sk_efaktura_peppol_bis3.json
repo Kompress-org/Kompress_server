@@ -94,7 +94,27 @@
             {
               "allowed_values": [
                 "380",
-                "388"
+                "388",
+                "383",
+                "393",
+                "80",
+                "82",
+                "84",
+                "102",
+                "218",
+                "219",
+                "331",
+                "382",
+                "395",
+                "553",
+                "575",
+                "623",
+                "780",
+                "817",
+                "870",
+                "875",
+                "876",
+                "877"
               ],
               "path": "cbc:InvoiceTypeCode",
               "required": false,
@@ -342,7 +362,11 @@
             },
             {
               "allowed_values": [
-                "381"
+                "381",
+                "396",
+                "81",
+                "83",
+                "532"
               ],
               "path": "cbc:CreditNoteTypeCode",
               "required": false,
@@ -1121,6 +1145,26 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
           },
           {
+            "column": "Payee identifier",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "column": "Payee identifier scheme",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID"
+          },
+          {
+            "column": "Payee name",
+            "path": "cac:PayeeParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payee registration ID",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Payee registration scheme",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
           },
@@ -1604,6 +1648,7 @@
             "path": "cbc:TaxPointDate"
           },
           {
+            "column": "Type code",
             "path": "cbc:CreditNoteTypeCode",
             "value": "381"
           },
@@ -1835,6 +1880,26 @@
           {
             "column": "Buyer email",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Payee identifier",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "column": "Payee identifier scheme",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID"
+          },
+          {
+            "column": "Payee name",
+            "path": "cac:PayeeParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payee registration ID",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Payee registration scheme",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Delivery date",
@@ -2558,6 +2623,26 @@
           {
             "column": "Buyer email",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
+            "column": "Payee identifier",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "column": "Payee identifier scheme",
+            "path": "cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID"
+          },
+          {
+            "column": "Payee name",
+            "path": "cac:PayeeParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payee registration ID",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Payee registration scheme",
+            "path": "cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Delivery date",
@@ -3702,6 +3787,51 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee identifier"
+          },
+          "name": "Payee identifier"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee identifier scheme"
+          },
+          "name": "Payee identifier scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee name"
+          },
+          "name": "Payee name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee registration ID"
+          },
+          "name": "Payee registration ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee registration scheme"
+          },
+          "name": "Payee registration scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
             "source_column": "Rounding amount"
           },
           "name": "Rounding amount"
@@ -4470,6 +4600,10 @@
           "name": "Tax point date"
         },
         {
+          "field_type": "text",
+          "name": "Type code"
+        },
+        {
           "field_type": "link(einvoices)",
           "link_mode": "Copied",
           "name": "Original invoice"
@@ -4802,6 +4936,51 @@
             "source_column": "Order reference"
           },
           "name": "Order reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee identifier"
+          },
+          "name": "Payee identifier"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee identifier scheme"
+          },
+          "name": "Payee identifier scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee name"
+          },
+          "name": "Payee name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee registration ID"
+          },
+          "name": "Payee registration ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payee registration scheme"
+          },
+          "name": "Payee registration scheme"
         },
         {
           "linked_value": {
@@ -5624,6 +5803,26 @@
         {
           "field_type": "text",
           "name": "Buyer email"
+        },
+        {
+          "field_type": "text",
+          "name": "Payee identifier"
+        },
+        {
+          "field_type": "text",
+          "name": "Payee identifier scheme"
+        },
+        {
+          "field_type": "text",
+          "name": "Payee name"
+        },
+        {
+          "field_type": "text",
+          "name": "Payee registration ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Payee registration scheme"
         },
         {
           "field_type": "money",

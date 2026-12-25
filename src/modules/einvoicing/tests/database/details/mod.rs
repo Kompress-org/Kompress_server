@@ -63,6 +63,13 @@ pub(super) fn extend(mut mapping: Mapping) -> Mapping {
     attachments::add(&mut mapping, doc);
     references::add(&mut mapping, doc);
     payments::add(&mut mapping, doc);
+    before(&mut mapping, "cac:Delivery/", [
+        node("cac:PayeeParty/cac:PartyIdentification/cbc:ID", "Payee identifier"),
+        node("cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID", "Payee identifier scheme"),
+        node("cac:PayeeParty/cac:PartyName/cbc:Name", "Payee name"),
+        node("cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID", "Payee registration ID"),
+        node("cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID", "Payee registration scheme"),
+    ]);
     products::add(&mut mapping, doc);
     rounding::add(&mut mapping, doc);
     adjustments::add(&mut mapping, doc);
