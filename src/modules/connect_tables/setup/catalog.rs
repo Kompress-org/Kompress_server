@@ -9,7 +9,7 @@ use tonic::Status;
 use crate::catalog::repo::columns::{self, StoredColumn};
 use crate::catalog::shared::row_data::ColumnNames;
 use crate::error::internal;
-use crate::table_definition::models::ColumnDeclaration;
+use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
 
 use super::references::{self, Reference, Role};
 use super::{invalid, problem};
@@ -87,7 +87,7 @@ impl Catalog {
              WHERE c.table_definition_id = ANY($1) AND c.child_link_column_id IS NULL",
         ).bind(&ids).fetch_all(&mut *connection).await.map_err(internal)?;
         for (id, required, read_only) in policies {
-            let column = &catalog.columns[&id];
+            let column = catalog.columns.get(&id).ok_or_else(invalid)?;
             if read_only
                 || crate::table_definition::models::column_semantics(&column.field_type, None)
                     .read_only
@@ -100,20 +100,22 @@ impl Catalog {
         references::visit(def, &mut |reference, role| {
             catalog.bind(reference, role, mode)
         })?;
-        let remembered = def
-            .groups
-            .iter()
-            .flat_map(|g| &g.targets)
-            .filter_map(|t| t.remember.as_ref()?.table.as_ref().map(|table| table.id))
-            .filter(|id| *id != 0)
-            .collect::<Vec<_>>();
-        if !remembered.is_empty() {
-            catalog.read_keys(connection, &remembered).await?;
+        let mut targets = HashSet::new();
+        for target in def.groups.iter().flat_map(|group| &group.targets) {
+            if let Some(table) = &target.table {
+                targets.insert(table.id);
+            }
+            if let Some(table) = target.remember.as_ref().and_then(|r| r.table.as_ref()) {
+                targets.insert(table.id);
+            }
         }
+        catalog
+            .read_targets(connection, &Vec::from_iter(targets))
+            .await?;
         Ok(catalog)
     }
 
-    async fn read_keys(
+    async fn read_targets(
         &mut self,
         connection: &mut PgConnection,
         ids: &[i64],
@@ -122,6 +124,11 @@ impl Catalog {
             "SELECT id, columns, unique_groups FROM active_table_definitions WHERE id = ANY($1)",
         ).bind(ids).fetch_all(connection).await.map_err(internal)?;
         for (id, Json(columns), Json(groups)) in rows {
+            for column in columns.iter().filter(|c| is_ledger_backed(c)) {
+                let column_id = self.by_name(id, &column.name)?.id;
+                self.read_only.insert(column_id);
+                self.required.remove(&column_id);
+            }
             let singles = columns
                 .into_iter()
                 .filter(|c| c.unique)

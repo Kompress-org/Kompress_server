@@ -108,11 +108,13 @@ impl Type {
         })
     }
 
-    fn product(self, right: Self, divide: bool, name: &str) -> Result<Self, Status> {
+    fn product(self, right: Self, operation: &Kind, name: &str) -> Result<Self, Status> {
         use Storage::{BigInt, Decimal, Integer, Money};
         match (self.storage()?, right.storage()?) {
             (Money, Decimal | Integer | BigInt) => Ok(self),
-            (Decimal | Integer | BigInt, Money) if !divide => Ok(right),
+            (Decimal | Integer | BigInt, Money) if matches!(operation, Kind::Multiply(_)) => {
+                Ok(right)
+            }
             (Decimal | Integer | BigInt, Decimal | Integer | BigInt) => {
                 Ok(Self::plain(FieldType::Numeric))
             }
@@ -256,9 +258,9 @@ impl Scope<'_> {
                     };
                     self.value(v, hint, name)
                 };
-                let a = operand(require(&op.left)?)?;
-                let b = operand(require(&op.right)?)?;
-                a.product(b, matches!(kind, Kind::Divide(_)), name)?
+                let a = operand(op.left.as_deref().ok_or_else(invalid)?)?;
+                let b = operand(op.right.as_deref().ok_or_else(invalid)?)?;
+                a.product(b, kind, name)?
             }
             Kind::First(options) => {
                 let (head, rest) = options.values.split_first().ok_or_else(invalid)?;
