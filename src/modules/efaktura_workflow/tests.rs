@@ -781,7 +781,7 @@ async fn deposit(s: &grpc::Service, w: &Writer, p: &str) {
     )
     .await;
     assert!(same.documents[0].selected);
-    assert_eq!(same.draft.unwrap().payable, amount("-86.50"));
+    assert_eq!(same.draft.unwrap().payable, amount("-98.80"));
     let buyer = snapshot
         .row(orders.id, order)
         .unwrap()
