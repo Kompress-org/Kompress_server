@@ -2791,6 +2791,7 @@ server-duplicate-stale = Zdrojový alebo prepojený záznam sa zmenil. Znova sko
 server-duplicate-unsupported = Kopírovať možno iba bežné záznamy s platnou štruktúrou vlastníctva.
 server-duplicate-hidden = Nemáte oprávnenie na kontrolu všetkých polí tejto kópie.
 server-duplicate-limit = Kópia by obsahovala viac ako { $limit } záznamov. Nevytvorili sa žiadne záznamy.
+server-duplicate-required-link = Záznam z tabuľky „{ $table }“ sa nepodarilo skopírovať. Skontrolujte povinný odkaz „{ $column }“. Jeho cieľ nie je v kópii dostupný.
 server-duplicate-input = Pole „{ $column }“ pri kopírovaní tohto záznamu nemožno upraviť.
 server-lookup-retarget = Pred zmenou odkazu „{ $column }“ odomknite záznam.
 server-owner-required = Každý neodstránený riadok musí odkazovať na existujúceho vlastníka. Pred zapnutím vlastníctva doplňte chýbajúce odkazy.

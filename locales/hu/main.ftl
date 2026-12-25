@@ -2791,6 +2791,7 @@ server-duplicate-stale = A forrásrekord vagy egy kapcsolt rekord megváltozott.
 server-duplicate-unsupported = Csak érvényes tulajdonosi szerkezetű normál rekordok másolhatók.
 server-duplicate-hidden = Nincs jogosultsága a másolat összes mezőjének megtekintéséhez.
 server-duplicate-limit = A másolat több mint { $limit } rekordot tartalmazna. Nem jött létre egyetlen rekord sem.
+server-duplicate-required-link = A(z) „{ $table }” tábla rekordját nem sikerült másolni. Ellenőrizze a kötelező „{ $column }” hivatkozást. A célja nem érhető el a másolatban.
 server-duplicate-input = A(z) „{ $column }” mező nem szerkeszthető a rekord másolásakor.
 server-lookup-retarget = A(z) „{ $column }” hivatkozás módosítása előtt oldja fel a rekord zárolását.
 server-owner-required = Minden töröletlen sornak létező tulajdonosra kell hivatkoznia. A tulajdonosi kapcsolat beállítása előtt pótolja a hiányzó hivatkozásokat.
