@@ -67,6 +67,7 @@ pub(super) fn bind(c: &Catalog, s: &mut api::Settings, mode: Mode) -> Result<Ref
             &mut x.receipt_date,
             &mut x.receipt_number,
             &mut x.item_name,
+            &mut x.item_number,
         ]
         .into_iter()
         .flatten()

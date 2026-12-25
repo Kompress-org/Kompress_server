@@ -108,13 +108,15 @@ pub(super) fn build(catalog: &Catalog, s: &mut api::Settings, iban: Option<&str>
         // number instead of printing the internal link ID on the document.
         let items = need(&s.items)?;
         let value = if catalog.links.get(&c.id) == Some(&items.id) {
-            let code = column(items, &c.name);
-            catalog.field(&code)?;
+            let code = need(&need(&s.warehouse)?.item_number)?;
+            if need(&code.table)?.id != items.id {
+                return Err(invalid());
+            }
             val(Kind::Read(Read {
                 path: Some(Path {
                     links: vec![c.clone()],
                 }),
-                column: Some(code),
+                column: Some(code.clone()),
                 ..Default::default()
             }))
         } else {

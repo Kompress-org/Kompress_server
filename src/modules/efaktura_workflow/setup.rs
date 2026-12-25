@@ -236,6 +236,7 @@ pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
         &mut h.receipt_date,
         &mut h.receipt_number,
         &mut h.item_name,
+        &mut h.item_number,
     ]
     .into_iter()
     .flatten()

@@ -243,6 +243,15 @@
       "name": "V/P_cislo",
       "id": 0
     },
+    "item_number": {
+      "table": {
+        "name": "Sk_Osnova",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Tovaru",
+      "id": 0
+    },
     "item_name": {
       "table": {
         "name": "Sk_Osnova",
