@@ -35,7 +35,14 @@ fn label(freeze: RowFreezeState, state: RecordDelivery) -> &'static str {
 
 /// Compile the badge's labels into the read plan once. The stored document
 /// (and every historical version) has a NULL placeholder for this field.
-pub(crate) fn live_source(table: i64, schema: i64, physical: &str, column: &str) -> String {
+pub(crate) fn live_source(
+    table: i64,
+    schema: i64,
+    physical: &str,
+    columns: &[String],
+    column: &str,
+) -> String {
+    use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
     use RecordDelivery as D;
     use RowFreezeState as F;
     let states = [
@@ -57,18 +64,28 @@ pub(crate) fn live_source(table: i64, schema: i64, physical: &str, column: &str)
         label(F::Frozen, D::None),
         label(F::Sealed, D::None),
     );
-    let key = column.replace('\'', "''");
-    format!(
-        "SELECT live.* FROM {physical} invoice
-         CROSS JOIN LATERAL jsonb_populate_record(invoice, jsonb_build_object('{key}',
-             CASE WHEN invoice.freeze_state = 'open' THEN '{draft}'
-                  ELSE CASE (
-                      SELECT effective_delivery FROM einvoicing_current_delivery
-                      WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
-                        AND NOT sandbox
-                      ORDER BY id DESC LIMIT 1
-                  ) {cases}
-                       ELSE CASE WHEN invoice.freeze_state = 'frozen' THEN '{locked}' ELSE '{unknown}' END END
-             END)) live"
-    )
+    let status = format!(
+        "(CASE WHEN invoice.freeze_state = 'open' THEN '{draft}'
+               ELSE CASE (
+                   SELECT effective_delivery FROM einvoicing_current_delivery
+                   WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
+                     AND NOT sandbox
+                   ORDER BY id DESC LIMIT 1
+               ) {cases}
+                    ELSE CASE WHEN invoice.freeze_state = 'frozen' THEN '{locked}' ELSE '{unknown}' END END
+          END)::TEXT"
+    );
+    let select = columns
+        .iter()
+        .map(|name| {
+            let quoted = quote(name);
+            if name == column {
+                format!("{status} AS {quoted}")
+            } else {
+                format!("invoice.{quoted}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {select} FROM {physical} invoice")
 }
