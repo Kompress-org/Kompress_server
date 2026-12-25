@@ -16,6 +16,7 @@ mod storage;
 mod tables;
 
 pub(crate) use capability::PostingTemplatesCapability;
+pub(crate) use apply::apply_in_batch;
 
 pub(super) const ID: &str = "posting_templates";
 

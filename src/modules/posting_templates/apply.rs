@@ -364,3 +364,58 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
         total_credit: Some(money_to_proto(&generated.posting.total_credit())),
     }
 }
+
+/// Resolve a template inside the caller's batch. The caller authorizes the
+/// target table and records its own unique application alongside the entries.
+pub(crate) async fn apply_in_batch(
+    batch: &mut crate::tables_data::operations::row_batch::RowBatch<'_>,
+    profile: &str,
+    target: i64,
+    name: &str,
+    document: &str,
+    date: &str,
+    inputs: &std::collections::BTreeMap<String, Cell>,
+    writer: Option<&crate::record_mapping::Writer>,
+) -> Result<api::ApplyPostingTemplateResponse, Status> {
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(batch.connection(), profile).await?;
+    let id = sqlx::query_scalar(
+        "SELECT id FROM post_templates WHERE schema_id = $1 AND target_table_id = $2 AND name = $3 AND NOT deleted",
+    ).bind(schema).bind(target).bind(name).fetch_optional(batch.connection()).await
+        .map_err(crate::error::database)?.ok_or_else(|| crate::i18n::status(Code::NotFound, "server-c374838a346a"))?;
+    let (_, template) = active_template(batch.transaction(), profile, id).await?;
+    if template.target.id != target {
+        return Err(crate::record_mapping::invalid());
+    }
+    let mut raw = HashMap::new();
+    for (key, value) in inputs {
+        if let Cell::Money(money) = value {
+            if money.currency().iso_alpha_code != template.target.currency {
+                return Err(crate::record_mapping::invalid());
+            }
+        } else if !value.is_empty() && template.inputs.iter().any(|i| {
+            i.key.as_str() == key && i.kind == super::model::InputKind::Money
+        }) {
+            return Err(crate::record_mapping::invalid());
+        }
+        raw.insert(key.clone(), value.to_string());
+    }
+    let filled = Filled::parse(&template, document, date, &raw)?;
+    let generated = generate(&template, &filled).await?;
+    let mut inserted_ids = Vec::new();
+    if let Some(writer) = writer {
+        for row in &generated.rows {
+            inserted_ids.push(batch.insert(TransactionalInsert {
+                profile_name: profile.into(),
+                table_name: template.target.name.clone(),
+                row: IncomingRow::MappedInputs(physical_row(&template, &filled, row)),
+                actor: writer.actor,
+                user_timezone: writer.timezone.clone(),
+                phone_country: writer.country.clone(),
+            }).await?);
+        }
+    }
+    Ok(api::ApplyPostingTemplateResponse {
+        posting: Some(preview_proto(&template, &generated)),
+        inserted_ids,
+    })
+}
