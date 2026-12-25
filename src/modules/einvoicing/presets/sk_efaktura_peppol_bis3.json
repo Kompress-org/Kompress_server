@@ -992,6 +992,10 @@
             "path": "cac:AdditionalDocumentReference/cbc:ID"
           },
           {
+            "column": "Document type code",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+          },
+          {
             "column": "Description",
             "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
           },
@@ -1727,6 +1731,10 @@
           {
             "column": "Document ID",
             "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Document type code",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
@@ -2470,6 +2478,10 @@
           {
             "column": "Document ID",
             "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Document type code",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
           },
           {
             "column": "Description",
@@ -3242,6 +3254,10 @@
         },
         {
           "field_type": "text",
+          "name": "Document type code"
+        },
+        {
+          "field_type": "text",
           "name": "Description"
         },
         {
@@ -3309,6 +3325,10 @@
         {
           "field_type": "text",
           "name": "Document ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Document type code"
         },
         {
           "field_type": "text",
@@ -4177,6 +4197,10 @@
         {
           "field_type": "text",
           "name": "Document ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Document type code"
         },
         {
           "field_type": "text",

@@ -1068,6 +1068,7 @@ pub(super) mod database {
         create_table(db, "einvoice_attachments", &[
             ("Invoice", "link(einvoices)"),
             ("Document ID", "text"),
+            ("Document type code", "text"),
             ("Description", "text"),
             ("File name", "text"),
             ("MIME type", "text"),
@@ -1077,6 +1078,7 @@ pub(super) mod database {
         create_table(db, "einvoice_credit_note_attachments", &[
             ("Credit note", "link(einvoice_credit_notes)"),
             ("Document ID", "text"),
+            ("Document type code", "text"),
             ("Description", "text"),
             ("File name", "text"),
             ("MIME type", "text"),
@@ -1086,6 +1088,7 @@ pub(super) mod database {
         create_table(db, "einvoice_correction_attachments", &[
             ("Correction", "link(einvoice_corrections)"),
             ("Document ID", "text"),
+            ("Document type code", "text"),
             ("Description", "text"),
             ("File name", "text"),
             ("MIME type", "text"),
