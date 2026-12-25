@@ -2,6 +2,7 @@
 use super::{node, repeat, xml_api};
 
 mod attachments;
+mod payments;
 mod references;
 
 type Mapping = xml_api::XmlMapping;
@@ -57,5 +58,6 @@ pub(super) fn extend(mut mapping: Mapping) -> Mapping {
     };
     attachments::add(&mut mapping, doc);
     references::add(&mut mapping, doc);
+    payments::add(&mut mapping, doc);
     mapping
 }

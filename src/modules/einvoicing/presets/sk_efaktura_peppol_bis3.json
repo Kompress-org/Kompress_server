@@ -1047,6 +1047,18 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
           },
           {
+            "column": "Seller contact",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Seller telephone",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Seller email",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Buyer electronic address",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
@@ -1097,6 +1109,18 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Buyer contact",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Buyer telephone",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Buyer email",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
           },
@@ -1134,12 +1158,66 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
+            "column": "Card last four digits",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
+          },
+          {
+            "column": "Card network ID",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID"
+          },
+          {
+            "column": "Card holder",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:HolderName"
+          },
+          {
             "column": "IBAN",
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
           },
           {
+            "column": "Account name",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
             "column": "Payment provider ID",
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Mandate reference",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cbc:ID"
+          },
+          {
+            "column": "Debited account",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Correction",
+            "direction": "export",
+            "path": "cac:PaymentMeans[2]",
+            "repeat_table": "einvoice_correction_accounts"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Payment terms",
+            "path": "cac:PaymentTerms/cbc:Note"
           },
           {
             "column": "Tax total",
@@ -1519,6 +1597,18 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
           },
           {
+            "column": "Seller contact",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Seller telephone",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Seller email",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Buyer electronic address",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
@@ -1569,6 +1659,18 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Buyer contact",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Buyer telephone",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Buyer email",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
           },
@@ -1595,6 +1697,80 @@
           {
             "column": "Delivery name",
             "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Due date",
+            "path": "cac:PaymentMeans/cbc:PaymentDueDate"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "Card last four digits",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
+          },
+          {
+            "column": "Card network ID",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID"
+          },
+          {
+            "column": "Card holder",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:HolderName"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Mandate reference",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cbc:ID"
+          },
+          {
+            "column": "Debited account",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:PaymentMeans[2]",
+            "repeat_table": "einvoice_credit_note_accounts"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Payment terms",
+            "path": "cac:PaymentTerms/cbc:Note"
           },
           {
             "column": "Tax total",
@@ -1979,6 +2155,18 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
           },
           {
+            "column": "Seller contact",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Seller telephone",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Seller email",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Buyer electronic address",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
@@ -2029,6 +2217,18 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Buyer contact",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Name"
+          },
+          {
+            "column": "Buyer telephone",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:Telephone"
+          },
+          {
+            "column": "Buyer email",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:Contact/cbc:ElectronicMail"
+          },
+          {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
           },
@@ -2066,12 +2266,66 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
+            "column": "Card last four digits",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
+          },
+          {
+            "column": "Card network ID",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID"
+          },
+          {
+            "column": "Card holder",
+            "path": "cac:PaymentMeans/cac:CardAccount/cbc:HolderName"
+          },
+          {
             "column": "IBAN",
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
           },
           {
+            "column": "Account name",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
             "column": "Payment provider ID",
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Mandate reference",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cbc:ID"
+          },
+          {
+            "column": "Debited account",
+            "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:PaymentMeans[2]",
+            "repeat_table": "einvoice_accounts"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans[2]/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Payment terms",
+            "path": "cac:PaymentTerms/cbc:Note"
           },
           {
             "column": "Tax total",
@@ -2263,6 +2517,39 @@
         },
         {
           "field_type": "text",
+          "name": "Payment means"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment ID"
+        },
+        {
+          "field_type": "text",
+          "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Account name"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment provider ID"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_accounts"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoices)",
+          "name": "Invoice"
+        },
+        {
+          "field_type": "text",
           "name": "Document ID"
         },
         {
@@ -2291,6 +2578,39 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_attachments"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_corrections)",
+          "name": "Correction"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment means"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment ID"
+        },
+        {
+          "field_type": "text",
+          "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Account name"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment provider ID"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Correction"
+      },
+      "name": "einvoice_correction_accounts"
     },
     {
       "columns": [
@@ -2660,6 +2980,123 @@
             "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Payment terms"
+          },
+          "name": "Payment terms"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Account name"
+          },
+          "name": "Account name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Card last four digits"
+          },
+          "name": "Card last four digits"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Card network ID"
+          },
+          "name": "Card network ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Card holder"
+          },
+          "name": "Card holder"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Mandate reference"
+          },
+          "name": "Mandate reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Debited account"
+          },
+          "name": "Debited account"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Seller contact"
+          },
+          "name": "Seller contact"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Seller telephone"
+          },
+          "name": "Seller telephone"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Seller email"
+          },
+          "name": "Seller email"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Buyer contact"
+          },
+          "name": "Buyer contact"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Buyer telephone"
+          },
+          "name": "Buyer telephone"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Buyer email"
+          },
+          "name": "Buyer email"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "Seller name"
           },
           "name": "Seller name"
@@ -2818,6 +3255,39 @@
         }
       ],
       "name": "einvoice_corrections"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_credit_notes)",
+          "name": "Credit note"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment means"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment ID"
+        },
+        {
+          "field_type": "text",
+          "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Account name"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment provider ID"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
+      "name": "einvoice_credit_note_accounts"
     },
     {
       "columns": [
@@ -3250,6 +3720,78 @@
         {
           "field_type": "date",
           "name": "Delivery date"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment terms"
+        },
+        {
+          "field_type": "text",
+          "name": "Account name"
+        },
+        {
+          "field_type": "text",
+          "name": "Card last four digits"
+        },
+        {
+          "field_type": "text",
+          "name": "Card network ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Card holder"
+        },
+        {
+          "field_type": "text",
+          "name": "Mandate reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Debited account"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller contact"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller telephone"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller email"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer contact"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer telephone"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer email"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment means"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment ID"
+        },
+        {
+          "field_type": "text",
+          "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment provider ID"
+        },
+        {
+          "field_type": "date",
+          "name": "Due date"
         },
         {
           "linked_value": {
@@ -3928,6 +4470,58 @@
         {
           "field_type": "text",
           "name": "Project reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment terms"
+        },
+        {
+          "field_type": "text",
+          "name": "Account name"
+        },
+        {
+          "field_type": "text",
+          "name": "Card last four digits"
+        },
+        {
+          "field_type": "text",
+          "name": "Card network ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Card holder"
+        },
+        {
+          "field_type": "text",
+          "name": "Mandate reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Debited account"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller contact"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller telephone"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller email"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer contact"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer telephone"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer email"
         },
         {
           "linked_value": {

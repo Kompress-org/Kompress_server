@@ -540,8 +540,7 @@ pub(super) mod database {
             .replace("InvoiceTypeCode", "CreditNoteTypeCode")
     }
 
-    /// The invoice under the names a credit note uses. Its money goes back, so
-    /// it says neither when nor where to pay.
+    /// Credit notes use their own optional refund instructions and due date.
     fn credit_note_mapping(profile: &str) -> xml_api::XmlMapping {
         let mut mapping = base_mapping(profile);
         mapping.name = CREDIT_NOTE_MAPPING.into();
@@ -674,6 +673,9 @@ pub(super) mod database {
             "einvoice_credit_note_lines" | "einvoice_credit_note_vat" | "einvoice_credit_note_attachments" => Some("Credit note"),
             "einvoice_correction_attachments" => Some("Correction"),
             "einvoice_credit_note_references" => Some("Credit note"),
+            "einvoice_accounts" => Some("Invoice"),
+            "einvoice_credit_note_accounts" => Some("Credit note"),
+            "einvoice_correction_accounts" => Some("Correction"),
             _ => None,
         };
         let owner = owner.map(|column| common::lifecycle_policy::TableLifecyclePolicy {
@@ -729,6 +731,14 @@ pub(super) mod database {
             "Receipt reference", "Tender reference", "Contract reference", "Delivery location ID",
             "Delivery name", "Delivery street", "Delivery city", "Delivery postal code",
             "Delivery country", "Project reference",
+        ] {
+            copy(name, "Original invoice", name, true);
+        }
+        for name in [
+            "Payment terms", "Account name", "Card last four digits", "Card network ID",
+            "Card holder", "Mandate reference", "Debited account", "Seller contact",
+            "Seller telephone", "Seller email", "Buyer contact", "Buyer telephone",
+            "Buyer email",
         ] {
             copy(name, "Original invoice", name, true);
         }
@@ -846,6 +856,19 @@ pub(super) mod database {
                 ("Delivery postal code", "text"),
                 ("Delivery country", "text"),
                 ("Project reference", "text"),
+                ("Payment terms", "text"),
+                ("Account name", "text"),
+                ("Card last four digits", "text"),
+                ("Card network ID", "text"),
+                ("Card holder", "text"),
+                ("Mandate reference", "text"),
+                ("Debited account", "text"),
+                ("Seller contact", "text"),
+                ("Seller telephone", "text"),
+                ("Seller email", "text"),
+                ("Buyer contact", "text"),
+                ("Buyer telephone", "text"),
+                ("Buyer email", "text"),
             ],
         )
         .await;
@@ -923,6 +946,24 @@ pub(super) mod database {
                 ("Delivery postal code", "text"),
                 ("Delivery country", "text"),
                 ("Delivery date", "date"),
+                ("Payment terms", "text"),
+                ("Account name", "text"),
+                ("Card last four digits", "text"),
+                ("Card network ID", "text"),
+                ("Card holder", "text"),
+                ("Mandate reference", "text"),
+                ("Debited account", "text"),
+                ("Seller contact", "text"),
+                ("Seller telephone", "text"),
+                ("Seller email", "text"),
+                ("Buyer contact", "text"),
+                ("Buyer telephone", "text"),
+                ("Buyer email", "text"),
+                ("Payment means", "text"),
+                ("Payment ID", "text"),
+                ("IBAN", "text"),
+                ("Payment provider ID", "text"),
+                ("Due date", "date"),
             ],
         )
         .await;
@@ -993,6 +1034,30 @@ pub(super) mod database {
             ("Credit note", "link(einvoice_credit_notes)"),
             ("Original invoice number", "text"),
             ("Original issue date", "date"),
+        ]).await;
+        create_table(db, "einvoice_accounts", &[
+            ("Invoice", "link(einvoices)"),
+            ("Payment means", "text"),
+            ("Payment ID", "text"),
+            ("IBAN", "text"),
+            ("Account name", "text"),
+            ("Payment provider ID", "text"),
+        ]).await;
+        create_table(db, "einvoice_credit_note_accounts", &[
+            ("Credit note", "link(einvoice_credit_notes)"),
+            ("Payment means", "text"),
+            ("Payment ID", "text"),
+            ("IBAN", "text"),
+            ("Account name", "text"),
+            ("Payment provider ID", "text"),
+        ]).await;
+        create_table(db, "einvoice_correction_accounts", &[
+            ("Correction", "link(einvoice_corrections)"),
+            ("Payment means", "text"),
+            ("Payment ID", "text"),
+            ("IBAN", "text"),
+            ("Account name", "text"),
+            ("Payment provider ID", "text"),
         ]).await;
         require_currency(db, "einvoices").await;
         require_currency(db, "einvoice_credit_notes").await;
