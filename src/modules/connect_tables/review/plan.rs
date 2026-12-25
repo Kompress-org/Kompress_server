@@ -38,7 +38,7 @@ pub(super) fn change(
     }
     let state = match before {
         None => New,
-        Some(v) if v.same_value(after) => Same,
+        Some(v) if after.is_empty() || v.same_value(after) => Same,
         Some(v) if v.is_empty() => Filled,
         Some(_) => Different,
     };
@@ -144,7 +144,8 @@ impl Plan {
                     rows: earlier.clone(),
                     defaults: HashMap::new(),
                     questions: vec![],
-                    division_by_zero: false,
+                    missing_result: false,
+                    allow_fixed: true,
                 };
                 if state == api::RowState::Waiting {
                     plan.line(&mut eval, group, &mut row, allowing).await?;
@@ -243,6 +244,9 @@ impl Plan {
                 self.left_out.insert((eval.source.table, eval.source.id));
                 eval.questions.clear();
             } else {
+                if index == 0 {
+                    eval.confirm_inputs(group, selected.choice).await?;
+                }
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
@@ -380,25 +384,32 @@ impl Plan {
             let mapping = relation.column(column.id)?;
             let expr = need(&pair.value)?;
             let before = old.map(|r| r.read(column)).transpose()?;
-            let next = matches!(&expr.kind, Some(api::value::Kind::Ask(ask)) if ask.suggest_next);
+            let question = matches!(&expr.kind, Some(api::value::Kind::Ask(_)));
             let typed = eval.answer.typed.iter()
                 .find(|t| t.target == target.key && t.column == column.id)
                 .and_then(|t| t.value.as_ref())
                 .map(|v| input(v, Some(mapping)))
                 .transpose()?
                 .filter(|v| !v.is_empty());
-            eval.division_by_zero = false;
-            let suggested = if let Some(value) = typed {
+            eval.missing_result = false;
+            let mut suggested = if let Some(value) = typed {
                 if old.is_some() || relation.links.contains_key(&column.id) {
                     return Err(invalid());
                 }
                 eval.show_parts(expr).await?;
                 value
-            } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
+            } else if question && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
             } else {
                 eval.value(expr, Some(column)).await?
             };
+            if let Cell::Money(amount) = &suggested
+                && let Some(currency) = mapping.currency.as_deref()
+                && amount.currency().iso_alpha_code != currency
+            {
+                eval.missing_result = true;
+                suggested = Cell::Empty;
+            }
             let after = fit(suggested.clone(), mapping)?;
             let unrounded = (mapping.field_type.is_money() && !suggested.same_value(&after))
                 .then(|| suggested.to_proto());
@@ -407,11 +418,13 @@ impl Plan {
                     Storage::of(&mapping.field_type),
                     Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
                 );
+            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| after.to_proto());
             let ticked = eval
                 .answer
                 .accepted
                 .iter()
-                .any(|a| a.target == target.key && a.row == out.row && a.column == column.id);
+                .any(|a| a.target == target.key && a.row == out.row
+                    && a.column == column.id && a.after == offered);
             let (state, write) = change(before.as_ref(), &after, ticked, total);
             let empty = if write {
                 after.is_empty()
@@ -422,10 +435,10 @@ impl Plan {
                 column: Some(column.clone()),
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
-                missing: empty && (eval.division_by_zero || relation.required.contains(&column.id)),
+                missing: empty && (eval.missing_result || relation.required.contains(&column.id)),
                 unrounded,
                 before: before.as_ref().map(Cell::to_proto),
-                after: Some(after.to_proto()),
+                after: offered,
                 ..Default::default()
             };
             if let Some(link) = relation.links.get(&column.id) {
@@ -438,7 +451,6 @@ impl Plan {
                         if edit.table.id != link.target {
                             return Err(invalid());
                         }
-                        cell.after = None;
                         cell.after_display = edit.table.name.clone();
                     } else {
                         cell.after_display = eval.store.label(link.target, id).await?;

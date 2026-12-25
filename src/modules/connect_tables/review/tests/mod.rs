@@ -52,6 +52,10 @@ fn columns_and_prices_use_their_own_rules() {
         plan::change(Some(&before), &after, true, true),
         (Shared, false)
     );
+    assert_eq!(
+        plan::change(Some(&before), &Cell::Empty, true, false),
+        (Same, false)
+    );
     let price = calculate(
         Operation::Divide,
         Cell::Money(common::iso_money::money_from_strings("EUR", "1.00").unwrap()),
@@ -204,6 +208,7 @@ async fn receive(pool: PgPool) {
     );
     second.answers[0].choice = api::Choice::Link.into();
     second.answers[0].main_rows = vec![existing];
+    second.answers[0].inputs.insert("rate".into(), money("1.13").unwrap());
     let linked = f.preview(&second).await.unwrap();
     let mut new_item = second.clone();
     new_item.answers[0].create.push("item".into());
@@ -225,8 +230,19 @@ async fn receive(pool: PgPool) {
     assert!(!difference.accepted);
     assert_eq!(difference.before, Some(Cell::Decimal(dec!(48)).to_proto()));
     assert_eq!(difference.after, Some(Cell::Decimal(dec!(50)).to_proto()));
+    second.answers[0].accepted.push(api::Accepted {
+        target: "receipt".into(),
+        row: existing,
+        column: difference.column.as_ref().unwrap().id,
+        after: difference.after.clone(),
+    });
+    let ticked = f.preview(&second).await.unwrap();
+    assert!(quantity(target(&ticked, "receipt")).accepted);
+    second.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(12)).to_proto());
+    let corrected = f.preview(&second).await.unwrap();
+    assert!(!quantity(target(&corrected, "receipt")).accepted);
     assert!(
-        !f.allow(&second, &linked)
+        !f.allow(&second, &corrected)
             .await
             .unwrap()
             .rows
@@ -240,6 +256,7 @@ async fn receive(pool: PgPool) {
     let b = f.delivery(item, firm, "012", 30).await;
     third.answers[0].choice = api::Choice::Link.into();
     third.answers[0].main_rows = vec![a, b];
+    third.answers[0].inputs.insert("rate".into(), money("1.13").unwrap());
     third.answers[0].create.push("item".into());
     let proposed = f.preview(&third).await.unwrap();
     for card in proposed.rows[1].targets.iter().filter(|t| t.key == "card") {
@@ -247,6 +264,7 @@ async fn receive(pool: PgPool) {
             target: card.key.clone(),
             row: card.row,
             column: card.cells[0].column.as_ref().unwrap().id,
+            after: card.cells[0].after.clone(),
         });
     }
     let shared = f.preview(&third).await.unwrap();
@@ -263,6 +281,7 @@ async fn receive(pool: PgPool) {
             target: "receipt".into(),
             row: delivery.row,
             column: cell.column.as_ref().unwrap().id,
+            after: cell.after.clone(),
         });
     }
     let written = f.allow(&third, &shared).await.unwrap();

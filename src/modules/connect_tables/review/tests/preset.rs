@@ -204,6 +204,16 @@ async fn receive_preset(pool: PgPool) {
         inputs: [("pieces".into(), Cell::Decimal(dec!(96)).to_proto())].into(),
         ..Default::default()
     });
+    let mut changed = review.clone();
+    changed.answers[0].inputs.clear();
+    changed.answers[0].typed.push(api::Typed {
+        target: receipt.key.clone(),
+        column: receipt.pairs[1].column.as_ref().unwrap().id,
+        value: Some(Cell::Decimal(dec!(96)).to_proto()),
+    });
+    let overridden = f.preview(&changed).await.unwrap();
+    assert!(!overridden.complete && question(&overridden, "pieces").missing);
+    assert_eq!(target(&overridden, "receipt").cells[2].after, Some(Cell::Empty.to_proto()));
     let mut zero = review.clone();
     zero.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(0)).to_proto());
     let blocked = f.preview(&zero).await.unwrap();
@@ -256,6 +266,11 @@ async fn receive_preset(pool: PgPool) {
     // The other money column is the total computed by the blueprint's script.
     let total = money_column(&f, receipt, false).await;
     assert_eq!(stored[&total], "10.00");
+
+    let foreign = invoice(xml.replace("{NUMBER}", "USD-1").replace("EUR", "USD")).await;
+    let foreign = f.preview(&foreign).await.unwrap();
+    let unavailable = &target(&foreign, &receipt.key).cells[2];
+    assert!(!foreign.complete && unavailable.missing && unavailable.after == Some(Cell::Empty.to_proto()));
 
     let same_unit = invoice(xml.replace("{NUMBER}", "Receipt-2")).await;
     let remembered = f.preview(&same_unit).await.unwrap();
@@ -338,6 +353,8 @@ async fn receive_preset(pool: PgPool) {
         column: receipt.pairs[2].column.as_ref().unwrap().id,
         value: Some(price.to_proto()),
     });
+    assert!(question(&f.preview(&pieces).await.unwrap(), "pieces").missing);
+    pieces.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(1)).to_proto());
     let typed = f.preview(&pieces).await.unwrap();
     assert_ne!(typed.digest, answered.digest);
     assert_eq!(

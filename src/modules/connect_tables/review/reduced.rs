@@ -93,7 +93,8 @@ impl Eval<'_, '_> {
                 rows: self.rows.clone(),
                 defaults: self.defaults.clone(),
                 questions: vec![],
-                division_by_zero: false,
+                missing_result: false,
+                allow_fixed: true,
                 numbers: self.numbers,
             };
             let mut tests = vec![];

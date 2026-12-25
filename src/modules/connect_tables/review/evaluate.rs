@@ -29,7 +29,8 @@ pub(super) struct Eval<'a, 'db> {
     pub rows: HashMap<String, Cell>,
     pub defaults: HashMap<String, Cell>,
     pub questions: Vec<api::Question>,
-    pub division_by_zero: bool,
+    pub missing_result: bool,
+    pub allow_fixed: bool,
     pub numbers: &'a mut HashMap<i64, (u128, usize)>,
 }
 
@@ -170,6 +171,51 @@ impl Eval<'_, '_> {
         )
     }
 
+    // Resolve the inputs of overridden calculations before any other column
+    // uses the same question. A typed or remembered answer still wins.
+    pub async fn confirm_inputs(&mut self, group: &api::Group, choice: api::Choice) -> Result<()> {
+        use api::value::Kind;
+        self.allow_fixed = false;
+        let answer = self.answer;
+        for typed in &answer.typed {
+            let Some(value) = &typed.value else { continue };
+            if input(value, None)?.is_empty() {
+                continue;
+            }
+            let expr = group.targets.iter()
+                .find(|t| t.key == typed.target)
+                .and_then(|t| t.pairs.iter().find(|p| {
+                    p.column.as_ref().is_some_and(|c| c.id == typed.column)
+                }))
+                .and_then(|p| p.value.as_ref())
+                .ok_or_else(invalid)?;
+            if matches!(expr.kind, Some(Kind::Ask(_))) {
+                continue;
+            }
+            let mut pending = vec![expr];
+            while let Some(value) = pending.pop() {
+                if !self.meets(&value.only_when).await? {
+                    continue;
+                }
+                match need(&value.kind)? {
+                    Kind::Multiply(op) | Kind::Divide(op) => {
+                        pending.extend(op.left.as_deref());
+                        pending.extend(op.right.as_deref());
+                    }
+                    Kind::First(list) => pending.extend(&list.values),
+                    Kind::Ask(ask) if ask.initial.as_deref()
+                        .is_some_and(|v| matches!(v.kind, Some(Kind::Fixed(_)))) =>
+                    {
+                        self.ask(ask, None).await?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.allow_fixed = choice == api::Choice::Create;
+        Ok(())
+    }
+
     async fn ask(&mut self, ask: &api::Ask, column: Option<&api::Column>) -> Result<Cell> {
         if let Some(q) = self.questions.iter().find(|q| q.key == ask.key) {
             return input(need(&q.value)?, None);
@@ -200,7 +246,9 @@ impl Eval<'_, '_> {
         if ask.suggest_next {
             let table = need(&column.ok_or_else(invalid)?.table)?.id;
             value = Some(self.number(table, need(&mapping)?, value).await?);
-        } else if value.is_none() && let Some(initial) = &ask.initial {
+        } else if value.is_none() && let Some(initial) = &ask.initial
+            && (self.allow_fixed || !matches!(initial.kind, Some(api::value::Kind::Fixed(_))))
+        {
             value = Some(self.value(initial, column).await?);
         }
         let value = value.unwrap_or(Cell::Empty);
@@ -326,7 +374,7 @@ impl Eval<'_, '_> {
                     if matches!(operation, Operation::Divide)
                         && (right == Cell::Integer(0) || right == Cell::Decimal(Decimal::ZERO))
                     {
-                        self.division_by_zero = true;
+                        self.missing_result = true;
                         return Ok(Cell::Empty);
                     }
                     calculate(operation, left, right)?
