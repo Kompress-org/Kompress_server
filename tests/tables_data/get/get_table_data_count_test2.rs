@@ -23,6 +23,7 @@ async fn test_schema_with_special_characters(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -84,6 +85,7 @@ async fn test_large_dataset_count(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -156,6 +158,7 @@ async fn test_mixed_deleted_states(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -241,6 +244,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -310,6 +314,7 @@ async fn test_concurrent_count_requests(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -388,6 +393,7 @@ async fn test_table_without_physical_existence(#[future] pool: DatabaseContext) 
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -461,6 +467,7 @@ async fn test_numeric_column_types_count(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -551,6 +558,7 @@ async fn test_indexed_columns_count(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec!["searchable_field".to_string(), "category".to_string()],
         row_display_columns: Vec::new(),
     };

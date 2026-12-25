@@ -1976,6 +1976,7 @@ server-template-da479c300751 = A(z) „{ $v0 }” hivatkozás megjelenített ér
 server-template-ea8abcd4e8cf = A(z) „{ $v0 }” hivatkozáshoz nincs „{ $v2 }” néven megjelenő sor a(z) „{ $v1 }” táblában
 server-template-5ef19c2b0b32 = A(z) „{ $v0 }” hivatkozás több „{ $v2 }” néven megjelenő sornak felel meg a(z) „{ $v1 }” táblában; adja meg a sorazonosítót
 server-import-link-match-missing = A(z) „{ $link }” hivatkozásnál nincs megadva, mi alapján történik a párosítás
+server-xml-link-rule = Ellenőrizze a(z) „{ $link }” hivatkozás szabályát. Használjon külön hivatkozást, és hasonlítsa össze az importált oszlopokat az azonos típusú céloszlopokkal.
 server-import-link-match-column = A(z) „{ $link }” hivatkozás nem párosítható a(z) „{ $table }” tábla „{ $column }” oszlopa alapján
 server-import-link-match-unreadable = A(z) „{ $link }” hivatkozás oszlop szerinti párosításához olvasási jog kell a(z) „{ $table }” táblához
 server-import-link-match-none = A(z) „{ $link }” hivatkozáshoz nincs olyan sor a(z) „{ $table }” táblában, ahol „{ $column }” értéke „{ $value }”
@@ -3446,3 +3447,8 @@ server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés 
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
 server-accounting-amount-column = Devizaszámlára történő könyveléshez állítsa be az accounting_amount_column mezőben a könyvelés pénznemében megadott MONEY oszlopot.
 server-accounting-amount-missing = Az időszak végéig { $v0 } rekordnak nincs összege a könyvelési pénznemben, ezért nincs lekönyvelve: { $v1 }. Zárás előtt adja meg az összeget.
+
+server-group-invalid = Csoportonként legalább két különböző oszlopot válasszon. Minden kombinációt csak egyszer használjon.
+server-group-existing = Több sorban azonosak a következő oszlopok értékei: „{ $v0 }”. Először szüntesse meg az ismétlődést.
+server-group-duplicate = Egy másik sor már tartalmazza ezt az értékkombinációt a következő oszlopokban: „{ $v0 }”.
+server-group-help = Módosítson legalább egy értéket a következő oszlopokban: „{ $v0 }”.

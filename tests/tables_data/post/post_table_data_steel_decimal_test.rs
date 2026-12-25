@@ -146,6 +146,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -551,6 +552,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -733,6 +735,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

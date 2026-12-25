@@ -237,6 +237,7 @@ pub struct TableDefinitionRequest {
     pub table_name: String,
     pub columns: Vec<ColumnDeclaration>,
     pub indexes: Vec<String>,
+    pub unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     pub profile_name: String,
     pub row_display_columns: Vec<String>,
     pub accounting_currency: String,
@@ -258,6 +259,7 @@ impl TryFrom<PostTableDefinitionRequest> for TableDefinitionRequest {
                 .collect::<Result<_, _>>()?,
             table_name: request.table_name,
             indexes: request.indexes,
+            unique_groups: request.unique_groups,
             profile_name: request.profile_name,
             row_display_columns: request.row_display_columns,
             accounting_currency: request.accounting_currency,
@@ -314,6 +316,10 @@ pub fn validate_unique_configuration(column: &ColumnDeclaration) -> Result<(), S
     if !column.unique {
         return Ok(());
     }
+    validate_unique_member(column)
+}
+
+pub fn validate_unique_member(column: &ColumnDeclaration) -> Result<(), Status> {
     let identifies_rows = matches!(
         column.field_type,
         FieldType::Text

@@ -29,3 +29,14 @@ CREATE TABLE xml_mapping_nodes (
 
 CREATE INDEX xml_mapping_nodes_column ON xml_mapping_nodes (column_id);
 CREATE INDEX xml_mapping_nodes_via_column ON xml_mapping_nodes (via_column_id);
+
+CREATE TABLE xml_link_pairs (
+    mapping_id BIGINT NOT NULL REFERENCES xml_mappings(id) ON DELETE CASCADE,
+    rule_ordinal INTEGER NOT NULL,
+    pair_ordinal INTEGER NOT NULL,
+    link_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    target_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    source_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    enclosing BOOLEAN NOT NULL,
+    PRIMARY KEY (mapping_id, rule_ordinal, pair_ordinal)
+);

@@ -23,6 +23,7 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: DatabaseCont
             profile_name: reserved_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -57,6 +58,7 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: DatabaseConte
             profile_name: malicious_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -86,6 +88,7 @@ async fn test_schema_name_length_limits(#[future] pool: DatabaseContext) {
         profile_name: long_name,
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -120,6 +123,7 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: DatabaseContext) 
             profile_name: unicode_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -148,6 +152,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
         profile_name: test_profile_name(&pool).await,
         table_name: "customers_146053".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -162,6 +167,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
         profile_name: test_profile_name(&pool).await,
         table_name: "suppliers_146053".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -193,6 +199,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
             currency: String::new(),
         },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -224,6 +231,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: DatabaseContext)
         profile_name: profile_a.into(),
         table_name: "users".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -247,6 +255,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: DatabaseContext)
             currency: String::new(),
         },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -281,6 +290,7 @@ async fn test_concurrent_schema_creation(#[future] pool: DatabaseContext) {
                     field_type: "text".into(),
                     currency: String::new(),
                 }],
+                unique_groups: Vec::new(),
                 indexes: vec![],
                 row_display_columns: Vec::new(),
             };
@@ -312,6 +322,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: DatabaseCont
             profile_name: test_profile_name(&pool).await,
             table_name: format!("target_table_{}", i),
             columns: vec![],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -338,6 +349,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: DatabaseCont
         profile_name: test_profile_name(&pool).await,
         table_name: "many_links_table".into(),
         columns,
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -361,6 +373,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: DatabaseCont
         profile_name: "".into(),
         table_name: "valid_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -377,6 +390,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: DatabaseCont
         profile_name: test_profile_name(&pool).await,
         table_name: "".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -403,6 +417,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
         profile_name: "TestSchema".into(),
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -421,6 +436,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
         profile_name: profile_a.clone().into(),
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -435,6 +451,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
         profile_name: profile_b.into(),
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -450,6 +467,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
         profile_name: profile_a.into(),
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -474,6 +492,7 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
         profile_name: "test schema".into(),
         table_name: "test_table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -490,6 +509,7 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
         profile_name: test_profile_name(&pool).await,
         table_name: "test table".into(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -509,6 +529,7 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -533,6 +554,7 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

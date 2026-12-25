@@ -43,17 +43,30 @@ pub(crate) async fn require_enabled(
     Ok(schema_id)
 }
 
+#[cfg(test)]
 pub(crate) async fn put_mapping(
     db: &DatabaseContext,
     proto: api::XmlMapping,
 ) -> Result<api::XmlMapping, Status> {
+    Ok(put_definition(db, proto, &[], None).await?.mapping.unwrap())
+}
+
+pub(super) async fn put_definition(
+    db: &DatabaseContext,
+    proto: api::XmlMapping,
+    rules: &[api::XmlLinkRule],
+    role: Option<&str>,
+) -> Result<api::XmlMappingDefinition, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &proto.profile_name).await?;
     let mut catalog = Catalog::new(schema_id);
-    let (mapping, _) = storage::resolve(&mut tx, &mut catalog, &proto).await?;
+    let (mapping, _) = storage::resolve_definition(&mut tx, &mut catalog, &proto, rules).await?;
+    if let Some(role) = role {
+        super::links::authorize(&mut tx, role, &mapping.rules).await?;
+    }
     storage::save(&mut tx, schema_id, &mapping).await?;
     tx.commit().await.map_err(crate::error::internal)?;
-    Ok(mapping.to_proto(&proto.profile_name))
+    Ok(mapping.definition(&proto.profile_name))
 }
 
 /// Adds a mapping in the caller's transaction unless the profile has one by
@@ -71,6 +84,7 @@ pub(crate) async fn add_mapping_on(
     storage::save(&mut *connection, schema_id, &mapping).await
 }
 
+#[cfg(test)]
 pub(crate) async fn get_mapping(
     db: &DatabaseContext,
     profile: &str,
@@ -236,7 +250,7 @@ pub(crate) async fn import(
         let mut tx = write_transaction::begin(db).await?;
         let schema_id = require_enabled(&mut tx, profile).await?;
         let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
-        let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
+        let import = imports::get(&mut tx, schema_id, kept.import_id).await?.into_proto();
         write_transaction::commit(tx, Some(writer.actor)).await?;
         Ok((import, kept.pending))
     })
@@ -323,6 +337,7 @@ pub(crate) async fn import_kept_on(
             outcome,
             record_id,
             misfits,
+            unfilled_links: attempt.as_ref().map_or(&[], |(rows, _)| rows.unfilled_links.as_slice()),
             error,
             xml,
             imported_by: writer.actor,
@@ -371,7 +386,7 @@ pub(crate) async fn import_table_name(
     let schema_id = require_enabled(&mut tx, profile).await?;
     let import = imports::get(&mut tx, schema_id, id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(import.table_name)
+    Ok(import.import.table_name)
 }
 
 const IMPORT_PAGE: i64 = 50;
@@ -380,6 +395,7 @@ const IMPORT_PAGE_MAX: i64 = 200;
 pub(crate) async fn list_imports(
     db: &DatabaseContext,
     request: &api::ListXmlImportsRequest,
+    role: &str,
 ) -> Result<api::ListXmlImportsResponse, Status> {
     let limit = match i64::from(request.page_size) {
         size if size <= 0 => IMPORT_PAGE,
@@ -398,12 +414,13 @@ pub(crate) async fn list_imports(
     tx.rollback().await.map_err(crate::error::internal)?;
     let next_before_id = if imports.len() as i64 > limit {
         imports.truncate(limit as usize);
-        imports.last().map(|import| import.id).unwrap_or_default()
+        imports.last().map(|item| item.import.id).unwrap_or_default()
     } else {
         0
     };
+    imports::restrict_reports(db, role, &mut imports).await?;
     Ok(api::ListXmlImportsResponse {
-        imports,
+        imports: imports.into_iter().map(imports::StoredImport::into_proto).collect(),
         next_before_id,
     })
 }
@@ -412,14 +429,16 @@ pub(crate) async fn get_import(
     db: &DatabaseContext,
     profile: &str,
     id: i64,
+    role: &str,
 ) -> Result<api::GetXmlImportResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
-    let import = imports::get(&mut tx, schema_id, id).await?;
+    let mut import = imports::get(&mut tx, schema_id, id).await?;
     let xml = imports::xml(&mut tx, id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
+    imports::restrict_reports(db, role, std::slice::from_mut(&mut import)).await?;
     Ok(api::GetXmlImportResponse {
-        import: Some(import),
+        import: Some(import.into_proto()),
         xml,
     })
 }
@@ -429,14 +448,16 @@ pub(crate) async fn revise_import(
     profile: &str,
     id: i64,
     revised_by: uuid::Uuid,
+    role: &str,
 ) -> Result<api::XmlImport, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     imports::get(&mut tx, schema_id, id).await?;
     imports::revise(&mut tx, id, revised_by).await?;
-    let import = imports::get(&mut tx, schema_id, id).await?;
+    let mut import = imports::get(&mut tx, schema_id, id).await?;
     tx.commit().await.map_err(crate::error::internal)?;
-    Ok(import)
+    imports::restrict_reports(db, role, std::slice::from_mut(&mut import)).await?;
+    Ok(import.into_proto())
 }
 
 /// An import on the caller's transaction, waiting for its commit.

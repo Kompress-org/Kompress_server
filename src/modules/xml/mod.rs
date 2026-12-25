@@ -13,6 +13,7 @@ mod data;
 pub mod grpc;
 mod imports;
 mod infer;
+mod links;
 mod mapping;
 pub(crate) mod path;
 pub(crate) mod query;

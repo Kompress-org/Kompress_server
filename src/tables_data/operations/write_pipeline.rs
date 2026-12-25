@@ -65,6 +65,7 @@ pub(super) struct WriteSchema {
     pub columns: Vec<ColumnDeclaration>,
     pub names: ColumnNames,
     pub mappings: Vec<TableColumnMapping>,
+    pub unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
     pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
@@ -105,7 +106,7 @@ impl WriteSchema {
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
         let definition = sqlx::query!(
-            "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+            "SELECT id, columns, unique_groups FROM table_definitions WHERE id = $1 AND deleted = FALSE",
             table.table_definition_id,
         )
         .fetch_optional(&mut **tx)
@@ -181,6 +182,7 @@ impl WriteSchema {
             source,
             lifecycle,
             columns,
+            unique_groups: serde_json::from_value(definition.unique_groups).map_err(internal)?,
             names,
             rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
             mappings,
@@ -300,14 +302,13 @@ pub(super) enum WriteTarget<'a> {
 }
 
 impl<'a> ParsedWrite<'a> {
-    pub async fn normalize(
-        &mut self,
+    async fn check_supplied_columns(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         insert: bool,
-        phone_country: Option<&str>,
     ) -> Result<(), Status> {
         let schema = self.schema;
-        let data = &mut self.data;
+        let data = &self.data;
         validate_user_maintained_system_table_write(
             &schema.table.table_name,
             data.keys().map(String::as_str),
@@ -335,6 +336,38 @@ impl<'a> ParsedWrite<'a> {
                 &[("v0", link.display_name.clone())],
             ));
         }
+        Ok(())
+    }
+
+    /// Resolved links are explicit mapping inputs too, including the usual
+    /// write restrictions and manual overrides. Their IDs need no parsing.
+    pub async fn add_mapped_links(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        links: Vec<(String, i64)>,
+    ) -> Result<(), Status> {
+        if links.is_empty() {
+            return Ok(());
+        }
+        let cells = links.into_iter()
+            .map(|(name, id)| (name, Cell::Link { id, version: None }))
+            .collect();
+        let supplied = self.schema.mapped_inputs(PhysicalRow::from_storage(cells))?;
+        supplied.check_supplied_columns(tx, true).await?;
+        self.data.extend(supplied.data.into_inner());
+        self.modes.extend(supplied.modes);
+        Ok(())
+    }
+
+    pub async fn normalize(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        insert: bool,
+        phone_country: Option<&str>,
+    ) -> Result<(), Status> {
+        self.check_supplied_columns(tx, insert).await?;
+        let schema = self.schema;
+        let data = &mut self.data;
         crate::column_types::phone_number::enrich_phone_values(
             data,
             &schema.logical_types,

@@ -22,7 +22,7 @@ pub(crate) struct TableInfo {
 }
 
 impl TableInfo {
-    fn column(&self, alias: &str) -> Result<ColumnRef, Status> {
+    pub(super) fn column(&self, alias: &str) -> Result<ColumnRef, Status> {
         let physical = self.names.physical(alias).map_err(|_| {
             invalid_mapping(format!(
                 "table '{}' has no column '{alias}'",
@@ -74,7 +74,7 @@ impl Catalog {
         })
     }
 
-    async fn column_by_id(
+    pub(super) async fn column_by_id(
         &mut self,
         connection: &mut PgConnection,
         id: i64,
@@ -171,6 +171,15 @@ pub(crate) async fn resolve(
     connection: &mut PgConnection,
     catalog: &mut Catalog,
     proto: &api::XmlMapping,
+) -> Result<(Mapping, Template), Status> {
+    resolve_definition(connection, catalog, proto, &[]).await
+}
+
+pub(super) async fn resolve_definition(
+    connection: &mut PgConnection,
+    catalog: &mut Catalog,
+    proto: &api::XmlMapping,
+    rules: &[api::XmlLinkRule],
 ) -> Result<(Mapping, Template), Status> {
     let name = non_empty(&proto.name).ok_or_else(|| invalid_mapping("the mapping has no name"))?;
     let table = catalog
@@ -280,6 +289,7 @@ pub(crate) async fn resolve(
         table,
         root,
         namespaces,
+        rules: super::links::resolve(connection, catalog, rules).await?,
         nodes,
     };
     let template = Template::compile(&mapping)?;
@@ -349,6 +359,7 @@ pub(crate) async fn save(
         .await
         .map_err(crate::error::internal)?,
     };
+    super::links::save(connection, id, &mapping.rules).await?;
     for (ordinal, node) in mapping.nodes.iter().enumerate() {
         let (column, via, repeat, value) = match &node.source {
             Source::Column { column, default } => (Some(column.id), None, None, default.clone()),
@@ -421,6 +432,7 @@ pub(crate) async fn load(
         table,
         root: Name::parse(&root).map_err(crate::error::internal)?,
         namespaces: serde_json::from_value(namespaces).map_err(crate::error::internal)?,
+        rules: super::links::load(connection, catalog, id).await?,
         nodes: Vec::with_capacity(nodes.len()),
     };
     for node in nodes {

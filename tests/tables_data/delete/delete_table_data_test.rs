@@ -147,6 +147,7 @@ async fn existing_table(
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -260,6 +261,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -309,6 +311,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

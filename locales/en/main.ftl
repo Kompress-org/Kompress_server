@@ -1976,6 +1976,7 @@ server-template-da479c300751 = Link '{ $v0 }' display value must be text
 server-template-ea8abcd4e8cf = Link '{ $v0 }' has no row in '{ $v1 }' displayed as '{ $v2 }'
 server-template-5ef19c2b0b32 = Link '{ $v0 }' matches more than one row in '{ $v1 }' displayed as '{ $v2 }'; give the row id instead
 server-import-link-match-missing = Link '{ $link }' does not say what its text is matched by
+server-xml-link-rule = Check the rule for link “{ $link }”. Use a separate link and compare imported columns of the same type as the target columns.
 server-import-link-match-column = Link '{ $link }' cannot be matched by column '{ $column }' of '{ $table }'
 server-import-link-match-unreadable = Matching link '{ $link }' by a column takes read access to '{ $table }'
 server-import-link-match-none = Link '{ $link }' has no row in '{ $table }' where '{ $column }' is '{ $value }'
@@ -3446,3 +3447,8 @@ server-data-menu-conflict = DataMenu changed on another device. Reload before sa
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
 server-accounting-amount-column = Set accounting_amount_column to a MONEY column in the accounting currency to post to a foreign currency account.
 server-accounting-amount-missing = { $v0 } record(s) up to the period end have no amount in the accounting currency and are not posted: { $v1 }. Fill in the amount before closing.
+
+server-group-invalid = Choose at least two different columns per group and use each combination only once.
+server-group-existing = Some rows already share the same values in { $v0 }. Resolve the duplicates first.
+server-group-duplicate = Another row already has this combination of values in { $v0 }.
+server-group-help = Change at least one of these values in { $v0 }.

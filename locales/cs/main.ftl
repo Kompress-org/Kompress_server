@@ -1976,6 +1976,7 @@ server-template-da479c300751 = Zobrazovaná hodnota odkazu „{ $v0 }“ musí b
 server-template-ea8abcd4e8cf = Odkaz „{ $v0 }“ nemá v „{ $v1 }“ řádek zobrazený jako „{ $v2 }“
 server-template-5ef19c2b0b32 = Odkaz „{ $v0 }“ odpovídá více řádkům v „{ $v1 }“ zobrazeným jako „{ $v2 }“; zadejte ID řádku
 server-import-link-match-missing = Odkaz „{ $link }“ neuvádí, podle čeho se jeho text páruje
+server-xml-link-rule = Zkontrolujte pravidlo pro odkaz „{ $link }“. Použijte samostatný odkaz a porovnejte importované sloupce s cílovými sloupci stejného typu.
 server-import-link-match-column = Odkaz „{ $link }“ nelze párovat podle sloupce „{ $column }“ tabulky „{ $table }“
 server-import-link-match-unreadable = Párování odkazu „{ $link }“ podle sloupce vyžaduje právo číst tabulku „{ $table }“
 server-import-link-match-none = Odkaz „{ $link }“ nemá v „{ $table }“ řádek, kde „{ $column }“ je „{ $value }“
@@ -3446,3 +3447,8 @@ server-data-menu-conflict = DataMenu se změnilo na jiném zařízení. Před ul
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
 server-accounting-amount-column = Chcete-li účtovat na účet v cizí měně, nastavte accounting_amount_column na sloupec MONEY v účetní měně.
 server-accounting-amount-missing = { $v0 } záznamů do konce období nemá částku v účetní měně a není zaúčtováno: { $v1 }. Před uzavřením částku doplňte.
+
+server-group-invalid = V každé skupině vyberte alespoň dva různé sloupce. Každou kombinaci použijte pouze jednou.
+server-group-existing = Některé řádky již mají stejné hodnoty ve sloupcích „{ $v0 }“. Nejprve odstraňte duplicity.
+server-group-duplicate = Jiný řádek již obsahuje tuto kombinaci hodnot ve sloupcích „{ $v0 }“.
+server-group-help = Změňte alespoň jednu hodnotu ve sloupcích „{ $v0 }“.
