@@ -20,8 +20,6 @@ use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
 use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
-mod advances;
-mod correction;
 pub(super) mod draft;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
@@ -155,7 +153,6 @@ struct Prepared {
     xml: String,
     checked: Checked,
     peppol_billing: bool,
-    advances: advances::Plan,
     already_sent: bool,
     freeze_state: FreezeState,
     delivery: storage::RecordAttempt,
@@ -247,13 +244,8 @@ async fn prepare(
     let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
-    let advances = advances::plan(tx, schema_id, &channel, record_id, &document, &mut checked.issues).await?;
-    if super::presets::DocumentType::of(&document).is_some() {
-        review::adjustments::check(tx, schema_id, &template, record_id, &linked_repeats, &mut checked.issues).await?;
-    }
-    correction::compare(tx, schema_id, &channel, record_id, &document, &mut checked.issues).await?;
     for (table, record) in linked_repeats {
-        let Some(_) = storage::accepted_delivery(tx, schema_id, table, record, &channel).await? else {
+        if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
                 severity: Severity::Error,
                 path: channel.mapping.clone(),
@@ -276,7 +268,6 @@ async fn prepare(
         xml,
         checked,
         peppol_billing: super::presets::is_peppol_billing(&document),
-        advances,
         freeze_state,
         delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
@@ -325,8 +316,10 @@ pub(super) async fn check_with_validator(
         tx.rollback().await.map_err(crate::error::internal)?;
         Ok(preview)
     }).await?;
-    let report = validate(&preview.xml).await;
-    preview.checked.apply_local_report(preview.peppol_billing, report);
+    if preview.peppol_billing {
+        let report = validate(&preview.xml).await;
+        preview.checked.apply_local_report(true, report);
+    }
 
     let prepared = if preview.can_send() {
         write_transaction::retry(|| async {
@@ -431,6 +424,7 @@ pub(crate) async fn send_document(
         let reservation = storage::begin_delivery(
             &mut tx,
             BeginDelivery {
+                sandbox: sandbox.unwrap_or(false),
                 channel,
                 record_id,
                 schema_id: prepared.schema_id,
@@ -442,14 +436,7 @@ pub(crate) async fn send_document(
             },
         )
         .await?;
-        if let Some(submission) = &reservation {
-            if let Some(issue) = current.advances.reserve(
-                &mut tx, current.schema_id, submission.id, sandbox.unwrap_or(false),
-            ).await? {
-                check.can_send = false;
-                check.issues.push(issue.to_proto());
-                return Ok((check, None));
-            }
+        if reservation.is_some() {
             write_transaction::commit(tx, actor).await?;
         } else {
             check.already_sent = true;

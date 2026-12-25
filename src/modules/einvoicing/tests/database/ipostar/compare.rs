@@ -189,6 +189,7 @@ async fn offline_sandbox_fixtures(pool: sqlx::PgPool) {
     let xml = fixture(include_str!("fixtures/foreign.xml"), "AT-1");
     let id = import(&db, actor, &xml).await.unwrap();
     supplier(&db, id, "EUR").await;
+    assert_eq!(row(&db, "received_invoices", id).await["Number"], "AT-1");
     assert!(import(&db, actor, &xml).await.is_none());
     let usd = fixture(include_str!("fixtures/usd.xml"), "AT-2");
     let id = import(&db, actor, &usd).await.expect("Missing USD invoice");

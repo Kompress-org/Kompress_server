@@ -129,6 +129,9 @@ pub(crate) async fn store_field_validation(
             &[("v0", format!("{}", alias))],
         ));
     }
+    if validation.required && field_type == common::field_type::FieldType::EinvoiceStatus {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-required"));
+    }
     if validation.required && hidden {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

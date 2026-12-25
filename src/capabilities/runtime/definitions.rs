@@ -65,6 +65,14 @@ impl CapabilityRegistry {
         &self,
         request: &TableDefinitionRequest,
     ) -> Vec<&'static str> {
+        let mut local;
+        let request = if request.columns.iter().any(ColumnDeclaration::is_lookup_value) {
+            local = request.clone();
+            local.columns.retain(|column| !column.is_lookup_value());
+            &local
+        } else {
+            request
+        };
         self.entries
             .iter()
             .filter(|entry| entry.uses_definition(request))
@@ -99,7 +107,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_declarations(&self, columns: &[ColumnDeclaration]) -> Result<(), Status> {
         self.validate()?;
-        self.validate_field_types(columns.iter().map(|column| &column.field_type))?;
+        self.validate_field_types(columns.iter().filter(|column| !column.is_lookup_value()).map(|column| &column.field_type))?;
         for entry in &self.entries {
             entry.validate_declarations(columns)?;
         }

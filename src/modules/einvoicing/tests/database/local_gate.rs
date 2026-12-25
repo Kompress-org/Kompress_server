@@ -175,7 +175,7 @@ async fn a_successful_report_cannot_freeze_bytes_edited_during_validation(pool: 
 }
 
 #[sqlx::test(migrations = false)]
-async fn credit_notes_and_buyer_issued_documents_require_a_local_report(pool: sqlx::PgPool) {
+async fn billing_credit_needs_a_local_report_and_self_billing_skips_the_local_validator(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
@@ -191,6 +191,14 @@ async fn credit_notes_and_buyer_issued_documents_require_a_local_report(pool: sq
         }).await.unwrap();
         type_over(&db, "einvoices", record, &[("Type code", code)]).await;
         let request = input(CHANNEL, record);
+        if code != "381" {
+            let result = service::check_with_validator(&db, &request, None, date(2027, 2, 4), None,
+                async |_| panic!("unexpected local validation of a self-billed document")).await.unwrap();
+            assert!(result.can_send, "{:?}", result.issues);
+            assert!(result.official_validation.is_none());
+            assert_eq!(result.freeze_state(), RowFreezeState::Frozen);
+            continue;
+        }
         let failed = checked(&db, &request, None).await;
         assert!(!failed.can_send);
         assert!(failed.issues.iter().any(|issue| issue.path == "Peppol"));
@@ -208,7 +216,7 @@ fn peppol_detection_uses_the_contract_even_if_type_is_missing() {
     use crate::modules::xml::parse;
     let untyped = EXPECTED.replace("<cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>", "");
     assert!(presets::is_peppol_billing(&parse(&untyped).unwrap()));
-    assert!(presets::is_peppol_billing(
+    assert!(!presets::is_peppol_billing(
         &parse(&untyped.replace("poacc:billing:", "poacc:selfbilling:")).unwrap()
     ));
     assert!(!presets::is_peppol_billing(

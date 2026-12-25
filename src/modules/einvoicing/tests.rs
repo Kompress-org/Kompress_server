@@ -315,6 +315,9 @@ pub(super) mod database {
             ],
             ..Default::default()
         }).await.unwrap();
+        let blueprint = export_blueprint(&db, PROFILE).await;
+        import_blueprint(&db, "next_year", &blueprint, writer.actor).await;
+        let other = insert(&db, "next_year", "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let link = insert(&db, PROFILE, "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
@@ -324,6 +327,7 @@ pub(super) mod database {
         ).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(status().await, ["locked"]);
+        assert_eq!(values(&db, "next_year", "invoices_for_year", other, &["Current status"]).await, ["locked"]);
     }
 
     #[sqlx::test(migrations = false)]
@@ -707,18 +711,15 @@ pub(super) mod database {
         let check = |xml: &str| format.check(&super::parse(xml).unwrap(), date(2027, 1, 21));
         let change_kind = |code: &str| EXPECTED.replace(">380<", &format!(">{code}<"));
         let advance = change_kind("388");
-        assert!(!check(&change_kind("386")).can_send());
         let same_day = check(&advance);
         assert!(same_day.can_send());
         assert_eq!(same_day.due_date, Some(date(2027, 1, 20)));
         assert!(same_day.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
             && issue.severity == super::Severity::Warning));
-        assert!(!check(&EXPECTED.replace(">2027-01-05</cbc:ActualDeliveryDate>", ">2027-01-03</cbc:ActualDeliveryDate>")).can_send());
         let with_payment = |date: &str| advance.replace(
             "<cbc:DocumentCurrencyCode>",
             &format!("<cbc:TaxPointDate>{date}</cbc:TaxPointDate><cbc:DocumentCurrencyCode>"),
         );
-        assert!(!check(&with_payment("2027-01-06")).can_send());
         assert_eq!(check(&with_payment("2027-01-05")).due_date, same_day.due_date);
         let result = check(&with_payment("2027-01-03"));
         assert!(result.can_send());
@@ -1356,6 +1357,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(ready.xml.as_bytes());
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1416,6 +1418,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
+            sandbox: false,
             channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1616,6 +1619,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1649,6 +1653,7 @@ pub(super) mod database {
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1680,6 +1685,7 @@ pub(super) mod database {
         let mut connection = db.acquire().await.unwrap();
         let xml = checked.xml;
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1899,6 +1905,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -2889,6 +2896,16 @@ pub(super) mod database {
         use crate::modules::xml::service as xml;
         let (db, writer) = setup(&pool, &[]).await;
         build_preset(&db).await;
+        let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &pool, PROFILE, "einvoice_attachments",
+        ).await.unwrap().table_definition_id;
+        crate::table_definition::put_table_definition(&db, td::PutTableDefinitionRequest {
+            profile_name: PROFILE.into(),
+            table_name: "einvoice_attachments".into(),
+            new_table_name: "issued_files".into(),
+            expected_row_version: crate::catalog::repo::tables::row_revision_by_id(&pool, attachments).await.unwrap().unwrap(),
+            ..Default::default()
+        }).await.unwrap();
         if rbac::init_rbac(&pool).await.is_err() {
             rbac::reload(&pool).await.unwrap();
         }
@@ -2908,7 +2925,7 @@ pub(super) mod database {
         insert(&db, PROFILE, "einvoice_references", &[
             ("Invoice", &root), ("Original invoice number", "ADV-1"), ("Purpose", "advance"),
         ]).await;
-        insert(&db, PROFILE, "einvoice_attachments", &[
+        insert(&db, PROFILE, "issued_files", &[
             ("Invoice", &root), ("Document ID", "PDF"), ("File name", "info.pdf"),
             ("MIME type", "application/pdf"), ("Content", "YWJj"),
         ]).await;
@@ -2920,6 +2937,7 @@ pub(super) mod database {
         let original = xml::export_template_on(&mut tx, schema, &template, record).await.unwrap().xml;
         let hash = crate::digest::sha256_hex(original.as_bytes());
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            sandbox: false,
             schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
         }).await.unwrap().unwrap();
@@ -2951,7 +2969,7 @@ pub(super) mod database {
                 let target = values(&db, PROFILE, "einvoice_lines", line, &["VAT row"]).await;
                 assert!(vats.contains(&target[0].parse().unwrap()));
             }
-            for table in ["einvoice_accounts", "einvoice_attachments"] {
+            for table in ["einvoice_accounts", "issued_files"] {
                 assert_eq!(matching_ids(&db, table, "Invoice", &id).await.len(), retained);
             }
             let refs = matching_ids(&db, "einvoice_references", "Invoice", &id).await;
@@ -3398,6 +3416,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                sandbox: false,
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
@@ -3547,7 +3566,7 @@ pub(super) mod database {
                 "INSERT INTO einvoicing_deliveries (
                      channel_id, schema_id, source_table_id, source_table_ids, record_id,
                      idempotency_key, request_sha256, route, status, record_delivery,
-                     document_sha256, advance_sandbox, retried, created_at
+                     document_sha256, sandbox, retried, created_at
                  ) VALUES (
                      $1, $2, $3, ARRAY[$3], $4,
                      gen_random_uuid(), 'req', '{}'::jsonb, $5, $6,

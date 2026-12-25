@@ -244,6 +244,9 @@ pub(crate) async fn create_managed_table(
         definition
             .columns
             .iter()
+            // The declaration already checked copied values. LOOKUP resolves
+            // the field type in the profile that owns the source column.
+            .filter(|column| !column.virtual_value)
             .map(|column| &column.field_type),
     )?;
     let table_definition_id = crate::catalog::shared::entries::create_catalog_entry(

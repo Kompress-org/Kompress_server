@@ -590,6 +590,7 @@ pub(super) async fn lock_channel(
 
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
+    pub sandbox: bool,
     pub channel: &'a Channel,
     pub schema_id: i64,
     pub table_id: i64,
@@ -722,7 +723,7 @@ pub(crate) async fn record_delivery(
     let Some((id, state)) = sqlx::query_as::<_, (i64, i32)>(
         "SELECT id, effective_delivery FROM einvoicing_current_delivery
          WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-           AND ($4 OR NOT advance_sandbox)
+           AND ($4 OR NOT sandbox)
          ORDER BY id DESC LIMIT 1",
     ).bind(schema).bind(table).bind(record).bind(include_sandbox).fetch_optional(&mut *connection).await.map_err(crate::error::database)? else {
         return Ok(RecordAttempt::default());
@@ -798,7 +799,7 @@ pub(crate) async fn begin_delivery(
     };
     // Keep the available actions with the submission. Listing deliveries
     // must not read and parse every archived attachment.
-    let draft_kinds = if source.relation == "einvoices" {
+    let draft_kinds = if delivery.table_id == delivery.channel.table_id {
         crate::modules::xml::parse(delivery.xml).ok().map(|document| {
             super::service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect::<Vec<_>>()
         }).unwrap_or_default()
@@ -809,10 +810,10 @@ pub(crate) async fn begin_delivery(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, xml, document_sha256,
               schema_id, source_table_id, idempotency_key, route,
-              request_sha256, source_table_ids, retry_until, created_at)
+              request_sha256, source_table_ids, retry_until, created_at, sandbox)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                  COALESCE($13::TIMESTAMPTZ, clock_timestamp() + $12::BIGINT * INTERVAL '1 second'),
-                 clock_timestamp())
+                 clock_timestamp(), $14)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
@@ -836,6 +837,7 @@ pub(crate) async fn begin_delivery(
     .bind(delivery.source_table_ids)
     .bind(replay.map(|kind| kind.capabilities().idempotency_window.as_secs()))
     .bind(deadline)
+    .bind(delivery.sandbox)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -982,22 +984,21 @@ pub(super) enum StandaloneDispatch {
     Unresolved,
 }
 
-pub(super) async fn accepted_delivery(
+pub(super) async fn accepted(
     connection: &mut PgConnection,
     schema_id: i64,
     table_id: i64,
     record_id: Option<i64>,
     channel: &Channel,
-) -> Result<Option<i64>, Status> {
-    let Some(record_id) = record_id else { return Ok(None) };
+) -> Result<bool, Status> {
+    let Some(record_id) = record_id else { return Ok(false) };
     sqlx::query_scalar(
-        "SELECT id FROM einvoicing_deliveries
-         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-           AND NOT retried AND (status = 'accepted' OR (status = 'tested' AND
-               EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $4 AND sandbox)))
-         ORDER BY (status = 'accepted') DESC, id DESC LIMIT 1",
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+                          AND NOT retried AND (status = 'accepted' OR (status = 'tested' AND
+                              EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $4 AND sandbox))))",
     ).bind(schema_id).bind(table_id).bind(record_id).bind(channel.id)
-    .fetch_optional(connection).await.map_err(crate::error::database)
+    .fetch_one(connection).await.map_err(crate::error::database)
 }
 
 /// iPoštár retry uses the XML itself as the request body. The reservation
@@ -1075,7 +1076,7 @@ pub(super) async fn delivery_sources(
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
     draft_kinds: sqlx::types::Json<Vec<api::DraftKind>>,
-    advance_sandbox: bool,
+    sandbox: bool,
     tracking: Option<Vec<u8>>,
     id: i64,
     record_id: i64,
@@ -1112,7 +1113,7 @@ pub(crate) async fn deliveries(
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, advance_sandbox,
+                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, sandbox,
                 archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
@@ -1134,7 +1135,7 @@ pub(crate) async fn deliveries(
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
-                draft_kinds: if status == DeliveryStatus::Accepted && !row.advance_sandbox && !row.retried {
+                draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried {
                     row.draft_kinds.0.into_iter().map(i32::from).collect()
                 } else { Vec::new() },
                 id: row.id,

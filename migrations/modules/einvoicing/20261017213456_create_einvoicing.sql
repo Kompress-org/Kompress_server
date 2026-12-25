@@ -89,12 +89,7 @@ CREATE TABLE einvoicing_deliveries (
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
-    -- Identify possible originals across channels by supplier and number.
-    -- Only a credit that matches the whole final links to its delivery.
-    billing_key TEXT,
-    is_advance BOOLEAN NOT NULL DEFAULT FALSE,
-    advance_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
-    credited_final_id BIGINT REFERENCES einvoicing_deliveries(id) ON DELETE SET NULL,
+    sandbox BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -102,7 +97,7 @@ CREATE TABLE einvoicing_deliveries (
 -- live field forget a refusal when its manual lock is released.
 -- RecordDelivery values 6 (unknown) and 0 (none) account for timeout and unlock.
 CREATE VIEW einvoicing_current_delivery AS
-SELECT d.id, d.schema_id, d.source_table_id, d.record_id, d.advance_sandbox,
+SELECT d.id, d.schema_id, d.source_table_id, d.record_id, d.sandbox,
        CASE WHEN d.status = 'pending' AND d.created_at < statement_timestamp() - INTERVAL '15 minutes' THEN 6
             WHEN d.status = 'rejected' AND NOT EXISTS (
                 SELECT 1 FROM table_row_locks l
@@ -124,27 +119,6 @@ CREATE UNIQUE INDEX einvoicing_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
     WHERE NOT retried
       AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
-
-CREATE INDEX einvoicing_billing_key_idx ON einvoicing_deliveries (schema_id, billing_key)
-    WHERE billing_key IS NOT NULL AND NOT retried;
-CREATE UNIQUE INDEX einvoicing_advance_number_idx ON einvoicing_deliveries (schema_id, billing_key)
-    WHERE billing_key IS NOT NULL AND is_advance AND NOT retried AND NOT advance_sandbox
-      AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
-
-CREATE INDEX einvoicing_credit_final_idx ON einvoicing_deliveries (schema_id, credited_final_id)
-    WHERE credited_final_id IS NOT NULL AND NOT retried;
-
--- The ordinal identifies one VAT subtotal in the immutable accepted XML.
--- A retry keeps the original allocation available for audit.
-CREATE TABLE einvoicing_advance_allocations (
-    advance_id BIGINT NOT NULL REFERENCES einvoicing_deliveries(id) ON DELETE CASCADE,
-    delivery_id BIGINT NOT NULL REFERENCES einvoicing_deliveries(id) ON DELETE CASCADE,
-    vat_ordinal INTEGER NOT NULL,
-    net NUMERIC NOT NULL,
-    currency TEXT NOT NULL,
-    PRIMARY KEY (advance_id, vat_ordinal, delivery_id)
-);
-CREATE INDEX einvoicing_advance_delivery_idx ON einvoicing_advance_allocations (delivery_id);
 
 CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)
     WHERE status = 'accepted' AND archive_id IS NULL;

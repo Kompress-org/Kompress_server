@@ -456,7 +456,7 @@ async fn resolve_source_column(
     mut projection: ProjectionDefinition,
     target_table_id: i64,
     source_table: String,
-    _source_schema: String,
+    source_schema: String,
 ) -> Result<ResolvedProjection, Status> {
     if common::alias::canonical_table_name(&source_table) == common::company_registry::DIRECTORY_TABLE {
         projection.mode = common::proto::kompress::table_definition::LinkMode::Copied;
@@ -498,6 +498,12 @@ async fn resolve_source_column(
     })?;
     let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(row_error)?;
+    if projection.mode == common::proto::kompress::table_definition::LinkMode::Lookup
+        && crate::capabilities::registry().column_types().any(|spec| spec.describes(&field_type))
+    {
+        crate::capabilities::for_profile_on(&mut **tx, &source_schema).await?
+            .validate_field_types([&field_type])?;
+    }
     if field_type == FieldType::EinvoiceStatus && (projection.overridable || projection.required
         || projection.mode != common::proto::kompress::table_definition::LinkMode::Lookup)
     {

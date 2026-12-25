@@ -273,8 +273,7 @@ impl Format {
                 }
             }
         }
-        super::presets::check_document(document, &mut issues);
-        let deadline = tax::check(document, &mut issues);
+        let deadline = tax::deadline(document);
         let due_date = match deadline {
             tax::Deadline::Payment(date) | tax::Deadline::Issue(date) =>
                 date.and_then(|date| date.checked_add(jiff::Span::new().days(15)).ok()),

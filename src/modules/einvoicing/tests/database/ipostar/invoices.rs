@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Case {
     Single,
+    Correction(i64),
     Mixed,
     Rounding,
     Czk,
@@ -75,7 +76,7 @@ pub(super) async fn invoice(
     let day = date.to_string();
     let mut fields = vec![
         ("Number", reference),
-        ("Type code", "380"),
+        ("Type code", if matches!(case, Case::Correction(_)) { "384" } else { "380" }),
         ("Currency code", currency),
         ("Issue date", &day),
         ("Due date", &day),
@@ -95,8 +96,16 @@ pub(super) async fn invoice(
             ("Order reference", "OBJ-12"),
         ]);
     }
+    if matches!(case, Case::Correction(_)) {
+        fields.push(("Buyer street", "Testovacia 3"));
+    }
     let record_id = insert(db, PROFILE, "einvoices", &fields).await;
     let id = record_id.to_string();
+    if let Case::Correction(original) = case {
+        insert(db, PROFILE, "einvoice_references", &[
+            ("Invoice", &id), ("Original invoice", &original.to_string()),
+        ]).await;
+    }
     let mut account = vec![("Invoice", id.as_str())];
     if matches!(case, Case::Mixed | Case::Filled) {
         account.extend([
@@ -194,6 +203,12 @@ pub(super) async fn invoice(
     );
     let check = check_document(db, CHANNEL, record_id, date, case != Case::Invalid, validator).await;
     if case != Case::Invalid {
+        if let Case::Correction(original) = case {
+            let number = &values(db, PROFILE, "einvoices", original, &["Number"]).await[0];
+            assert!(check.xml.contains("<cbc:InvoiceTypeCode>384</cbc:InvoiceTypeCode>"));
+            assert!(check.xml.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
+            assert!(check.xml.contains("<cbc:StreetName>Testovacia 3</cbc:StreetName>"));
+        }
         let doc = crate::modules::xml::parse(&check.xml).unwrap();
         for (role, participant) in [
             ("AccountingSupplierParty", sender),
@@ -355,6 +370,9 @@ async fn offline_sandbox_credit_note(pool: sqlx::PgPool) {
     let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single, offline_validator()).await;
     assert!(original.check.can_send);
     credit_note(&db, &original, date).await;
+    let corrected = invoice(&db, participant, participant, "TEST-CORRECTION", date,
+        Case::Correction(original.id), offline_validator()).await;
+    assert!(corrected.check.can_send);
 }
 
 fn offline_validator() -> Validator {

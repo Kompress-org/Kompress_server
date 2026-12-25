@@ -1,63 +1,9 @@
 use super::{
-    CREDIT_NOTE_MAPPING, EXPECTED, MAPPING, PROFILE, build_preset, credit_note_format, date,
+    CREDIT_NOTE_MAPPING, MAPPING, PROFILE, build_preset, credit_note_format, date,
     expected_credit_note, fill_credit_note, peppol_format, setup, type_over,
 };
-use crate::modules::einvoicing::{format::Format, presets::DocumentType};
+use crate::modules::einvoicing::format::Format;
 use crate::modules::xml::{parse, service as xml};
-
-#[test]
-fn billing_codes_are_delegated_except_for_local_operations() {
-    let invoice = Format::from_proto(&peppol_format()).unwrap();
-    let credit = Format::from_proto(&credit_note_format()).unwrap();
-    let today = date(2027, 1, 10);
-    // Unknown codes still reach the validators for the selected release.
-    for code in ["82", "877", "999"] {
-        let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
-        assert_eq!(
-            DocumentType::of(&doc),
-            Some(DocumentType::CommercialInvoice)
-        );
-        assert!(invoice.check(&doc, today).can_send(), "{code}");
-    }
-    for code in ["80", "84", "383"] {
-        let debit = EXPECTED.replace(">380<", &format!(">{code}<"));
-        let doc = parse(&debit).unwrap();
-        assert_eq!(DocumentType::of(&doc), Some(DocumentType::DebitNote));
-        assert!(!invoice.check(&doc, today).can_send(), "{code}");
-        let foreign = debit.replace(">SK</cbc:IdentificationCode>", ">CZ</cbc:IdentificationCode>");
-        assert!(invoice.check(&parse(&foreign).unwrap(), today).can_send(), "{code}");
-    }
-    for code in ["381", "81", "532", "999"] {
-        let doc = parse(&expected_credit_note().replace(">381<", &format!(">{code}<"))).unwrap();
-        assert_eq!(DocumentType::of(&doc), Some(DocumentType::CreditNote));
-        assert!(credit.check(&doc, today).can_send(), "{code}");
-    }
-    for code in ["389", "527"] {
-        let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
-        assert!(!invoice.check(&doc, today).can_send(), "{code}");
-    }
-    let doc = parse(&expected_credit_note().replace(">381<", ">261<")).unwrap();
-    assert!(!credit.check(&doc, today).can_send());
-}
-
-#[test]
-fn slovak_billing_exclusions_apply_only_to_invoices_from_slovak_suppliers() {
-    let invoice = Format::from_proto(&peppol_format()).unwrap();
-    let today = date(2027, 1, 10);
-    for code in ["71", "102", "218", "219", "386", "553", "817"] {
-        let xml = EXPECTED.replace(">380<", &format!(">{code}<"));
-        let checked = invoice.check(&parse(&xml).unwrap(), today);
-        assert!(!checked.can_send(), "{code}");
-        assert_eq!(checked.issues[0].path, "cbc:InvoiceTypeCode");
-
-        let foreign = xml.replacen(">SK</cbc:IdentificationCode>", ">CZ</cbc:IdentificationCode>", 1);
-        assert!(invoice.check(&parse(&foreign).unwrap(), today).can_send(), "{code}");
-        let credit = expected_credit_note().replace(">381<", &format!(">{code}<"));
-        assert_eq!(DocumentType::of(&parse(&credit).unwrap()), Some(DocumentType::CreditNote));
-        let self_billed = xml.replace("poacc:billing:", "poacc:selfbilling:");
-        assert_eq!(DocumentType::of(&parse(&self_billed).unwrap()), None);
-    }
-}
 
 #[sqlx::test(migrations = false)]
 async fn exemption_code_is_shared_by_the_four_layouts(pool: sqlx::PgPool) {
@@ -103,8 +49,6 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
     let invoice = xml::template(&db, PROFILE, MAPPING).await.unwrap();
     let format = Format::from_proto(&peppol_format()).unwrap();
     type_over(&db, "einvoices", id, &[("Type code", "383")]).await;
-    let doc = xml::export(&db, PROFILE, &invoice, id).await.unwrap();
-    assert!(!format.check(&parse(&doc).unwrap(), today).can_send());
     super::insert(&db, PROFILE, "einvoice_references", &[
         ("Invoice", &id.to_string()), ("Original invoice number", "INV-99"), ("Purpose", "change"),
     ]).await;

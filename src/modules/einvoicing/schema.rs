@@ -69,7 +69,7 @@ pub(crate) fn live_source(
                ELSE CASE (
                    SELECT effective_delivery FROM einvoicing_current_delivery
                    WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
-                     AND NOT advance_sandbox
+                     AND NOT sandbox
                    ORDER BY id DESC LIMIT 1
                ) {cases}
                     ELSE CASE WHEN invoice.freeze_state = 'frozen' THEN '{locked}' ELSE '{unknown}' END END

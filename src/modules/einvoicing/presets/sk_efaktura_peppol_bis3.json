@@ -588,7 +588,8 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
           },
           {
             "column": "Due date",
@@ -2114,7 +2115,8 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
           },
           {
             "column": "Due date",
@@ -5800,6 +5802,14 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_references",
+      "scripts": [
+        {
+          "column": "Purpose",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(begin \"change\")"
+        }
+      ],
       "validations": [
         {
           "changes": {

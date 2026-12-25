@@ -122,32 +122,6 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
 }
 
 #[sqlx::test(migrations = false)]
-async fn foreign_vat_and_line_links_block_both_documents(pool: sqlx::PgPool) {
-    use super::super::{CHANNEL, PROFILE, api, build_preset, fill_invoice, insert, service, setup};
-    use jiff::civil::date;
-
-    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
-    build_preset(&db).await;
-    let first = fill_invoice(&db, PROFILE, "2020123456").await;
-    let second = fill_invoice(&db, PROFILE, "2020123456").await;
-    for (table, link) in [("einvoice_discounts", "VAT row"), ("einvoice_line_discounts", "Line")] {
-        insert(&db, PROFILE, table, &[
-            ("Invoice", &second.to_string()), (link, "1"), ("Charge", "false"),
-            ("Reason", "Foreign discount"), ("Amount", "1.00"),
-        ]).await;
-    }
-    for record_id in [first, second] {
-        let checked = service::check_document(&db, &api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id,
-        }, None, date(2027, 1, 10)).await.unwrap();
-        assert!(!checked.can_send);
-        for path in ["cac:AllowanceCharge", "cac:InvoiceLine/cac:AllowanceCharge"] {
-            assert!(checked.issues.iter().any(|issue| issue.path == path && issue.severity() == api::Severity::Error));
-        }
-    }
-}
-
-#[sqlx::test(migrations = false)]
 async fn credit_adjustments_affect_the_refund_without_altering_the_invoice(pool: sqlx::PgPool) {
     use super::super::{CREDIT_NOTE_MAPPING, PROFILE, TOTALS, build_preset, fill_credit_note, insert, setup, values};
     use crate::modules::xml::service;
