@@ -39,7 +39,7 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         ),
     ] {
         let template = xml::template(&db, PROFILE, mapping).await.unwrap();
-        let buyer = Format::from_proto(&format(base.clone(), name)).unwrap();
+        let buyer = Format::from_proto(&service::get_format(&db, name).await.unwrap()).unwrap();
         let supplier = Format::from_proto(&base).unwrap();
         let untyped = xml::export(&db, PROFILE, &template, record).await.unwrap();
         assert!(routing::Metadata::of(&parse(&untyped).unwrap(), jiff::Timestamp::now()).is_err());
@@ -67,14 +67,12 @@ async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::
     import_blueprint(&db, profile, &super::local_setup(), writer.actor).await;
     let invoice = fill_invoice(&db, profile, "2020123456").await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
-    let (name, format, mapping) = INVOICE;
+    let name = super::CHANNEL;
     service::put_channel(
         &db,
         api::Channel {
             name: name.into(),
             profile_name: profile.into(),
-            mapping: mapping.into(),
-            format: format.into(),
             participant_id: "0245:2020654321".into(),
             ..outgoing_sapi_channel(endpoint)
         },

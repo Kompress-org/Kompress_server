@@ -289,7 +289,7 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
         ["10.00", "2.30"]
     );
     assert_eq!(values(db, PROFILE, "einvoices", note, &TOTALS).await, totals);
-    let check = check_document(db, CREDIT_NOTE_CHANNEL, note, date, true, original.validator).await;
+    let check = check_document(db, CHANNEL, note, date, true, original.validator).await;
     assert!(check.can_send, "Credit note failed{}", report::issues(&check));
     let xml = &check.xml;
     assert!(xml.contains("<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>"));
@@ -298,7 +298,7 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
     let (reference, _) = reference.split_once("</cac:InvoiceDocumentReference>").unwrap();
     assert!(reference.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
     check_amounts(xml, "EUR", totals);
-    Document { validator: original.validator, channel: CREDIT_NOTE_CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
+    Document { validator: original.validator, channel: CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
 }
 
 fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {

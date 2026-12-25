@@ -2,7 +2,7 @@
 //! table links, UBL mapping, local checks and delivery reservations.
 
 use super::{
-    CHANNEL, CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING, FORMAT, MAPPING,
+    CHANNEL, FORMAT, MAPPING,
     import_blueprint, insert, receive_documents, setup,
 };
 use crate::db::DatabaseContext;
@@ -40,33 +40,26 @@ fn today() -> Date {
 
 async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
-    import_blueprint(&db, PROFILE, presets::SK_EFAKTURA, writer.actor).await;
+    import_blueprint(&db, PROFILE, &crate::modules::einvoicing::tests::database::local_setup(), writer.actor).await;
     (db, writer.actor)
 }
 
 async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
-    for (name, format, mapping) in [
-        (CHANNEL, FORMAT, MAPPING),
-        (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
-    ] {
-        let channel = api::Channel {
-            profile_name: PROFILE.into(),
-            name: name.into(),
-            format: format.into(),
-            mapping: mapping.into(),
-            protocol: api::Protocol::Ipostar.into(),
-            participant_id: participant.into(),
-            credentials: [("api_key".into(), key.into())].into(),
-            ..Default::default()
-        };
-        let saved = checked(
-            "channel configuration",
-            service::put_channel(db, channel).await,
-        );
-        assert!(saved.credentials.values().all(String::is_empty));
-        assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
-        assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
-    }
+    let channel = api::Channel {
+        profile_name: PROFILE.into(),
+        name: CHANNEL.into(),
+        format: FORMAT.into(),
+        mapping: MAPPING.into(),
+        layouts: super::layouts(),
+        protocol: api::Protocol::Ipostar.into(),
+        participant_id: participant.into(),
+        credentials: [("api_key".into(), key.into())].into(),
+        ..Default::default()
+    };
+    let saved = checked("channel configuration", service::put_channel(db, channel).await);
+    assert!(saved.credentials.values().all(String::is_empty));
+    assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
+    assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
 }
 
 fn tax_id(participant: &str) -> &str {

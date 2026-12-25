@@ -129,6 +129,8 @@ pub(crate) struct PortableChannel {
     pub name: String,
     pub format: String,
     pub mapping: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<api::ChannelLayout>,
     #[serde(default)]
     pub endpoint: String,
     /// Header names; their values are set on the server.
@@ -147,6 +149,7 @@ impl PortableChannel {
             name: channel.name.clone(),
             format: channel.format.clone(),
             mapping: channel.mapping.clone(),
+            layouts: channel.layouts.clone(),
             endpoint: channel.endpoint.clone(),
             headers: channel.headers.keys().cloned().collect(),
             protocol: channel.protocol,
@@ -159,6 +162,7 @@ impl PortableChannel {
         self.name.eq_ignore_ascii_case(&other.name)
             && self.format.eq_ignore_ascii_case(&other.format)
             && self.mapping.eq_ignore_ascii_case(&other.mapping)
+            && self.layouts == other.layouts
             && self.endpoint == other.endpoint
             && self.headers == other.headers
             && self.protocol == other.protocol
@@ -198,14 +202,13 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
 async fn capture(connection: &mut PgConnection, schema_id: i64) -> Result<Configuration, Status> {
     let channels = storage::list_channels(&mut *connection, schema_id).await?;
     let mut formats: Vec<PortableFormat> = Vec::new();
-    for channel in &channels {
-        if formats
-            .iter()
-            .any(|format| format.name.eq_ignore_ascii_case(&channel.format))
-        {
+    for name in channels.iter().flat_map(|channel| {
+        std::iter::once(&channel.format).chain(channel.layouts.iter().map(|layout| &layout.format))
+    }) {
+        if formats.iter().any(|format| format.name.eq_ignore_ascii_case(name)) {
             continue;
         }
-        let (_, format) = storage::load_format(&mut *connection, &channel.format).await?;
+        let (_, format) = storage::load_format(&mut *connection, name).await?;
         formats.push(PortableFormat::from_format(&format));
     }
     Ok(Configuration {
@@ -230,6 +233,7 @@ async fn save_channel(
             name: channel.name.clone(),
             format: channel.format.clone(),
             mapping: channel.mapping.clone(),
+            layouts: channel.layouts.clone(),
             endpoint: channel.endpoint.clone(),
             headers: headers.into_iter().collect(),
             protocol: channel.protocol.to_proto() as i32,

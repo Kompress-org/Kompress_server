@@ -180,43 +180,17 @@ async fn credit_notes_and_buyer_issued_documents_require_a_local_report(pool: sq
     build_preset(&db).await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
     let [invoice, _, note, _] = fill_credit_note(&db).await;
-    for ((name, format, mapping), table, record, code, sender) in [
-        (
-            (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
-            "einvoices",
-            note,
-            "381",
-            "0245:2020123456",
-        ),
-        (
-            self_billing::INVOICE,
-            "einvoices",
-            invoice,
-            "389",
-            "0245:2020654321",
-        ),
-        (
-            self_billing::CREDIT,
-            "einvoices",
-            note,
-            "261",
-            "0245:2020654321",
-        ),
+    for (record, code, sender) in [
+        (note, "381", "0245:2020123456"),
+        (invoice, "389", "0245:2020654321"),
+        (note, "261", "0245:2020654321"),
     ] {
-        service::put_channel(
-            &db,
-            api::Channel {
-                name: name.into(),
-                format: format.into(),
-                mapping: mapping.into(),
-                participant_id: sender.into(),
-                ..outgoing_sapi_channel(endpoint.clone())
-            },
-        )
-        .await
-        .unwrap();
-        type_over(&db, table, record, &[("Type code", code)]).await;
-        let request = input(name, record);
+        service::put_channel(&db, api::Channel {
+            participant_id: sender.into(),
+            ..outgoing_sapi_channel(endpoint.clone())
+        }).await.unwrap();
+        type_over(&db, "einvoices", record, &[("Type code", code)]).await;
+        let request = input(CHANNEL, record);
         let failed = checked(&db, &request, None).await;
         assert!(!failed.can_send);
         assert!(failed.issues.iter().any(|issue| issue.path == "Peppol"));

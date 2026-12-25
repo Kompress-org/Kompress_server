@@ -34,14 +34,18 @@ impl EinvoicingService {
         profile: &str,
         channel: &str,
     ) -> Result<(Uuid, Date), Status> {
-        let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
-        let template =
-            crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
+        let (_, channel) = service::load_channel(&self.db_pool, profile, channel).await?;
+        let template = crate::modules::xml::service::template(&self.db_pool, profile, &channel.mapping).await?;
         let actor = authorize_table_action(
             &self.db_pool, request, profile, &template.scopes[0].table_name, action::UPDATE,
         ).await?;
-        for table in template.read_tables() {
-            authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?;
+        let mut tables = template.read_tables().into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        for layout in &channel.layouts {
+            let alternative = crate::modules::xml::service::template(&self.db_pool, profile, &layout.mapping).await?;
+            tables.extend(alternative.read_tables().into_iter().map(str::to_owned));
+        }
+        for table in tables {
+            authorize_table_action(&self.db_pool, request, profile, &table, action::READ).await?;
         }
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let today = jiff::Timestamp::now()

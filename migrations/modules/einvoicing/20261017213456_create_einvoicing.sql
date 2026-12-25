@@ -34,7 +34,7 @@ CREATE TABLE einvoicing_rules (
     PRIMARY KEY (format_id, ordinal)
 );
 
--- A channel sends one profile's XML mapping in a format to an endpoint.
+-- One account, with a default layout and optional alternatives by type.
 CREATE TABLE einvoicing_channels (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -50,6 +50,15 @@ CREATE TABLE einvoicing_channels (
     sandbox BOOLEAN,
     inbox_cursor TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE einvoicing_channel_layouts (
+    channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    type_codes TEXT[] NOT NULL,
+    format_id BIGINT NOT NULL REFERENCES einvoicing_formats(id),
+    mapping_id BIGINT NOT NULL REFERENCES xml_mappings(id),
+    PRIMARY KEY (channel_id, ordinal)
 );
 
 CREATE UNIQUE INDEX einvoicing_channels_name_key ON einvoicing_channels (schema_id, lower(name));

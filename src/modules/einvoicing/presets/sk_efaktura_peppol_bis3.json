@@ -16,38 +16,33 @@
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "headers": [],
+          "layouts": [
+            {
+              "format": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
+              "mapping": "Peppol credit note",
+              "type_codes": [
+                "381",
+                "396"
+              ]
+            },
+            {
+              "format": "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
+              "mapping": "Peppol self-billing invoice",
+              "type_codes": [
+                "389",
+                "527"
+              ]
+            },
+            {
+              "format": "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
+              "mapping": "Peppol self-billing credit note",
+              "type_codes": [
+                "261"
+              ]
+            }
+          ],
           "mapping": "Peppol invoice",
           "name": "eFaktúra",
-          "participant_id": "",
-          "protocol": "sapi_sk"
-        },
-        {
-          "disabled": false,
-          "endpoint": "",
-          "format": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
-          "headers": [],
-          "mapping": "Peppol credit note",
-          "name": "eFaktúra dobropis",
-          "participant_id": "",
-          "protocol": "sapi_sk"
-        },
-        {
-          "disabled": false,
-          "endpoint": "",
-          "format": "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
-          "headers": [],
-          "mapping": "Peppol self-billing invoice",
-          "name": "eFaktúra samofaktúra",
-          "participant_id": "",
-          "protocol": "sapi_sk"
-        },
-        {
-          "disabled": false,
-          "endpoint": "",
-          "format": "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
-          "headers": [],
-          "mapping": "Peppol self-billing credit note",
-          "name": "eFaktúra samofaktúra dobropis",
           "participant_id": "",
           "protocol": "sapi_sk"
         }

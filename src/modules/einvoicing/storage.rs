@@ -143,6 +143,7 @@ pub(crate) struct Channel {
     pub name: String,
     pub format: String,
     pub mapping: String,
+    pub layouts: Vec<api::ChannelLayout>,
     pub table_id: i64,
     pub endpoint: String,
     pub headers: BTreeMap<String, String>,
@@ -160,6 +161,7 @@ impl Channel {
             name: self.name.clone(),
             format: self.format.clone(),
             mapping: self.mapping.clone(),
+            layouts: self.layouts.clone(),
             endpoint: self.endpoint.clone(),
             headers: self.headers.keys().map(|name| (name.clone(), String::new())).collect(),
             protocol: self.protocol.to_proto() as i32,
@@ -329,7 +331,7 @@ pub(crate) async fn save_channel(
     if protocol == Protocol::Ipostar && !credentials["api_key"].is_empty() {
         digital_postman::Provider::ipostar(&credentials["api_key"]).map_err(super::provider_failed)?;
     }
-    sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO einvoicing_channels
              (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, disabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -340,21 +342,62 @@ pub(crate) async fn save_channel(
              disabled = EXCLUDED.disabled,
              sandbox = CASE WHEN NOT $11 THEN einvoicing_channels.sandbox END,
              inbox_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.inbox_cursor END,
-             updated_at = CURRENT_TIMESTAMP",
+             updated_at = CURRENT_TIMESTAMP RETURNING id",
     )
     .bind(schema_id).bind(name).bind(format_id).bind(mapping_id).bind(endpoint)
     .bind(serde_json::to_value(&headers).map_err(crate::error::internal)?)
     .bind(protocol.as_str())
     .bind(serde_json::to_value(&credentials).map_err(crate::error::internal)?)
     .bind(participant_id).bind(channel.disabled).bind(changed)
-    .execute(&mut *connection)
+    .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM einvoicing_channel_layouts WHERE channel_id = $1")
+        .bind(id).execute(&mut *connection).await.map_err(crate::error::database)?;
+    if !channel.layouts.is_empty() {
+        let (_, base) = crate::modules::xml::service::mapping_on(connection, schema_id, &channel.mapping).await?;
+        let source = type_column(&base)?;
+        let mut codes = std::collections::BTreeSet::new();
+        for (ordinal, layout) in channel.layouts.iter().enumerate() {
+            if layout.type_codes.is_empty() || layout.type_codes.iter().any(|code| {
+                code.is_empty() || code.trim() != code || !codes.insert(code)
+            }) {
+                return Err(invalid_channel("Each alternative layout needs distinct document type codes."));
+            }
+            let (_, template) = crate::modules::xml::service::mapping_on(connection, schema_id, &layout.mapping).await?;
+            if base.scopes[0].table_id != template.scopes[0].table_id || type_column(&template)? != source {
+                return Err(invalid_channel("All layouts must read the same header table and type column."));
+            }
+            let mapping = find_mapping_id(connection, schema_id, &layout.mapping).await?;
+            let (format, _) = load_format(connection, &layout.format).await?;
+            sqlx::query("INSERT INTO einvoicing_channel_layouts (channel_id, ordinal, type_codes, format_id, mapping_id)
+                         VALUES ($1, $2, $3, $4, $5)")
+                .bind(id).bind(ordinal as i32).bind(&layout.type_codes).bind(format).bind(mapping)
+                .execute(&mut *connection).await.map_err(crate::error::database)?;
+        }
+    }
     Ok(())
 }
 
+pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> Result<&str, Status> {
+    use crate::modules::xml::service::Value;
+    let field = template.root.children.iter().find(|field| {
+        field.matches(Some(super::received::CBC), "InvoiceTypeCode")
+            || field.matches(Some(super::received::CBC), "CreditNoteTypeCode")
+    });
+    match field.and_then(|field| field.text.export.as_ref()) {
+        Some(Value::Column { physical, .. }) => Ok(physical),
+        _ => Err(invalid_channel("The document type must come from a header column.")),
+    }
+}
+
 const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
-            channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled
+            channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('type_codes', l.type_codes, 'format', f.name, 'mapping', m.name) ORDER BY l.ordinal)
+                      FROM einvoicing_channel_layouts l
+                      JOIN einvoicing_formats f ON f.id = l.format_id
+                      JOIN xml_mappings m ON m.id = l.mapping_id
+                      WHERE l.channel_id = channel.id), '[]'::jsonb) AS layouts
      FROM einvoicing_channels channel
      JOIN einvoicing_formats format ON format.id = channel.format_id
      JOIN xml_mappings mapping ON mapping.id = channel.mapping_id";
@@ -365,6 +408,7 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         name: row.get("name"),
         format: row.get("format"),
         mapping: row.get("mapping"),
+        layouts: serde_json::from_value(row.get("layouts")).map_err(crate::error::internal)?,
         table_id: row.get("table_id"),
         endpoint: row.get("endpoint"),
         headers: serde_json::from_value(row.get("headers")).map_err(crate::error::internal)?,
@@ -531,6 +575,16 @@ pub(super) async fn lock_channel(
     .bind(schema_id).bind(name.trim())
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
     .ok_or_else(|| channel_not_found(name))?;
+    sqlx::query(
+        "SELECT l.ordinal FROM einvoicing_channel_layouts l
+         JOIN einvoicing_channels c ON c.id = l.channel_id
+         JOIN einvoicing_formats f ON f.id = l.format_id
+         JOIN xml_mappings m ON m.id = l.mapping_id
+         WHERE c.schema_id = $1 AND lower(c.name) = lower($2)
+         ORDER BY l.ordinal FOR SHARE OF l, f, m",
+    )
+    .bind(schema_id).bind(name.trim())
+    .fetch_all(connection).await.map_err(crate::error::database)?;
     Ok(())
 }
 

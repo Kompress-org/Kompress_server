@@ -357,11 +357,10 @@ async fn sandbox_suite(pool: sqlx::PgPool) {
         "remove sandbox credentials",
         sqlx::query(
             "UPDATE einvoicing_channels SET credentials = '{}', disabled = TRUE
-             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name IN ($2, $3)",
+             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name = $2",
         )
         .bind(PROFILE)
         .bind(CHANNEL)
-        .bind(CREDIT_NOTE_CHANNEL)
         .execute(&pool)
         .await,
     );

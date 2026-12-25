@@ -111,17 +111,37 @@ pub(crate) async fn delete_channel(
     tx.commit().await.map_err(crate::error::internal)
 }
 
-/// The mapping a channel renders, for authorization.
-pub(crate) async fn channel_mapping(
-    db: &DatabaseContext,
-    profile: &str,
-    channel: &str,
-) -> Result<String, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(channel.mapping)
+/// Read the type through the primary XML mapping. A layout must never
+/// switch to another header table, including after a mapping is edited.
+pub(super) async fn select_layout(
+    connection: &mut PgConnection,
+    schema: i64,
+    channel: &mut Channel,
+    record_id: i64,
+    base: xml::service::Template,
+) -> Result<xml::service::Template, Status> {
+    if channel.layouts.is_empty() {
+        return Ok(base);
+    }
+    let column = storage::type_column(&base)?;
+    let source = crate::catalog::shared::table_source::load(&mut *connection, channel.table_id).await?;
+    let field = crate::catalog::shared::schema_qualifier::quote_identifier(column);
+    let code: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {field} FROM {} WHERE id = $1", source.read_sql()
+    )))
+    .bind(record_id).fetch_optional(&mut *connection).await.map_err(crate::error::database)?.flatten();
+    let Some(layout) = channel.layouts.iter().find(|layout| {
+        code.as_ref().is_some_and(|code| layout.type_codes.contains(code))
+    }) else {
+        return Ok(base);
+    };
+    let (_, template) = xml::service::mapping_on(connection, schema, &layout.mapping).await?;
+    if template.scopes[0].table_id != channel.table_id || storage::type_column(&template)? != column {
+        return Err(invalid_channel("The selected layout no longer uses the channel's header and type column."));
+    }
+    channel.mapping.clone_from(&layout.mapping);
+    channel.format.clone_from(&layout.format);
+    Ok(template)
 }
 
 struct Prepared {
@@ -209,8 +229,7 @@ async fn prepare(
     if operation == Operation::Send {
         storage::lock_channel(tx, schema_id, channel_name).await?;
     }
-    let channel = storage::load_channel(tx, schema_id, channel_name).await?;
-    let (_, format) = storage::load_format(tx, &channel.format).await?;
+    let mut channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
     let freeze_state = match operation {
@@ -219,6 +238,8 @@ async fn prepare(
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
     let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id).await?;
+    let template = select_layout(tx, schema_id, &mut channel, record_id, template).await?;
+    let (_, format) = storage::load_format(tx, &channel.format).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -617,7 +638,7 @@ pub(super) fn ready(channel: &Channel) -> Result<(), Status> {
     Ok(())
 }
 
-async fn load_channel(
+pub(super) async fn load_channel(
     db: &DatabaseContext,
     profile: &str,
     channel: &str,

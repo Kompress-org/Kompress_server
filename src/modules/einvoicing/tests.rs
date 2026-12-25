@@ -144,7 +144,7 @@ pub(super) mod database {
     pub(in crate::modules::einvoicing) const CHANNEL: &str = "eFaktúra";
     const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)";
     const CREDIT_NOTE_MAPPING: &str = "Peppol credit note";
-    const CREDIT_NOTE_CHANNEL: &str = "eFaktúra dobropis";
+
 
     pub(in crate::modules::einvoicing) fn peppol_format() -> api::Format {
         use api::Severity::{Error, Warning};
@@ -264,12 +264,38 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &[]).await;
         import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
         let channels = service::list_channels(&db, "global").await.unwrap();
-        assert!(channels.iter().any(|channel| channel.name == CHANNEL));
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].name, CHANNEL);
+        assert_eq!(channels[0].layouts.len(), 3);
         let shared: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
              WHERE s.name = 'global' AND t.table_name = 'einvoices' AND t.is_global)"
         ).fetch_one(&pool).await.unwrap();
         assert!(shared);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn one_account_routes_each_document_type_to_its_own_layout(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        let record = fill_invoice(&db, PROFILE, "2020123456").await;
+        for (code, expected) in [
+            ("380", MAPPING), ("388", MAPPING), ("383", MAPPING), ("384", MAPPING),
+            ("393", MAPPING), ("381", CREDIT_NOTE_MAPPING), ("396", CREDIT_NOTE_MAPPING),
+            ("389", self_billing::INVOICE.2), ("527", self_billing::INVOICE.2),
+            ("261", self_billing::CREDIT.2),
+        ] {
+            type_over(&db, "einvoices", record, &[("Type code", code)]).await;
+            let (schema, mut channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+            let template = crate::modules::xml::service::template(&db, PROFILE, &channel.mapping).await.unwrap();
+            let mut connection = db.acquire().await.unwrap();
+            service::select_layout(&mut connection, schema, &mut channel, record, template).await.unwrap();
+            assert_eq!(channel.mapping, expected, "{code}");
+        }
+        let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+        channel.layouts[0].type_codes.push("261".into());
+        assert!(service::put_channel(&db, channel).await.is_err());
+        assert_eq!(service::list_channels(&db, PROFILE).await.unwrap()[0].layouts, layouts());
     }
 
     async fn values(db: &DatabaseContext, profile: &str, table: &str, id: i64, names: &[&str]) -> Vec<String> {
@@ -757,8 +783,11 @@ pub(super) mod database {
         actor: Option<uuid::Uuid>,
         today: jiff::civil::Date,
     ) -> Result<api::SendDocumentResponse, tonic::Status> {
-        let mapping = service::channel_mapping(db, &request.profile_name, &request.channel).await?;
-        let template = crate::modules::xml::service::template(db, &request.profile_name, &mapping).await?;
+        let (schema, mut channel) = service::load_channel(db, &request.profile_name, &request.channel).await?;
+        let template = crate::modules::xml::service::template(db, &request.profile_name, &channel.mapping).await?;
+        let template = service::select_layout(
+            &mut *db.acquire().await.unwrap(), schema, &mut channel, request.record_id, template,
+        ).await?;
         let xml = crate::modules::xml::service::export(db, &request.profile_name, &template, request.record_id).await?;
         let xml_sha256 = crate::digest::sha256_hex(xml.as_bytes());
         service::send_document(db, &api::SendDocumentRequest { xml_sha256, ..request.clone() }, actor, today).await
@@ -784,27 +813,24 @@ pub(super) mod database {
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
-        service::put_channel(&db, api::Channel {
-            name: CREDIT_NOTE_CHANNEL.into(), format: CREDIT_NOTE_FORMAT.into(), mapping: CREDIT_NOTE_MAPPING.into(),
-            ..outgoing_sapi_channel(endpoint)
-        }).await.unwrap();
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
         let [.., note, _] = fill_credit_note(&db).await;
         let send = api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note, ..Default::default()
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: note, ..Default::default()
         };
         let today = date(2027, 2, 28);
         type_over(&db, "einvoice_references", 1, &[
             ("Original invoice number", ""), ("Original issue date", ""),
         ]).await;
         let refused = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note,
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: note,
         }, None, today).await.unwrap();
         assert_eq!(refused.freeze_state(), RowFreezeState::Open);
         assert_eq!(refused.issues.iter().map(|issue| issue.path.as_str()).collect::<Vec<_>>(), ["cac:BillingReference"]);
         type_over(&db, "einvoice_references", 1, &[
             ("Original invoice number", "FA-2027-0001"), ("Original issue date", "2027-01-05"),
         ]).await;
-        check_for_send(&db, CREDIT_NOTE_CHANNEL, note).await;
+        check_for_send(&db, CHANNEL, note).await;
         let sent = send_current(&db, &send, None, today).await.unwrap();
         assert!(sent.check.unwrap().issues.is_empty());
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
@@ -1407,10 +1433,15 @@ pub(super) mod database {
         assert_eq!(document.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
     }
 
+    fn layouts() -> Vec<api::ChannelLayout> {
+        let preset: serde_json::Value = serde_json::from_str(presets::SK_EFAKTURA).unwrap();
+        serde_json::from_value(preset["profile"]["einvoicing"]["channels"][0]["layouts"].clone()).unwrap()
+    }
+
     fn outgoing_sapi_channel(endpoint: String) -> api::Channel {
         api::Channel {
             profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
-            endpoint, protocol: api::Protocol::SapiSk.into(), participant_id: "0245:2020123456".into(),
+            layouts: layouts(), endpoint, protocol: api::Protocol::SapiSk.into(), participant_id: "0245:2020123456".into(),
             credentials: HashMap::from([
                 ("client_id".to_string(), "erp".to_string()), ("client_secret".to_string(), "secret".to_string()),
             ]),
