@@ -64,7 +64,6 @@ fn auto_pair(x: &mut Run<'_>, buyer: i64) -> Result<Option<Planned>> {
         table: id,
         id: -1,
         cells: pair.cells.clone(),
-        revision: 0,
     });
     Ok(Some(pair))
 }
