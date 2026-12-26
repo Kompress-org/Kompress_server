@@ -897,8 +897,21 @@ async fn dispatch(pool: PgPool) {
     assert_eq!(tracked().await.rows.len(), 1);
     assert_eq!(balance().await, "10");
 
-    add().await;
+    let line = add().await;
     assert_eq!(balance().await, "7");
+    let other = f.insert(YEAR, "stock_cards", &[("Name", text("Ink"))]).await;
+    let receipt = f.insert(YEAR, "receipts", &[("Card", link(other)), ("Quantity", Cell::Decimal(dec!(8)))]).await;
+    let direct = edit(&f, "receipts", receipt, &[("Card", link(card).to_proto().into())]).await.unwrap_err();
+    assert_eq!(direct.message(), crate::i18n::text("server-review-required"));
+    let movement = tracked().await.rows[1].targets["item"];
+    for (selected, name, paper, ink) in [(other, "Ink", "10", "5"), (card, "Paper", "7", "8")] {
+        edit(&f, "order_lines", line, &[("Card", link(selected).to_proto().into())]).await.unwrap();
+        let changed = get(&f, "dispatch_lines", movement).await.data;
+        assert_eq!(changed["Card"], selected.to_string());
+        assert_eq!(changed["Item"], name);
+        assert_eq!(balance().await, paper);
+        assert_eq!(get(&f, "stock_cards", other).await.data["Available"], ink);
+    }
     edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
     assert_eq!(balance().await, "10");
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_connection_reviews")

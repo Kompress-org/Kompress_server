@@ -365,7 +365,7 @@ pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
-    Mapped(&'a PhysicalRow<Cell>),
+    Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks),
     Restore {
         owner_review: Option<(i64, i64)>,
         version: i64,
@@ -433,7 +433,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut parsed = match purpose {
-        UpdatePurpose::Mapped(data) => table_def.mapped_changes(data.clone())?,
+        UpdatePurpose::Mapped(data, _) => table_def.mapped_changes(data.clone())?,
         _ => table_def.parse(super::value_overrides::write_cells(request.data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
@@ -591,15 +591,28 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // The owner check below is independent and still applies to every writer.
     let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
-    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch | UpdatePurpose::Mapped(_))
+    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch | UpdatePurpose::Mapped(..))
         && !shop_exchange && !resolved.is_global && source.storage.is_none()
     {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
             evaluated.changes().get(&name).cloned().map(|value| (name, value))
         }).collect());
+        // The source edit already decided this replacement. Keep the same destination
+        // checks and projection writes, without asking for a second confirmation.
+        let mut accepted;
+        let effects = if !links.is_empty()
+            && matches!(purpose, UpdatePurpose::Mapped(_, super::row_batch::MappedLinks::AcceptedAtSource))
+        {
+            let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+                .bind(selected_by_user_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            accepted = super::ledger_review::Effects::new(&role, Some((table_def.id, record_id)));
+            Some(&mut accepted)
+        } else {
+            effects_review.as_deref_mut()
+        };
         super::owner_move::guard_replacements(
             tx, table_def.id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
-            &accepted_link_versions, effects_review.as_deref_mut(),
+            &accepted_link_versions, effects,
         ).await?;
     }
     let (validated, owners) = evaluated.validate(

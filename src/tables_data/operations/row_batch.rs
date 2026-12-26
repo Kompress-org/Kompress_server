@@ -14,6 +14,12 @@ use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with
 use super::put_table_data::{UpdatePurpose, update_row_in_transaction};
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 
+#[derive(Clone, Copy)]
+pub(crate) enum MappedLinks {
+    RequireReview,
+    AcceptedAtSource,
+}
+
 /// Record writes that commit together in one serializable transaction. Each
 /// write takes the ordinary table-data path and row hooks with the batch's
 /// module options. `commit` runs the modules' `rows_written` checks for those
@@ -102,12 +108,13 @@ impl<'a> RowBatch<'a> {
         &mut self,
         request: PutTableDataRequest,
         data: PhysicalRow<Cell>,
+        links: MappedLinks,
         actor: Uuid,
         user_timezone: &str,
         phone_country: Option<&str>,
     ) -> Result<(), Status> {
         self.update_with(request, actor, user_timezone, phone_country, false, &[],
-            UpdatePurpose::Mapped(&data)).await
+            UpdatePurpose::Mapped(&data, links)).await
     }
 
     async fn update_with(

@@ -11,7 +11,7 @@ use crate::{
         grpc::UserTablePreferences,
         operations::{
             post_table_data::{IncomingRow, TransactionalInsert},
-            row_batch::RowBatch,
+            row_batch::{MappedLinks, RowBatch},
         },
     },
 };
@@ -89,6 +89,16 @@ impl Plan {
                     revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))
                         .await?
                         .ok_or_else(missing)?;
+                let links = if self.taken.as_ref().is_some_and(|taken| {
+                    definition.groups.iter().flat_map(|group| &group.targets).any(|target| {
+                        target.table.as_ref().is_some_and(|t| t.id == table.id)
+                            && taken.created.contains(&(target.key.clone(), id))
+                    })
+                }) {
+                    MappedLinks::AcceptedAtSource
+                } else {
+                    MappedLinks::RequireReview
+                };
                 batch
                     .update_mapped(
                         PutTableDataRequest {
@@ -99,6 +109,7 @@ impl Plan {
                             data: Default::default(),
                         },
                         PhysicalRow::from_storage(data),
+                        links,
                         actor,
                         &preferences.timezone,
                         Some(&preferences.phone_country),

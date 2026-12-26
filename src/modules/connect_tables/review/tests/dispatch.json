@@ -88,6 +88,7 @@
     {"name": "dispatch_lines", "lifecycle_policy": {"owner_link_column": "Dispatch"}, "columns": [
       {"name": "Dispatch", "field_type": "link(dispatches)", "required": true},
       {"name": "Card", "field_type": "link(stock_cards)"},
+      {"name": "Item", "linked_value": {"link_column": "Card", "source_column": "Name", "mode": "Copied"}},
       {"name": "Quantity", "field_type": "numeric", "ledger_postings": [
         {"link_column": "Card", "target_column": "Available", "direction": "subtract"}
       ]}
