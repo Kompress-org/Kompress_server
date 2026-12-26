@@ -439,6 +439,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                         if !cell.accepted && row.state() != api::RowState::Waiting {
                             continue;
                         }
+                        let mut changed_column = column.id;
                         let mut change = SourceChange {
                             what: format!("{name}, {}", column.name),
                             before: cell.before.clone(),
@@ -471,6 +472,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     })
                                     .ok_or_else(invalid)?;
                                 let key_column = need(&key.column)?;
+                                changed_column = key_column.id;
                                 change.what = format!("{name}, {}", key_column.name);
                                 change.after = field.value.clone();
                                 change.before_display.clear();
@@ -495,7 +497,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 change.after = field.value.clone();
                             }
                         }
-                        if seen.insert(change.what.clone()) {
+                        if seen.insert(changed_column) {
                             source.changes.push(change);
                         }
                     }
