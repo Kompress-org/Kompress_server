@@ -456,7 +456,7 @@ async fn post_table_data_attempt(
     parsed.require_known_columns()?;
 
     crate::modules::company_directory::check_company_sources(
-        &mut *tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions, &parsed.data, None,
+        &mut *tx, table_def.id, schema_id, &table_def.company_inputs, &table_def.companions, &parsed.data, None,
     ).await?;
 
     let capability_state = crate::capabilities::registry()
@@ -594,9 +594,11 @@ async fn post_table_data_attempt(
         return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
     }
     let quantity_reconciliation_started = Instant::now();
+    let mut results = super::live_results::Results::default();
+    let mut follow_review = super::live_results::Review { results: Some(&mut results), ..Default::default() };
     let mut touched_ledger_targets = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
-        capability_table, selected_by_user_id, capability_values, &mut Default::default(),
+        capability_table, selected_by_user_id, capability_values, &mut follow_review,
     ).await?;
     if let Some(review) = duplicate_review {
         let omit = stored.review_duplicate(tx, review).await?;
@@ -625,19 +627,31 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
         &mut touched_ledger_targets,
-        &mut Default::default(),
+        &mut follow_review,
     )
     .await?;
 
-    if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
+    if restore_terms.is_some() && !touched_ledger_targets.rows.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
-        stock.finish(&mut **tx, &touched_ledger_targets).await?;
+        stock.finish(&mut **tx, &touched_ledger_targets.rows).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
+    let event = crate::capabilities::contracts::RecordEvent::Saved {
+        origin: crate::capabilities::contracts::SaveOrigin::Direct,
+        mutation: crate::capabilities::RowMutation::Insert,
+        previous: None,
+        pool: db_pool,
+        actor: selected_by_user_id,
+        indexer: indexer_tx,
+    };
+    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, inserted_id, event)).await?;
+    results.events(
+        tx, touched_ledger_targets, (table_def.id, inserted_id), db_pool, selected_by_user_id, indexer_tx,
+    ).await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

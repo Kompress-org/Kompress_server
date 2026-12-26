@@ -9,7 +9,7 @@
 //! hands the value to the same reconciliation scripts use, so an unchanged
 //! value changes nothing and a changed one replaces what the row posted.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
 use common::blueprint::LedgerPostingDirection;
@@ -19,7 +19,7 @@ use common::steel::ScriptValue;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
-use super::{ContributionOrigin, TouchedTarget};
+use super::{ContributionOrigin, TouchedTargets};
 use crate::capabilities::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
@@ -490,7 +490,7 @@ pub(crate) async fn reconcile(
     row_revision: i64,
     row: &PhysicalRow<Cell>,
     postings: &[LedgerPosting],
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
         let (origin, kind) = (column_postings[0].origin, column_postings[0].kind);
@@ -553,7 +553,7 @@ async fn reconcile_column(
     origin: ContributionOrigin,
     kind: PostingKind,
     postings: &[LedgerPosting],
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let effects = effects(row, postings)?;
     match kind {
@@ -662,7 +662,6 @@ pub(crate) async fn repost_column(
         .map_err(crate::error::internal)?;
 
     let mut reposted_rows = 0;
-    let mut touched = BTreeSet::new();
     for stored_row in rows {
         let row = read_stored_row(&stored_row, &required_columns, &logical_types, &column_mappings)?;
         // Only types accepted by declared can have contributions to reconcile.
@@ -679,7 +678,7 @@ pub(crate) async fn repost_column(
                 origin,
                 kind,
                 &postings,
-                &mut touched,
+                &mut TouchedTargets::default(),
             )
             .await?;
         }

@@ -378,6 +378,34 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// The table where a user can change the value held by this module's lock.
+    async fn column_lock_source(
+        &self,
+        _connection: &mut PgConnection,
+        _lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        Ok(None)
+    }
+
+    /// Physical columns for which the module needs a save after recalculation.
+    async fn record_inputs(
+        &self,
+        _connection: &mut PgConnection,
+        _columns: &BTreeSet<(i64, String)>,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
+    }
+
+    async fn record_event(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table: i64,
+        _row: i64,
+        _event: &mut super::RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
     /// The rows among `_ids` that the module holds as they are, so their results
     /// stop following the values they read. [`Self::row`] still refuses an edit.
     async fn held_rows(

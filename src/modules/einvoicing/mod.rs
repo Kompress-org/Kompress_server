@@ -127,4 +127,7 @@ fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
 }
 
 #[cfg(test)]
+pub(crate) use {service::reserve_for_test, storage::{DeliveryStatus, FinishDelivery, finish_delivery}};
+
+#[cfg(test)]
 mod tests;

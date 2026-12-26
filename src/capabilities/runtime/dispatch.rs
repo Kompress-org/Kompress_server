@@ -2663,6 +2663,95 @@ impl Module {
         }
     }
 
+    pub(crate) async fn column_lock_source(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        match self {
+            Self::Accounting(module) => module.column_lock_source(connection, lock).await,
+            Self::ExchangeRates(module) => module.column_lock_source(connection, lock).await,
+            Self::DocumentsTypst(module) => module.column_lock_source(connection, lock).await,
+            Self::DocumentsText(module) => module.column_lock_source(connection, lock).await,
+            Self::FinancialReports(module) => module.column_lock_source(connection, lock).await,
+            Self::PostingTemplates(module) => module.column_lock_source(connection, lock).await,
+            Self::CarryManual(module) => module.column_lock_source(connection, lock).await,
+            Self::CarryAccounts(module) => module.column_lock_source(connection, lock).await,
+            Self::LegalArchive(module) => module.column_lock_source(connection, lock).await,
+            Self::ConnectTables(module) => module.column_lock_source(connection, lock).await,
+            Self::Xml(module) => module.column_lock_source(connection, lock).await,
+            Self::Einvoicing(module) => module.column_lock_source(connection, lock).await,
+            Self::Eshop(module) => module.column_lock_source(connection, lock).await,
+            Self::BankReconciliation(module) => module.column_lock_source(connection, lock).await,
+            Self::SingleEntryAccounting(module) => module.column_lock_source(connection, lock).await,
+            Self::Sales(module) => module.column_lock_source(connection, lock).await,
+            Self::Companies(module) => module.column_lock_source(connection, lock).await,
+            Self::CompanyDirectory(module) => module.column_lock_source(connection, lock).await,
+            Self::InventoryValuation(module) => module.column_lock_source(connection, lock).await,
+            Self::Pricing(module) => module.column_lock_source(connection, lock).await,
+        }
+    }
+
+    pub(crate) async fn record_inputs(
+        &self,
+        connection: &mut PgConnection,
+        columns: &BTreeSet<(i64, String)>,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        match self {
+            Self::Accounting(module) => module.record_inputs(connection, columns).await,
+            Self::ExchangeRates(module) => module.record_inputs(connection, columns).await,
+            Self::DocumentsTypst(module) => module.record_inputs(connection, columns).await,
+            Self::DocumentsText(module) => module.record_inputs(connection, columns).await,
+            Self::FinancialReports(module) => module.record_inputs(connection, columns).await,
+            Self::PostingTemplates(module) => module.record_inputs(connection, columns).await,
+            Self::CarryManual(module) => module.record_inputs(connection, columns).await,
+            Self::CarryAccounts(module) => module.record_inputs(connection, columns).await,
+            Self::LegalArchive(module) => module.record_inputs(connection, columns).await,
+            Self::ConnectTables(module) => module.record_inputs(connection, columns).await,
+            Self::Xml(module) => module.record_inputs(connection, columns).await,
+            Self::Einvoicing(module) => module.record_inputs(connection, columns).await,
+            Self::Eshop(module) => module.record_inputs(connection, columns).await,
+            Self::BankReconciliation(module) => module.record_inputs(connection, columns).await,
+            Self::SingleEntryAccounting(module) => module.record_inputs(connection, columns).await,
+            Self::Sales(module) => module.record_inputs(connection, columns).await,
+            Self::Companies(module) => module.record_inputs(connection, columns).await,
+            Self::CompanyDirectory(module) => module.record_inputs(connection, columns).await,
+            Self::InventoryValuation(module) => module.record_inputs(connection, columns).await,
+            Self::Pricing(module) => module.record_inputs(connection, columns).await,
+        }
+    }
+
+    pub(crate) async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        event: &mut RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.record_event(tx, table, row, event).await,
+            Self::ExchangeRates(module) => module.record_event(tx, table, row, event).await,
+            Self::DocumentsTypst(module) => module.record_event(tx, table, row, event).await,
+            Self::DocumentsText(module) => module.record_event(tx, table, row, event).await,
+            Self::FinancialReports(module) => module.record_event(tx, table, row, event).await,
+            Self::PostingTemplates(module) => module.record_event(tx, table, row, event).await,
+            Self::CarryManual(module) => module.record_event(tx, table, row, event).await,
+            Self::CarryAccounts(module) => module.record_event(tx, table, row, event).await,
+            Self::LegalArchive(module) => module.record_event(tx, table, row, event).await,
+            Self::ConnectTables(module) => module.record_event(tx, table, row, event).await,
+            Self::Xml(module) => module.record_event(tx, table, row, event).await,
+            Self::Einvoicing(module) => module.record_event(tx, table, row, event).await,
+            Self::Eshop(module) => module.record_event(tx, table, row, event).await,
+            Self::BankReconciliation(module) => module.record_event(tx, table, row, event).await,
+            Self::SingleEntryAccounting(module) => module.record_event(tx, table, row, event).await,
+            Self::Sales(module) => module.record_event(tx, table, row, event).await,
+            Self::Companies(module) => module.record_event(tx, table, row, event).await,
+            Self::CompanyDirectory(module) => module.record_event(tx, table, row, event).await,
+            Self::InventoryValuation(module) => module.record_event(tx, table, row, event).await,
+            Self::Pricing(module) => module.record_event(tx, table, row, event).await,
+        }
+    }
+
     pub(crate) async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,

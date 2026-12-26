@@ -1,39 +1,74 @@
+use super::data::{Filter, Relation, Store};
 use super::plan::Plan;
 use super::*;
 use crate::{
     catalog::shared::{
         column_mapping::load_table_column_mappings,
-        row_data::{ColumnNames, PhysicalRow},
+        row_data::PhysicalRow,
         table_source,
     },
     tables_data::{
         grpc::UserTablePreferences,
         operations::{
             post_table_data::{IncomingRow, TransactionalInsert},
-            row_batch::RowBatch,
+            row_batch::{MappedLinks, RowBatch},
         },
     },
 };
-use common::proto::kompress::tables_data::PutTableDataRequest;
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 impl Plan {
+    pub(super) async fn apply_nested(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &sqlx::PgPool,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        scope: &sources::Scope,
+        actor: Uuid,
+        preferences: &UserTablePreferences,
+        relations: &mut HashMap<i64, Arc<Relation>>,
+    ) -> Result<()> {
+        let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
+        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+        let mut batch = RowBatch::in_transaction(pool, indexer, options, nested);
+        self.apply(
+            &mut batch,
+            scope.schema,
+            &scope.definition,
+            actor,
+            preferences,
+            relations,
+        )
+        .await?;
+        batch.commit_nested().await
+    }
+
     pub async fn apply(
         self,
         batch: &mut RowBatch<'_>,
         schema: i64,
-        profile: &str,
+        definition: &api::Connection,
         actor: Uuid,
         preferences: &UserTablePreferences,
+        relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<api::Allowed> {
+        let profile = definition.profile.as_str();
         let mut allowed = api::Allowed::default();
         for edit in self.edits {
             let table = edit.table;
-            let fields = load_table_column_mappings(batch.connection(), table.id, &[])
-                .await
-                .map_err(crate::error::database)?;
+            let loaded;
+            let fields = if let Some(rel) = relations.get(&table.id) {
+                rel.columns.as_slice()
+            } else {
+                loaded = load_table_column_mappings(batch.connection(), table.id, &[])
+                    .await
+                    .map_err(crate::error::database)?;
+                loaded.as_slice()
+            };
             let mut data = HashMap::new();
             for (id, mut value) in edit.values {
                 let col = fields.iter().find(|c| c.id == id).ok_or_else(invalid)?;
@@ -50,35 +85,34 @@ impl Plan {
             let profile_name = if table.global { "global" } else { profile }.to_string();
             let row = if let Some(id) = edit.row {
                 // Earlier writes may have refreshed derived fields of this row.
-                let relation = table_source::load(batch.connection(), table.id).await?;
-                let sql = format!(
-                    "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
-                    relation.read_sql()
-                );
-                let expected_revision = sqlx::query_scalar(AssertSqlSafe(sql))
-                    .bind(id)
-                    .fetch_one(batch.connection())
-                    .await
-                    .map_err(crate::error::database)?;
-                let names = ColumnNames::from_mappings(&fields)?;
-                let mut changes = HashMap::new();
-                for (physical, value) in data {
-                    changes.insert(names.alias(&physical)?.to_owned(), value.to_proto().into());
-                }
+                let expected_revision =
+                    revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))
+                        .await?
+                        .ok_or_else(missing)?;
+                let links = if self.taken.as_ref().is_some_and(|taken| {
+                    definition.groups.iter().flat_map(|group| &group.targets).any(|target| {
+                        target.table.as_ref().is_some_and(|t| t.id == table.id)
+                            && taken.created.contains(&(target.key.clone(), id))
+                    })
+                }) {
+                    MappedLinks::AcceptedAtSource
+                } else {
+                    MappedLinks::RequireReview
+                };
                 batch
-                    .update(
+                    .update_mapped(
                         PutTableDataRequest {
                             profile_name,
                             table_name,
                             id,
                             expected_revision,
-                            data: changes,
+                            data: Default::default(),
                         },
+                        PhysicalRow::from_storage(data),
+                        links,
                         actor,
                         &preferences.timezone,
                         Some(&preferences.phone_country),
-                        false,
-                        &[],
                     )
                     .await?;
                 id
@@ -100,10 +134,125 @@ impl Plan {
                 created: edit.row.is_none(),
             });
         }
+        if !self.removals.is_empty() {
+            remove_untracked(batch, profile, actor, &self.removals).await?;
+        }
+        for (table, record_id) in self.removals {
+            remove(batch, table, record_id, profile, actor).await?;
+        }
+        if let Some(mut taken) = self.taken {
+            taken.actor = actor;
+            let group = definition.groups.first().ok_or_else(invalid)?;
+            let target = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
+            taken
+                .save(
+                    batch.connection(),
+                    definition,
+                    &group.main,
+                    need(&target.table)?.id,
+                    &allowed,
+                    relations,
+                )
+                .await?;
+        }
         for (table, row) in self.left_out {
             sqlx::query("INSERT INTO connect_tables_left_out (source_table_id, source_row_id, schema_id) VALUES ($1, $2, $3)")
                 .bind(table).bind(row).bind(schema).execute(batch.connection()).await.map_err(crate::error::database)?;
         }
         Ok(allowed)
     }
+}
+
+pub(super) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -> Result<Option<i64>> {
+    revision_with(db, table, id, None).await
+}
+
+async fn revision_with(
+    db: &mut sqlx::PgConnection,
+    table: i64,
+    id: i64,
+    cached: Option<&Relation>,
+) -> Result<Option<i64>> {
+    let loaded;
+    let source = if let Some(rel) = cached {
+        &rel.source
+    } else {
+        loaded = table_source::load(&mut *db, table).await?;
+        &loaded
+    };
+    let sql = format!(
+        "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
+        source.read_sql()
+    );
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await
+        .map_err(crate::error::database)
+}
+
+async fn remove_untracked(
+    batch: &mut RowBatch<'_>,
+    profile: &str,
+    actor: Uuid,
+    tracked: &[(api::Table, i64)],
+) -> Result<()> {
+    let mut store = Store::new(batch.connection(), crate::auth::rbac::SUPERADMIN);
+    let mut owners = tracked.to_vec();
+    let mut pending = BTreeMap::new();
+    while let Some((table, record_id)) = owners.pop() {
+        let source = table_source::load(&mut *store.db, table.id).await?;
+        let children = crate::tables_data::row_locks::lock_owned_children(
+            store.db, source.schema_id, table.id, &[record_id],
+        ).await?;
+        for (id, mut ids) in children {
+            ids.retain(|row| !tracked.iter().any(|(t, r)| t.id == id && r == row));
+            if ids.is_empty() {
+                continue;
+            }
+            let name = crate::catalog::repo::tables::name_by_id(&mut *store.db, id)
+                .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
+            let child = api::Table { id, name, global: table.global };
+            let links = store.links(id).await?;
+            let filter = Filter { ids, include_retired: true, ..Filter::default() };
+            for row in store.rows(id, filter).await? {
+                let targets: Vec<_> = links.iter().filter_map(|(column, link)| {
+                    Some((link.target, row.cells.get(column)?.link_id()?))
+                }).collect();
+                owners.push((child.clone(), row.id));
+                pending.insert((id, row.id), (child.clone(), targets));
+            }
+        }
+    }
+    // Hand-entered rows can point to siblings as well as their owner.
+    while !pending.is_empty() {
+        let referenced: HashSet<_> = pending.values().flat_map(|(_, links)| links.iter().copied()).collect();
+        let ready: Vec<_> = pending.keys().copied().filter(|key| !referenced.contains(key)).collect();
+        if ready.is_empty() {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-has-lookup-references"));
+        }
+        for key in ready {
+            let (table, _) = pending.remove(&key).ok_or_else(invalid)?;
+            remove(batch, table, key.1, profile, actor).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn remove(
+    batch: &mut RowBatch<'_>,
+    table: api::Table,
+    record_id: i64,
+    profile: &str,
+    actor: Uuid,
+) -> Result<()> {
+    if let Some(expected_revision) = revision(batch.connection(), table.id, record_id).await? {
+        batch.delete(DeleteTableDataRequest {
+            profile_name: if table.global { "global" } else { profile }.into(),
+            table_name: table.name,
+            record_id,
+            expected_revision,
+        }, actor).await?;
+    }
+    Ok(())
 }

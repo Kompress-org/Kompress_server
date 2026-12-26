@@ -67,6 +67,66 @@ impl Capability for ConnectTablesCapability {
         Ok(())
     }
 
+    async fn column_lock_source(
+        &self,
+        db: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        let Some((connection, source)) = super::review::lock_owner(lock) else {
+            return Ok(None);
+        };
+        let found: Option<(i64, String, bool)> = sqlx::query_as(
+            "SELECT c.source_id, t.table_name, (r.taken->>'sealed')::boolean
+             FROM table_connections c
+             JOIN table_connection_reviews r ON r.connection_id = c.id
+             JOIN active_table_definitions t ON t.id = r.target_table
+             WHERE c.id = $1 AND r.source_id = $2",
+        )
+        .bind(connection)
+        .bind(source)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?;
+        match found {
+            Some((_, table, true)) => Err(crate::i18n::status_args(
+                Code::FailedPrecondition, "server-connect-final-letter", &[("table", table)],
+            )),
+            _ => Ok(found.map(|(source, _, _)| source)),
+        }
+    }
+
+    async fn record_inputs(
+        &self,
+        db: &mut PgConnection,
+        columns: &std::collections::BTreeSet<(i64, String)>,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        let (tables, names): (Vec<_>, Vec<_>) = columns.iter().cloned().unzip();
+        sqlx::query_as(
+            "SELECT DISTINCT t.table_id, f.physical_name
+             FROM unnest($1::bigint[], $2::text[]) changed(table_id, name)
+             JOIN table_connection_tables t ON t.table_id = changed.table_id
+             JOIN table_connections c ON c.id = t.connection_id
+             JOIN table_definition_columns f ON f.table_definition_id = t.table_id AND f.physical_name = changed.name
+             JOIN table_connection_columns i ON i.connection_id = c.id AND i.column_id = f.id
+             WHERE c.definition @> '{\"follow\":true}'
+               AND (c.source_id = t.table_id OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(c.definition->'groups') g
+                   WHERE (g #>> '{each,table,id}')::bigint = t.table_id
+               ))",
+        )
+        .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
+    }
+
+    async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        event: &mut crate::capabilities::contracts::RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        super::review::record_event(tx, table, row, event).await
+    }
+
     async fn column_restrictions(
         &self,
         connection: &mut PgConnection,
@@ -153,6 +213,16 @@ impl Capability for ConnectTablesCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
+        sqlx::query(
+            "DELETE FROM table_row_locks l USING table_connections c
+             WHERE c.schema_id = $1 AND l.owner_module = $2 AND l.lock_level = 'columns'
+               AND l.owner_ref LIKE c.id::text || ':%'",
+        )
+        .bind(schema_id)
+        .bind(self.id())
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
         sqlx::query("DELETE FROM table_connections WHERE schema_id = $1")
             .bind(schema_id)
             .execute(&mut **tx)

@@ -148,7 +148,7 @@ pub(in crate::modules::einvoicing) async fn create(
         ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
             .map_err(crate::error::database)?.ok_or_else(unavailable)?;
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
-        let (source, state) = storage::lock_source(&mut tx, table, record).await?;
+        let (source, state) = storage::lock_source(&mut tx, table, record, false).await?;
         if state != FreezeState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }

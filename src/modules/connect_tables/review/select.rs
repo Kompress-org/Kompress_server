@@ -112,10 +112,12 @@ impl Eval<'_, '_> {
 
     pub async fn select(
         &mut self,
+        scope: &sources::Scope,
         group: &api::Group,
         choice: api::Choice,
         main_id: Option<i64>,
         pending: &[(Memory, Edit)],
+        planned: &[Edit],
     ) -> Result<Selected> {
         use api::Choice;
         let mut picks = HashMap::new();
@@ -128,7 +130,11 @@ impl Eval<'_, '_> {
                 self.answer.rows.get(&t.key).copied()
             };
             if let Some(id) = id {
-                let row = self.store.get(table, id).await?;
+                // A draft keeps an address that was retired after it was written.
+                let Some(row) = self.store.get_by_id(table, id, scope.definition.follow).await? else {
+                    if scope.definition.follow && !t.can_create { continue; }
+                    return Err(missing());
+                };
                 self.rows.insert(t.key.clone(), link(row.id));
                 picks.insert(
                     t.key.clone(),
@@ -189,12 +195,22 @@ impl Eval<'_, '_> {
                 continue;
             }
             if !create && pick.row.is_none() && !pick.needs_choice {
-                let mut found = self.find(table, &t.find, None).await?;
+                let mut found = self.find(table, &t.find, None, if scope.definition.follow && !main { planned } else { &[] }).await?;
+                if t.suggest_last
+                    && let Some(row) = taken::Taken::last_pick(self.store, scope, t).await?
+                {
+                    found.rows.insert(row.id, row);
+                }
                 if main && let Some(back) = &group.link_back {
                     found
                         .rows
                         .retain(|_, row| row.cells.get(&back.id).is_some_and(Cell::is_empty));
                 }
+                if let Some(row) = found.agreed().filter(|r| r.id < 0) {
+                    self.rows.insert(t.key.clone(), link(row.id));
+                    continue;
+                }
+                found.rows.retain(|id, _| *id > 0);
                 pick.row = found.agreed().cloned();
                 pick.candidates.extend(found.rows.keys().copied());
                 pick.needs_choice = pick.row.is_none()
@@ -221,6 +237,7 @@ impl Eval<'_, '_> {
         let mut effective = if let Some(row) = &main.row {
             if let Some(back) = &group.link_back
                 && !row.read(back)?.is_empty()
+                && !(scope.definition.follow && row.read(back)?.link_id() == Some(self.source.id))
             {
                 return Err(crate::i18n::status(
                     Code::FailedPrecondition,
@@ -237,7 +254,7 @@ impl Eval<'_, '_> {
         } else {
             Choice::Create
         };
-        if group.link_back.is_some() {
+        if !scope.definition.follow && group.link_back.is_some() {
             let open = self.fitting(group).await?;
             // The goods may already be in one of these. Only the person knows.
             if choice == Choice::Unspecified && effective == Choice::Create && !open.is_empty() {

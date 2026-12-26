@@ -3,13 +3,13 @@ use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use common::proto::kompress::table_definition::BooleanLedgerOperator;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{ContributionOrigin, TouchedTarget};
+use super::{ContributionOrigin, TouchedTargets};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::BooleanLedgerEffect;
@@ -21,6 +21,7 @@ struct BooleanTarget {
     row_id: i64,
     physical_column: String,
     operator: BooleanLedgerOperator,
+    held: bool,
 }
 
 pub(crate) async fn reconcile_effects(
@@ -31,7 +32,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[BooleanLedgerEffect],
-    touched_targets: &mut BTreeSet<TouchedTarget>,
+    touched_targets: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query!(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -163,8 +164,8 @@ pub(crate) async fn reconcile_effects(
     }
 
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
-        touched_targets.insert((target.table_definition_id, target.row_id));
+        project_target(tx, profile_name, &target, touched_targets).await?;
+        touched_targets.rows.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -174,7 +175,7 @@ pub(crate) async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-    touched_targets: &mut BTreeSet<TouchedTarget>,
+    touched_targets: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
@@ -217,8 +218,8 @@ pub(crate) async fn reverse_row_effects(
         ))
     })?;
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
-        touched_targets.insert((target.table_definition_id, target.row_id));
+        project_target(tx, profile_name, &target, touched_targets).await?;
+        touched_targets.rows.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -346,29 +347,32 @@ async fn resolve_target_metadata(
             "server-d39034e3a091",
         ));
     }
-    let target = BooleanTarget {
+    let held = lock_target(tx, profile_name, &table_name, row_id, physical_column).await?;
+    Ok(BooleanTarget {
         table_definition_id,
         table_name,
         row_id,
         physical_column: physical_column.to_string(),
         operator,
-    };
-    lock_target(tx, profile_name, &target).await?;
-    Ok(target)
+        held,
+    })
 }
 
 async fn lock_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
-    target: &BooleanTarget,
-) -> Result<(), Status> {
+    table_name: &str,
+    row_id: i64,
+    physical_column: &str,
+) -> Result<bool, Status> {
     let sql = format!(
-        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted, {} FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        quote_identifier(physical_column),
         quote_identifier(profile_name),
-        quote_identifier(&target.table_name)
+        quote_identifier(table_name)
     );
-    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-        .bind(target.row_id)
+    let (deleted, held) = sqlx::query_as::<_, (bool, bool)>(sqlx::AssertSqlSafe(sql))
+        .bind(row_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -383,13 +387,14 @@ async fn lock_target(
             "server-dd2d3bc144df",
         ));
     }
-    Ok(())
+    Ok(held)
 }
 
 async fn project_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &BooleanTarget,
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let aggregate = match target.operator {
         BooleanLedgerOperator::Any => "BOOL_OR(value)",
@@ -444,6 +449,10 @@ async fn project_target(
     if updated.rows_affected() == 0 {
         return Ok(());
     }
+    touched.changes.push((
+        (target.table_definition_id, target.row_id), target.physical_column.clone(),
+        Cell::Boolean(target.held), Cell::Boolean(value),
+    ));
     enqueue_search_index_job(
         tx,
         profile_name,

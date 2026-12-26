@@ -123,3 +123,27 @@ pub(crate) struct ModuleContext<'a> {
     pub profile_name: &'a str,
     pub global: bool,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum SaveOrigin<'a> {
+    Direct,
+    // A row can have both postings and recalculated inputs in the same save.
+    Indirect {
+        writer: (i64, i64),
+        ledger_columns: &'a std::collections::BTreeSet<String>,
+    },
+}
+
+pub(crate) enum RecordEvent<'a> {
+    // Deletions run before reference checks so modules can remove dependent rows.
+    Saved {
+        mutation: RowMutation,
+        origin: SaveOrigin<'a>,
+        previous: Option<&'a PhysicalRow<Cell>>,
+        pool: &'a sqlx::PgPool,
+        actor: Option<Uuid>,
+        indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    },
+    Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
+    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
+}

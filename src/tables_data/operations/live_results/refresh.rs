@@ -12,7 +12,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
 use crate::error::internal;
-use crate::ledgers::{TouchedTarget, posting};
+use crate::ledgers::{TouchedTarget, TouchedTargets, posting};
 use crate::tables_data::operations::write_pipeline::{ExistingRow, RateInput, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
 use crate::tables_data::row_locks::{self, RowMutationKind};
@@ -147,10 +147,11 @@ impl Row {
         dirty: &super::order::Dirty,
         saving: Option<&mut super::Saving<'_>>,
         mut effects: Option<&mut super::super::ledger_review::Effects>,
-    ) -> Result<(BTreeSet<TouchedTarget>, BTreeSet<String>), Status> {
+        results: Option<&mut super::Results>,
+    ) -> Result<(TouchedTargets, BTreeSet<String>), Status> {
         let table = &schema.table;
         let source = &schema.source;
-        let mut ledgers = BTreeSet::new();
+        let mut ledgers = TouchedTargets::default();
         let Some((before, revision)) = read(tx, schema, id).await? else {
             return Ok((ledgers, BTreeSet::new()));
         };
@@ -163,7 +164,7 @@ impl Row {
             posting::reconcile(
                 tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
             ).await?;
-            if saving.is_none() && !ledgers.is_empty() && let Some(effects) = effects {
+            if saving.is_none() && !ledgers.rows.is_empty() && let Some(effects) = effects {
                 effects.references.push((schema.id, id, self.revision));
             }
             return Ok((ledgers, BTreeSet::new()));
@@ -206,6 +207,9 @@ impl Row {
                 effects.followed(tx, table, id, self.revision, &self.before).await?;
             }
             let written = bound.persist(tx, &[]).await?;
+            if let Some(results) = results {
+                written.record_results(results);
+            }
             if written.writes_links() {
                 link_positions::after_write(tx, schema.id, source, id, Some(&changed)).await?;
             }
@@ -217,7 +221,7 @@ impl Row {
             effects.capture(tx, table, id, written.effective()).await?;
         }
         ledgers = written.reconcile_scripts(tx, &table.schema_name).await?;
-        if saving.is_none() && changed.is_empty() && !ledgers.is_empty() && let Some(effects) = effects {
+        if saving.is_none() && changed.is_empty() && !ledgers.rows.is_empty() && let Some(effects) = effects {
             effects.references.push((schema.id, id, self.revision));
         }
         let unchanged = written.unchanged_linked_values();

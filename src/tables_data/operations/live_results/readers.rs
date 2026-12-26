@@ -180,6 +180,7 @@ impl Readers {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         changes: Vec<Change>,
+        mut results: Option<&mut super::Results>,
     ) -> Result<BTreeMap<Work, Dirty>, Status> {
         // Keep an uninterrupted LOOKUP path even if a sum reaches the same output.
         let mut stale = BTreeMap::<Work, Dirty>::new();
@@ -260,7 +261,7 @@ impl Readers {
                 let rows = link.rows(tx, &change.rows).await?;
                 for (input, output) in &link.script_reads {
                     if columns.contains(input) {
-                        for &row in &rows {
+                        for &(row, _) in &rows {
                             let work = Work { row: (link.table, row), output: Output::Script(output.clone()) };
                             stale.entry(work).or_default().lookup_only |= change.lookup_only;
                         }
@@ -268,6 +269,13 @@ impl Readers {
                 }
                 if rows.is_empty() || values.is_empty() {
                     continue;
+                }
+                if let Some(results) = &mut results {
+                    for &(row, target) in &rows {
+                        for &(input, output) in &values {
+                            results.lookup((change.table, target), input, (link.table, row), output);
+                        }
+                    }
                 }
                 let previous = values
                     .iter()
@@ -277,7 +285,7 @@ impl Readers {
                     .collect();
                 pending.push(Change {
                     table: link.table,
-                    rows,
+                    rows: rows.into_iter().map(|(row, _)| row).collect(),
                     changed: Changed::Columns(
                         values.into_iter().map(|(_, output)| output.to_owned()).collect(),
                     ),
@@ -522,19 +530,18 @@ impl LinkReader {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         targets: &BTreeSet<i64>,
-    ) -> Result<BTreeSet<i64>, Status> {
+    ) -> Result<Vec<(i64, i64)>, Status> {
         let source = table_source::load(&mut **tx, self.table).await?;
-        let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} reader WHERE {} = ANY($1) AND NOT deleted AND {} IS NULL",
+        let link = quote_identifier(&self.link);
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, {link} FROM {} reader WHERE {link} = ANY($1) AND NOT deleted AND {} IS NULL",
             source.read_sql(),
-            quote_identifier(&self.link),
             link_paths::suspension_sql(source.schema_id, self.table, "reader.id"),
         )))
         .bind(targets.iter().copied().collect::<Vec<_>>())
         .fetch_all(&mut **tx)
         .await
-        .map_err(internal)?;
-        Ok(rows.into_iter().collect())
+        .map_err(internal)
     }
 }
 

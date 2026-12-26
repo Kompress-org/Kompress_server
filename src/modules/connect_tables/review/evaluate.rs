@@ -134,18 +134,28 @@ impl Eval<'_, '_> {
         table: i64,
         c: &TableColumnMapping,
         supplied: Option<Cell>,
+        ask: &api::Ask,
     ) -> Result<Cell> {
         if !self.numbers.contains_key(&c.id) {
             let r = self.store.relation(table).await?;
             let name = quote(&c.physical_name);
+            let mut filter = String::new();
+            if let Some(via) = &ask.suggest_column {
+                let column = r.column(via.id)?;
+                filter = format!(" AND {} = $1", quote(&column.physical_name));
+            }
             let sql = format!(
-                "SELECT {name}::TEXT FROM {} WHERE NOT deleted AND {name}::TEXT ~ '^[0-9]+$'
+                "SELECT {name}::TEXT FROM {} WHERE NOT deleted AND {name}::TEXT ~ '^[0-9]+$'{filter}
                  ORDER BY length(ltrim({name}::TEXT, '0')) DESC, ltrim({name}::TEXT, '0') DESC,
                           length({name}::TEXT) DESC LIMIT 1",
                 r.source.read_sql()
             );
-            let text: String = sqlx::query_scalar(AssertSqlSafe(sql))
-                .fetch_optional(&mut *self.store.db)
+            let mut query = sqlx::query_scalar(AssertSqlSafe(sql));
+            if ask.suggest_column.is_some() {
+                let id = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0);
+                query = query.bind(id);
+            }
+            let text: String = query.fetch_optional(&mut *self.store.db)
                 .await
                 .map_err(crate::error::database)?
                 .unwrap_or_else(|| "0".into());
@@ -245,7 +255,11 @@ impl Eval<'_, '_> {
             });
         if ask.suggest_next {
             let table = need(&column.ok_or_else(invalid)?.table)?.id;
-            value = Some(self.number(table, need(&mapping)?, value).await?);
+            value = Some(self.number(table, need(&mapping)?, value, ask).await?);
+        } else if value.is_none() && let Some(column) = &ask.suggest_column
+            && let Some(id) = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0)
+        {
+            value = Some(self.store.get(need(&column.table)?.id, id).await?.read(column)?);
         } else if value.is_none() && let Some(initial) = &ask.initial
             && (self.allow_fixed || !matches!(initial.kind, Some(api::value::Kind::Fixed(_))))
         {
@@ -297,6 +311,7 @@ impl Eval<'_, '_> {
         table: i64,
         find: &[api::Match],
         via: Option<&api::Column>,
+        planned: &[super::plan::Edit],
     ) -> Result<Matches> {
         let mut result = Matches::default();
         for test in find {
@@ -304,6 +319,16 @@ impl Eval<'_, '_> {
                 continue;
             }
             let values = self.pairs(&test.pairs).await?;
+            if !values.is_empty() && !values.values().any(Cell::is_empty) {
+                for (i, edit) in planned.iter().enumerate() {
+                    if edit.table.id == table && edit.row.is_none() && values.iter().all(|(column, v)| {
+                        edit.values.get(column).is_some_and(|other| other.same_value(v))
+                    }) {
+                        let id = -(i as i64) - 1;
+                        result.rows.insert(id, Record { table, id, cells: edit.values.clone() });
+                    }
+                }
+            }
             if !usable(&values) {
                 continue;
             }
@@ -329,17 +354,24 @@ impl Eval<'_, '_> {
         Ok(result)
     }
 
-    pub fn value<'v>(
+    pub async fn value(&mut self, value: &api::Value, column: Option<&api::Column>) -> Result<Cell> {
+        Ok(self.value_with_kind(value, column).await?.0)
+    }
+
+    pub fn value_with_kind<'v, 'expr: 'v>(
         &'v mut self,
-        value: &'v api::Value,
+        value: &'expr api::Value,
         column: Option<&'v api::Column>,
-    ) -> BoxFuture<'v, Result<Cell>> {
+    ) -> BoxFuture<'v, Result<(Cell, &'expr api::value::Kind)>> {
         Box::pin(async move {
             use api::value::Kind::*;
+            let kind = need(&value.kind)?;
             if !self.meets(&value.only_when).await? {
-                return Ok(Cell::Empty);
+                return Ok((Cell::Empty, kind));
             }
-            Ok(match need(&value.kind)? {
+            let cell = match kind {
+                Today(_) => Cell::Temporal(self.store.today.to_string()),
+                ThisRecord(_) => link(self.source.id),
                 Source(c) => {
                     if need(&c.table)?.id == self.root.table {
                         self.root.read(c)?
@@ -375,21 +407,21 @@ impl Eval<'_, '_> {
                         && (right == Cell::Integer(0) || right == Cell::Decimal(Decimal::ZERO))
                     {
                         self.missing_result = true;
-                        return Ok(Cell::Empty);
+                        return Ok((Cell::Empty, kind));
                     }
                     calculate(operation, left, right)?
                 }
                 First(list) => {
                     for item in &list.values {
-                        let value = self.value(item, column).await?;
-                        if !value.is_empty() {
-                            return Ok(value);
+                        let selected = self.value_with_kind(item, column).await?;
+                        if !selected.0.is_empty() {
+                            return Ok(selected);
                         }
                     }
                     Cell::Empty
                 }
                 Lookup(lookup) => self
-                    .find(need(&lookup.table)?.id, &lookup.find, None)
+                    .find(need(&lookup.table)?.id, &lookup.find, None, &[])
                     .await?
                     .agreed()
                     .map_or(Cell::Empty, |row| link(row.id)),
@@ -397,21 +429,22 @@ impl Eval<'_, '_> {
                 Child(child) => {
                     let via = need(&child.via)?;
                     let rows = self
-                        .find(need(&via.table)?.id, &child.find, Some(via))
+                        .find(need(&via.table)?.id, &child.find, Some(via), &[])
                         .await?;
                     let mut unique = Cell::Empty;
                     for row in rows.rows.values() {
                         let next = row.read(need(&child.column)?)?;
                         if !next.is_empty() {
                             if !unique.is_empty() && !next.same_value(&unique) {
-                                return Ok(Cell::Empty);
+                                return Ok((Cell::Empty, kind));
                             }
                             unique = next;
                         }
                     }
                     unique
                 }
-            })
+            };
+            Ok((cell, kind))
         })
     }
 }

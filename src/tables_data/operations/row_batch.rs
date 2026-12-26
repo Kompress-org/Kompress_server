@@ -11,7 +11,14 @@ use crate::tables_data::write_transaction;
 use super::delete_table_data::delete_row_in_transaction;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
-use super::put_table_data::update_row_in_transaction;
+use super::put_table_data::{UpdatePurpose, update_row_in_transaction};
+use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
+
+#[derive(Clone, Copy)]
+pub(crate) enum MappedLinks {
+    RequireReview,
+    AcceptedAtSource,
+}
 
 /// Record writes that commit together in one serializable transaction. Each
 /// write takes the ordinary table-data path and row hooks with the batch's
@@ -21,7 +28,7 @@ use super::put_table_data::update_row_in_transaction;
 pub(crate) struct RowBatch<'a> {
     pool: &'a PgPool,
     indexer: &'a mpsc::Sender<IndexCommand>,
-    tx: Transaction<'static, Postgres>,
+    tx: Transaction<'a, Postgres>,
     actor: Option<Uuid>,
     options: RowOptions,
     link_display: LinkDisplayCache,
@@ -38,15 +45,24 @@ impl<'a> RowBatch<'a> {
         indexer: &'a mpsc::Sender<IndexCommand>,
         options: RowOptions,
     ) -> Result<Self, Status> {
-        Ok(Self {
+        Ok(Self::in_transaction(pool, indexer, options, write_transaction::begin(pool).await?))
+    }
+
+    pub(crate) fn in_transaction(
+        pool: &'a PgPool,
+        indexer: &'a mpsc::Sender<IndexCommand>,
+        options: RowOptions,
+        tx: Transaction<'a, Postgres>,
+    ) -> Self {
+        Self {
             pool,
             indexer,
-            tx: write_transaction::begin(pool).await?,
+            tx,
             actor: None,
             options,
             link_display: LinkDisplayCache::default(),
             written: Vec::new(),
-        })
+        }
     }
 
     /// The batch transaction, for reads and locks that belong with its writes.
@@ -84,6 +100,33 @@ impl<'a> RowBatch<'a> {
         confirmed: bool,
         affected_profiles: &[String],
     ) -> Result<(), Status> {
+        self.update_with(request, actor, user_timezone, phone_country, confirmed, affected_profiles,
+            UpdatePurpose::ModuleOrBatch).await
+    }
+
+    pub(crate) async fn update_mapped(
+        &mut self,
+        request: PutTableDataRequest,
+        data: PhysicalRow<Cell>,
+        links: MappedLinks,
+        actor: Uuid,
+        user_timezone: &str,
+        phone_country: Option<&str>,
+    ) -> Result<(), Status> {
+        self.update_with(request, actor, user_timezone, phone_country, false, &[],
+            UpdatePurpose::Mapped(&data, links)).await
+    }
+
+    async fn update_with(
+        &mut self,
+        request: PutTableDataRequest,
+        actor: Uuid,
+        user_timezone: &str,
+        phone_country: Option<&str>,
+        confirmed: bool,
+        affected_profiles: &[String],
+        purpose: UpdatePurpose<'_>,
+    ) -> Result<(), Status> {
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(),
             table_name: request.table_name.clone(),
@@ -101,6 +144,7 @@ impl<'a> RowBatch<'a> {
             confirmed,
             affected_profiles,
             self.options.clone(),
+            purpose,
         )
         .await?;
         self.written.push(command);
@@ -131,11 +175,18 @@ impl<'a> RowBatch<'a> {
         Ok(())
     }
 
-    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+    /// A savepoint leaves its durable index jobs for the outer write's wake-up.
+    pub(crate) async fn commit_nested(mut self) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
-        write_transaction::commit(self.tx, self.actor).await?;
-        for command in self.written {
-            notify_indexer(self.indexer, command);
+        write_transaction::commit(self.tx, self.actor).await
+    }
+
+    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+        let indexer = self.indexer;
+        let written = std::mem::take(&mut self.written);
+        self.commit_nested().await?;
+        for command in written {
+            notify_indexer(indexer, command);
         }
         Ok(())
     }

@@ -183,6 +183,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         assert!(doc.check.can_send, "{}", report::issues(&doc.check));
         let id = doc.id;
         let reserve = || storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: id,
             xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
@@ -310,6 +311,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         .bind(channel.id).execute(&pool).await.unwrap();
     let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single, invoices::Validator::Fixture).await;
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
+        follows: false,
         sandbox: false,
         schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,

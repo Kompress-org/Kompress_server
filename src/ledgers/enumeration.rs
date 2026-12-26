@@ -14,12 +14,12 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::EnumLedgerOptions;
 use jiff_sqlx::ToSqlx;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{ContributionOrigin, TouchedTarget};
+use super::{ContributionOrigin, TouchedTargets};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::EnumLedgerEffect;
@@ -60,7 +60,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[EnumLedgerEffect],
-    touched_targets: &mut BTreeSet<TouchedTarget>,
+    touched_targets: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query!(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -203,8 +203,8 @@ pub(crate) async fn reconcile_effects(
     }
 
     for target in touched {
-        project_target(tx, profile_name, &target, &before).await?;
-        touched_targets.insert((target.table_definition_id, target.row_id));
+        project_target(tx, profile_name, &target, &before, touched_targets).await?;
+        touched_targets.rows.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -214,7 +214,7 @@ pub(crate) async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-    touched_targets: &mut BTreeSet<TouchedTarget>,
+    touched_targets: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column, value
@@ -261,8 +261,8 @@ pub(crate) async fn reverse_row_effects(
         crate::error::internal(format!("Failed to remove enum ledger contributions: {error}"))
     })?;
     for target in touched {
-        project_target(tx, profile_name, &target, &before).await?;
-        touched_targets.insert((target.table_definition_id, target.row_id));
+        project_target(tx, profile_name, &target, &before, touched_targets).await?;
+        touched_targets.rows.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -436,6 +436,7 @@ async fn project_target(
     profile_name: &str,
     target: &EnumTarget,
     before: &[StoredPush],
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let pushes = sqlx::query!(
         r#"SELECT value, effective_on AS "effective_on: jiff_sqlx::Date"
@@ -502,6 +503,10 @@ async fn project_target(
     if updated.rows_affected() == 0 {
         return Ok(());
     }
+    touched.changes.push((
+        (target.table_definition_id, target.row_id), target.physical_column.clone(),
+        Cell::Text(target.held.clone()), Cell::Text(value.to_owned()),
+    ));
     enqueue_search_index_job(
         tx,
         profile_name,

@@ -1,0 +1,863 @@
+use super::{
+    data::{Filter, Record, Relation, Store},
+    evaluate::{Eval, Values, fit, input},
+    sources::Scope,
+    *,
+};
+use crate::{
+    capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin},
+    catalog::shared::row_data::PhysicalRow,
+    error::database,
+    tables_data::{
+        grpc::{UserTablePreferences, table_preferences_on},
+        row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
+    },
+};
+use api::value::Kind;
+use common::proto::kompress::common::CellValue;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, types::Json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Taken {
+    pub source: i64,
+    pub actor: uuid::Uuid,
+    pub sealed: bool,
+    pub rows: Vec<Line>,
+    pub created: BTreeSet<(String, i64)>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Line {
+    pub group: String,
+    pub source: i64,
+    pub targets: BTreeMap<String, i64>,
+    keys: BTreeMap<String, Vec<CellValue>>,
+    locked: BTreeSet<i64>,
+}
+
+impl Line {
+    // A manually selected address belongs to the draft until its match keys change.
+    pub fn read(group: &api::Group, root: &Record, row: &Record) -> Result<Self> {
+        let mut line = Self {
+            group: group.key.clone(),
+            source: row.id,
+            ..Default::default()
+        };
+        for target in &group.targets {
+            for pair in target.find.iter().flat_map(|m| &m.pairs) {
+                if let Kind::Source(c) = need(&need(&pair.value)?.kind)? {
+                    let source = if need(&c.table)?.id == root.table {
+                        root
+                    } else {
+                        row
+                    };
+                    let value = source.read(c)?;
+                    let key = value.link_id().map_or(value, link);
+                    line.keys
+                        .entry(target.key.clone())
+                        .or_default()
+                        .push(key.to_proto());
+                }
+            }
+        }
+        Ok(line)
+    }
+
+    pub fn select(&self, prior: Option<&Self>, group: &api::Group, answer: &mut api::Answer) {
+        answer.choice = api::Choice::Create.into();
+        let Some(prior) = prior else { return };
+        for target in &group.targets {
+            let key = &target.key;
+            let Some(&id) = prior.targets.get(key) else {
+                continue;
+            };
+            if *key == group.main {
+                answer.choice = api::Choice::Link.into();
+                answer.main_rows.push(id);
+            } else if self.keys.get(key) == prior.keys.get(key) {
+                answer.rows.insert(key.clone(), id);
+            }
+        }
+    }
+
+    pub async fn values(
+        &mut self,
+        eval: &mut Eval<'_, '_>,
+        group: &api::Group,
+        target: &api::Target,
+        old: Option<&Record>,
+        prior: Option<&Self>,
+        back: Option<&api::Column>,
+        refresh_dates: bool,
+    ) -> Result<Option<Values>> {
+        if !target.can_create
+            || eval
+                .rows
+                .get(&target.key)
+                .and_then(Cell::link_id)
+                .is_some_and(|id| id < 0)
+        {
+            return Ok(None);
+        }
+        let relation = eval.store.relation(need(&target.table)?.id).await?;
+        let mut values = Values::new();
+        if let Some(back) = back {
+            self.locked.insert(back.id);
+            if old.is_none() {
+                values.insert(back.id, link(eval.source.id));
+            }
+        }
+        for pair in &target.pairs {
+            let column = need(&pair.column)?;
+            let expr = need(&pair.value)?;
+            if old.is_some() && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
+                continue;
+            }
+            let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
+            let mut reset = false;
+            let supplied = match kind {
+                Kind::Ask(_) | Kind::Fixed(_) => false,
+                Kind::Row(key) => {
+                    reset = prior.is_some_and(|p| p.keys.get(key) != self.keys.get(key));
+                    if !reset
+                        && self.keys.contains_key(key)
+                        && prior.is_some_and(|p| !p.locked.contains(&column.id))
+                        && let Some(row) = old
+                        && !row.read(column)?.is_empty()
+                    {
+                        continue;
+                    }
+                    !group
+                        .targets
+                        .iter()
+                        .any(|t| t.key == *key && t.suggest_last)
+                }
+                _ => true,
+            };
+            if old.is_some() && !supplied {
+                continue;
+            }
+            if matches!(kind, Kind::Today(_)) && old.is_some() && !refresh_dates {
+                self.locked.insert(column.id);
+                continue;
+            }
+            let value = fit(value, relation.column(column.id)?)?;
+            if supplied && !value.is_empty() {
+                self.locked.insert(column.id);
+            }
+            if let Some(row) = old {
+                if value.is_empty()
+                    && !reset
+                    && !prior.is_some_and(|p| p.locked.contains(&column.id))
+                {
+                    continue;
+                }
+                // Taking over an automatic value still changes its mode, even at the same amount.
+                if row.read(column)?.same_value(&value)
+                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == !value.is_empty()
+                {
+                    continue;
+                }
+            } else if value.is_empty() {
+                continue;
+            }
+            values.insert(column.id, value);
+        }
+        Ok(Some(values))
+    }
+}
+
+impl Taken {
+    fn includes_source(&self, def: &api::Connection, (table, row): (i64, i64)) -> bool {
+        def.source.as_ref().is_some_and(|t| t.id == table && self.source == row)
+            || def.groups.iter().any(|group| {
+                group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
+                    && self.rows.iter().any(|line| line.group == group.key && line.source == row)
+            })
+    }
+
+    pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
+        let group = scope.definition.groups.first().ok_or_else(invalid)?;
+        let key = &target.key;
+        let pair = group.targets.iter().filter(|t| t.key == group.main).flat_map(|t| &t.pairs)
+            .find(|p| matches!(p.value.as_ref().and_then(|v| v.kind.as_ref()), Some(Kind::Row(k)) if k == key));
+        let latest: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT r.target_table, r.target_id FROM table_connection_reviews r
+             JOIN table_connections c ON c.id = r.connection_id
+             WHERE c.revision = $1 ORDER BY r.saved_at DESC LIMIT 1",
+        )
+        .bind(scope.definition.revision)
+        .fetch_optional(&mut *store.db)
+        .await
+        .map_err(database)?;
+        let choices = need(&target.table)?.id;
+        if let (Some(pair), Some((table, id))) = (pair, latest) {
+            let Some(draft) = store.get_by_id(table, id, true).await? else {
+                return Ok(None);
+            };
+            if let Some(id) = draft.read(need(&pair.column)?)?.link_id()
+                && let Some(row) = store.get_by_id(choices, id, false).await?
+            {
+                return Ok(Some(row));
+            }
+        }
+        let page = Filter { page: Some((0, 2)), ..Default::default() };
+        let mut rows = store.rows(choices, page).await?;
+        Ok(if rows.len() == 1 { rows.pop() } else { None })
+    }
+
+    async fn lock(
+        &self,
+        db: &mut PgConnection,
+        connection: i64,
+        definition: &api::Connection,
+        relations: &mut HashMap<i64, Arc<Relation>>,
+    ) -> Result<()> {
+        let mut store = Store::with_relations(
+            db,
+            crate::auth::rbac::SUPERADMIN,
+            std::mem::take(relations),
+        );
+        let result = async {
+            for group in &definition.groups {
+                for target in &group.targets {
+                    let sealed = self.sealed
+                        && !target.can_create
+                        && (!target.on_seal.is_empty() || target.seal_date.is_some());
+                    if !target.can_create && !sealed {
+                        continue;
+                    }
+                    let table = need(&target.table)?.id;
+                    let relation = store.relation(table).await?;
+                    let mut seen = BTreeSet::new();
+                    let mut batches = BTreeMap::<Vec<String>, Vec<i64>>::new();
+                    for line in self.rows.iter().filter(|r| r.group == group.key) {
+                        let Some(&row) = line.targets.get(&target.key) else {
+                            continue;
+                        };
+                        if (!sealed && !self.created.contains(&(target.key.clone(), row)))
+                            || !seen.insert(row)
+                        {
+                            continue;
+                        }
+                        let columns: Vec<_> = relation
+                            .columns
+                            .iter()
+                            .filter(|c| sealed || line.locked.contains(&c.id))
+                            .map(|c| c.physical_name.clone())
+                            .collect();
+                        if !columns.is_empty() {
+                            batches.entry(columns).or_default().push(row);
+                        }
+                    }
+                    for (columns, rows) in batches {
+                        let spec = RowLockSpec {
+                            owner_module: super::super::ID.into(),
+                            owner_ref: format!("{connection}:{}", self.source),
+                            lock_level: RowLockLevel::Columns,
+                            locked_columns: columns,
+                            locked_by: (!self.actor.is_nil()).then_some(self.actor),
+                            reason: String::new(),
+                        };
+                        row_locks::acquire_row_locks_batch_in_tx(
+                            store.db,
+                            relation.source.schema_id,
+                            table,
+                            &rows,
+                            &spec,
+                        )
+                        .await?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        *relations = store.into_relations();
+        result
+    }
+
+    pub fn removals(
+        &self,
+        next: &Self,
+        definition: &api::Connection,
+    ) -> Result<Vec<(api::Table, i64)>> {
+        let mut removed = vec![];
+        for group in definition.groups.iter().rev() {
+            for t in group.targets.iter().rev().filter(|t| t.can_create) {
+                for id in self.rows.iter().filter_map(|r| r.targets.get(&t.key)) {
+                    if self.created.contains(&(t.key.clone(), *id))
+                        && !next.rows.iter().any(|r| r.targets.get(&t.key) == Some(id))
+                    {
+                        let item = (need(&t.table)?.clone(), *id);
+                        if !removed.contains(&item) {
+                            removed.push(item);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    pub async fn save(
+        mut self,
+        db: &mut PgConnection,
+        definition: &api::Connection,
+        main: &str,
+        table: i64,
+        allowed: &api::Allowed,
+        relations: &mut HashMap<i64, Arc<Relation>>,
+    ) -> Result<()> {
+        for line in &mut self.rows {
+            for (key, id) in &mut line.targets {
+                if *id < 0 {
+                    *id = allowed
+                        .rows
+                        .get((-1 - *id) as usize)
+                        .ok_or_else(invalid)?
+                        .row;
+                    self.created.insert((key.clone(), *id));
+                }
+            }
+        }
+        self.created
+            .retain(|(key, id)| self.rows.iter().any(|r| r.targets.get(key) == Some(id)));
+        let target = *self
+            .rows
+            .first()
+            .and_then(|r| r.targets.get(main))
+            .ok_or_else(invalid)?;
+        let connection = sqlx::query_scalar("INSERT INTO table_connection_reviews (connection_id, source_id, target_table, target_id, taken)
+            VALUES ((SELECT id FROM table_connections WHERE revision = $1), $2, $3, $4, $5)
+            ON CONFLICT (connection_id, source_id) DO UPDATE SET taken = excluded.taken, saved_at = excluded.saved_at
+            RETURNING connection_id")
+            .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
+            .fetch_one(&mut *db).await.map_err(database)?;
+        self.lock(db, connection, definition, relations).await
+    }
+}
+
+pub(super) fn change_source(table: &api::Table) -> Status {
+    crate::i18n::status_args(
+        Code::FailedPrecondition,
+        "server-row-lock-source",
+        &[("table", table.name.clone())],
+    )
+}
+
+pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+    if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
+        return None;
+    }
+    let (connection, source) = lock.owner_ref.split_once(':')?;
+    Some((connection.parse().ok()?, source.parse().ok()?))
+}
+
+// A main row can be entirely hand-editable and have no column lock.
+async fn review_source(db: &mut PgConnection, connection: i64, table: i64, row: i64) -> Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT source_id FROM table_connection_reviews
+         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3",
+    )
+    .bind(connection).bind(table).bind(row)
+    .fetch_optional(db).await.map_err(database)
+}
+
+// A new line, or a line moved from another document, has no lock of its own yet.
+async fn guard_added(
+    db: &mut PgConnection,
+    connection: i64,
+    def: &api::Connection,
+    table: i64,
+    row: i64,
+    previous: Option<&PhysicalRow<Cell>>,
+) -> Result<()> {
+    let root = def.groups.first().ok_or_else(invalid)?;
+    let mut source = None;
+    let mut active = None;
+    for target in def
+        .groups
+        .iter()
+        .filter(|g| g.each.is_some())
+        .flat_map(|g| &g.targets)
+        .filter(|t| t.can_create && t.table.as_ref().is_some_and(|t| t.id == table))
+    {
+        for pair in &target.pairs {
+            if !matches!(need(&need(&pair.value)?.kind)?, Kind::Row(key) if *key == root.main) {
+                continue;
+            }
+            let column = crate::catalog::repo::columns::by_id(&mut *db, need(&pair.column)?.id)
+                .await?
+                .filter(|c| c.table_definition_id == table)
+                .ok_or_else(invalid)?;
+            let ts = match &source {
+                Some(ts) => ts,
+                None => source.insert(crate::catalog::shared::table_source::load(&mut *db, table).await?),
+            };
+            let predicate = match &active {
+                Some(predicate) => predicate,
+                None => {
+                    let mut sql = "NOT r.deleted".to_owned();
+                    if ts.has_retirement_columns() {
+                        let view = crate::tables_data::RetirementView::load(&mut *db, table, ts).await?;
+                        sql.push_str(&format!(
+                            " AND NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = r.id AND retired.retired_at IS NOT NULL)",
+                            view.relation,
+                        ));
+                    }
+                    active.insert(sql)
+                }
+            };
+            let sql = format!(
+                "SELECT r.{} FROM {} r WHERE {predicate} AND r.id = $1",
+                crate::catalog::shared::table_source::quote(&column.physical_name),
+                ts.read_sql(),
+            );
+            let parent: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(row)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(database)?
+                .ok_or_else(missing)?;
+            let Some(parent) = parent else {
+                continue;
+            };
+            if previous
+                .and_then(|p| p.get(&column.physical_name))
+                .and_then(Cell::link_id)
+                == Some(parent)
+            {
+                continue;
+            }
+            let main = root
+                .targets
+                .iter()
+                .find(|t| t.key == root.main)
+                .ok_or_else(invalid)?;
+            let id = need(&main.table)?.id;
+            if let Some(owner) = review_source(db, connection, id, parent).await?
+                && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
+            {
+                return Err(change_source(need(&def.source)?));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
+    let mut values = Values::new();
+    for pair in &target.on_seal {
+        let c = need(&pair.column)?;
+        let Kind::Fixed(value) = need(&need(&pair.value)?.kind)? else {
+            return Err(invalid());
+        };
+        let column = relation.column(c.id)?;
+        values.insert(c.id, fit(input(value, Some(column))?, column)?);
+    }
+    Ok(values)
+}
+
+pub(in crate::modules::connect_tables) async fn record_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table: i64,
+    row: i64,
+    event: &mut RecordEvent<'_>,
+) -> Result<()> {
+    if let RecordEvent::Saved {
+        mutation,
+        origin,
+        previous,
+        pool,
+        actor,
+        indexer,
+    } = event
+    {
+        let (posted_by, changed) = match *origin {
+            SaveOrigin::Direct => (None, None),
+            SaveOrigin::Indirect { writer, ledger_columns } => (
+                (!ledger_columns.is_empty()).then_some(writer),
+                previous.map(|cells| cells.keys().cloned().collect::<Vec<_>>()),
+            ),
+        };
+        let definitions: Vec<(i64, String, Json<api::Connection>)> = sqlx::query_as(
+            "SELECT c.id, s.name, c.definition FROM table_connection_tables t
+             JOIN table_connections c ON c.id = t.connection_id JOIN schemas s ON s.id = c.schema_id
+             WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}'
+               AND ($2::text[] IS NULL OR EXISTS (
+                   SELECT 1 FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
+                   WHERE i.connection_id = c.id AND f.table_definition_id = $1 AND f.physical_name = ANY($2)
+               ))
+             ORDER BY c.id FOR SHARE OF c",
+        ).bind(table).bind(changed).fetch_all(&mut **tx).await.map_err(database)?;
+        for (connection, profile, Json(def)) in definitions {
+            let mut relations = HashMap::new();
+            let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
+            let mut sources = BTreeSet::new();
+            if need(&def.source)?.id == table {
+                sources.insert(row);
+            } else {
+                let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+                for each in def
+                    .groups
+                    .iter()
+                    .filter_map(|g| g.each.as_ref())
+                    .filter(|c| c.table.as_ref().is_some_and(|t| t.id == table))
+                {
+                    if let Some(id) = store.get_by_id(table, row, true).await?.ok_or_else(missing)?.read(each)?.link_id() {
+                        sources.insert(id);
+                    }
+                    let relation = store.relation(table).await?;
+                    if let Some(id) = previous.and_then(|p| {
+                        p.get(&relation.column(each.id).ok()?.physical_name)?
+                            .link_id()
+                    }) {
+                        sources.insert(id);
+                    }
+                }
+                relations = store.into_relations();
+            }
+            if sources.is_empty() {
+                if deleting.is_some() {
+                    if review_source(tx, connection, table, row).await?.is_some() {
+                        return Err(change_source(need(&def.source)?));
+                    }
+                } else if matches!(origin, SaveOrigin::Direct) {
+                    guard_added(tx, connection, &def, table, row, *previous).await?;
+                }
+                continue;
+            }
+            let scope = {
+                let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+                let scope = Scope::load(&mut store, &profile, &def.name).await?;
+                relations = store.into_relations();
+                scope
+            };
+            for source in sources {
+                let taken = {
+                    let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+                    store.lock(need(&def.source)?.id, source).await?;
+                    let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
+                        "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
+                         WHERE r.connection_id = $1 AND r.source_id = $2",
+                    )
+                    .bind(connection)
+                    .bind(source)
+                    .fetch_optional(&mut *store.db)
+                    .await
+                    .map_err(database)?;
+                    let mut taken = Some(Taken::default());
+                    let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
+                        (!t.on_seal.is_empty() || t.seal_date.is_some())
+                            && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
+                    });
+                    if let Some((target, id, Json(saved))) = saved {
+                        // The seal records its targets before their postings raise this event.
+                        if saved.sealed && let Some((_, record)) = posted_by
+                            && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
+                        {
+                            taken = None;
+                        } else {
+                            let document = store.relation(target).await?;
+                            let schema = document.source.schema_id;
+                            let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
+                            if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
+                                // External edits can refresh live inputs, but their postings still count.
+                                let postings_only = match *origin {
+                                    SaveOrigin::Indirect { writer, ledger_columns }
+                                        if !saved.includes_source(&def, writer) => Some(ledger_columns),
+                                    _ => None,
+                                };
+                                if postings_only.is_some_and(BTreeSet::is_empty) {
+                                    relations = store.into_relations();
+                                    continue;
+                                }
+                                let mut unchanged = false;
+                                if let Some(before) = previous {
+                                    // Only the current edit matters. A later LOOKUP may already differ from the sealed copy.
+                                    let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
+                                    let relation = store.relation(table).await?;
+                                    let inputs: Vec<i64> = sqlx::query_scalar(
+                                        "SELECT column_id FROM table_connection_columns WHERE connection_id = $1"
+                                    ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
+                                    if !relation.columns.iter().any(|c| {
+                                        inputs.contains(&c.id)
+                                            && postings_only.is_none_or(|columns| columns.contains(&c.physical_name))
+                                            && current.cells.get(&c.id).is_some_and(|now| {
+                                                let Some(old) = before.get(&c.physical_name) else {
+                                                    return false;
+                                                };
+                                                !old.same_value(now)
+                                                    && !(old.is_empty() && *now == Cell::Boolean(false))
+                                                    && !(now.is_empty() && *old == Cell::Boolean(false))
+                                            })
+                                    }) {
+                                        unchanged = true;
+                                    }
+                                }
+                                if unchanged {
+                                    taken = None;
+                                } else {
+                                    let sent = saved.sealed
+                                        || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
+                                    return Err(crate::i18n::status_args(
+                                        Code::FailedPrecondition,
+                                        if sent {
+                                            "server-connect-sent"
+                                        } else if locks.iter().any(|l| l.held_for_delivery()) {
+                                            "server-connect-sending"
+                                        } else {
+                                            "server-connect-locked"
+                                        },
+                                        &[("table", document.source.relation.clone())],
+                                    ));
+                                }
+                            } else {
+                                taken = Some(saved);
+                            }
+                        }
+                    }
+                    // Only the seal writes its values, also while the source has no document.
+                    if taken.is_some() && let Some((posting, record)) = posted_by {
+                        for target in postings.filter(|t| !t.on_seal.is_empty()) {
+                            let filter = Filter { id: Some(record), ..Default::default() };
+                            let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
+                            let relation = store.relation(posting).await?;
+                            if seal_values(target, &relation)?.iter().any(|(id, value)| {
+                                posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                            }) {
+                                let root = def.groups.first().ok_or_else(invalid)?;
+                                let main = root.targets.iter().find(|t| t.key == root.main).ok_or_else(invalid)?;
+                                let document = store.relation(need(&main.table)?.id).await?;
+                                return Err(crate::i18n::status_args(
+                                    Code::FailedPrecondition, "server-connect-after-send",
+                                    &[("table", document.source.relation.clone())],
+                                ));
+                            }
+                        }
+                    }
+                    relations = store.into_relations();
+                    taken
+                };
+                let Some(taken) = taken else {
+                    continue;
+                };
+                let actor = actor.unwrap_or(taken.actor);
+                relations = sync(
+                    tx, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
+                    relations,
+                )
+                .await?;
+            }
+        }
+        return Ok(());
+    }
+    let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
+        "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
+         JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
+         WHERE r.target_table = $1 AND r.target_id = $2 FOR SHARE OF c",
+    )
+    .bind(table)
+    .bind(row)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(database)?;
+    let Some((connection, profile, name, Json(mut taken))) = found else {
+        return Ok(());
+    };
+    if let RecordEvent::Prepare { follows, .. } = event {
+        **follows = true;
+    }
+    if taken.sealed {
+        return Ok(());
+    }
+    let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
+    let scope = Scope::load(&mut store, &profile, &name).await?;
+    match event {
+        RecordEvent::Saved { .. } => unreachable!(),
+        RecordEvent::Prepare {
+            pool,
+            today,
+            ..
+        } => {
+            let schema = store.relation(table).await?.source.schema_id;
+            if row_locks::list_row_locks(store.db, schema, table, row)
+                .await?
+                .iter()
+                .any(|l| l.lock_level != RowLockLevel::Columns)
+            {
+                return Ok(());
+            }
+            store
+                .lock(need(&scope.definition.source)?.id, taken.source)
+                .await?;
+            let relations = store.into_relations();
+            let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
+            let actor = taken.actor;
+            sync(
+                tx,
+                pool,
+                &indexer,
+                &scope,
+                connection,
+                taken.source,
+                taken,
+                actor,
+                None,
+                Some(*today),
+                relations,
+            )
+            .await?;
+        }
+        RecordEvent::Sealed { pool, at } => {
+            let preferences = preferences(store.db, &mut taken.actor).await?;
+            let date = at
+                .in_tz(&preferences.timezone)
+                .map_err(crate::error::internal)?
+                .date();
+            let mut plan = plan::Plan::default();
+            let root = store.get_by_id(need(&scope.definition.source)?.id, taken.source, true)
+                .await?.ok_or_else(missing)?;
+            let mut earlier = std::collections::HashMap::new();
+            for group in &scope.definition.groups {
+                for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
+                    let table = need(&target.table)?;
+                    let relation = store.relation(table.id).await?;
+                    let mut values = seal_values(target, &relation)?;
+                    if let Some(c) = &target.seal_date {
+                        values.insert(c.id, Cell::Temporal(date.to_string()));
+                    }
+                    let children;
+                    let sources = if !target.can_create && let Some(each) = &group.each {
+                        let filter = Filter { include_retired: true, ..Filter::linked(each, root.id) };
+                        children = store.rows(need(&each.table)?.id, filter).await?;
+                        children.as_slice()
+                    } else {
+                        std::slice::from_ref(&root)
+                    };
+                    for line in taken.rows.iter_mut().filter(|r| r.group == group.key) {
+                        let id = if target.can_create {
+                            let Some(&id) = line.targets.get(&target.key) else { continue };
+                            if write::revision(store.db, table.id, id).await?.is_none() {
+                                continue;
+                            }
+                            id
+                        } else {
+                            let source = sources.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
+                            let mut rows = earlier.clone();
+                            rows.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
+                            let mut eval = Eval {
+                                store: &mut store, root: &root, source, sources, rows,
+                                answer: &api::Answer::default(), numbers: &mut Default::default(),
+                                parts: vec![], defaults: Default::default(), questions: vec![],
+                                missing_result: false, allow_fixed: true,
+                            };
+                            let found = eval.find(table.id, &target.find, None, &[]).await?;
+                            let id = found.agreed().ok_or_else(missing)?.id;
+                            line.targets.insert(target.key.clone(), id);
+                            id
+                        };
+                        plan.edits.push(plan::Edit {
+                            table: table.clone(),
+                            row: Some(id),
+                            values: values.clone(),
+                        });
+                    }
+                }
+                if group.each.is_none() && let Some(line) = taken.rows.iter().find(|r| r.group == group.key) {
+                    earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
+                }
+            }
+            let mut relations = store.into_relations();
+            taken.sealed = true;
+            sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
+                .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
+            let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
+            unlock(tx, connection, taken.source).await?;
+            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &mut relations)
+                .await?;
+            taken.lock(tx, connection, &scope.definition, &mut relations).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<UserTablePreferences> {
+    if !actor.is_nil() && let Some(preferences) = table_preferences_on(db, *actor).await? {
+        return Ok(preferences);
+    }
+    *actor = uuid::Uuid::nil();
+    Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
+}
+
+tokio::task_local! {
+    static FOLLOWING: BTreeMap<i64, i64>;
+}
+
+async fn sync(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    scope: &Scope,
+    connection: i64,
+    source: i64,
+    previous: Taken,
+    mut actor: uuid::Uuid,
+    deleting: Option<(i64, i64)>,
+    today: Option<jiff::civil::Date>,
+    relations: HashMap<i64, Arc<Relation>>,
+) -> Result<HashMap<i64, Arc<Relation>>> {
+    let preferences = preferences(tx, &mut actor).await?;
+    let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+    store.today = match today {
+        Some(date) => date,
+        None => jiff::Timestamp::now()
+            .in_tz(&preferences.timezone)
+            .map_err(crate::error::internal)?
+            .date(),
+    };
+    let request = api::ReviewRequest {
+        source,
+        ..Default::default()
+    };
+    let purpose = plan::Purpose::Follow {
+        previous,
+        deleting,
+        refresh_dates: today.is_some(),
+    };
+    let plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
+    let mut relations = store.into_relations();
+    if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
+        return Ok(relations);
+    }
+    // A cycle of inserts can produce a fresh row id on every visit.
+    let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
+    if path.insert(connection, source).is_some() {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
+        ));
+    }
+    unlock(tx, connection, source).await?;
+    if plan.taken.is_none() {
+        sqlx::query(
+            "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",
+        )
+        .bind(connection)
+        .bind(source)
+        .execute(&mut **tx)
+        .await
+        .map_err(database)?;
+    }
+    FOLLOWING.scope(path, plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &mut relations)).await?;
+    Ok(relations)
+}
+
+async fn unlock(db: &mut PgConnection, connection: i64, source: i64) -> Result<()> {
+    sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'")
+        .bind(super::super::ID).bind(format!("{connection}:{source}")).execute(db).await.map_err(database)?;
+    Ok(())
+}

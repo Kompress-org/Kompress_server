@@ -11,7 +11,7 @@ use super::*;
 use crate::capabilities::ModuleWriteState;
 use crate::catalog::shared::column_mapping::{dangling_link_status, duplicate_value_status};
 use crate::catalog::shared::table_source::quote;
-use crate::ledgers::{self, ContributionOrigin, TouchedTarget};
+use crate::ledgers::{self, ContributionOrigin, TouchedTargets};
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 /// The SQL and the comparison before an edit use the very same parameters.
@@ -358,6 +358,16 @@ impl StoredRow<'_> {
         &self.row.effective
     }
 
+    pub fn record_results(&self, results: &mut live_results::Results) {
+        let Some(old) = self.row.existing else { return };
+        let projections = self.row.links.projections.iter().map(|p| &p.output_physical_name);
+        for name in self.row.changes.keys().chain(projections) {
+            if let Some((before, after)) = old.data.get(name).zip(self.row.effective.get(name)) {
+                results.record((self.row.schema.id, self.id), name, before, after);
+            }
+        }
+    }
+
     pub fn writes_links(&self) -> bool {
         !self.row.links.versions.is_empty()
     }
@@ -388,7 +398,7 @@ impl StoredRow<'_> {
         tx: &mut Transaction<'_, Postgres>,
         change: live_results::Change,
         lookup_only: bool,
-    ) -> Result<(Vec<live_results::Change>, BTreeSet<TouchedTarget>), Status> {
+    ) -> Result<(Vec<live_results::Change>, TouchedTargets), Status> {
         let schema = self.row.schema;
         let changes = change.saved(tx, lookup_only, self.unchanged_linked_values()).await?;
         let balances = if !schema.deferred.is_empty() {
@@ -407,18 +417,21 @@ impl StoredRow<'_> {
         actor: Option<Uuid>,
         options: Option<&ModuleRowOptions>,
         review: &mut live_results::Review<'_>,
-    ) -> Result<BTreeSet<ledgers::TouchedTarget>, Status> {
+    ) -> Result<TouchedTargets, Status> {
         let schema = self.row.schema;
         // This save must wait for its sources before checking assertions,
         // validating the row and reporting its ledger effects to the caller.
         let (changes, balances) = self.stage(tx, change, review.document.is_some()).await?;
+        if let Some(results) = &mut review.results {
+            self.record_results(results);
+        }
         if let Some(effects) = review.effects.as_deref_mut() {
-            effects.touched.extend(&balances);
+            effects.touched.extend(&balances.rows);
         }
         let save = live_results::Saving::new(schema, self.id, &self.row.changes);
         let key = (schema.id, self.id);
         let mut saves = BTreeMap::from([(key, save)]);
-        let touched = live_results::Saving::follow(&mut saves, tx, changes, &balances, actor, review).await?;
+        let touched = live_results::Saving::follow(&mut saves, tx, changes, balances, actor, review).await?;
         let save = saves.remove(&key).unwrap();
         self.row.complete(tx, self.id, save, table, actor, options).await?;
         Ok(touched)
@@ -472,7 +485,7 @@ impl StoredRow<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
+    ) -> Result<TouchedTargets, Status> {
         let mut touched = self.reconcile_scripts(tx, profile).await?;
         posting::reconcile(
             tx, profile, self.row.schema.id, self.id, self.revision,
@@ -486,8 +499,8 @@ impl StoredRow<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
-        let mut touched = BTreeSet::new();
+    ) -> Result<TouchedTargets, Status> {
+        let mut touched = TouchedTargets::default();
         let table = self.row.schema.id;
         let effective = &self.row.effective;
         for (script, effects) in &self.row.effects {
@@ -633,7 +646,7 @@ impl StoredRow<'_> {
 pub(crate) struct ImportChanges {
     pub(in crate::tables_data::operations) schema: Option<WriteSchema>,
     changes: Vec<live_results::Change>,
-    balances: BTreeSet<TouchedTarget>,
+    balances: TouchedTargets,
     rows: Vec<ImportedRow>,
 }
 
@@ -658,7 +671,7 @@ impl ImportChanges {
         let change = live_results::Change::whole(schema.id, stored.id);
         let (changes, balances) = stored.stage(tx, change, false).await?;
         self.changes.extend(changes);
-        self.balances.extend(balances);
+        self.balances.rows.extend(balances.rows);
         stored.enqueue(tx, &schema.table.schema_name).await?;
         self.rows.push(ImportedRow {
             id: stored.id, index, linked,
@@ -680,7 +693,7 @@ impl ImportChanges {
             ((schema.id, row.id), live_results::Saving::new(&schema, row.id, &row.changes))
         }).collect::<BTreeMap<_, _>>();
         live_results::Saving::follow(
-            &mut saves, tx, changes, &balances, Some(actor), &mut Default::default(),
+            &mut saves, tx, changes, balances, Some(actor), &mut Default::default(),
         ).await?;
 
         let read = schema.source.read_sql();

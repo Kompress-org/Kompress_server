@@ -35,8 +35,6 @@ impl Record {
 pub(super) struct Relation {
     pub source: TableSource,
     pub columns: Vec<TableColumnMapping>,
-    pub links: HashMap<i64, RowLink>,
-    pub required: HashSet<i64>,
     types: HashMap<String, FieldType>,
     fields: HashSet<String>,
     select: String,
@@ -69,6 +67,7 @@ impl Relation {
 #[derive(Default)]
 pub(super) struct Filter {
     pub id: Option<i64>,
+    pub ids: Vec<i64>,
     pub tests: Vec<(i64, Vec<Cell>)>,
     pub empty: Option<i64>,
     pub include_retired: bool,
@@ -102,7 +101,11 @@ impl Filter {
         };
         if let Some(id) = self.id {
             args.add(id).map_err(crate::error::internal)?;
-            sql.push_str(" AND r.id = $1");
+            sql.push_str(&format!(" AND r.id = ${}", args.len()));
+        }
+        if !self.ids.is_empty() {
+            args.add(self.ids).map_err(crate::error::internal)?;
+            sql.push_str(&format!(" AND r.id = ANY(${})", args.len()));
         }
         for (id, values) in self.tests {
             let column = relation.column(id)?;
@@ -145,23 +148,122 @@ impl Filter {
     }
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum CellKey {
+    Empty,
+    Text(String),
+    Boolean(bool),
+    Integer(i64),
+    Decimal(rust_decimal::Decimal),
+    Money(String, rust_decimal::Decimal),
+    Temporal(String),
+    Link(i64, Option<i64>),
+}
+
+impl CellKey {
+    fn from_cell(cell: &Cell) -> Self {
+        match cell {
+            Cell::Empty => Self::Empty,
+            Cell::Text(s) => Self::Text(s.clone()),
+            Cell::Boolean(b) => Self::Boolean(*b),
+            Cell::Integer(i) => Self::Integer(*i),
+            Cell::Decimal(d) => Self::Decimal(*d),
+            Cell::Money(m) => Self::Money(m.currency().iso_alpha_code.to_owned(), *m.amount()),
+            Cell::Temporal(t) => Self::Temporal(t.clone()),
+            Cell::Link { id, version } => Self::Link(*id, *version),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct QueryKey {
+    table: i64,
+    id: Option<i64>,
+    tests: Vec<(i64, Vec<CellKey>)>,
+    empty: Option<i64>,
+    include_retired: bool,
+    page: Option<(i64, usize)>,
+}
+
 pub(super) struct Store<'a> {
     pub db: &'a mut PgConnection,
     pub role: &'a str,
+    pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
+    links: HashMap<i64, Arc<HashMap<i64, RowLink>>>,
+    required: HashMap<i64, Arc<HashSet<i64>>>,
+    by_id: HashMap<(i64, bool, i64), Option<Record>>,
+    query_cache: HashMap<QueryKey, Vec<Record>>,
+    cache_reads: bool,
     labels: HashMap<(i64, i64), String>,
     checked_labels: HashSet<i64>,
 }
 
 impl<'a> Store<'a> {
     pub fn new(db: &'a mut PgConnection, role: &'a str) -> Self {
+        Self::with_relations(db, role, HashMap::new())
+    }
+
+    pub fn with_relations(
+        db: &'a mut PgConnection,
+        role: &'a str,
+        relations: HashMap<i64, Arc<Relation>>,
+    ) -> Self {
         Self {
             db,
             role,
-            relations: HashMap::new(),
+            today: jiff::Zoned::now().date(),
+            relations,
+            links: HashMap::new(),
+            required: HashMap::new(),
+            by_id: HashMap::new(),
+            query_cache: HashMap::new(),
+            cache_reads: false,
             labels: HashMap::new(),
             checked_labels: HashSet::new(),
         }
+    }
+
+    pub fn into_relations(self) -> HashMap<i64, Arc<Relation>> {
+        self.relations
+    }
+
+    pub fn set_cache_reads(&mut self, enabled: bool) {
+        self.cache_reads = enabled;
+        if !enabled {
+            self.by_id.clear();
+            self.query_cache.clear();
+        }
+    }
+
+    pub async fn links(&mut self, table: i64) -> Result<Arc<HashMap<i64, RowLink>>> {
+        if let Some(links) = self.links.get(&table) {
+            return Ok(links.clone());
+        }
+        let links = Arc::new(link_paths::row_links(self.db, table).await?);
+        self.links.insert(table, links.clone());
+        Ok(links)
+    }
+
+    pub async fn required(&mut self, table: i64) -> Result<Arc<HashSet<i64>>> {
+        if let Some(required) = self.required.get(&table) {
+            return Ok(required.clone());
+        }
+        let required: Arc<HashSet<i64>> = Arc::new(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT c.id FROM table_definition_columns c
+                 JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
+                 WHERE c.table_definition_id = $1 AND (v.config ->> 'required')::boolean",
+            )
+            .bind(table)
+            .fetch_all(&mut *self.db)
+            .await
+            .map_err(database)?
+            .into_iter()
+            .collect(),
+        );
+        self.required.insert(table, required.clone());
+        Ok(required)
     }
 
     pub async fn relation(&mut self, table: i64) -> Result<Arc<Relation>> {
@@ -173,7 +275,6 @@ impl<'a> Store<'a> {
         let columns = load_table_column_mappings(&mut *self.db, table, &[])
             .await
             .map_err(database)?;
-        let links = link_paths::row_links(self.db, table).await?;
         let projections: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT origin.table_definition_id
              FROM table_definition_link_projections p
@@ -188,11 +289,6 @@ impl<'a> Store<'a> {
         for target in projections {
             rbac::authorize_catalogue_read_on(self.db, self.role, target).await?;
         }
-        let required = sqlx::query_scalar::<_, i64>(
-            "SELECT c.id FROM table_definition_columns c
-             JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
-             WHERE c.table_definition_id = $1 AND (v.config ->> 'required')::boolean")
-            .bind(table).fetch_all(&mut *self.db).await.map_err(database)?.into_iter().collect();
         let visible = crate::capabilities::for_table_on(self.db, table)
             .await?
             .column_visibility(&source.relation, &columns)?;
@@ -220,8 +316,6 @@ impl<'a> Store<'a> {
         let r = Arc::new(Relation {
             source,
             columns,
-            links,
-            required,
             types,
             fields,
             select,
@@ -231,10 +325,102 @@ impl<'a> Store<'a> {
         Ok(r)
     }
 
+    pub async fn prefetch_ids(
+        &mut self,
+        table: i64,
+        ids: &[i64],
+        include_retired: bool,
+    ) -> Result<()> {
+        let mut missing = Vec::new();
+        let mut seen = HashSet::new();
+        for &id in ids {
+            if seen.insert(id) && !self.by_id.contains_key(&(table, include_retired, id)) {
+                missing.push(id);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let rows = self
+            .rows(
+                table,
+                Filter {
+                    ids: missing.clone(),
+                    include_retired,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        for id in missing {
+            self.by_id.insert((table, include_retired, id), None);
+        }
+        for row in rows {
+            self.by_id
+                .insert((table, include_retired, row.id), Some(row));
+        }
+        Ok(())
+    }
+
+    pub async fn get_by_id(
+        &mut self,
+        table: i64,
+        id: i64,
+        include_retired: bool,
+    ) -> Result<Option<Record>> {
+        if let Some(hit) = self.by_id.get(&(table, include_retired, id)) {
+            return Ok(hit.clone());
+        }
+        let row = self
+            .rows(
+                table,
+                Filter {
+                    id: Some(id),
+                    include_retired,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .pop();
+        if self.cache_reads {
+            self.by_id.insert((table, include_retired, id), row.clone());
+        }
+        Ok(row)
+    }
+
     pub async fn rows(&mut self, table: i64, filter: Filter) -> Result<Vec<Record>> {
-        if filter.id.is_none() && filter.tests.is_empty() && filter.page.is_none() {
+        if filter.id.is_none() && filter.ids.is_empty() && filter.tests.is_empty() && filter.page.is_none() {
             return Err(invalid());
         }
+        let pure_id = filter.id.filter(|_| {
+            filter.ids.is_empty()
+                && filter.tests.is_empty()
+                && filter.empty.is_none()
+                && filter.page.is_none()
+        });
+        if self.cache_reads
+            && let Some(id) = pure_id
+            && let Some(hit) = self.by_id.get(&(table, filter.include_retired, id))
+        {
+            return Ok(hit.clone().into_iter().collect());
+        }
+        let cache_key = (self.cache_reads && filter.ids.is_empty()).then(|| QueryKey {
+            table,
+            id: filter.id,
+            tests: filter
+                .tests
+                .iter()
+                .map(|(col, values)| (*col, values.iter().map(CellKey::from_cell).collect()))
+                .collect(),
+            empty: filter.empty,
+            include_retired: filter.include_retired,
+            page: filter.page,
+        });
+        if let Some(key) = &cache_key
+            && let Some(hit) = self.query_cache.get(key)
+        {
+            return Ok(hit.clone());
+        }
+        let include_retired = filter.include_retired;
         let r = self.relation(table).await?;
         let (predicate, args) = filter.sql(&r)?;
         let mut sql = "SELECT r.id".to_string();
@@ -246,7 +432,7 @@ impl<'a> Store<'a> {
             " FROM {} r WHERE {predicate}",
             r.source.read_sql()
         ));
-        sqlx::query_with(AssertSqlSafe(sql), args)
+        let rows: Vec<Record> = sqlx::query_with(AssertSqlSafe(sql), args)
             .fetch_all(&mut *self.db)
             .await
             .map_err(database)?
@@ -263,7 +449,17 @@ impl<'a> Store<'a> {
                         .collect(),
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        if let Some(id) = pure_id
+            && self.cache_reads
+        {
+            self.by_id
+                .insert((table, include_retired, id), rows.first().cloned());
+        }
+        if let Some(key) = cache_key {
+            self.query_cache.insert(key, rows.clone());
+        }
+        Ok(rows)
     }
 
     pub async fn get(&mut self, table: i64, id: i64) -> Result<Record> {

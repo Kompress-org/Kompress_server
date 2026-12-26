@@ -92,6 +92,44 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    pub(crate) async fn column_lock_source(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        let Some(owner) = self.entries.iter().find(|module| module.id() == lock.owner_module) else {
+            return Ok(None);
+        };
+        owner.column_lock_source(connection, lock).await
+    }
+
+    pub(crate) async fn record_inputs(
+        &self,
+        connection: &mut PgConnection,
+        columns: &BTreeSet<(i64, String)>,
+    ) -> Result<BTreeSet<(i64, String)>, Status> {
+        let mut inputs = BTreeSet::new();
+        if !columns.is_empty() {
+            for entry in &self.entries {
+                inputs.extend(entry.record_inputs(connection, columns).await?);
+            }
+        }
+        Ok(inputs)
+    }
+
+    pub(crate) async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        mut event: RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        for entry in &self.entries {
+            entry.record_event(tx, table, row, &mut event).await?;
+        }
+        Ok(())
+    }
+
     /// The rows among `ids` that a module of the profile holds as they are.
     pub(crate) async fn held_rows(
         &self,

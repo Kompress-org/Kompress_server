@@ -18,11 +18,15 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
     }
+    if def.follow && def.groups[0].each.is_some() {
+        return Err(invalid());
+    }
     let mut changes = Changes::default();
     let mut scope = Scope {
         catalog,
         source: source.id,
-        current: source.id,
+        current: source,
+        target: 0,
         rows: HashMap::new(),
         asks: HashMap::new(),
         in_initial: false,
@@ -42,6 +46,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     }
     let mut groups = HashSet::new();
     let mut keys = HashSet::new();
+    let mut document = HashSet::from([def.groups[0].main.as_str()]);
     for group in &def.groups {
         if group.key.trim().is_empty() || !groups.insert(&group.key) {
             return Err(key_error(&group.key));
@@ -50,7 +55,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             Some(each) => require(&each.table)?,
             None => source,
         };
-        scope.current = current.id;
+        scope.current = current;
         scope.each = group.each.is_some();
         scope.asks.clear();
         let main = group
@@ -59,6 +64,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             .find(|t| t.key == group.main)
             .ok_or_else(|| key_error(&group.main))?;
         let owner = require(&main.table)?;
+        if def.follow && (!main.can_create || group.can_leave_out || !main.find.is_empty()) {
+            return Err(invalid());
+        }
         if let Some(back) = &group.link_back {
             if owner.global || require(&back.table)?.id != owner.id {
                 return Err(problem("server-connect-reference", &back.name));
@@ -77,6 +85,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 return Err(key_error(&target.key));
             }
             let table = require(&target.table)?;
+            if target.suggest_last && (target.can_create || !target.find.is_empty()) {
+                return Err(invalid());
+            }
             if sources.contains(&table.id) {
                 return Err(problem("server-connect-reference", &table.name));
             }
@@ -91,6 +102,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
                 Type::link(table).fits(&Type::from(catalog.column(via, later.id)?), &via.name)?;
             }
+            scope.target = table.id;
             scope.matches(&target.find, table.id)?;
             if let Some(memory) = &target.remember {
                 let owner = require(&memory.table)?;
@@ -125,6 +137,11 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
                 let value = require(&pair.value)?;
                 scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                if target.can_create && catalog.owner_links.contains(&c.id)
+                    && points_into(value, &document)
+                {
+                    document.insert(target.key.as_str());
+                }
                 if target.can_create
                     && catalog.required.contains(&c.id)
                     && let Some(Kind::Fixed(v)) = &value.kind
@@ -132,6 +149,29 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                         .is_empty()
                 {
                     return Err(problem("server-connect-required", &c.display_name));
+                }
+            }
+            if !target.on_seal.is_empty() || target.seal_date.is_some() {
+                if def.follow && target.can_create && document.contains(target.key.as_str()) {
+                    return Err(problem("server-connect-seal-target", &table.name));
+                }
+                if !def.follow || target.can_create != target.find.is_empty() {
+                    return Err(invalid());
+                }
+                let mut sealed = HashSet::new();
+                if let Some(date) = &target.seal_date {
+                    if catalog.column(date, table.id)?.field_type != FieldType::Date { return Err(invalid()); }
+                    writable(catalog, date.id)?;
+                    sealed.insert(date.id);
+                }
+                for pair in &target.on_seal {
+                    let c = catalog.column(require(&pair.column)?, table.id)?;
+                    let value = require(&pair.value)?;
+                    if !sealed.insert(c.id) || !matches!(value.kind, Some(Kind::Fixed(_))) || !value.only_when.is_empty() {
+                        return Err(invalid());
+                    }
+                    writable(catalog, c.id)?;
+                    scope.value(value, Some(&Type::from(c)), &c.display_name)?;
                 }
             }
             if target.can_create {
@@ -192,6 +232,14 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         }
     }
     Ok(changes)
+}
+
+fn points_into(value: &api::Value, document: &HashSet<&str>) -> bool {
+    match &value.kind {
+        Some(Kind::Row(key)) => document.contains(key.as_str()),
+        Some(Kind::First(list)) => list.values.iter().any(|item| points_into(item, document)),
+        _ => false,
+    }
 }
 
 fn writable(catalog: &Catalog, column: i64) -> Result<(), Status> {

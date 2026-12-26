@@ -8,7 +8,7 @@ use common::proto::kompress::table_definition as proto;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
+pub(in crate::modules::connect_tables) async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
     let plan = td::plan_profile_blueprint_import(
         db,
         proto::PlanProfileBlueprintImportRequest {
@@ -82,7 +82,29 @@ async fn receipt_connection_on_erp_blueprint(pool: PgPool) {
         .unwrap();
 }
 
-fn year_file() -> serde_json::Value {
+pub(in crate::modules::connect_tables) fn only_tables(
+    blueprint: &mut serde_json::Value,
+    names: &std::collections::HashSet<&str>,
+) {
+    blueprint["tables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|table| names.contains(table["name"].as_str().unwrap()));
+    blueprint["profile"] = serde_json::json!({"is_active":true});
+    blueprint["module_tables"] = serde_json::json!([]);
+    blueprint["modules"] = serde_json::json!([super::super::ID]);
+}
+
+pub(in crate::modules::connect_tables) fn invoice_preset(name: &str) -> serde_json::Value {
+    let mut preset: serde_json::Value = serde_json::from_str(include_str!(
+        "../../einvoicing/presets/sk_efaktura_peppol_bis3.json"
+    ))
+    .unwrap();
+    preset["profile"]["xml_mappings"].as_array_mut().unwrap().retain(|m| m["name"] == name);
+    preset
+}
+
+pub(in crate::modules::connect_tables) fn year_file() -> serde_json::Value {
     let path = std::env::var("CONNECT_ERP").unwrap();
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -95,23 +117,12 @@ pub(in crate::modules::connect_tables) async fn import_year(
 ) {
     // Keep the received invoice mapping and its ordinary tables. Outbound
     // formats, delivery channels and the sender's address book are unrelated.
-    let mut received: serde_json::Value = serde_json::from_str(include_str!(
-        "../../einvoicing/presets/sk_efaktura_peppol_bis3.json"
-    ))
-    .unwrap();
-    let mapping = received["profile"]["xml_mappings"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|m| m["name"] == "Peppol invoice (received)")
-        .unwrap();
-    mapping.as_object_mut().unwrap().remove("link_rules");
-    let mapping = mapping.take();
+    let mut received = invoice_preset("Peppol invoice (received)");
+    received["profile"]["xml_mappings"][0].as_object_mut().unwrap().remove("link_rules");
     received["profile"]
         .as_object_mut()
         .unwrap()
         .remove("einvoicing");
-    received["profile"]["xml_mappings"] = serde_json::json!([mapping]);
     received["modules"] = serde_json::json!(["company_directory", "xml"]);
     let tables = received["tables"].as_array_mut().unwrap();
     tables.retain(|t| t["name"].as_str().unwrap().starts_with("received_"));
@@ -127,6 +138,9 @@ pub(in crate::modules::connect_tables) async fn import_year(
         )
     });
     let mut blueprint = year_file();
+    // The connection from an order has its own test, its invoice tables are not here.
+    blueprint["profile"]["table_connections"].as_array_mut().unwrap()
+        .retain(|c| c["source"]["global"] == true);
     if selected.is_none() {
         // The company directory is there, the invoice tables are not yet.
         let mut directory = received.clone();
@@ -160,18 +174,12 @@ pub(in crate::modules::connect_tables) async fn import_year(
             .flat_map(|group| &group.targets)
             .map(|target| target.table.as_ref().unwrap().name.as_str())
             .collect::<std::collections::HashSet<_>>();
-        blueprint["tables"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|table| names.contains(table["name"].as_str().unwrap()));
+        only_tables(&mut blueprint, &names);
         // Saving the connection adds the link back and the remembered table.
         let back = &def.groups[1].link_back.as_ref().unwrap().name;
         for table in blueprint["tables"].as_array_mut().unwrap() {
             table["columns"].as_array_mut().unwrap().retain(|c| c["name"] != back.as_str());
         }
-        blueprint["profile"] = serde_json::json!({"is_active":true});
-        blueprint["module_tables"] = serde_json::json!([]);
-        blueprint["modules"] = serde_json::json!([super::super::ID]);
     }
     import(db, year, blueprint.to_string(), actor).await;
 }
