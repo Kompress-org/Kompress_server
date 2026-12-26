@@ -980,6 +980,7 @@ pub(super) async fn settle_submission(
             let event = crate::capabilities::contracts::RecordEvent::Sealed { pool: db.pool(), at };
             match crate::capabilities::registry().record_event(&mut savepoint, table, record, event).await {
                 Ok(()) => savepoint.commit().await.map_err(crate::error::database)?,
+                Err(error) if crate::tables_data::retry::is_retryable_transaction_failure(&error) => return Err(error),
                 Err(error) => {
                     tracing::error!(id, ?error, "Could not post the sealed document to its source");
                     savepoint.rollback().await.map_err(crate::error::database)?;
