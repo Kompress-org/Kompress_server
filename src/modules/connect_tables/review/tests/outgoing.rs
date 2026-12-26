@@ -861,7 +861,7 @@ async fn dispatch(pool: PgPool) {
     assert_eq!(tracked().await.rows.len(), 2);
     assert_eq!(balance().await, "7");
     let restore = async |request, apply| {
-        row_restore::run(&f.api.db, request, source.id, actor, crate::auth::rbac::SUPERADMIN,
+        row_restore::run(&f.api.db, request, source.id, actor, "accountant",
             "SK", &f.api.indexer, apply).await.unwrap()
     };
     let mut request = rows::RowRestoreRequest {
