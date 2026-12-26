@@ -120,7 +120,7 @@ async fn exercise(pool: PgPool) {
             _ => return false,
         };
         for (key, name) in [("columns", "name"), ("scripts", "column"), ("validations", "column")] {
-            if let Some(items) = t[key].as_array_mut() {
+            if let Some(items) = t.get_mut(key).and_then(serde_json::Value::as_array_mut) {
                 items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
             }
         }
