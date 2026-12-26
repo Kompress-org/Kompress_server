@@ -699,8 +699,11 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, fields["order"], unfinished).await.data[fields["state"]], "e");
     delete(&f, fields["order"], unfinished).await.unwrap();
 
-    let issued = post(external, "fs").await;
-    assert_eq!(get(&f, fields["order"], external).await.data[fields["state"]], "fs");
+    // Only the seal sets the final letter, also without a draft.
+    let issued = post(external, "os").await;
+    let refused = edit(&f, fields["posting"], issued, &[(fields["state"], text("fs").to_proto().into())]).await;
+    assert_eq!(refused.unwrap_err().message(), document_message("server-connect-after-send"));
+    assert_eq!(get(&f, fields["order"], external).await.data[fields["state"]], "os");
     assert!(no_draft(external).await);
 
     let revision = get(&f, "einvoices", recreated).await.data["row_revision"]

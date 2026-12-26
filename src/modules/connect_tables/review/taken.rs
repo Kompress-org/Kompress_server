@@ -551,11 +551,11 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     .await
                     .map_err(database)?;
                     let mut taken = Some(Taken::default());
+                    let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
+                        (!t.on_seal.is_empty() || t.seal_date.is_some())
+                            && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
+                    });
                     if let Some((target, id, Json(saved))) = saved {
-                        let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
-                            (!t.on_seal.is_empty() || t.seal_date.is_some())
-                                && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
-                        });
                         // The seal records its targets before their postings raise this event.
                         if saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
@@ -617,22 +617,26 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     ));
                                 }
                             } else {
-                                if let Some((posting, record)) = posted_by {
-                                    for target in postings.filter(|t| !t.on_seal.is_empty()) {
-                                        let filter = Filter { id: Some(record), ..Default::default() };
-                                        let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
-                                        let relation = store.relation(posting).await?;
-                                        if seal_values(target, &relation)?.iter().any(|(id, value)| {
-                                            posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
-                                        }) {
-                                            return Err(crate::i18n::status_args(
-                                                Code::FailedPrecondition, "server-connect-after-send",
-                                                &[("table", document.source.relation.clone())],
-                                            ));
-                                        }
-                                    }
-                                }
                                 taken = Some(saved);
+                            }
+                        }
+                    }
+                    // Only the seal writes its values, also while the source has no document.
+                    if taken.is_some() && let Some((posting, record)) = posted_by {
+                        for target in postings.filter(|t| !t.on_seal.is_empty()) {
+                            let filter = Filter { id: Some(record), ..Default::default() };
+                            let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
+                            let relation = store.relation(posting).await?;
+                            if seal_values(target, &relation)?.iter().any(|(id, value)| {
+                                posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                            }) {
+                                let root = def.groups.first().ok_or_else(invalid)?;
+                                let main = root.targets.iter().find(|t| t.key == root.main).ok_or_else(invalid)?;
+                                let document = store.relation(need(&main.table)?.id).await?;
+                                return Err(crate::i18n::status_args(
+                                    Code::FailedPrecondition, "server-connect-after-send",
+                                    &[("table", document.source.relation.clone())],
+                                ));
                             }
                         }
                     }
