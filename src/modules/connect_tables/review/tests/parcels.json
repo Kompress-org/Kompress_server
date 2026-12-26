@@ -50,10 +50,13 @@
     {"name": "parcels", "columns": [
       {"name": "Order", "field_type": "link(orders)"},
       {"name": "Customer", "linked_value": {"link_column": "Order", "source_column": "Customer"}},
+      {"name": "Letter", "linked_value": {"link_column": "Order", "source_column": "State"}},
+      {"name": "Shown", "field_type": "text"},
       {"name": "Stage", "field_type": "text"},
       {"name": "Card", "field_type": "link(cards)"},
       {"name": "Quantity", "field_type": "numeric"}
     ], "scripts": [
+      {"column": "Shown", "script": "(steel_get_column \"Letter\")", "description": "Letter from lookup"},
       {"column": "Stage", "script": "(steel_get_column \"Order\" \"State\")", "description": "Order letter"}
     ]},
     {"name": "issues", "columns": [

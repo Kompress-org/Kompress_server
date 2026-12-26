@@ -519,7 +519,9 @@ impl<'a> ParsedWrite<'a> {
         if previous.is_none() {
             // Formulas run before the database supplies the first ledger letter.
             for (name, kind) in &schema.logical_types {
-                if let Some(letter) = kind.enum_ledger_options().and_then(|options| options.default_option()) {
+                if !schema.derived.projection_outputs().contains(name)
+                    && let Some(letter) = kind.enum_ledger_options().and_then(|options| options.default_option())
+                {
                     effective.insert(name.clone(), Cell::Text(letter.to_owned()));
                 }
             }

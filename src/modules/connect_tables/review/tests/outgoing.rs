@@ -997,10 +997,15 @@ async fn parcels(pool: PgPool) {
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let card = f.insert(YEAR, "cards", &[("Name", text("Ink"))]).await;
     let order = f.insert(YEAR, "orders", &[("Customer", text("A"))]).await;
+    let loose = f.insert(YEAR, "parcels", &[("Card", link(card))]).await;
+    let data = get(&f, "parcels", loose).await.data;
+    assert!(data.get("Letter").is_none_or(String::is_empty));
+    assert!(data.get("Shown").is_none_or(String::is_empty));
     let parcel = async |quantity| f.insert(YEAR, "parcels", &[
         ("Order", link(order)), ("Card", link(card)), ("Quantity", Cell::Decimal(quantity)),
     ]).await;
     let parcels = [parcel(dec!(4)).await, parcel(dec!(2)).await];
+    assert_eq!(get(&f, "parcels", parcels[0]).await.data["Shown"], "e");
     let letter = f.insert(YEAR, "letters", &[
         ("Order", link(order)), ("Date", Cell::Temporal("2026-12-01".into())), ("State", text("k")),
     ]).await;
