@@ -725,9 +725,12 @@ async fn exercise(pool: PgPool) {
     assert_eq!(sent[fields["date"]], at.to_jiff().in_tz("UTC").unwrap().date().to_string());
     assert_eq!(sent[fields["state"]], "fs");
     assert_eq!(get(&f, fields["order"], source).await.data[fields["state"]], "fs");
-    assert!(letter("k").await.is_err());
-    assert!(edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.is_err());
-    assert!(delete(&f, fields["posting"], posting).await.is_err());
+    let final_letter = document_message("server-connect-final-letter");
+    assert!(final_letter.contains(&document_message("server-connect-sent")));
+    assert_eq!(letter("k").await.unwrap_err().message(), final_letter);
+    assert_eq!(edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())])
+        .await.unwrap_err().message(), final_letter);
+    assert_eq!(delete(&f, fields["posting"], posting).await.unwrap_err().message(), final_letter);
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "fs"

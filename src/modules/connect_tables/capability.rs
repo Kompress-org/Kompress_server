@@ -75,16 +75,24 @@ impl Capability for ConnectTablesCapability {
         let Some((connection, source)) = super::review::lock_owner(lock) else {
             return Ok(None);
         };
-        sqlx::query_scalar(
-            "SELECT c.source_id FROM table_connections c
+        let found: Option<(i64, String, bool)> = sqlx::query_as(
+            "SELECT c.source_id, t.table_name, (r.taken->>'sealed')::boolean
+             FROM table_connections c
              JOIN table_connection_reviews r ON r.connection_id = c.id
+             JOIN active_table_definitions t ON t.id = r.target_table
              WHERE c.id = $1 AND r.source_id = $2",
         )
         .bind(connection)
         .bind(source)
         .fetch_optional(db)
         .await
-        .map_err(internal)
+        .map_err(internal)?;
+        match found {
+            Some((_, table, true)) => Err(crate::i18n::status_args(
+                Code::FailedPrecondition, "server-connect-final-letter", &[("table", table)],
+            )),
+            _ => Ok(found.map(|(source, _, _)| source)),
+        }
     }
 
     async fn record_event(
