@@ -240,7 +240,7 @@ impl Plan {
                     group: old.group.clone(),
                     source_row: old.source,
                     state: api::RowState::Removed.into(),
-                    source: old.offered.values().cloned().collect(),
+                    source: old.removed_fields(store, &scope.definition).await?,
                     remove,
                     ..Default::default()
                 });

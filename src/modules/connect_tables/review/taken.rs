@@ -91,6 +91,52 @@ impl Line {
         Ok(!input(need(&now.value)?, None)?.same_value(&input(need(&old.value)?, None)?))
     }
 
+    pub async fn removed_fields(
+        &self,
+        store: &mut Store<'_>,
+        definition: &api::Connection,
+    ) -> Result<Vec<api::Field>> {
+        let group = definition
+            .groups
+            .iter()
+            .find(|g| g.key == self.group)
+            .ok_or_else(invalid)?;
+        let mut fields = vec![];
+        for t in &group.targets {
+            if !t.can_create || t.pairs.is_empty() {
+                continue;
+            }
+            let Some(&id) = self.targets.get(&t.key) else {
+                continue;
+            };
+            let Some(row) = store
+                .rows(
+                    need(&t.table)?.id,
+                    data::Filter {
+                        id: Some(id),
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .pop()
+            else {
+                continue;
+            };
+            for pair in &t.pairs {
+                let col = need(&pair.column)?;
+                if self.offered.contains_key(&col.id)
+                    && !matches!(need(&pair.value)?.kind, Some(api::value::Kind::Row(_)))
+                {
+                    fields.push(api::Field {
+                        name: col.name.clone(),
+                        value: Some(row.read(col)?.to_proto()),
+                    });
+                }
+            }
+        }
+        Ok(fields)
+    }
+
     pub fn select(&self, prior: &Self, group: &api::Group, answer: &mut api::Answer) -> Result<()> {
         answer.choice = api::Choice::Link.into();
         answer.main_rows = vec![*prior.targets.get(&group.main).ok_or_else(invalid)?];
@@ -209,6 +255,89 @@ pub(in crate::modules::connect_tables) async fn record_event(
     row: i64,
     event: &mut RecordEvent<'_>,
 ) -> Result<()> {
+    if let RecordEvent::BeforeDelete {
+        pool,
+        actor,
+        indexer,
+    } = event
+    {
+        let reviews:Vec<(String,String,bool,Json<Taken>)>=sqlx::query_as(
+            "SELECT s.name, c.name, r.target_table = $1 AND r.target_id = $2, r.taken
+             FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
+             JOIN schemas s ON s.id = c.schema_id
+             WHERE (r.target_table = $1 AND r.target_id = $2)
+                OR (r.taken->'rows' @> $3 AND EXISTS (SELECT 1 FROM table_connection_tables WHERE connection_id = c.id AND table_id = $1))")
+            .bind(table).bind(row).bind(serde_json::json!([{"table":table,"source":row}]))
+            .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+        for (profile, name, draft, Json(taken)) in reviews {
+            let actor = actor.unwrap_or(taken.actor);
+            let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+                .bind(actor)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::database)?;
+            let mut store = Store::new(tx, &role);
+            let scope = Scope::load(&mut store, &profile, &name).await?;
+            let mut plan = plan::Plan::default();
+            if draft {
+                plan.removals = taken.removals(&Taken::default(), &scope.definition)?;
+                plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
+                sqlx::query("DELETE FROM table_connection_reviews WHERE target_table = $1 AND target_id = $2")
+                    .bind(table).bind(row).execute(&mut *store.db).await.map_err(crate::error::database)?;
+            } else {
+                for line in taken
+                    .rows
+                    .iter()
+                    .filter(|l| l.table == table && l.source == row)
+                {
+                    let group = scope
+                        .definition
+                        .groups
+                        .iter()
+                        .find(|g| g.key == line.group)
+                        .ok_or_else(invalid)?;
+                    if let Some(back) = &group.link_back
+                        && let Some(&id) = line.targets.get(&group.main)
+                    {
+                        plan.removals.push((need(&back.table)?.clone(), id));
+                    }
+                }
+            }
+            if plan.removals.is_empty() {
+                continue;
+            }
+            for (t, _) in &plan.removals {
+                crate::auth::rbac::authorize_catalogue_on(
+                    store.db,
+                    &role,
+                    t.id,
+                    crate::auth::rbac::action::DELETE,
+                )
+                .await?;
+            }
+            let preferences =
+                crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
+            let nested = sqlx::Acquire::begin(&mut *tx)
+                .await
+                .map_err(crate::error::database)?;
+            let mut batch = crate::tables_data::operations::row_batch::RowBatch::in_transaction(
+                pool,
+                indexer,
+                crate::capabilities::RowOptions::new(Default::default(), vec![]),
+                nested,
+            );
+            plan.apply(
+                &mut batch,
+                scope.schema,
+                &scope.definition,
+                actor,
+                &preferences,
+            )
+            .await?;
+            batch.commit().await?;
+        }
+        return Ok(());
+    }
     let found: Option<(String, String, Json<Taken>)> = sqlx::query_as(
         "SELECT s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
@@ -223,6 +352,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
         return Ok(());
     };
     match event {
+        RecordEvent::BeforeDelete { .. } => unreachable!(),
         RecordEvent::Sealed { pool, at } => {
             if taken.sealed {
                 return Ok(());

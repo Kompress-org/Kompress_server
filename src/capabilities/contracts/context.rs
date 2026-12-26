@@ -134,4 +134,9 @@ pub(crate) struct SourceReview {
 pub(crate) enum RecordEvent<'a> {
     Review { role: &'a str, source: &'a mut SourceReview },
     Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
+    BeforeDelete {
+        pool: &'a sqlx::PgPool,
+        actor: Option<Uuid>,
+        indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    },
 }
