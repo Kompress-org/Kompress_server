@@ -97,7 +97,6 @@ async fn outgoing_review(pool: PgPool) {
 }
 
 async fn exercise(pool: PgPool) {
-    let started = std::time::Instant::now();
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
     // Keep the invoice header for CheckDocument and the real line, VAT and total scripts.
@@ -129,7 +128,6 @@ async fn exercise(pool: PgPool) {
         true
     });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
-    eprintln!("TIME global {:?}", started.elapsed());
     let mut year = setup::tests::year_file();
     let mut connections = year["profile"]["table_connections"].take();
     connections.as_array_mut().unwrap().retain(|c| c["compare_taken"] == true);
@@ -163,7 +161,6 @@ async fn exercise(pool: PgPool) {
         api: ReviewService { db, indexer },
         actor,
     };
-    eprintln!("TIME setup {:?}", started.elapsed());
     let party = async |name: &str| -> i64 {
         sqlx::query_scalar("INSERT INTO company_directory (schema_id, name, country_code) SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id")
         .bind(name).fetch_one(&f.api.db).await.unwrap()
@@ -527,5 +524,4 @@ async fn exercise(pool: PgPool) {
     let changes = warning(&f, row("einvoices")).await;
     assert_eq!(changes.source_record.unwrap().row, source);
     assert!(changes.source_changes.iter().all(|c| c.after.is_none()));
-    eprintln!("TIME outgoing_review {:?}", started.elapsed());
 }
