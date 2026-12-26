@@ -953,8 +953,8 @@ pub(super) async fn settle_submission(
     }
     if let Err(error) = crate::tables_data::write_transaction::retry(|| async {
         let mut tx = crate::tables_data::write_transaction::begin(db).await?;
-        let (schema, table, record, key) = sqlx::query_as::<_, (i64, i64, i64, uuid::Uuid)>(
-            "SELECT schema_id, source_table_id, record_id, idempotency_key
+        let (schema, table, record, key, sandbox) = sqlx::query_as::<_, (i64, i64, i64, uuid::Uuid, bool)>(
+            "SELECT schema_id, source_table_id, record_id, idempotency_key, sandbox
              FROM einvoicing_deliveries WHERE id = $1 AND status = $2 AND NOT retried",
         ).bind(id).bind(status.as_str()).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
         let source = table_source::load(&mut *tx, table).await?;
@@ -966,14 +966,27 @@ pub(super) async fn settle_submission(
             }
             return Err(crate::error::internal("missing invoice submission lock"));
         };
-        if lock.lock_level == RowLockLevel::Sealed {
+        if status == DeliveryStatus::Accepted && !sandbox {
+            let at = if lock.lock_level == RowLockLevel::Sealed {
+                lock.locked_at
+            } else {
+                let seal = row_locks::acquire_row_lock(
+                    &mut tx, &source, schema, table, record, submission_lock(key, RowLockLevel::Sealed),
+                ).await?;
+                row_lifecycle::record_seal(&mut tx, &source, table, record).await?;
+                seal.locked_at
+            };
+            let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(crate::error::database)?;
+            let event = crate::capabilities::contracts::RecordEvent::Sealed { pool: db.pool(), at };
+            match crate::capabilities::registry().record_event(&mut savepoint, table, record, event).await {
+                Ok(()) => savepoint.commit().await.map_err(crate::error::database)?,
+                Err(error) => {
+                    tracing::error!(id, ?error, "Could not post the sealed document to its source");
+                    savepoint.rollback().await.map_err(crate::error::database)?;
+                }
+            }
+        } else if lock.lock_level == RowLockLevel::Sealed {
             return Ok(());
-        }
-        if status == DeliveryStatus::Accepted {
-            row_locks::acquire_row_lock(
-                &mut tx, &source, schema, table, record, submission_lock(key, RowLockLevel::Sealed),
-            ).await?;
-            row_lifecycle::record_seal(&mut tx, &source, table, record).await?;
         } else {
             row_locks::release_row_lock(&mut tx, &source, schema, table, record, super::ID, &lock.owner_ref, None).await?;
         }

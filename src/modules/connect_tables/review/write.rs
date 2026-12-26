@@ -102,7 +102,8 @@ impl Plan {
                 }, actor).await?;
             }
         }
-        if let Some(taken) = self.taken {
+        if let Some(mut taken) = self.taken {
+            taken.actor = actor;
             let group = definition.groups.first().ok_or_else(invalid)?;
             let target = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
             taken.save(batch.connection(), schema, &definition.name, &group.main, need(&target.table)?.id, &allowed).await?;

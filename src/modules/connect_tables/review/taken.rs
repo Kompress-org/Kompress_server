@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Taken {
     pub source: i64,
+    pub actor: uuid::Uuid,
+    pub sealed: bool,
     pub rows: Vec<Line>,
     pub created: BTreeSet<(String, i64)>,
 }
@@ -221,6 +223,74 @@ pub(in crate::modules::connect_tables) async fn record_event(
         return Ok(());
     };
     match event {
+        RecordEvent::Sealed { pool, at } => {
+            if taken.sealed {
+                return Ok(());
+            }
+            let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
+            let scope = Scope::load(&mut store, &profile, &name).await?;
+            let preferences =
+                crate::tables_data::grpc::load_user_table_preferences(pool, taken.actor).await?;
+            let date = at
+                .in_tz(&preferences.timezone)
+                .map_err(crate::error::internal)?
+                .date();
+            let mut plan = plan::Plan::default();
+            for target in scope
+                .definition
+                .groups
+                .iter()
+                .flat_map(|g| &g.targets)
+                .filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some())
+            {
+                let table = need(&target.table)?;
+                let relation = store.relation(table.id).await?;
+                let mut values = evaluate::Values::new();
+                if let Some(c) = &target.seal_date {
+                    values.insert(c.id, Cell::Temporal(date.to_string()));
+                }
+                for pair in &target.on_seal {
+                    let c = need(&pair.column)?;
+                    let api::value::Kind::Fixed(value) = need(&need(&pair.value)?.kind)? else {
+                        return Err(invalid());
+                    };
+                    let column = relation.column(c.id)?;
+                    values.insert(c.id, evaluate::fit(input(value, Some(column))?, column)?);
+                }
+                for line in &taken.rows {
+                    if let Some(&id) = line.targets.get(&target.key)
+                        && write::revision(store.db, table.id, id).await?.is_some()
+                    {
+                        plan.edits.push(plan::Edit {
+                            table: table.clone(),
+                            row: Some(id),
+                            values: values.clone(),
+                        });
+                    }
+                }
+            }
+            let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
+            let nested = sqlx::Acquire::begin(&mut *tx)
+                .await
+                .map_err(crate::error::database)?;
+            let mut batch = crate::tables_data::operations::row_batch::RowBatch::in_transaction(
+                pool,
+                &indexer,
+                crate::capabilities::RowOptions::new(Default::default(), vec![]),
+                nested,
+            );
+            plan.apply(
+                &mut batch,
+                scope.schema,
+                &scope.definition,
+                taken.actor,
+                &preferences,
+            )
+            .await?;
+            batch.commit().await?;
+            sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{sealed}', 'true') WHERE target_table = $1 AND target_id = $2")
+                .bind(table).bind(row).execute(&mut **tx).await.map_err(crate::error::database)?;
+        }
         RecordEvent::Review { role, source } => {
             let mut store = Store::new(tx, role);
             let scope = Scope::load(&mut store, &profile, &name).await?;

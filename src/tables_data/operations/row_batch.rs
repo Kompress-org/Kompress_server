@@ -21,7 +21,7 @@ use super::put_table_data::update_row_in_transaction;
 pub(crate) struct RowBatch<'a> {
     pool: &'a PgPool,
     indexer: &'a mpsc::Sender<IndexCommand>,
-    tx: Transaction<'static, Postgres>,
+    tx: Transaction<'a, Postgres>,
     actor: Option<Uuid>,
     options: RowOptions,
     link_display: LinkDisplayCache,
@@ -38,15 +38,24 @@ impl<'a> RowBatch<'a> {
         indexer: &'a mpsc::Sender<IndexCommand>,
         options: RowOptions,
     ) -> Result<Self, Status> {
-        Ok(Self {
+        Ok(Self::in_transaction(pool, indexer, options, write_transaction::begin(pool).await?))
+    }
+
+    pub(crate) fn in_transaction(
+        pool: &'a PgPool,
+        indexer: &'a mpsc::Sender<IndexCommand>,
+        options: RowOptions,
+        tx: Transaction<'a, Postgres>,
+    ) -> Self {
+        Self {
             pool,
             indexer,
-            tx: write_transaction::begin(pool).await?,
+            tx,
             actor: None,
             options,
             link_display: LinkDisplayCache::default(),
             written: Vec::new(),
-        })
+        }
     }
 
     /// The batch transaction, for reads and locks that belong with its writes.

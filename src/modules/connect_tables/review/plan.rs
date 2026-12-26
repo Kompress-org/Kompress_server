@@ -126,7 +126,7 @@ impl Plan {
                 Purpose::Check(saved) => saved,
                 _ => Taken::load(store, scope, root.id).await?,
             };
-            plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), rows: vec![] });
+            plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), ..Default::default() });
         } else if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
         }

@@ -143,6 +143,26 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     return Err(problem("server-connect-required", &c.display_name));
                 }
             }
+            if !target.on_seal.is_empty() || target.seal_date.is_some() {
+                if !def.compare_taken || !target.can_create || !target.find.is_empty() {
+                    return Err(invalid());
+                }
+                let mut sealed = HashSet::new();
+                if let Some(date) = &target.seal_date {
+                    if catalog.column(date, table.id)?.field_type != FieldType::Date { return Err(invalid()); }
+                    writable(catalog, date.id)?;
+                    sealed.insert(date.id);
+                }
+                for pair in &target.on_seal {
+                    let c = catalog.column(require(&pair.column)?, table.id)?;
+                    let value = require(&pair.value)?;
+                    if !sealed.insert(c.id) || !matches!(value.kind, Some(Kind::Fixed(_))) || !value.only_when.is_empty() {
+                        return Err(invalid());
+                    }
+                    writable(catalog, c.id)?;
+                    scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                }
+            }
             if target.can_create {
                 required(catalog, table.id, &written)?;
             }

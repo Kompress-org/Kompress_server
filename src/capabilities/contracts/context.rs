@@ -133,4 +133,5 @@ pub(crate) struct SourceReview {
 
 pub(crate) enum RecordEvent<'a> {
     Review { role: &'a str, source: &'a mut SourceReview },
+    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
 }
