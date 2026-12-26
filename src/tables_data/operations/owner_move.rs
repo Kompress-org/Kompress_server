@@ -74,7 +74,6 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
 
 /// Use resolved physical input, excluding links that were only recalculated.
 /// An explicit removal or selection must receive the same review as a swap.
-/// For a moved posting, let the old target refuse the edit before asking for confirmation.
 pub(super) async fn guard_replacements(
     conn: &mut PgConnection,
     table: i64,
@@ -82,9 +81,8 @@ pub(super) async fn guard_replacements(
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
     accepted: &HashMap<String, i64>,
-    postings: &[crate::ledgers::posting::LedgerPosting],
     mut effects: Option<&mut Effects>,
-) -> Result<Option<crate::ledgers::TouchedTarget>, Status> {
+) -> Result<(), Status> {
     let changed = |name: &str, value: &Cell| {
         if before.get(name).and_then(Cell::link_id) == value.link_id() {
             // A bare id on a form save leaves existing copies alone. Explicit
@@ -98,15 +96,7 @@ pub(super) async fn guard_replacements(
         for link in review_links(conn, table).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
             if !changed(&link.physical_name, value) { continue }
-            let Some(effects) = effects.as_deref_mut() else {
-                if let Some(old) = before.get(&link.physical_name).and_then(Cell::link_id)
-                    && Some(old) != value.link_id()
-                    && postings.iter().any(|posting| posting.link == link.physical_name)
-                {
-                    return Ok(Some((link.linked_table_id, old)));
-                }
-                return Err(required());
-            };
+            let effects = effects.as_deref_mut().ok_or_else(required)?;
             effects.required = true;
             let target = link.linked_table_id;
             rbac::authorize_catalogue_on(conn, &effects.role, target, action::READ).await?;
@@ -121,7 +111,7 @@ pub(super) async fn guard_replacements(
             effects.references.push((target, id, revision));
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 pub(crate) async fn begin_review(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Status> {

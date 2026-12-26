@@ -588,16 +588,15 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // The owner check below is independent and still applies to every writer.
     let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
-    let mut unreviewed_posting = None;
     if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch)
         && !shop_exchange && !resolved.is_global && source.storage.is_none()
     {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
             evaluated.changes().get(&name).cloned().map(|value| (name, value))
         }).collect());
-        unreviewed_posting = super::owner_move::guard_replacements(
+        super::owner_move::guard_replacements(
             tx, table_def.id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
-            &accepted_link_versions, &table_def.postings, effects_review.as_deref_mut(),
+            &accepted_link_versions, effects_review.as_deref_mut(),
         ).await?;
     }
     let (validated, owners) = evaluated.validate(
@@ -837,25 +836,18 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    if let Some(previous) = unreviewed_posting {
-        touched_ledger_targets.changes.retain(|(target, ..)| *target == previous);
-    } else {
-        let event = crate::capabilities::contracts::RecordEvent::Saved {
-            posted_by: None,
-            mutation: crate::capabilities::RowMutation::Update,
-            previous: Some(&current_row_data),
-            pool: db_pool,
-            actor: selected_by_user_id,
-            indexer: indexer_tx,
-        };
-        Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
-    }
+    let event = crate::capabilities::contracts::RecordEvent::Saved {
+        mutation: crate::capabilities::RowMutation::Update,
+        posted_by: None,
+        previous: Some(&current_row_data),
+        pool: db_pool,
+        actor: selected_by_user_id,
+        indexer: indexer_tx,
+    };
+    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
     super::live_results::ledger_events(
         tx, touched_ledger_targets, (table_def.id, updated_id), db_pool, selected_by_user_id, indexer_tx,
     ).await?;
-    if unreviewed_posting.is_some() {
-        return Err(super::owner_move::required());
-    }
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit(tx, selected_by_user_id).await?;

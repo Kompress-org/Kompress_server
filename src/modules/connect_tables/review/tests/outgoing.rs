@@ -487,7 +487,21 @@ async fn exercise(pool: PgPool) {
     edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.unwrap();
     assert_eq!(letter("s").await.unwrap_err().message(), sending);
     assert_eq!(delete(&f, fields["posting"], posting).await.unwrap_err().message(), sending);
-    assert_eq!(move_posting().await.unwrap_err().message(), sending);
+    // Moving it asks for a review first, and the review itself refuses.
+    let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
+    let review = tables_data::operations::owner_move::run(
+        &f.api.db, &f.api.indexer,
+        rows::PutTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: fields["posting"].into(),
+            id: posting,
+            expected_revision: revision,
+            data: HashMap::from([(fields["order"].into(), link(external).to_proto().into())]),
+        },
+        actor, "UTC", None, false, &[], None, Default::default(), false,
+    ).await;
+    assert_eq!(review.unwrap_err().message(), sending);
+    assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
     assert!(no_draft(external).await);
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["state"]], "k");
     finish(attempt.id, DeliveryStatus::Failed).await;
