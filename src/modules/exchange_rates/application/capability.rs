@@ -86,6 +86,14 @@ impl Capability for ExchangeRatesCapability {
         Ok(())
     }
 
+    async fn enabled(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        _context: crate::capabilities::contracts::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        super::settings::request_rates(&mut **tx).await
+    }
+
     async fn bootstrap(
         &self,
         tx: &mut Transaction<'_, Postgres>,
