@@ -1,3 +1,4 @@
+use super::data::Relation;
 use super::plan::Plan;
 use super::*;
 use crate::{
@@ -16,7 +17,8 @@ use crate::{
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 impl Plan {
@@ -28,11 +30,22 @@ impl Plan {
         scope: &sources::Scope,
         actor: Uuid,
         preferences: &UserTablePreferences,
+        kept_locks: &BTreeSet<(i64, i64)>,
+        relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
         let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
         let mut batch = RowBatch::in_transaction(pool, indexer, options, nested);
-        self.apply(&mut batch, scope.schema, &scope.definition, actor, preferences).await?;
+        self.apply(
+            &mut batch,
+            scope.schema,
+            &scope.definition,
+            actor,
+            preferences,
+            kept_locks,
+            relations,
+        )
+        .await?;
         batch.commit().await
     }
 
@@ -43,14 +56,22 @@ impl Plan {
         definition: &api::Connection,
         actor: Uuid,
         preferences: &UserTablePreferences,
+        kept_locks: &BTreeSet<(i64, i64)>,
+        relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<api::Allowed> {
         let profile = definition.profile.as_str();
         let mut allowed = api::Allowed::default();
         for edit in self.edits {
             let table = edit.table;
-            let fields = load_table_column_mappings(batch.connection(), table.id, &[])
-                .await
-                .map_err(crate::error::database)?;
+            let loaded;
+            let fields = if let Some(rel) = relations.get(&table.id) {
+                rel.columns.as_slice()
+            } else {
+                loaded = load_table_column_mappings(batch.connection(), table.id, &[])
+                    .await
+                    .map_err(crate::error::database)?;
+                loaded.as_slice()
+            };
             let mut data = HashMap::new();
             for (id, mut value) in edit.values {
                 let col = fields.iter().find(|c| c.id == id).ok_or_else(invalid)?;
@@ -67,8 +88,11 @@ impl Plan {
             let profile_name = if table.global { "global" } else { profile }.to_string();
             let row = if let Some(id) = edit.row {
                 // Earlier writes may have refreshed derived fields of this row.
-                let expected_revision = revision(batch.connection(), table.id, id).await?.ok_or_else(missing)?;
-                let names = ColumnNames::from_mappings(&fields)?;
+                let expected_revision =
+                    revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))
+                        .await?
+                        .ok_or_else(missing)?;
+                let names = ColumnNames::from_mappings(fields)?;
                 let mut changes = HashMap::new();
                 for (physical, value) in data {
                     changes.insert(names.alias(&physical)?.to_owned(), value.to_proto().into());
@@ -115,7 +139,17 @@ impl Plan {
             taken.actor = actor;
             let group = definition.groups.first().ok_or_else(invalid)?;
             let target = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
-            taken.save(batch.connection(), definition, &group.main, need(&target.table)?.id, &allowed).await?;
+            taken
+                .save(
+                    batch.connection(),
+                    definition,
+                    &group.main,
+                    need(&target.table)?.id,
+                    &allowed,
+                    kept_locks,
+                    relations,
+                )
+                .await?;
         }
         for (table, row) in self.left_out {
             sqlx::query("INSERT INTO connect_tables_left_out (source_table_id, source_row_id, schema_id) VALUES ($1, $2, $3)")
@@ -126,10 +160,25 @@ impl Plan {
 }
 
 pub(super) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -> Result<Option<i64>> {
-    let relation = table_source::load(&mut *db, table).await?;
+    revision_with(db, table, id, None).await
+}
+
+async fn revision_with(
+    db: &mut sqlx::PgConnection,
+    table: i64,
+    id: i64,
+    cached: Option<&Relation>,
+) -> Result<Option<i64>> {
+    let loaded;
+    let source = if let Some(rel) = cached {
+        &rel.source
+    } else {
+        loaded = table_source::load(&mut *db, table).await?;
+        &loaded
+    };
     let sql = format!(
         "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
-        relation.read_sql()
+        source.read_sql()
     );
     sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(id)

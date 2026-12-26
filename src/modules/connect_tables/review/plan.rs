@@ -109,6 +109,18 @@ impl Plan {
         request: &api::ReviewRequest,
         purpose: Purpose,
     ) -> Result<Self> {
+        store.set_cache_reads(true);
+        let result = Self::compute_inner(store, scope, request, purpose).await;
+        store.set_cache_reads(false);
+        result
+    }
+
+    async fn compute_inner(
+        store: &mut Store<'_>,
+        scope: &Scope,
+        request: &api::ReviewRequest,
+        purpose: Purpose,
+    ) -> Result<Self> {
         let allowing = matches!(purpose, Purpose::Allow);
         let mut plan = Plan::default();
         let mut previous = Taken::default();
@@ -128,7 +140,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let doc = scope.document(store, &root).await?;
+        let doc = scope.document(store, &root, plan.taken.is_none()).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
@@ -145,10 +157,41 @@ impl Plan {
                 return Err(invalid());
             }
         }
+        let mut prior_map = HashMap::new();
+        if plan.taken.is_some() {
+            for line in &previous.rows {
+                prior_map.entry((line.group.as_str(), line.source)).or_insert(line);
+            }
+        }
         let mut numbers = HashMap::new();
         let mut earlier = HashMap::new();
         for group in &scope.definition.groups {
             let sources = doc.rows(&root, group);
+            if plan.taken.is_some() {
+                let mut per_target: Vec<(i64, Vec<i64>)> = group
+                    .targets
+                    .iter()
+                    .map(|t| Ok((need(&t.table)?.id, Vec::new())))
+                    .collect::<Result<_>>()?;
+                for source in sources {
+                    if omitted == Some((source.table, source.id)) {
+                        continue;
+                    }
+                    let Some(prior) = prior_map.get(&(group.key.as_str(), source.id)) else {
+                        continue;
+                    };
+                    for (target, (_, ids)) in group.targets.iter().zip(&mut per_target) {
+                        if let Some(&id) = prior.targets.get(&target.key) {
+                            ids.push(id);
+                        }
+                    }
+                }
+                for (table, ids) in per_target {
+                    if !ids.is_empty() {
+                        store.prefetch_ids(table, &ids, scope.definition.follow).await?;
+                    }
+                }
+            }
             for source in sources {
                 if omitted == Some((source.table, source.id)) {
                     continue;
@@ -158,12 +201,16 @@ impl Plan {
                     group: group.key.clone(),
                     source_row: source.id,
                     state: state.into(),
-                    source: store.relation(source.table).await?.source_fields(source),
+                    source: if plan.taken.is_some() {
+                        vec![]
+                    } else {
+                        store.relation(source.table).await?.source_fields(source)
+                    },
                     ..Default::default()
                 };
                 let mut empty = api::Answer::default();
                 if let Some(taken) = &mut plan.taken {
-                    plan.prior = previous.rows.iter().find(|r| r.group == group.key && r.source == source.id).cloned();
+                    plan.prior = prior_map.get(&(group.key.as_str(), source.id)).copied().cloned();
                     let line = Line::read(group, &root, source)?;
                     line.select(plan.prior.as_ref(), group, &mut empty);
                     taken.rows.push(line);
@@ -448,6 +495,8 @@ impl Plan {
         if pick.needs_choice || eval.rows.get(&target.key).and_then(Cell::link_id).is_some_and(|id| id < 0) {
             return Ok(out);
         }
+        let links = eval.store.links(table.id).await?;
+        let required = eval.store.required(table.id).await?;
         let mut values = Values::new();
         // A remembered choice supplies a link. Its fields describe a new
         // row only, never edits to a row picked from the catalogue.
@@ -473,7 +522,7 @@ impl Plan {
                 .filter(|v| !v.is_empty());
             eval.missing_result = false;
             let mut suggested = if let Some(value) = typed {
-                if old.is_some() || relation.links.contains_key(&column.id) {
+                if old.is_some() || links.contains_key(&column.id) {
                     return Err(invalid());
                 }
                 eval.show_parts(expr).await?;
@@ -524,13 +573,13 @@ impl Plan {
                 column: Some(column.clone()),
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
-                missing: empty && (eval.missing_result || relation.required.contains(&column.id)),
+                missing: empty && (eval.missing_result || required.contains(&column.id)),
                 unrounded,
                 before: before.as_ref().map(Cell::to_proto),
                 after: offered,
                 ..Default::default()
             };
-            if let Some(link) = relation.links.get(&column.id) {
+            if let Some(link) = links.get(&column.id) {
                 if let Some(id) = before.as_ref().and_then(Cell::link_id) {
                     cell.before_display = eval.store.label(link.target, id).await?;
                 }

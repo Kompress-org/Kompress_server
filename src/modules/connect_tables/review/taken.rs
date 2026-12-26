@@ -14,7 +14,8 @@ use api::value::Kind;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Taken {
@@ -191,61 +192,81 @@ impl Taken {
             .read(need(&pair.column)?)?
             .link_id())
     }
-    async fn lock(&self, db: &mut PgConnection, connection: i64, definition: &api::Connection) -> Result<()> {
-        let mut store = Store::new(db, crate::auth::rbac::SUPERADMIN);
-        for group in &definition.groups {
-            for target in &group.targets {
-                let sealed = self.sealed && !target.can_create
-                    && (!target.on_seal.is_empty() || target.seal_date.is_some());
-                if !target.can_create && !sealed {
-                    continue;
-                }
-                let table = need(&target.table)?.id;
-                let relation = store.relation(table).await?;
-                let mut seen = BTreeSet::new();
-                let mut batches = BTreeMap::<Vec<String>, Vec<i64>>::new();
-                for line in self.rows.iter().filter(|r| r.group == group.key) {
-                    let Some(&row) = line.targets.get(&target.key) else {
-                        continue;
-                    };
-                    if (!sealed && !self.created.contains(&(target.key.clone(), row))) || !seen.insert(row) {
+    async fn lock(
+        &self,
+        db: &mut PgConnection,
+        connection: i64,
+        definition: &api::Connection,
+        kept: &BTreeSet<(i64, i64)>,
+        relations: &mut HashMap<i64, Arc<Relation>>,
+    ) -> Result<()> {
+        let mut store = Store::with_relations(
+            db,
+            crate::auth::rbac::SUPERADMIN,
+            std::mem::take(relations),
+        );
+        let result = async {
+            for group in &definition.groups {
+                for target in &group.targets {
+                    let sealed = self.sealed
+                        && !target.can_create
+                        && (!target.on_seal.is_empty() || target.seal_date.is_some());
+                    if !target.can_create && !sealed {
                         continue;
                     }
-                    let columns: Vec<_> = relation
-                        .columns
-                        .iter()
-                        .filter(|c| sealed || line.locked.contains(&c.id))
-                        .map(|c| c.physical_name.clone())
-                        .collect();
-                    if !columns.is_empty() {
-                        batches.entry(columns).or_default().push(row);
+                    let table = need(&target.table)?.id;
+                    let relation = store.relation(table).await?;
+                    let mut seen = BTreeSet::new();
+                    let mut batches = BTreeMap::<Vec<String>, Vec<i64>>::new();
+                    for line in self.rows.iter().filter(|r| r.group == group.key) {
+                        let Some(&row) = line.targets.get(&target.key) else {
+                            continue;
+                        };
+                        if (!sealed && !self.created.contains(&(target.key.clone(), row)))
+                            || !seen.insert(row)
+                            || kept.contains(&(table, row))
+                        {
+                            continue;
+                        }
+                        let columns: Vec<_> = relation
+                            .columns
+                            .iter()
+                            .filter(|c| sealed || line.locked.contains(&c.id))
+                            .map(|c| c.physical_name.clone())
+                            .collect();
+                        if !columns.is_empty() {
+                            batches.entry(columns).or_default().push(row);
+                        }
                     }
-                }
-                for (columns, rows) in batches {
-                    let spec = RowLockSpec {
-                        owner_module: super::super::ID.into(),
-                        owner_ref: format!("{connection}:{}", self.source),
-                        lock_level: RowLockLevel::Columns,
-                        locked_columns: columns,
-                        locked_by: Some(self.actor),
-                        reason: if sealed {
-                            String::new()
-                        } else {
-                            format!("source:{}", need(&definition.source)?.name)
-                        },
-                    };
-                    row_locks::acquire_row_locks_batch_in_tx(
-                        store.db,
-                        relation.source.schema_id,
-                        table,
-                        &rows,
-                        &spec,
-                    )
-                    .await?;
+                    for (columns, rows) in batches {
+                        let spec = RowLockSpec {
+                            owner_module: super::super::ID.into(),
+                            owner_ref: format!("{connection}:{}", self.source),
+                            lock_level: RowLockLevel::Columns,
+                            locked_columns: columns,
+                            locked_by: Some(self.actor),
+                            reason: if sealed {
+                                String::new()
+                            } else {
+                                format!("source:{}", need(&definition.source)?.name)
+                            },
+                        };
+                        row_locks::acquire_row_locks_batch_in_tx(
+                            store.db,
+                            relation.source.schema_id,
+                            table,
+                            &rows,
+                            &spec,
+                        )
+                        .await?;
+                    }
                 }
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        *relations = store.into_relations();
+        result
     }
 
     pub fn removals(
@@ -278,6 +299,8 @@ impl Taken {
         main: &str,
         table: i64,
         allowed: &api::Allowed,
+        kept: &BTreeSet<(i64, i64)>,
+        relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         for line in &mut self.rows {
             for (key, id) in &mut line.targets {
@@ -304,7 +327,7 @@ impl Taken {
             RETURNING connection_id")
             .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
             .fetch_one(&mut *db).await.map_err(database)?;
-        self.lock(db, connection, definition).await
+        self.lock(db, connection, definition, kept, relations).await
     }
 }
 
@@ -319,13 +342,16 @@ pub(super) fn change_source(table: &api::Table) -> Status {
 // A new line, or a line moved from another document, has no lock of its own yet.
 // During a nested write the module has released its own column locks.
 async fn guard_added(
-    store: &mut Store<'_>,
+    db: &mut PgConnection,
     def: &api::Connection,
     table: i64,
     row: i64,
     previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<()> {
     let root = def.groups.first().ok_or_else(invalid)?;
+    let mut source = None;
+    let mut active = None;
+    let mut main_schema = None;
     for target in def
         .groups
         .iter()
@@ -334,21 +360,47 @@ async fn guard_added(
         .filter(|t| t.can_create && t.table.as_ref().is_some_and(|t| t.id == table))
     {
         for pair in &target.pairs {
-            if !matches!(need(&need(&pair.value)?.kind)?,Kind::Row(key) if *key == root.main) {
+            if !matches!(need(&need(&pair.value)?.kind)?, Kind::Row(key) if *key == root.main) {
                 continue;
             }
-            let Some(parent) = store
-                .get(table, row)
+            let column = crate::catalog::repo::columns::by_id(&mut *db, need(&pair.column)?.id)
                 .await?
-                .read(need(&pair.column)?)?
-                .link_id()
-            else {
+                .filter(|c| c.table_definition_id == table)
+                .ok_or_else(invalid)?;
+            let ts = match &source {
+                Some(ts) => ts,
+                None => source.insert(crate::catalog::shared::table_source::load(&mut *db, table).await?),
+            };
+            let predicate = match &active {
+                Some(predicate) => predicate,
+                None => {
+                    let mut sql = "NOT r.deleted".to_owned();
+                    if ts.has_retirement_columns() {
+                        let view = crate::tables_data::RetirementView::load(&mut *db, table, ts).await?;
+                        sql.push_str(&format!(
+                            " AND NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = r.id AND retired.retired_at IS NOT NULL)",
+                            view.relation,
+                        ));
+                    }
+                    active.insert(sql)
+                }
+            };
+            let sql = format!(
+                "SELECT r.{} FROM {} r WHERE {predicate} AND r.id = $1",
+                crate::catalog::shared::table_source::quote(&column.physical_name),
+                ts.read_sql(),
+            );
+            let parent: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(row)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(database)?
+                .ok_or_else(missing)?;
+            let Some(parent) = parent else {
                 continue;
             };
-            let relation = store.relation(table).await?;
-            let physical = &relation.column(need(&pair.column)?.id)?.physical_name;
             if previous
-                .and_then(|p| p.get(physical))
+                .and_then(|p| p.get(&column.physical_name))
                 .and_then(Cell::link_id)
                 == Some(parent)
             {
@@ -360,8 +412,21 @@ async fn guard_added(
                 .find(|t| t.key == root.main)
                 .ok_or_else(invalid)?;
             let id = need(&main.table)?.id;
-            let schema = store.relation(id).await?.source.schema_id;
-            if row_locks::list_row_locks(store.db, schema, id, parent)
+            let schema = match main_schema {
+                Some(schema) => schema,
+                None => {
+                    let schema: i64 = sqlx::query_scalar(
+                        "SELECT schema_id FROM active_table_definitions WHERE id = $1",
+                    )
+                    .bind(id)
+                    .fetch_optional(&mut *db)
+                    .await
+                    .map_err(database)?
+                    .ok_or_else(invalid)?;
+                    *main_schema.insert(schema)
+                }
+            };
+            if row_locks::list_row_locks(db, schema, id, parent)
                 .await?
                 .iter()
                 .any(|l| l.owner_module == super::super::ID)
@@ -407,12 +472,13 @@ pub(in crate::modules::connect_tables) async fn record_event(
              WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}' ORDER BY c.id FOR SHARE OF c",
         ).bind(table).fetch_all(&mut **tx).await.map_err(database)?;
         for (connection, profile, Json(def)) in definitions {
-            let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
+            let mut relations = HashMap::new();
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
             if need(&def.source)?.id == table {
                 sources.insert(row);
             } else {
+                let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
                 for each in def
                     .groups
                     .iter()
@@ -430,92 +496,113 @@ pub(in crate::modules::connect_tables) async fn record_event(
                         sources.insert(id);
                     }
                 }
+                relations = store.into_relations();
             }
             if sources.is_empty() {
                 if deleting.is_none() && posted_by.is_none() {
-                    guard_added(&mut store, &def, table, row, *previous).await?;
+                    guard_added(tx, &def, table, row, *previous).await?;
                 }
                 continue;
             }
-            let scope = Scope::load(&mut store, &profile, &def.name).await?;
+            let scope = {
+                let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+                let scope = Scope::load(&mut store, &profile, &def.name).await?;
+                relations = store.into_relations();
+                scope
+            };
             for source in sources {
-                let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
-                store.lock(need(&def.source)?.id, source).await?;
-                let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
-                    "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
-                     WHERE r.connection_id = $1 AND r.source_id = $2",
-                )
-                .bind(connection)
-                .bind(source)
-                .fetch_optional(&mut *store.db)
-                .await
-                .map_err(database)?;
-                let mut taken = Taken::default();
-                if let Some((target, id, Json(saved))) = saved {
-                    let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
-                        (!t.on_seal.is_empty() || t.seal_date.is_some())
-                            && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
-                    });
-                    // The seal records its targets before their postings raise this event.
-                    if saved.sealed && let Some((_, record)) = *posted_by
-                        && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
-                    {
-                        continue;
-                    }
-                    let schema = store.relation(target).await?.source.schema_id;
-                    let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
-                    if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
-                        if let Some(before) = previous {
-                            // Only the current edit matters. A later LOOKUP may already differ from the sealed copy.
-                            let current = store.get(table, row).await?;
-                            let relation = store.relation(table).await?;
-                            let inputs: Vec<i64> = sqlx::query_scalar(
-                                "SELECT column_id FROM table_connection_columns WHERE connection_id = $1"
-                            ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
-                            if !relation.columns.iter().any(|c| {
-                                inputs.contains(&c.id)
-                                    && current.cells.get(&c.id).is_some_and(|now| {
-                                        let Some(old) = before.get(&c.physical_name) else {
-                                            return false;
-                                        };
-                                        !old.same_value(now)
-                                            && !(old.is_empty() && *now == Cell::Boolean(false))
-                                            && !(now.is_empty() && *old == Cell::Boolean(false))
-                                    })
-                            }) {
-                                continue;
-                            }
-                        }
-                        let sent = saved.sealed
-                            || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
-                        return Err(crate::i18n::status(
-                            Code::FailedPrecondition,
-                            if sent {
-                                "server-connect-sent"
-                            } else if locks.iter().any(|l| l.held_for_delivery()) {
-                                "server-connect-sending"
+                let taken = {
+                    let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+                    store.lock(need(&def.source)?.id, source).await?;
+                    let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
+                        "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
+                         WHERE r.connection_id = $1 AND r.source_id = $2",
+                    )
+                    .bind(connection)
+                    .bind(source)
+                    .fetch_optional(&mut *store.db)
+                    .await
+                    .map_err(database)?;
+                    let mut taken = Some(Taken::default());
+                    if let Some((target, id, Json(saved))) = saved {
+                        let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
+                            (!t.on_seal.is_empty() || t.seal_date.is_some())
+                                && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
+                        });
+                        // The seal records its targets before their postings raise this event.
+                        if saved.sealed && let Some((_, record)) = *posted_by
+                            && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
+                        {
+                            taken = None;
+                        } else {
+                            let schema = store.relation(target).await?.source.schema_id;
+                            let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
+                            if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
+                                let mut unchanged = false;
+                                if let Some(before) = previous {
+                                    // Only the current edit matters. A later LOOKUP may already differ from the sealed copy.
+                                    let current = store.get(table, row).await?;
+                                    let relation = store.relation(table).await?;
+                                    let inputs: Vec<i64> = sqlx::query_scalar(
+                                        "SELECT column_id FROM table_connection_columns WHERE connection_id = $1"
+                                    ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
+                                    if !relation.columns.iter().any(|c| {
+                                        inputs.contains(&c.id)
+                                            && current.cells.get(&c.id).is_some_and(|now| {
+                                                let Some(old) = before.get(&c.physical_name) else {
+                                                    return false;
+                                                };
+                                                !old.same_value(now)
+                                                    && !(old.is_empty() && *now == Cell::Boolean(false))
+                                                    && !(now.is_empty() && *old == Cell::Boolean(false))
+                                            })
+                                    }) {
+                                        unchanged = true;
+                                    }
+                                }
+                                if unchanged {
+                                    taken = None;
+                                } else {
+                                    let sent = saved.sealed
+                                        || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
+                                    return Err(crate::i18n::status(
+                                        Code::FailedPrecondition,
+                                        if sent {
+                                            "server-connect-sent"
+                                        } else if locks.iter().any(|l| l.held_for_delivery()) {
+                                            "server-connect-sending"
+                                        } else {
+                                            "server-connect-locked"
+                                        },
+                                    ));
+                                }
                             } else {
-                                "server-connect-locked"
-                            },
-                        ));
-                    }
-                    if let Some((posting, record)) = *posted_by {
-                        for target in postings.filter(|t| !t.on_seal.is_empty()) {
-                            let filter = Filter { id: Some(record), ..Default::default() };
-                            let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
-                            let relation = store.relation(posting).await?;
-                            if seal_values(target, &relation)?.iter().any(|(id, value)| {
-                                posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
-                            }) {
-                                return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-after-send"));
+                                if let Some((posting, record)) = *posted_by {
+                                    for target in postings.filter(|t| !t.on_seal.is_empty()) {
+                                        let filter = Filter { id: Some(record), ..Default::default() };
+                                        let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
+                                        let relation = store.relation(posting).await?;
+                                        if seal_values(target, &relation)?.iter().any(|(id, value)| {
+                                            posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                                        }) {
+                                            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-after-send"));
+                                        }
+                                    }
+                                }
+                                taken = Some(saved);
                             }
                         }
                     }
-                    taken = saved;
-                }
+                    relations = store.into_relations();
+                    taken
+                };
+                let Some(taken) = taken else {
+                    continue;
+                };
                 let actor = actor.unwrap_or(taken.actor);
-                sync(
+                relations = sync(
                     tx, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
+                    relations,
                 )
                 .await?;
             }
@@ -561,6 +648,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             store
                 .lock(need(&scope.definition.source)?.id, taken.source)
                 .await?;
+            let relations = store.into_relations();
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             let actor = taken.actor;
             sync(
@@ -574,6 +662,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 actor,
                 None,
                 Some(*today),
+                relations,
             )
             .await?;
         }
@@ -635,17 +724,240 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                 }
             }
+            let mut relations = store.into_relations();
             taken.sealed = true;
             sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
                 .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
+            let none = BTreeSet::new();
             unlock(tx, connection, taken.source).await?;
-            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences)
+            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &none, &mut relations)
                 .await?;
-            taken.lock(tx, connection, &scope.definition).await?;
+            taken.lock(tx, connection, &scope.definition, &none, &mut relations).await?;
         }
     }
     Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+struct HeldLock {
+    columns: Vec<String>,
+    locked_by: Option<uuid::Uuid>,
+    reason: String,
+}
+
+async fn prepare_locks(
+    db: &mut PgConnection,
+    scope: &Scope,
+    connection: i64,
+    source: i64,
+    actor: uuid::Uuid,
+    plan: &plan::Plan,
+    relations: &mut HashMap<i64, Arc<Relation>>,
+) -> Result<BTreeSet<(i64, i64)>> {
+    let Some(next) = &plan.taken else {
+        unlock(db, connection, source).await?;
+        return Ok(BTreeSet::new());
+    };
+    let owner_ref = format!("{connection}:{source}");
+    let held_rows: Vec<(i64, i64, Vec<String>, Option<uuid::Uuid>, String)> = sqlx::query_as(
+        "SELECT table_definition_id, row_id, locked_columns, locked_by, reason
+         FROM table_row_locks
+         WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'",
+    )
+    .bind(super::super::ID)
+    .bind(&owner_ref)
+    .fetch_all(&mut *db)
+    .await
+    .map_err(database)?;
+    if held_rows.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let reason = format!("source:{}", need(&scope.definition.source)?.name);
+    let mut desired = BTreeMap::<(i64, i64), HeldLock>::new();
+    let mut store = Store::with_relations(
+        &mut *db,
+        crate::auth::rbac::SUPERADMIN,
+        std::mem::take(relations),
+    );
+    let build: Result<()> = async {
+        for group in &scope.definition.groups {
+            for target in &group.targets {
+                if !target.can_create {
+                    continue;
+                }
+                let table = need(&target.table)?.id;
+                let relation = store.relation(table).await?;
+                let mut seen = BTreeSet::new();
+                for line in next.rows.iter().filter(|r| r.group == group.key) {
+                    let Some(&row) = line.targets.get(&target.key) else {
+                        continue;
+                    };
+                    if row <= 0
+                        || !next.created.contains(&(target.key.clone(), row))
+                        || !seen.insert(row)
+                    {
+                        continue;
+                    }
+                    let columns: Vec<_> = relation
+                        .columns
+                        .iter()
+                        .filter(|c| line.locked.contains(&c.id))
+                        .map(|c| c.physical_name.clone())
+                        .collect();
+                    if !columns.is_empty() {
+                        desired.insert(
+                            (table, row),
+                            HeldLock {
+                                columns,
+                                locked_by: Some(actor),
+                                reason: reason.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    *relations = store.into_relations();
+    build?;
+
+    let mut must_release = BTreeSet::new();
+    let mut must_release_tables = BTreeSet::new();
+    for edit in &plan.edits {
+        if let Some(row) = edit.row {
+            must_release.insert((edit.table.id, row));
+        }
+    }
+    let mut removed_tables = BTreeSet::new();
+    for (table, row) in &plan.removals {
+        must_release.insert((table.id, *row));
+        removed_tables.insert(table.id);
+    }
+    if !removed_tables.is_empty() {
+        let held_tables: Vec<i64> = held_rows
+            .iter()
+            .map(|(t, ..)| *t)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let linked: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT source_table_id FROM table_definition_links
+             WHERE source_table_id = ANY($1) AND linked_table_id = ANY($2)",
+        )
+        .bind(&held_tables)
+        .bind(Vec::from_iter(removed_tables))
+        .fetch_all(&mut *db)
+        .await
+        .map_err(database)?;
+        must_release_tables.extend(linked);
+    }
+    if let Some(root) = scope.definition.groups.first() {
+        let main = root
+            .targets
+            .iter()
+            .find(|t| t.key == root.main)
+            .ok_or_else(invalid)?;
+        let main_table = need(&main.table)?.id;
+        let triggers_guard = scope
+            .definition
+            .groups
+            .iter()
+            .filter(|g| g.each.is_some())
+            .flat_map(|g| &g.targets)
+            .filter(|t| t.can_create)
+            .any(|t| {
+                let Some(t_id) = t.table.as_ref().map(|x| x.id) else {
+                    return false;
+                };
+                t.pairs.iter().any(|pair| {
+                    let is_root_link = pair
+                        .value
+                        .as_ref()
+                        .and_then(|v| v.kind.as_ref())
+                        .is_some_and(|k| matches!(k, Kind::Row(key) if *key == root.main));
+                    let Some(col_id) = pair.column.as_ref().map(|c| c.id) else {
+                        return false;
+                    };
+                    is_root_link
+                        && plan.edits.iter().any(|edit| {
+                            edit.table.id == t_id
+                                && (edit.row.is_none() || edit.values.contains_key(&col_id))
+                        })
+                })
+            });
+        if triggers_guard {
+            must_release_tables.insert(main_table);
+        }
+    }
+    let mut derived_cols = HashSet::<(i64, String)>::new();
+    if !plan.edits.is_empty() || !plan.removals.is_empty() {
+        let candidate_tables: Vec<i64> = held_rows
+            .iter()
+            .map(|(t, ..)| *t)
+            .filter(|t| !must_release_tables.contains(t))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !candidate_tables.is_empty() {
+            let rows: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT table_definitions_id, target_column
+                 FROM table_scripts
+                 WHERE table_definitions_id = ANY($1)
+                 UNION
+                 SELECT c.table_definition_id, c.physical_name
+                 FROM table_definition_link_projections p
+                 JOIN table_definition_columns c ON c.id = p.output_column_id
+                 WHERE c.table_definition_id = ANY($1)",
+            )
+            .bind(&candidate_tables)
+            .fetch_all(&mut *db)
+            .await
+            .map_err(database)?;
+            derived_cols.extend(rows);
+        }
+    }
+    let mut kept = BTreeSet::new();
+    let mut release_tables = Vec::new();
+    let mut release_rows = Vec::new();
+    for (t_id, r_id, columns, locked_by, rsn) in held_rows {
+        let can_keep = !must_release_tables.contains(&t_id)
+            && !must_release.contains(&(t_id, r_id))
+            && !columns.iter().any(|c| derived_cols.contains(&(t_id, c.clone())))
+            && desired.get(&(t_id, r_id))
+                == Some(&HeldLock {
+                    columns,
+                    locked_by,
+                    reason: rsn,
+                });
+        if can_keep {
+            kept.insert((t_id, r_id));
+        } else {
+            release_tables.push(t_id);
+            release_rows.push(r_id);
+        }
+    }
+    if !release_tables.is_empty() {
+        if kept.is_empty() {
+            unlock(db, connection, source).await?;
+        } else {
+            sqlx::query(
+                "DELETE FROM table_row_locks
+                 WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'
+                   AND (table_definition_id, row_id) IN (SELECT * FROM unnest($3::bigint[], $4::bigint[]))",
+            )
+            .bind(super::super::ID)
+            .bind(&owner_ref)
+            .bind(&release_tables)
+            .bind(&release_rows)
+            .execute(db)
+            .await
+            .map_err(database)?;
+        }
+    }
+    Ok(kept)
 }
 
 async fn sync(
@@ -659,9 +971,10 @@ async fn sync(
     actor: uuid::Uuid,
     deleting: Option<(i64, i64)>,
     today: Option<jiff::civil::Date>,
-) -> Result<()> {
+    relations: HashMap<i64, Arc<Relation>>,
+) -> Result<HashMap<i64, Arc<Relation>>> {
     let preferences = crate::tables_data::grpc::table_preferences_on(&mut **tx, actor).await?;
-    let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
+    let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
     store.today = match today {
         Some(date) => date,
         None => jiff::Timestamp::now()
@@ -679,10 +992,11 @@ async fn sync(
         refresh_dates: today.is_some(),
     };
     let plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
+    let mut relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
-        return Ok(());
+        return Ok(relations);
     }
-    unlock(tx, connection, source).await?;
+    let kept = prepare_locks(tx, scope, connection, source, actor, &plan, &mut relations).await?;
     if plan.taken.is_none() {
         sqlx::query(
             "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",
@@ -693,8 +1007,9 @@ async fn sync(
         .await
         .map_err(database)?;
     }
-    plan.apply_nested(tx, pool, indexer, scope, actor, &preferences)
-        .await
+    plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &kept, &mut relations)
+        .await?;
+    Ok(relations)
 }
 
 async fn unlock(db: &mut PgConnection, connection: i64, source: i64) -> Result<()> {

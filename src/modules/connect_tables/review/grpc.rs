@@ -61,6 +61,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
             let scope = Scope::review(&mut store, &review.profile, &review.connection).await?;
             let plan = Plan::compute(&mut store, &scope, review, Purpose::Allow).await?;
+            let mut relations = store.into_relations();
             plan.verify(&input.digest)?;
             let result = plan
                 .apply(
@@ -69,6 +70,8 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                     &scope.definition,
                     actor,
                     &preferences,
+                    &std::collections::BTreeSet::new(),
+                    &mut relations,
                 )
                 .await?;
             batch.commit().await?;

@@ -175,10 +175,17 @@ impl Scope {
             })
     }
 
-    pub async fn document(&self, store: &mut Store<'_>, root: &Record) -> Result<Document> {
+    pub async fn document(
+        &self,
+        store: &mut Store<'_>,
+        root: &Record,
+        include_display: bool,
+    ) -> Result<Document> {
         let mut doc = Document::default();
         doc.summary.id = root.id;
-        doc.summary.display = store.label(root.table, root.id).await?;
+        if include_display {
+            doc.summary.display = store.label(root.table, root.id).await?;
+        }
         let groups = &self.definition.groups;
         for each in groups
             .iter()
@@ -236,19 +243,31 @@ impl Scope {
                 doc.states.insert((rows[0].table, id), api::RowState::Linked);
             }
         }
+        let mut tables = Vec::new();
+        let mut ids = Vec::new();
         for row in std::iter::once(root).chain(doc.children.values().flatten()) {
-            let owner: Option<String> = sqlx::query_scalar(
-                "SELECT s.name FROM connect_tables_left_out l JOIN schemas s ON s.id = l.schema_id
-                 WHERE l.source_table_id = $1 AND l.source_row_id = $2",
-            )
-            .bind(row.table)
-            .bind(row.id)
-            .fetch_optional(&mut *store.db)
-            .await
-            .map_err(database)?;
-            if let Some(owner) = owner {
-                if owner != self.definition.profile {
-                    doc.summary.taken_by = owner;
+            tables.push(row.table);
+            ids.push(row.id);
+        }
+        let left_out: BTreeMap<(i64, i64), String> = sqlx::query_as::<_, (i64, i64, String)>(
+            "SELECT l.source_table_id, l.source_row_id, s.name
+             FROM connect_tables_left_out l
+             JOIN schemas s ON s.id = l.schema_id
+             JOIN unnest($1::bigint[], $2::bigint[]) AS q(table_id, row_id)
+               ON l.source_table_id = q.table_id AND l.source_row_id = q.row_id",
+        )
+        .bind(&tables)
+        .bind(&ids)
+        .fetch_all(&mut *store.db)
+        .await
+        .map_err(database)?
+        .into_iter()
+        .map(|(table, row, owner)| ((table, row), owner))
+        .collect();
+        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
+            if let Some(owner) = left_out.get(&(row.table, row.id)) {
+                if *owner != self.definition.profile {
+                    doc.summary.taken_by = owner.clone();
                 } else {
                     doc.states.entry((row.table, row.id)).or_insert(api::RowState::LeftOut);
                 }
@@ -322,7 +341,7 @@ impl Scope {
                 .await?;
             for root in &page {
                 before = root.id;
-                let doc = self.document(store, root).await?;
+                let doc = self.document(store, root, true).await?;
                 let row = doc.summary;
                 if request.waiting_only
                     && (doc.waits_in_later_year
@@ -362,7 +381,7 @@ impl Scope {
             (need(&self.definition.source)?.id, request.source_row)
         };
         let root = self.root(store, root, true).await?;
-        self.document(store, &root).await?.check_owner()?;
+        self.document(store, &root, true).await?.check_owner()?;
         let main = group
             .targets
             .iter()
