@@ -102,6 +102,54 @@ async fn found(service: &AuthorizedSearchService, request: SearchRequest) -> Vec
 
 #[tokio::test]
 #[parallel(db)]
+async fn hidden_tables_consume_neither_page_slots_nor_offsets() {
+    use server::auth::{middleware::AuthenticatedUser, rbac};
+
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    for name in ["firms", "suppliers"] {
+        table(&pool, &profile, name, vec![column("name", "text")]).await;
+        for _ in 0..2 {
+            insert(&pool, &profile, name, vec![("name", text("november"))]).await;
+        }
+    }
+    synchronize_search_index(&pool).await.unwrap();
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let query = SearchRequest {
+        profile_name: profile.clone(),
+        free_query: "november".into(),
+        ..Default::default()
+    };
+    let all = found(&service, query.clone()).await;
+    assert_eq!(all.len(), 4);
+    let visible = if all[0].0 == "firms" { "suppliers" } else { "firms" };
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('search_reader', 'data', FALSE)")
+        .execute(pool.pool()).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('search_reader', $1, $2)")
+        .bind(rbac::table_object(&profile, visible)).bind(rbac::action::READ)
+        .execute(pool.pool()).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let mut ids = Vec::new();
+    for offset in 0..=2 {
+        let mut request = superadmin_request(SearchRequest {
+            limit: Some(1), offset: Some(offset), ..query.clone()
+        });
+        request.extensions_mut().insert(AuthenticatedUser {
+            id: uuid::Uuid::nil(), role: "search_reader".into(),
+        });
+        let hits = service.search(request).await.unwrap().into_inner().hits;
+        assert_eq!(hits.len(), usize::from(offset < 2));
+        for hit in hits {
+            assert_eq!(hit.table_name, visible);
+            ids.push(hit.id);
+        }
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn full_text_tracks_freeze_release_and_batch_seal_revisions() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;

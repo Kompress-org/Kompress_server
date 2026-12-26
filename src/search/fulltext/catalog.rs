@@ -23,6 +23,27 @@ pub(super) async fn profile_exists(pool: &PgPool, profile_name: &str) -> Result<
         .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
 }
 
+/// Resolve local names before checking permissions, just as a single-table read does.
+pub(super) async fn readable_tables(
+    pool: &PgPool,
+    profile: &str,
+    role: &str,
+) -> Result<Vec<String>, Status> {
+    let tables = sqlx::query_as::<_, (i64, String)>(
+        "SELECT DISTINCT ON (d.canonical_table_name) d.id, d.table_name
+         FROM active_table_definitions d JOIN schemas owner ON owner.id = d.schema_id
+         WHERE owner.name = $1 OR d.is_global
+         ORDER BY d.canonical_table_name, d.is_global ASC",
+    )
+    .bind(profile)
+    .fetch_all(pool)
+    .await
+    .map_err(crate::error::internal)?;
+    let ids = tables.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let readable = crate::auth::rbac::guard::readable_table_definitions(pool, role, &ids).await?;
+    Ok(tables.into_iter().filter_map(|(id, name)| readable.contains(&id).then_some(name)).collect())
+}
+
 /// A table the profile sees, looked up once per search and passed along.
 pub(super) struct SearchedTable {
     pub(super) id: i64,
