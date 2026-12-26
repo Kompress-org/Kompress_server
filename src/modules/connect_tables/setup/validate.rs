@@ -26,6 +26,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         catalog,
         source: source.id,
         current: source.id,
+        target: 0,
         rows: HashMap::new(),
         asks: HashMap::new(),
         in_initial: false,
@@ -100,6 +101,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
                 Type::link(table).fits(&Type::from(catalog.column(via, later.id)?), &via.name)?;
             }
+            scope.target = table.id;
             scope.matches(&target.find, table.id)?;
             if let Some(memory) = &target.remember {
                 let owner = require(&memory.table)?;

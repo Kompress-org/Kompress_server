@@ -127,6 +127,7 @@ pub(super) struct Scope<'a> {
     pub catalog: &'a Catalog,
     pub source: i64,
     pub current: i64,
+    pub target: i64,
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
     pub in_initial: bool,
@@ -255,8 +256,7 @@ impl Scope<'_> {
                     let owner = self.rows.get(&ask.suggest_from).ok_or_else(|| key_error(&ask.suggest_from))?;
                     if ask.initial.is_some() { return Err(invalid()); }
                     if ask.suggest_next {
-                        let table = require(&column.table)?;
-                        Type::from(self.catalog.column(column, table.id)?).fits(&Type::link(owner), name)?;
+                        Type::from(self.catalog.column(column, self.target)?).fits(&Type::link(owner), name)?;
                     } else {
                         Type::from(self.catalog.column(column, owner.id)?).fits(t, name)?;
                     }
