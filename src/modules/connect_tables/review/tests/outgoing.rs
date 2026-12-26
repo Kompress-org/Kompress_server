@@ -3,7 +3,7 @@ use crate::{
     capabilities::contracts::RecordEvent,
     modules::{connect_tables::setup, xml},
 };
-use common::proto::kompress::tables_data as rows;
+use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::HashMap;
 
 fn money(amount: &str) -> Cell {
@@ -23,7 +23,7 @@ async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
     .unwrap()
 }
 
-async fn edit(f: &Fixture, table: &str, id: i64, fields: &[(&str, Cell)]) {
+async fn edit(f: &Fixture, table: &str, id: i64, fields: &[(&str, CellWrite)]) {
     let old = get(f, table, id).await;
     tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         &f.api.db,
@@ -34,7 +34,7 @@ async fn edit(f: &Fixture, table: &str, id: i64, fields: &[(&str, Cell)]) {
             expected_revision: old.row_version,
             data: fields
                 .iter()
-                .map(|(key, value)| ((*key).into(), value.to_proto().into()))
+                .map(|(key, value)| ((*key).into(), value.clone()))
                 .collect(),
         },
         f.actor,
@@ -116,7 +116,9 @@ async fn exercise(pool: PgPool) {
             "einvoices" => &["Number", "Issue date", "Due date", "Delivery date", "Type code", "Seller", "Buyer",
                 "Tax exclusive total", "Tax total", "Tax inclusive total"],
             "einvoice_lines" => &["Invoice", "Line ID", "Item", "Quantity", "Unit", "Unit price", "Line amount", "VAT row", "Price base quantity"],
-            "einvoice_vat" | "einvoice_discounts" | "einvoice_line_discounts" => return true,
+            "einvoice_discounts" => &["Invoice", "VAT row", "Charge", "Amount", "Discount", "Surcharge"],
+            "einvoice_line_discounts" => &["Invoice", "Line", "Charge", "Amount", "Net change"],
+            "einvoice_vat" => return true,
             _ => return false,
         };
         for (key, name) in [("columns", "name"), ("scripts", "column"), ("validations", "column")] {
@@ -127,11 +129,24 @@ async fn exercise(pool: PgPool) {
         true
     });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
+    eprintln!("TIME global {:?}", started.elapsed());
     let year = std::fs::read(std::env::var("CONNECT_ERP").unwrap()).unwrap();
     let mut year: serde_json::Value = serde_json::from_slice(&year).unwrap();
     // The complete year is imported by the receipt tests.
-    let tables: std::collections::HashSet<_> = ["address", "order", "item_table", "card", "receipt", "line", "posting"].map(|t| fields[t]).into();
+    let tables: std::collections::HashSet<_> = ["address", "order", "item_table", "card", "line", "posting"].map(|t| fields[t]).into();
     setup::tests::only_tables(&mut year, &tables);
+    for table in year["tables"].as_array_mut().unwrap() {
+        if table["name"] == fields["posting"] { continue; }
+        let table = table.as_object_mut().unwrap();
+        for key in ["carry", "ui_helper", "indexes", "scripts", "row_display_columns"] {
+            table.remove(key);
+        }
+        if table["name"] == fields["card"] {
+            table.remove("lifecycle_policy");
+        }
+        table.get_mut("columns").unwrap().as_array_mut().unwrap()
+            .retain(|c| fields.values().any(|name| c["name"] == *name));
+    }
     setup::tests::import(&db, YEAR, year.to_string(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
     let mut tx = db.begin().await.unwrap();
@@ -293,7 +308,7 @@ async fn exercise(pool: PgPool) {
         &f,
         "einvoice_lines",
         row.row,
-        &[("Unit price", money("2.50"))],
+        &[("Unit price", money("2.50").to_proto().into())],
     )
     .await;
     let corrected = f.preview(&request).await.unwrap();
@@ -311,8 +326,8 @@ async fn exercise(pool: PgPool) {
         fields["line"],
         first,
         &[
-            (fields["unit_price"], money("3.00")),
-            (fields["quantity"], Cell::Decimal(dec!(2))),
+            (fields["unit_price"], CellWrite::manual(money("3.00").to_proto())),
+            (fields["quantity"], Cell::Decimal(dec!(2)).to_proto().into()),
         ],
     )
     .await;
@@ -344,7 +359,7 @@ async fn exercise(pool: PgPool) {
         &f,
         fields["line"],
         third,
-        &[(fields["rate"], Cell::Decimal(dec!(23)))],
+        &[(fields["rate"], CellWrite::manual(Cell::Decimal(dec!(23)).to_proto()))],
     )
     .await;
     let moved = f.preview(&request).await.unwrap();
@@ -378,7 +393,7 @@ async fn exercise(pool: PgPool) {
     let replacement = f.insert("global", "einvoice_adresar", &[
         (fields["company"], link(party("Replacement").await)),
     ]).await;
-    edit(&f, "einvoices", invoice.row, &[("Buyer", link(replacement))]).await;
+    edit(&f, "einvoices", invoice.row, &[("Buyer", link(replacement).to_proto().into())]).await;
     delete(&f, "einvoice_adresar", buyer).await.unwrap();
     assert!(f.preview(&request).await.unwrap().rows.is_empty());
     assert!(warning(&f, invoice).await.source_changes.is_empty());
@@ -466,8 +481,8 @@ async fn exercise(pool: PgPool) {
     assert_eq!(again.iter().filter(|w| w.created).count(), 1);
     assert!(warning(&f, row("einvoices")).await.source_changes.is_empty());
 
-    edit(&f, fields["order"], source, &[(fields["number"], Cell::Empty)]).await;
-    edit(&f, fields["line"], only, &[(fields["rate"], Cell::Decimal(dec!(0)))]).await;
+    edit(&f, fields["order"], source, &[(fields["number"], Cell::Empty.to_proto().into())]).await;
+    edit(&f, fields["line"], only, &[(fields["rate"], CellWrite::manual(Cell::Decimal(dec!(0)).to_proto()))]).await;
     let offered = f.preview(&request).await.unwrap();
     for (group, source_row, key) in [("document", source, "invoice"), ("items", only, "line")] {
         let target = target(&offered, key);
@@ -493,7 +508,7 @@ async fn exercise(pool: PgPool) {
     let new_address = f.insert("global", fields["address"], &[
         (fields["company"], link(party("New customer").await)),
     ]).await;
-    edit(&f, fields["order"], source, &[(fields["buyer"], link(new_address))]).await;
+    edit(&f, fields["order"], source, &[(fields["buyer"], link(new_address).to_proto().into())]).await;
     let changes = warning(&f, row("einvoices")).await;
     assert!(changes.source_changes.iter().any(|c| c.after_display.contains("New customer")), "{changes:?}");
     delete(&f, fields["line"], only).await.unwrap();
