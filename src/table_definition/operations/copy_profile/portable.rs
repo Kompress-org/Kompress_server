@@ -845,16 +845,10 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                     ],
                 ));
             }
-            // Outside the blueprint, a link reaches a table every profile
-            // gets: a customized module table, or a provisioned system table,
-            // which for a global table must be a global one.
-            let module_table = !table.global
-                && blueprint.module_tables.iter().any(|module_table| {
-                    canonical_table_name(&module_table.table) == canonical_table_name(target)
-                });
-            let provisioned = is_provisioned_profile_system_table(true, target)
-                || (!table.global && is_provisioned_profile_system_table(false, target));
-            if !module_table && !provisioned {
+            // A global table's link outside the blueprint reaches a provisioned
+            // global system table. Where a local table's link leads is up to the
+            // destination, see `missing_link_targets`.
+            if table.global && !is_provisioned_profile_system_table(true, target) {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-extra-ca56fc175d47",
@@ -1947,6 +1941,8 @@ async fn plan_in_tx(
         kept_tables.push(kept);
     }
 
+    actions.extend(missing_link_targets(tx, blueprint).await?);
+
     let created_tables = blueprint
         .tables
         .iter()
@@ -2029,6 +2025,37 @@ async fn plan_in_tx(
         can_import,
         hash,
     })
+}
+
+/// Outside the blueprint, a local table's link reaches a table every profile
+/// gets, which is a customized module table or a provisioned system table, or
+/// a shared table the destination already has.
+async fn missing_link_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    blueprint: &Blueprint,
+) -> Result<Vec<ActionRecord>, Status> {
+    let mut missing = Vec::new();
+    for table in blueprint.tables.iter().filter(|table| !table.global) {
+        for target in table.link_targets() {
+            let provided = find_declaration(&blueprint.tables, false, target).is_some()
+                || blueprint.module_tables.iter().any(|module_table| {
+                    canonical_table_name(&module_table.table) == canonical_table_name(target)
+                })
+                || is_provisioned_profile_system_table(true, target)
+                || is_provisioned_profile_system_table(false, target);
+            if !provided && find_global_table(tx, target).await?.is_none() {
+                missing.push(action(
+                    BlueprintActionKind::Conflict,
+                    format!("global/{target}"),
+                    crate::i18n::text_args(
+                        "server-extra-ca56fc175d47",
+                        &[("v0", table.name.clone()), ("v1", target.to_owned())],
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(missing)
 }
 
 /// A declaration with the currencies it leaves to creation filled in as the
@@ -4272,9 +4299,12 @@ mod tests {
 
     #[test]
     fn blueprint_rejects_missing_link_target() {
-        let source = declaration(serde_json::json!({
+        let mut source = declaration(serde_json::json!({
             "name": "orders", "columns": [{ "name": "Tax", "field_type": "link(tax_codes)" }],
         }));
+        // A year's table may link to a shared table that the file leaves out.
+        assert!(validate_contract(&blueprint(vec![source.clone()])).is_ok());
+        source.global = true;
         assert!(validate_contract(&blueprint(vec![source])).is_err());
     }
 
