@@ -31,7 +31,7 @@ async fn edit(f: &Fixture, table: &str, id: i64, fields: &[(&str, CellWrite)]) {
             profile_name: YEAR.into(),
             table_name: table.into(),
             id,
-            expected_revision: old.row_version,
+            expected_revision: old.data["row_revision"].parse().unwrap(),
             data: fields
                 .iter()
                 .map(|(key, value)| ((*key).into(), value.clone()))
@@ -54,7 +54,7 @@ async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
             profile_name: YEAR.into(),
             table_name: table.into(),
             record_id: id,
-            expected_revision: old.row_version,
+            expected_revision: old.data["row_revision"].parse().unwrap(),
         },
         &f.api.indexer,
         Some(f.actor),
@@ -411,7 +411,7 @@ async fn exercise(pool: PgPool) {
         .iter()
         .find(|r| r.table == invoice.table)
         .unwrap();
-    let revision = get(&f, "einvoices", recreated.row).await.row_version;
+    let revision = get(&f, "einvoices", recreated.row).await.data["row_revision"].parse().unwrap();
     tables_data::operations::freeze_row(
         &f.api.db,
         "global",
