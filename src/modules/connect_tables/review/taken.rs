@@ -8,7 +8,10 @@ use crate::{
     capabilities::contracts::{RecordEvent, RowMutation},
     catalog::shared::row_data::PhysicalRow,
     error::database,
-    tables_data::row_locks::{self, RowLockLevel, RowLockSpec},
+    tables_data::{
+        grpc::{UserTablePreferences, table_preferences_on},
+        row_locks::{self, RowLockLevel, RowLockSpec},
+    },
 };
 use api::value::Kind;
 use common::proto::kompress::common::CellValue;
@@ -110,14 +113,13 @@ impl Line {
         for pair in &target.pairs {
             let column = need(&pair.column)?;
             let expr = need(&pair.value)?;
-            let kind = need(&expr.kind)?;
+            if old.is_some() && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
+                continue;
+            }
+            let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
             let mut reset = false;
             let supplied = match kind {
                 Kind::Ask(_) | Kind::Fixed(_) => false,
-                Kind::First(list) => list
-                    .values
-                    .iter()
-                    .any(|v| matches!(v.kind, Some(Kind::Source(_)))),
                 Kind::Row(key) => {
                     reset = prior.is_some_and(|p| p.keys.get(key) != self.keys.get(key));
                     if !reset
@@ -142,10 +144,7 @@ impl Line {
                 self.locked.insert(column.id);
                 continue;
             }
-            let value = fit(
-                eval.value(expr, Some(column)).await?,
-                relation.column(column.id)?,
-            )?;
+            let value = fit(value, relation.column(column.id)?)?;
             if supplied && !value.is_empty() {
                 self.locked.insert(column.id);
             }
@@ -169,8 +168,9 @@ impl Line {
 }
 
 impl Taken {
-    pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, key: &str) -> Result<Option<i64>> {
+    pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
         let group = scope.definition.groups.first().ok_or_else(invalid)?;
+        let key = &target.key;
         let Some(pair) = group.targets.iter().filter(|t| t.key == group.main).flat_map(|t| &t.pairs)
             .find(|p| matches!(p.value.as_ref().and_then(|v| v.kind.as_ref()), Some(Kind::Row(k)) if k == key))
         else { return Ok(None) };
@@ -183,14 +183,20 @@ impl Taken {
         .fetch_optional(&mut *store.db)
         .await
         .map_err(database)?;
-        let Some((table, id)) = latest else {
-            return Ok(None);
-        };
-        Ok(store
-            .get(table, id)
-            .await?
-            .read(need(&pair.column)?)?
-            .link_id())
+        let choices = need(&target.table)?.id;
+        if let Some((table, id)) = latest {
+            let Some(draft) = store.get_by_id(table, id, true).await? else {
+                return Ok(None);
+            };
+            if let Some(id) = draft.read(need(&pair.column)?)?.link_id()
+                && let Some(row) = store.get_by_id(choices, id, false).await?
+            {
+                return Ok(Some(row));
+            }
+        }
+        let page = Filter { page: Some((0, 2)), ..Default::default() };
+        let mut rows = store.rows(choices, page).await?;
+        Ok(if rows.len() == 1 { rows.pop() } else { None })
     }
     async fn lock(
         &self,
@@ -242,7 +248,7 @@ impl Taken {
                             owner_ref: format!("{connection}:{}", self.source),
                             lock_level: RowLockLevel::Columns,
                             locked_columns: columns,
-                            locked_by: Some(self.actor),
+                            locked_by: (!self.actor.is_nil()).then_some(self.actor),
                             reason: if sealed {
                                 String::new()
                             } else {
@@ -482,7 +488,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     .filter_map(|g| g.each.as_ref())
                     .filter(|c| c.table.as_ref().is_some_and(|t| t.id == table))
                 {
-                    if let Some(id) = store.get(table, row).await?.read(each)?.link_id() {
+                    if let Some(id) = store.get_by_id(table, row, true).await?.ok_or_else(missing)?.read(each)?.link_id() {
                         sources.insert(id);
                     }
                     let relation = store.relation(table).await?;
@@ -538,7 +544,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 let mut unchanged = false;
                                 if let Some(before) = previous {
                                     // Only the current edit matters. A later LOOKUP may already differ from the sealed copy.
-                                    let current = store.get(table, row).await?;
+                                    let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
                                     let relation = store.relation(table).await?;
                                     let inputs: Vec<i64> = sqlx::query_scalar(
                                         "SELECT column_id FROM table_connection_columns WHERE connection_id = $1"
@@ -664,14 +670,14 @@ pub(in crate::modules::connect_tables) async fn record_event(
             .await?;
         }
         RecordEvent::Sealed { pool, at } => {
-            let preferences =
-                crate::tables_data::grpc::table_preferences_on(&mut *store.db, taken.actor).await?;
+            let preferences = preferences(store.db, &mut taken.actor).await?;
             let date = at
                 .in_tz(&preferences.timezone)
                 .map_err(crate::error::internal)?
                 .date();
             let mut plan = plan::Plan::default();
-            let root = store.get(need(&scope.definition.source)?.id, taken.source).await?;
+            let root = store.get_by_id(need(&scope.definition.source)?.id, taken.source, true)
+                .await?.ok_or_else(missing)?;
             let mut earlier = std::collections::HashMap::new();
             for group in &scope.definition.groups {
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
@@ -683,7 +689,8 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     }
                     let children;
                     let sources = if !target.can_create && let Some(each) = &group.each {
-                        children = store.rows(need(&each.table)?.id, Filter::linked(each, root.id)).await?;
+                        let filter = Filter { include_retired: true, ..Filter::linked(each, root.id) };
+                        children = store.rows(need(&each.table)?.id, filter).await?;
                         children.as_slice()
                     } else {
                         std::slice::from_ref(&root)
@@ -735,6 +742,14 @@ pub(in crate::modules::connect_tables) async fn record_event(
     Ok(())
 }
 
+async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<UserTablePreferences> {
+    if !actor.is_nil() && let Some(preferences) = table_preferences_on(db, *actor).await? {
+        return Ok(preferences);
+    }
+    *actor = uuid::Uuid::nil();
+    Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
+}
+
 async fn sync(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     pool: &sqlx::PgPool,
@@ -743,12 +758,12 @@ async fn sync(
     connection: i64,
     source: i64,
     previous: Taken,
-    actor: uuid::Uuid,
+    mut actor: uuid::Uuid,
     deleting: Option<(i64, i64)>,
     today: Option<jiff::civil::Date>,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
-    let preferences = crate::tables_data::grpc::table_preferences_on(&mut **tx, actor).await?;
+    let preferences = preferences(tx, &mut actor).await?;
     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
     store.today = match today {
         Some(date) => date,

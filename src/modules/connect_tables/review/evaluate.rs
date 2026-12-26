@@ -354,17 +354,22 @@ impl Eval<'_, '_> {
         Ok(result)
     }
 
-    pub fn value<'v>(
+    pub async fn value(&mut self, value: &api::Value, column: Option<&api::Column>) -> Result<Cell> {
+        Ok(self.value_with_kind(value, column).await?.0)
+    }
+
+    pub fn value_with_kind<'v, 'expr: 'v>(
         &'v mut self,
-        value: &'v api::Value,
+        value: &'expr api::Value,
         column: Option<&'v api::Column>,
-    ) -> BoxFuture<'v, Result<Cell>> {
+    ) -> BoxFuture<'v, Result<(Cell, &'expr api::value::Kind)>> {
         Box::pin(async move {
             use api::value::Kind::*;
+            let kind = need(&value.kind)?;
             if !self.meets(&value.only_when).await? {
-                return Ok(Cell::Empty);
+                return Ok((Cell::Empty, kind));
             }
-            Ok(match need(&value.kind)? {
+            let cell = match kind {
                 Today(_) => Cell::Temporal(self.store.today.to_string()),
                 ThisRecord(_) => link(self.source.id),
                 Source(c) => {
@@ -402,15 +407,15 @@ impl Eval<'_, '_> {
                         && (right == Cell::Integer(0) || right == Cell::Decimal(Decimal::ZERO))
                     {
                         self.missing_result = true;
-                        return Ok(Cell::Empty);
+                        return Ok((Cell::Empty, kind));
                     }
                     calculate(operation, left, right)?
                 }
                 First(list) => {
                     for item in &list.values {
-                        let value = self.value(item, column).await?;
-                        if !value.is_empty() {
-                            return Ok(value);
+                        let selected = self.value_with_kind(item, column).await?;
+                        if !selected.0.is_empty() {
+                            return Ok(selected);
                         }
                     }
                     Cell::Empty
@@ -431,14 +436,15 @@ impl Eval<'_, '_> {
                         let next = row.read(need(&child.column)?)?;
                         if !next.is_empty() {
                             if !unique.is_empty() && !next.same_value(&unique) {
-                                return Ok(Cell::Empty);
+                                return Ok((Cell::Empty, kind));
                             }
                             unique = next;
                         }
                     }
                     unique
                 }
-            })
+            };
+            Ok((cell, kind))
         })
     }
 }

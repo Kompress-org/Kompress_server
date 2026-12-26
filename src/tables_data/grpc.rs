@@ -368,21 +368,22 @@ pub(crate) async fn load_user_table_preferences(
     db_pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {
-    table_preferences_on(db_pool, user_id).await
+    table_preferences_on(db_pool, user_id).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-eef4a543bd2b"))
 }
 
 pub(crate) async fn table_preferences_on(
     db_pool: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
-) -> Result<UserTablePreferences, Status> {
-    let preferences = sqlx::query!(
+) -> Result<Option<UserTablePreferences>, Status> {
+    let Some(preferences) = sqlx::query!(
         "SELECT timezone, phone_country FROM users WHERE id = $1",
         user_id,
     )
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load user preferences: {}", error)))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-eef4a543bd2b"))?;
+    else { return Ok(None) };
     validate_timezone(&preferences.timezone).map_err(|error| {
         crate::error::internal(format!(
             "Stored user timezone is invalid: {}",
@@ -395,10 +396,10 @@ pub(crate) async fn table_preferences_on(
             error.message()
         ))
     })?;
-    Ok(UserTablePreferences {
+    Ok(Some(UserTablePreferences {
         timezone: preferences.timezone,
         phone_country: preferences.phone_country,
-    })
+    }))
 }
 
 async fn ensure_pricing_conversion_links(

@@ -610,6 +610,24 @@ async fn exercise(pool: PgPool) {
         "k"
     );
 
+    let retire = async |profile: &str, table: &str, id| {
+        let revision = get(&f, table, id).await.data["row_revision"].parse().unwrap();
+        tables_data::operations::retire_row(
+            &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
+        ).await.unwrap().row_revision
+    };
+    let unretire = async |profile: &str, table: &str, id, revision| {
+        tables_data::operations::unretire_row(
+            &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
+        ).await.unwrap();
+    };
+    let retired = retire(YEAR, fields["order"], source).await;
+    check(&f, recreated).await;
+    assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
+    unretire(YEAR, fields["order"], source, retired).await;
+
+    edit(&f, "einvoices", recreated, &[("Seller", link(seller).to_proto().into())]).await.unwrap();
+    let retired = retire("global", "einvoices", recreated).await;
     let unfinished = f
         .insert(
             YEAR,
@@ -619,6 +637,8 @@ async fn exercise(pool: PgPool) {
         .await;
     let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
+    assert_eq!(tracked(unfinished).await.rows[0].targets["seller"], seller);
+    unretire("global", "einvoices", recreated, retired).await;
     delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
     assert_eq!(get(&f, fields["order"], unfinished).await.data[fields["state"]], "e");
@@ -663,6 +683,9 @@ async fn exercise(pool: PgPool) {
     tables_data::operations::unfreeze_row(
         &f.api.db, YEAR, fields["posting"], posting, frozen.row_revision, Some(actor), "",
     ).await.unwrap();
+    sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
+                 WHERE target_id = $1")
+        .bind(recreated).bind(uuid::Uuid::new_v4()).execute(&f.api.db).await.unwrap();
     check(&f, recreated).await;
     assert!(!pending().await);
     let sealed = tracked(source).await;
@@ -671,9 +694,9 @@ async fn exercise(pool: PgPool) {
     let at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
         "SELECT locked_at FROM table_row_locks WHERE table_definition_id = $1 AND row_id = $2 AND lock_level = 'sealed'",
     ).bind(table).bind(recreated).fetch_one(&f.api.db).await.unwrap();
-    let preferences = tables_data::grpc::load_user_table_preferences(&f.api.db, sealed.actor).await.unwrap();
+    assert!(sealed.actor.is_nil());
     let sent = get(&f, fields["posting"], posting).await.data;
-    assert_eq!(sent[fields["date"]], at.to_jiff().in_tz(&preferences.timezone).unwrap().date().to_string());
+    assert_eq!(sent[fields["date"]], at.to_jiff().in_tz("UTC").unwrap().date().to_string());
     assert_eq!(sent[fields["state"]], "fs");
     assert_eq!(get(&f, fields["order"], source).await.data[fields["state"]], "fs");
     assert!(letter("k").await.is_err());

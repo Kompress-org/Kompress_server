@@ -195,9 +195,8 @@ impl Scope {
                 .filter_map(|t| t.each.as_ref()))
         {
             if !doc.children.contains_key(&each.id) {
-                let children = store
-                    .rows(need(&each.table)?.id, Filter::linked(each, root.id))
-                    .await?;
+                let filter = Filter { include_retired: self.definition.follow, ..Filter::linked(each, root.id) };
+                let children = store.rows(need(&each.table)?.id, filter).await?;
                 doc.children.insert(each.id, children);
             }
         }

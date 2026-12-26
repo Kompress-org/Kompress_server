@@ -130,7 +130,7 @@ impl Plan {
             omitted = deleting;
             plan.refresh_dates = refresh_dates;
             let table = need(&scope.definition.source)?.id;
-            let root = store.get(table, request.source).await?;
+            let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
             if deleting == Some((table, root.id)) || !scope.matches(&root) {
                 plan.removals = previous.removals(&Taken::default(), &scope.definition)?;
                 return Ok(plan);

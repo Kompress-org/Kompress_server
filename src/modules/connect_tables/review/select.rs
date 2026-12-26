@@ -196,18 +196,10 @@ impl Eval<'_, '_> {
             }
             if !create && pick.row.is_none() && !pick.needs_choice {
                 let mut found = self.find(table, &t.find, None, if scope.definition.follow && !main { planned } else { &[] }).await?;
-                if t.suggest_last {
-                    if let Some(id) = taken::Taken::last_pick(self.store, scope, &t.key).await?
-                        && let Some(row) = self.store.rows(table, Filter { id: Some(id), ..Default::default() }).await?.pop()
-                    {
-                        found.rows.insert(id, row);
-                    } else {
-                        let page = Filter { page: Some((0, 2)), ..Default::default() };
-                        let mut rows = self.store.rows(table, page).await?;
-                        if rows.len() == 1 && let Some(row) = rows.pop() {
-                            found.rows.insert(row.id, row);
-                        }
-                    }
+                if t.suggest_last
+                    && let Some(row) = taken::Taken::last_pick(self.store, scope, t).await?
+                {
+                    found.rows.insert(row.id, row);
                 }
                 if main && let Some(back) = &group.link_back {
                     found
