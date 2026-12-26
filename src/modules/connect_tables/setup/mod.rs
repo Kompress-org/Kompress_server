@@ -80,28 +80,6 @@ pub(super) async fn put(
     storage::save(tx, schema, existing.map(|(id, _)| id), def).await
 }
 
-pub(super) async fn presets(
-    conn: &mut PgConnection,
-    schema: i64,
-    profile: &str,
-) -> Result<Vec<api::Connection>, Status> {
-    let mut result = Vec::new();
-    for json in [include_str!("prijem_tovaru.json")] {
-        let mut def: api::Connection =
-            serde_json::from_str(json).map_err(crate::error::internal)?;
-        def.profile = profile.into();
-        let checked = Catalog::resolve(conn, schema, &mut def, Mode::Preset)
-            .await
-            .and_then(|catalog| validate::check(&def, &catalog));
-        match checked {
-            Ok(_) => result.push(def),
-            Err(error) if error.code() == Code::InvalidArgument => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(result)
-}
-
 #[tonic::async_trait]
 impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
     async fn list_connections(
@@ -160,18 +138,6 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
             tx.commit().await.map_err(database)
         }).await?;
         Ok(Response::new(api::DeleteConnectionResponse {}))
-    }
-
-    async fn list_presets(
-        &self,
-        request: Request<api::ConnectionsRequest>,
-    ) -> Result<Response<api::Connections>, Status> {
-        rbac::authorize_area(&self.db, &request, rbac::area::TABLE).await?;
-        let profile = &request.get_ref().profile;
-        let mut tx = self.db.begin().await.map_err(database)?;
-        let schema = enabled(&mut tx, profile).await?;
-        let connections = presets(&mut tx, schema, profile).await?;
-        Ok(Response::new(api::Connections { connections }))
     }
 }
 
