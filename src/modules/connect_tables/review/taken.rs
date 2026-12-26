@@ -10,7 +10,7 @@ use crate::{
     error::database,
     tables_data::{
         grpc::{UserTablePreferences, table_preferences_on},
-        row_locks::{self, RowLockLevel, RowLockSpec},
+        row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
 use api::value::Kind;
@@ -249,11 +249,7 @@ impl Taken {
                             lock_level: RowLockLevel::Columns,
                             locked_columns: columns,
                             locked_by: (!self.actor.is_nil()).then_some(self.actor),
-                            reason: if sealed {
-                                String::new()
-                            } else {
-                                format!("source:{}", need(&definition.source)?.name)
-                            },
+                            reason: String::new(),
                         };
                         row_locks::acquire_row_locks_batch_in_tx(
                             store.db,
@@ -342,10 +338,19 @@ pub(super) fn change_source(table: &api::Table) -> Status {
     )
 }
 
+fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+    if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
+        return None;
+    }
+    let (connection, source) = lock.owner_ref.split_once(':')?;
+    Some((connection.parse().ok()?, source.parse().ok()?))
+}
+
 // A new line, or a line moved from another document, has no lock of its own yet.
 // During a nested write the module has released its own column locks.
 async fn guard_added(
     db: &mut PgConnection,
+    connection: i64,
     def: &api::Connection,
     table: i64,
     row: i64,
@@ -432,7 +437,7 @@ async fn guard_added(
             if row_locks::list_row_locks(db, schema, id, parent)
                 .await?
                 .iter()
-                .any(|l| l.owner_module == super::super::ID)
+                .any(|l| lock_owner(l).is_some_and(|(id, _)| id == connection))
             {
                 return Err(change_source(need(&def.source)?));
             }
@@ -460,6 +465,21 @@ pub(in crate::modules::connect_tables) async fn record_event(
     row: i64,
     event: &mut RecordEvent<'_>,
 ) -> Result<()> {
+    if let RecordEvent::ColumnLocked { lock, source_table } = event {
+        if let Some((connection, source)) = lock_owner(lock) {
+            **source_table = sqlx::query_scalar(
+                "SELECT c.source_id FROM table_connections c
+                 JOIN table_connection_reviews r ON r.connection_id = c.id
+                 WHERE c.id = $1 AND r.source_id = $2",
+            )
+            .bind(connection)
+            .bind(source)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(database)?;
+        }
+        return Ok(());
+    }
     if let RecordEvent::Saved {
         mutation,
         posted_by,
@@ -502,8 +522,19 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 relations = store.into_relations();
             }
             if sources.is_empty() {
-                if deleting.is_none() && posted_by.is_none() {
-                    guard_added(tx, &def, table, row, *previous).await?;
+                if deleting.is_some() {
+                    // A main row can be entirely hand-editable and have no column lock.
+                    let held: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM table_connection_reviews
+                         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3)",
+                    )
+                    .bind(connection).bind(table).bind(row)
+                    .fetch_one(&mut **tx).await.map_err(database)?;
+                    if held {
+                        return Err(change_source(need(&def.source)?));
+                    }
+                } else if posted_by.is_none() {
+                    guard_added(tx, connection, &def, table, row, *previous).await?;
                 }
                 continue;
             }
@@ -538,7 +569,8 @@ pub(in crate::modules::connect_tables) async fn record_event(
                         {
                             taken = None;
                         } else {
-                            let schema = store.relation(target).await?.source.schema_id;
+                            let document = store.relation(target).await?;
+                            let schema = document.source.schema_id;
                             let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
                             if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
                                 let mut unchanged = false;
@@ -568,7 +600,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 } else {
                                     let sent = saved.sealed
                                         || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
-                                    return Err(crate::i18n::status(
+                                    return Err(crate::i18n::status_args(
                                         Code::FailedPrecondition,
                                         if sent {
                                             "server-connect-sent"
@@ -577,6 +609,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                         } else {
                                             "server-connect-locked"
                                         },
+                                        &[("table", document.source.relation.clone())],
                                     ));
                                 }
                             } else {
@@ -588,7 +621,10 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                         if seal_values(target, &relation)?.iter().any(|(id, value)| {
                                             posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
                                         }) {
-                                            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-after-send"));
+                                            return Err(crate::i18n::status_args(
+                                                Code::FailedPrecondition, "server-connect-after-send",
+                                                &[("table", document.source.relation.clone())],
+                                            ));
                                         }
                                     }
                                 }
@@ -634,7 +670,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
-        RecordEvent::Saved { .. } => unreachable!(),
+        RecordEvent::Saved { .. } | RecordEvent::ColumnLocked { .. } => unreachable!(),
         RecordEvent::Prepare {
             pool,
             today,

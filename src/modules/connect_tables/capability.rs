@@ -163,6 +163,16 @@ impl Capability for ConnectTablesCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
+        sqlx::query(
+            "DELETE FROM table_row_locks l USING table_connections c
+             WHERE c.schema_id = $1 AND l.owner_module = $2 AND l.lock_level = 'columns'
+               AND l.owner_ref LIKE c.id::text || ':%'",
+        )
+        .bind(schema_id)
+        .bind(self.id())
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
         sqlx::query("DELETE FROM table_connections WHERE schema_id = $1")
             .bind(schema_id)
             .execute(&mut **tx)

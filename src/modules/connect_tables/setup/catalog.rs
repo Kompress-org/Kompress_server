@@ -25,6 +25,7 @@ pub(super) struct Catalog {
     pub columns: HashMap<i64, StoredColumn>,
     pub required: HashSet<i64>,
     pub read_only: HashSet<i64>,
+    pub owner_links: HashSet<i64>,
     pub unique: HashMap<i64, Vec<HashSet<i64>>>,
     tables: HashMap<i64, api::Table>,
     names: HashMap<i64, ColumnNames>,
@@ -119,10 +120,16 @@ impl Catalog {
         connection: &mut PgConnection,
         ids: &[i64],
     ) -> Result<(), Status> {
-        let rows: Vec<(i64, Json<Vec<ColumnDeclaration>>, Json<Vec<UniqueGroup>>)> = sqlx::query_as(
-            "SELECT id, columns, unique_groups FROM active_table_definitions WHERE id = ANY($1)",
+        let rows: Vec<(i64, Json<Vec<ColumnDeclaration>>, Json<Vec<UniqueGroup>>, Option<String>)> = sqlx::query_as(
+            "SELECT id, columns, unique_groups, lifecycle_policy->>'owner_link_column'
+             FROM active_table_definitions WHERE id = ANY($1)",
         ).bind(ids).fetch_all(connection).await.map_err(internal)?;
-        for (id, Json(columns), Json(groups)) in rows {
+        for (id, Json(columns), Json(groups), owner) in rows {
+            if let Some(owner) = owner
+                && let Some(column) = self.columns.values().find(|c| c.table_definition_id == id && c.physical_name == owner)
+            {
+                self.owner_links.insert(column.id);
+            }
             for column in columns.iter().filter(|c| is_ledger_backed(c)) {
                 let column_id = self.by_name(id, &column.name)?.id;
                 self.read_only.insert(column_id);

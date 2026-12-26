@@ -7,6 +7,12 @@ fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
 }
 
+fn document_message(key: &str) -> String {
+    let message = crate::i18n::text_args(key, &[("table", "einvoices".into())]);
+    assert!(message.contains("einvoices"));
+    message
+}
+
 async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
     tables_data::get_table_data(
         &f.api.db,
@@ -227,6 +233,19 @@ async fn exercise(pool: PgPool) {
     let mut invalid = saved.clone();
     invalid.conditions[0].values.push("unknown".into());
     assert_eq!(setup::put(&mut tx, invalid, &name).await.unwrap_err().code(), Code::InvalidArgument);
+    for (key, field) in [("invoice", "Due date"), ("line", "Unit")] {
+        let mut invalid = saved.clone();
+        let target = invalid.groups.iter_mut().flat_map(|g| &mut g.targets).find(|t| t.key == key).unwrap();
+        let mut pair = target.pairs.iter().find(|p| p.column.as_ref().unwrap().name == field).unwrap().clone();
+        if key == "invoice" {
+            target.seal_date = pair.column;
+        } else {
+            pair.value.as_mut().unwrap().kind = Some(api::value::Kind::Fixed(text("KGM").to_proto()));
+            target.on_seal.push(pair);
+        }
+        let error = setup::put(&mut tx, invalid, &name).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-seal-target");
+    }
     tx.rollback().await.unwrap();
     let (indexer, mut rx) = tokio::sync::mpsc::channel(128);
     let f = Fixture {
@@ -355,7 +374,14 @@ async fn exercise(pool: PgPool) {
         get(&f, "einvoices", invoice).await.data["row_revision"],
         buyer_revision
     );
-    assert!(delete(&f, "einvoices", invoice).await.is_err());
+    assert_eq!(delete(&f, "einvoices", invoice).await.unwrap_err().message(),
+        taken::change_source(saved.source.as_ref().unwrap()).message());
+    let mut tx = f.api.db.begin().await.unwrap();
+    crate::capabilities::registry().delete_profile(&mut tx, schema).await.unwrap();
+    let locks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_row_locks WHERE owner_module = $1")
+        .bind(crate::modules::connect_tables::ID).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(locks, 0);
+    tx.rollback().await.unwrap();
     let add = async |source: i64, name: &str, rate: i64| {
         let item = f
             .insert(YEAR, fields["item_table"], &[(fields["item"], text(name))])
@@ -462,7 +488,7 @@ async fn exercise(pool: PgPool) {
     );
     check(&f, invoice).await;
 
-    assert_eq!(letter("fs").await.unwrap_err().message(), crate::i18n::text("server-connect-after-send"));
+    assert_eq!(letter("fs").await.unwrap_err().message(), document_message("server-connect-after-send"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
     let external = order("1510", "2610").await;
     let move_posting = async || {
@@ -481,7 +507,7 @@ async fn exercise(pool: PgPool) {
         }).await.unwrap();
     };
     let attempt = reserve(invoice, false).await;
-    let sending = crate::i18n::text("server-connect-sending");
+    let sending = document_message("server-connect-sending");
     let later = Cell::Temporal("2026-12-02".into());
     edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
     edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.unwrap();
@@ -663,7 +689,7 @@ async fn exercise(pool: PgPool) {
     .await
     .unwrap();
     finish(reserve(recreated, true).await.id, DeliveryStatus::Tested).await;
-    assert_eq!(letter("s").await.unwrap_err().message(), crate::i18n::text("server-connect-locked"));
+    assert_eq!(letter("s").await.unwrap_err().message(), document_message("server-connect-locked"));
     let delivery = reserve(recreated, false).await;
     // A replacement can leave an obsolete id in the saved selection. Seal by the current match.
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{rows,0,targets,posting}', to_jsonb($2::bigint))
@@ -722,7 +748,7 @@ async fn exercise(pool: PgPool) {
     renamed.name.push_str(" edited");
     let mut renamed = setup::put(&mut tx, renamed, &name).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(delete(&f, fields["line"], first).await.unwrap_err().message(), crate::i18n::text("server-connect-sent"));
+    assert_eq!(delete(&f, fields["line"], first).await.unwrap_err().message(), document_message("server-connect-sent"));
     edit(
         &f,
         fields["order"],

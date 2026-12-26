@@ -830,9 +830,17 @@ pub async fn guard_row_mutation(
                 Some(column)
             }
         };
-        if let Some(table) = lock.reason.strip_prefix("source:") {
+        let mut source_table = None;
+        let event = crate::capabilities::contracts::RecordEvent::ColumnLocked {
+            lock, source_table: &mut source_table,
+        };
+        Box::pin(crate::capabilities::registry().record_event(tx, table_definition_id, row_id, event)).await?;
+        if let Some(id) = source_table
+            && let Some(table) = crate::catalog::repo::tables::name_by_id(&mut **tx, id)
+                .await.map_err(crate::error::internal)?
+        {
             return Err(crate::i18n::status_args(
-                Code::FailedPrecondition, "server-row-lock-source", &[("table", table.to_owned())],
+                Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
             ));
         }
         if let Some(column) = column {

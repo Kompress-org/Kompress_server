@@ -46,6 +46,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     }
     let mut groups = HashSet::new();
     let mut keys = HashSet::new();
+    let mut document = HashSet::from([def.groups[0].main.as_str()]);
     for group in &def.groups {
         if group.key.trim().is_empty() || !groups.insert(&group.key) {
             return Err(key_error(&group.key));
@@ -136,6 +137,11 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
                 let value = require(&pair.value)?;
                 scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                if target.can_create && catalog.owner_links.contains(&c.id)
+                    && points_into(value, &document)
+                {
+                    document.insert(target.key.as_str());
+                }
                 if target.can_create
                     && catalog.required.contains(&c.id)
                     && let Some(Kind::Fixed(v)) = &value.kind
@@ -146,6 +152,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
             }
             if !target.on_seal.is_empty() || target.seal_date.is_some() {
+                if def.follow && target.can_create && document.contains(target.key.as_str()) {
+                    return Err(problem("server-connect-seal-target", &table.name));
+                }
                 if !def.follow || target.can_create != target.find.is_empty() {
                     return Err(invalid());
                 }
@@ -223,6 +232,14 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         }
     }
     Ok(changes)
+}
+
+fn points_into(value: &api::Value, document: &HashSet<&str>) -> bool {
+    match &value.kind {
+        Some(Kind::Row(key)) => document.contains(key.as_str()),
+        Some(Kind::First(list)) => list.values.iter().any(|item| points_into(item, document)),
+        _ => false,
+    }
 }
 
 fn writable(catalog: &Catalog, column: i64) -> Result<(), Status> {

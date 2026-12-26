@@ -125,6 +125,10 @@ pub(crate) struct ModuleContext<'a> {
 }
 
 pub(crate) enum RecordEvent<'a> {
+    ColumnLocked {
+        lock: &'a crate::tables_data::row_locks::RowLockRecord,
+        source_table: &'a mut Option<i64>,
+    },
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
         mutation: RowMutation,
