@@ -555,7 +555,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 .iter()
                                 .find(|t| &t.key == key)
                                 .ok_or_else(invalid)?;
-                            if linked.can_create {
+                            if linked.can_create || change.after.as_ref()
+                                .is_none_or(|v| input(v, None).is_ok_and(|v| v.is_empty()))
+                            {
                                 let key = linked
                                     .find
                                     .iter()
@@ -568,29 +570,29 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     })
                                     .ok_or_else(invalid)?;
                                 let key_column = need(&key.column)?;
-                                changed_column = key_column.id;
-                                change.what = format!("{name}, {}", key_column.name);
+                                let table = need(&linked.table)?.id;
                                 change.after = field.value.clone();
-                                change.before_display.clear();
+                                let after = input(need(&change.after)?, None)?;
                                 change.after_display.clear();
-                                if let Some(before) = &cell.before
-                                    && let Some(id) = input(before, None)?.link_id()
-                                {
-                                    let old = store
-                                        .get(need(&linked.table)?.id, id)
-                                        .await?
-                                        .read(key_column)?;
-                                    if old.same_value(&input(need(&change.after)?, None)?) {
-                                        continue;
-                                    }
-                                    change.before = Some(old.to_proto());
+                                if let Some(id) = after.link_id() {
+                                    let relation = store.relation(table).await?;
+                                    let link = relation.links.get(&key_column.id).ok_or_else(invalid)?;
+                                    change.after_display = store.label(link.target, id).await?;
                                 }
-                            } else if change
-                                .after
-                                .as_ref()
-                                .is_none_or(|v| input(v, None).is_ok_and(|v| v.is_empty()))
-                            {
-                                change.after = field.value.clone();
+                                if linked.can_create {
+                                    changed_column = key_column.id;
+                                    change.what = format!("{name}, {}", key_column.name);
+                                    change.before_display.clear();
+                                    if let Some(before) = &cell.before
+                                        && let Some(id) = input(before, None)?.link_id()
+                                    {
+                                        let old = store.get(table, id).await?.read(key_column)?;
+                                        if old.same_value(&after) {
+                                            continue;
+                                        }
+                                        change.before = Some(old.to_proto());
+                                    }
+                                }
                             }
                         }
                         if seen.insert(changed_column) {
