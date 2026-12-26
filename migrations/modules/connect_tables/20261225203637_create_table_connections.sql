@@ -38,3 +38,4 @@ CREATE TABLE table_connection_reviews (
     PRIMARY KEY (connection_id, source_id),
     UNIQUE (target_table, target_id)
 );
+CREATE INDEX table_connection_reviews_rows ON table_connection_reviews USING gin ((taken->'rows') jsonb_path_ops);
