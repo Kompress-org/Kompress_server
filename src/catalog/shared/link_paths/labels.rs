@@ -254,9 +254,9 @@ pub(crate) fn label_rows<'a>(
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, table_id, &[])
             .await.map_err(crate::error::internal)?;
         let source = crate::catalog::shared::table_source::load(&mut *connection, table_id).await?;
-        let visibility = crate::capabilities::for_table_on(&mut *connection, table_id).await?
-            .column_visibility(&source.relation, &mappings)?;
-        let bindings = crate::capabilities::registry().value_bindings(&mut *connection, table_id).await?;
+        let modules = crate::capabilities::for_table_on(&mut *connection, table_id).await?;
+        let visibility = modules.column_visibility(&source.relation, &mappings)?;
+        let bindings = modules.selected_value_bindings(&mut *connection, table_id).await?;
         let columns = names.iter().filter(|name| visibility.is_visible(bindings.expose_name(name)))
             .map(|name| mappings.iter().find(|column| column.display_name == *name)
                 .ok_or_else(|| crate::error::internal("Missing row display column")))
