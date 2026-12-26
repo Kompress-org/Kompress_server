@@ -331,6 +331,7 @@ impl Plan {
                 if index == 0 {
                     eval.confirm_inputs(group, selected.choice).await?;
                 }
+                let mut proposals = Vec::new();
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
@@ -351,12 +352,23 @@ impl Plan {
                         continue;
                     }
                     let back = if main { group.link_back.as_ref() } else { None };
+                    let asked = eval.questions.len();
                     let review = self
                         .target(eval, target, pick, back, main && shared)
                         .await?;
                     let value = eval.rows.get(&target.key).cloned().unwrap_or(Cell::Empty);
+                    if self.comparing && review.row == 0 {
+                        proposals.push((&target.key, value.clone(), asked..eval.questions.len()));
+                    }
                     if shown.insert(key, value).is_none() {
                         out.targets.push(review);
+                    }
+                }
+                // A later link can decline a proposed row, including its questions.
+                for (key, proposed, questions) in proposals.into_iter().rev() {
+                    if eval.rows.get(key).is_some_and(|kept| !kept.same_value(&proposed)) {
+                        out.targets.retain(|t| &t.key != key);
+                        eval.questions.drain(questions);
                     }
                 }
             }
@@ -472,6 +484,9 @@ impl Plan {
         } else {
             target.pairs.as_slice()
         };
+        if self.comparing {
+            eval.allow_fixed = old.is_none();
+        }
         for pair in pairs {
             let column = need(&pair.column)?;
             let mapping = relation.column(column.id)?;
@@ -499,6 +514,7 @@ impl Plan {
                 .transpose()?
                 .filter(|v| !v.is_empty());
             eval.missing_result = false;
+            let asked = eval.questions.len();
             let mut suggested = if let Some(value) = typed {
                 if old.is_some() || relation.links.contains_key(&column.id) {
                     return Err(invalid());
@@ -508,7 +524,6 @@ impl Plan {
             } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
             } else {
-                let asked = eval.questions.len();
                 let value = eval.value(expr, Some(column)).await?;
                 match &before {
                     // The row already answers what the source leaves open.
@@ -545,6 +560,10 @@ impl Plan {
             } else {
                 change(before.as_ref(), &after, ticked, total)
             };
+            let declined = comparing && state == api::CellState::Different && !write;
+            if declined {
+                eval.questions.truncate(asked);
+            }
             let empty = if write {
                 after.is_empty()
             } else {
@@ -554,7 +573,7 @@ impl Plan {
                 column: Some(column.clone()),
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
-                missing: empty && (eval.missing_result || relation.required.contains(&column.id)),
+                missing: !declined && empty && (eval.missing_result || relation.required.contains(&column.id)),
                 unrounded,
                 before: before.as_ref().map(Cell::to_proto),
                 after: offered,
@@ -576,7 +595,7 @@ impl Plan {
                     }
                 }
             }
-            if comparing && state == api::CellState::Different && !write
+            if declined
                 && let Some(api::value::Kind::Row(key)) = &expr.kind
             {
                 // Keep the actual link. A suggested insert may already serve another line.
