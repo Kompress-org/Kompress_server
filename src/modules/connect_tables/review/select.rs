@@ -131,7 +131,9 @@ impl Eval<'_, '_> {
                 self.answer.rows.get(&t.key).copied()
             };
             if let Some(id) = id {
-                let row = self.store.get(table, id).await?;
+                // A draft keeps an address that was retired after it was written.
+                let filter = Filter { id: Some(id), include_retired: comparing, ..Default::default() };
+                let row = self.store.rows(table, filter).await?.pop().ok_or_else(missing)?;
                 self.rows.insert(t.key.clone(), link(row.id));
                 picks.insert(
                     t.key.clone(),

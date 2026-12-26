@@ -392,7 +392,7 @@ async fn exercise(pool: PgPool) {
     assert!(f.preview(&request).await.unwrap().rows.is_empty());
     assert!(warning(&f, invoice).await.source_changes.is_empty());
     delete(&f, "einvoices", invoice.row).await.unwrap();
-    f.insert("global", "einvoice_adresar", &[(fields["company"], link(customer))]).await;
+    let buyer = f.insert("global", "einvoice_adresar", &[(fields["company"], link(customer))]).await;
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "e"
@@ -498,6 +498,14 @@ async fn exercise(pool: PgPool) {
     assert!(declined.rows.iter().all(|r| r.questions.is_empty() && r.targets.iter().all(|t| t.key != "vat")));
     assert!(f.allow(&request, &declined).await.unwrap().rows.is_empty());
     request.answers.clear();
+    // The draft keeps its buyer after the address is retired.
+    let revision = get(&f, "einvoice_adresar", buyer).await.data["row_revision"].parse().unwrap();
+    tables_data::operations::retire_row(
+        &f.api.db, "global", "einvoice_adresar", buyer, revision, Some(f.actor), "", &f.api.indexer,
+    )
+    .await
+    .unwrap();
+    assert!(f.preview(&request).await.unwrap().rows.is_empty());
 
     let new_address = f.insert("global", fields["address"], &[
         (fields["company"], link(party("New customer").await)),
