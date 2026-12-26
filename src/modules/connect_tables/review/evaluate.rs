@@ -136,29 +136,26 @@ impl Eval<'_, '_> {
         supplied: Option<Cell>,
         ask: &api::Ask,
     ) -> Result<Cell> {
-        if !self.numbers.contains_key(&c.id) && let Some(via) = &ask.suggest_column {
-            let from = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0);
-            let rows = match from {
-                Some(id) => self.store.rows(table, Filter::linked(via, id)).await?,
-                None => vec![],
-            };
-            let last = rows.iter().filter_map(|row| {
-                let text = row.cells.get(&c.id)?.to_string();
-                Some((text.parse().ok()?, text.len()))
-            }).max().unwrap_or((0, 1));
-            self.numbers.insert(c.id, last);
-        }
         if !self.numbers.contains_key(&c.id) {
             let r = self.store.relation(table).await?;
             let name = quote(&c.physical_name);
+            let mut filter = String::new();
+            if let Some(via) = &ask.suggest_column {
+                let column = r.column(via.id)?;
+                filter = format!(" AND {} = $1", quote(&column.physical_name));
+            }
             let sql = format!(
-                "SELECT {name}::TEXT FROM {} WHERE NOT deleted AND {name}::TEXT ~ '^[0-9]+$'
+                "SELECT {name}::TEXT FROM {} WHERE NOT deleted AND {name}::TEXT ~ '^[0-9]+$'{filter}
                  ORDER BY length(ltrim({name}::TEXT, '0')) DESC, ltrim({name}::TEXT, '0') DESC,
                           length({name}::TEXT) DESC LIMIT 1",
                 r.source.read_sql()
             );
-            let text: String = sqlx::query_scalar(AssertSqlSafe(sql))
-                .fetch_optional(&mut *self.store.db)
+            let mut query = sqlx::query_scalar(AssertSqlSafe(sql));
+            if ask.suggest_column.is_some() {
+                let id = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0);
+                query = query.bind(id);
+            }
+            let text: String = query.fetch_optional(&mut *self.store.db)
                 .await
                 .map_err(crate::error::database)?
                 .unwrap_or_else(|| "0".into());
