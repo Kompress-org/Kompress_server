@@ -810,6 +810,9 @@ async fn dispatch(pool: PgPool) {
     let balance = async || get(&f, "stock_cards", card).await.data["Available"].clone();
     f.insert(YEAR, "receipts", &[("Card", link(card)), ("Quantity", Cell::Decimal(dec!(10)))]).await;
     let order = f.insert(YEAR, "orders", &[("Note", text("First"))]).await;
+    let initial = get(&f, "orders", order).await.data;
+    assert_eq!(initial["State"], "e");
+    assert_eq!(initial["Stage"], initial["State"]);
     let add = async || f.insert(YEAR, "order_lines", &[
         ("Order", link(order)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(3))),
     ]).await;
