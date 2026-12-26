@@ -123,3 +123,16 @@ pub(crate) struct ModuleContext<'a> {
     pub profile_name: &'a str,
     pub global: bool,
 }
+
+pub(crate) enum RecordEvent<'a> {
+    // Deletions run before reference checks so modules can remove dependent rows.
+    Saved {
+        mutation: RowMutation,
+        previous: Option<&'a PhysicalRow<Cell>>,
+        pool: &'a sqlx::PgPool,
+        actor: Option<Uuid>,
+        indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    },
+    Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
+    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
+}

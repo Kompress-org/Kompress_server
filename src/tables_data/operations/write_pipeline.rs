@@ -68,6 +68,7 @@ pub(super) struct WriteSchema {
     pub unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
+    pub company_inputs: HashMap<String, FieldType>,
     pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
     pub readers: super::live_results::Readers,
@@ -151,6 +152,12 @@ impl WriteSchema {
         let copies = link_projections::overridable_values(&mut **tx, id).await?;
         let postings = posting::load(&mut **tx, id).await?;
         let derived = DerivedModel::load(tx, id).await?;
+        // A read-only projection gets its company from the original link's directory.
+        let company_inputs = logical_types.iter()
+            .filter(|(name, ty)| crate::modules::company_directory::is_company_link(ty)
+                && (!derived.projection_outputs().contains(*name) || copies.iter().any(|c| &c.output == *name)))
+            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .collect();
         let start = Instant::now();
         let scripts = sqlx::query!(
             r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
@@ -188,6 +195,7 @@ impl WriteSchema {
             mappings,
             logical_types,
             companions,
+            company_inputs,
             postings,
             readers: Default::default(),
             deferred: BTreeSet::new(),
@@ -744,7 +752,7 @@ impl RowWrite<'_> {
             tx,
             schema.id,
             schema.table.schema_id,
-            &schema.logical_types,
+            &schema.company_inputs,
             &schema.companions,
             &row.changes,
             previous,

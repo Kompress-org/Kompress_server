@@ -533,7 +533,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     )
     .await?;
     crate::modules::company_directory::check_company_sources(
-        &mut tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions,
+        &mut tx, table_def.id, schema_id, &table_def.company_inputs, &table_def.companions,
         &parsed.data, Some(&current_row_data),
     ).await?;
 
@@ -836,6 +836,14 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
+    let event = crate::capabilities::contracts::RecordEvent::Saved {
+        mutation: crate::capabilities::RowMutation::Update,
+        previous: Some(&current_row_data),
+        pool: db_pool,
+        actor: selected_by_user_id,
+        indexer: indexer_tx,
+    };
+    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit(tx, selected_by_user_id).await?;

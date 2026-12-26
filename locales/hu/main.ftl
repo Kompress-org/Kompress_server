@@ -3485,3 +3485,6 @@ server-connect-review-stale = Az adatok megváltoztak. Ellenőrizze az aktuális
 server-connect-review-linked = Ez a sor már össze van kapcsolva. Válasszon másik sort.
 server-connect-review-duplicate = Több sor is megfelel a mentett választásnak. Törölje az ismétlődő sorokat.
 server-connect-review-calculation = Ellenőrizze a számokat. Az eredmény túl nagy vagy az osztó nulla.
+server-row-lock-source = A módosítást a(z) { $table } forrástáblában végezze el.
+server-connect-sending = A számla küldése folyamatban van. Most nem módosítható.
+server-connect-sent = A számlát már elküldték. A javításhoz állítson ki jóváíró számlát.

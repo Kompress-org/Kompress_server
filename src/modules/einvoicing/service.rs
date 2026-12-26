@@ -153,6 +153,7 @@ struct Prepared {
     xml: String,
     checked: Checked,
     peppol_billing: bool,
+    follows: bool,
     already_sent: bool,
     freeze_state: FreezeState,
     delivery: storage::RecordAttempt,
@@ -217,6 +218,7 @@ enum Operation {
 
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
+    db: &DatabaseContext,
     profile: &str,
     channel_name: &str,
     record_id: i64,
@@ -230,7 +232,11 @@ async fn prepare(
     let channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
+    let mut follows = false;
+    let event = crate::capabilities::contracts::RecordEvent::Prepare { pool: db.pool(), today, follows: &mut follows };
+    crate::capabilities::registry().record_event(tx, root.table_id, record_id, event).await?;
     let freeze_state = match operation {
+        Operation::Send if follows => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, None).await?,
         Operation::Preview => row_lifecycle::preview_for_check(tx, profile, &root.table_name, record_id).await?,
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
@@ -260,6 +266,7 @@ async fn prepare(
         checked.issues.push(unresolved_delivery(&channel));
     }
     Ok(Prepared {
+        follows,
         schema_id,
         channel,
         layout,
@@ -312,9 +319,13 @@ pub(super) async fn check_with_validator(
     // and connection before giving any invoice bytes to the local helper.
     let mut preview = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let preview = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+        let preview = prepare(&mut tx, db, &request.profile_name, &request.channel, request.record_id,
             Operation::Preview, today).await?;
-        tx.rollback().await.map_err(crate::error::internal)?;
+        if preview.follows {
+            write_transaction::commit(tx, actor).await?;
+        } else {
+            tx.rollback().await.map_err(crate::error::internal)?;
+        }
         Ok(preview)
     }).await?;
     let local = if preview.peppol_billing {
@@ -324,10 +335,11 @@ pub(super) async fn check_with_validator(
     };
     preview.checked.apply_local_report(&local);
 
-    let prepared = if preview.can_send() {
+    // A following draft must stay editable until delivery reserves it.
+    let prepared = if preview.can_send() && !preview.follows {
         write_transaction::retry(|| async {
             let mut tx = write_transaction::begin(db).await?;
-            let mut current = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+            let mut current = prepare(&mut tx, db, &request.profile_name, &request.channel, request.record_id,
                 Operation::Check(actor), today).await?;
             if !preview.same_submission(&current) {
                 return Err(invoice_changed());
@@ -355,11 +367,12 @@ pub(super) async fn check_with_validator(
 }
 
 async fn prepare_send(
+    db: &DatabaseContext,
     tx: &mut Transaction<'_, Postgres>,
     request: &api::SendDocumentRequest,
     today: Date,
 ) -> Result<Prepared, Status> {
-    prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
+    prepare(tx, db, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
 }
 
 /// Sends a record unless its check found errors or it was already sent.
@@ -373,7 +386,7 @@ pub(crate) async fn send_document(
     storage::retry_pending(db, &request.profile_name).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let prepared = prepare_send(&mut tx, request, today).await?;
+    let prepared = prepare_send(db, &mut tx, request, today).await?;
     let mut check = prepared.response();
     if !check.can_send {
         return Ok(unsent(check));
@@ -415,7 +428,7 @@ pub(crate) async fn send_document(
     // Retry only the reservation. A committed attempt is never submitted twice.
     let (check, reservation) = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let current = prepare_send(&mut tx, request, today).await?;
+        let current = prepare_send(db, &mut tx, request, today).await?;
         if !prepared.same_submission(&current) {
             return Err(invoice_changed());
         }

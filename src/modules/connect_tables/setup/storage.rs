@@ -33,7 +33,10 @@ pub(super) async fn revision(
     .await
     .map_err(database)?;
     match found {
-        Some((id, saved, Json(def))) if revision == saved => Ok(Some((id, def))),
+        Some((id, saved, Json(mut def))) if revision == saved => {
+            def.revision = saved;
+            Ok(Some((id, def)))
+        }
         None if revision == 0 && previous.is_empty() => Ok(None),
         _ => Err(stale()),
     }
@@ -44,6 +47,18 @@ pub(super) async fn protect_links(
     saved: &api::Connection,
     replacement: Option<&api::Connection>,
 ) -> Result<(), Status> {
+    if saved.follow {
+        // Column locks have no freeze state to undo. A global draft can be
+        // owned by a connection in any year.
+        sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND lock_level = 'columns'
+                     AND owner_ref LIKE $2")
+            .bind(super::super::ID).bind(format!("{}:%", saved.revision))
+            .execute(&mut *conn).await.map_err(database)?;
+        sqlx::query("DELETE FROM table_connection_reviews WHERE connection_id =
+                     (SELECT id FROM table_connections WHERE revision = $1)")
+            .bind(saved.revision).execute(conn).await.map_err(database)?;
+        return Ok(());
+    }
     for group in &saved.groups {
         let Some(back) = &group.link_back else { continue };
         if let Some(next) = replacement

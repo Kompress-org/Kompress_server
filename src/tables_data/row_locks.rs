@@ -411,7 +411,7 @@ pub(crate) async fn release_row_lock_changing(
 }
 
 pub async fn list_row_locks(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
@@ -424,7 +424,7 @@ pub async fn list_row_locks(
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(row_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(tx)
     .await
     .map_err(crate::error::internal)?;
     rows.iter().map(RowLockRecord::from_row).collect()
@@ -820,24 +820,27 @@ pub async fn guard_row_mutation(
         if lock.lock_level != RowLockLevel::Columns {
             continue;
         }
-        match mutation_kind {
-            RowMutationKind::Delete => {
-                return Err(crate::i18n::status_args(
-                    Code::FailedPrecondition,
-                    "server-row-lock-columns-delete",
-                    &[("owner", lock.owner())],
-                ));
-            }
+        let column = match mutation_kind {
+            RowMutationKind::SaveVersion => continue,
+            RowMutationKind::Delete => None,
             RowMutationKind::Update => {
-                if let Some(column) = changed_physical_columns
-                    .iter()
-                    .find(|column| lock.locked_columns.contains(column))
-                {
-                    return Err(column_locked(tx, table_definition_id, lock, column).await);
-                }
+                let Some(column) = changed_physical_columns.iter().find(|c| lock.locked_columns.contains(c)) else {
+                    continue;
+                };
+                Some(column)
             }
-            RowMutationKind::SaveVersion => {}
+        };
+        if let Some(table) = lock.reason.strip_prefix("source:") {
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition, "server-row-lock-source", &[("table", table.to_owned())],
+            ));
         }
+        if let Some(column) = column {
+            return Err(column_locked(tx, table_definition_id, lock, column).await);
+        }
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition, "server-row-lock-columns-delete", &[("owner", lock.owner())],
+        ));
     }
     if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty() {
         lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, changed_physical_columns).await?;

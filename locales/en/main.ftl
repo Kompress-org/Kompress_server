@@ -3485,3 +3485,6 @@ server-connect-review-stale = The review has changed. Check the current values a
 server-connect-review-linked = This row is already linked. Select another row.
 server-connect-review-duplicate = Several rows match the same remembered choice. Remove the duplicates.
 server-connect-review-calculation = Check the numbers. The result is too large or the divisor is zero.
+server-row-lock-source = Make this change in the source table { $table }.
+server-connect-sending = This invoice is being sent. You cannot change it now.
+server-connect-sent = This invoice has been sent. Correct it with a credit note.

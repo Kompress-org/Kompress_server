@@ -456,7 +456,7 @@ async fn post_table_data_attempt(
     parsed.require_known_columns()?;
 
     crate::modules::company_directory::check_company_sources(
-        &mut *tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions, &parsed.data, None,
+        &mut *tx, table_def.id, schema_id, &table_def.company_inputs, &table_def.companions, &parsed.data, None,
     ).await?;
 
     let capability_state = crate::capabilities::registry()
@@ -638,6 +638,14 @@ async fn post_table_data_attempt(
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
+    let event = crate::capabilities::contracts::RecordEvent::Saved {
+        mutation: crate::capabilities::RowMutation::Insert,
+        previous: None,
+        pool: db_pool,
+        actor: selected_by_user_id,
+        indexer: indexer_tx,
+    };
+    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, inserted_id, event)).await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

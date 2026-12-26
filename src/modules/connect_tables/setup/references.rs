@@ -45,6 +45,10 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
             f(Reference::Table(table), Role::Existing)?;
             matches(&mut target.find, table, source, f)?;
             pairs(&mut target.pairs, table, source, Role::Existing, f)?;
+            pairs(&mut target.on_seal, table, source, Role::Existing, f)?;
+            if target.seal_date.is_some() {
+                column(&mut target.seal_date, table, Role::Existing, f)?;
+            }
             if let Some(column) = &mut target.reached_by {
                 f(Reference::Column(column), Role::Existing)?;
             }
@@ -155,11 +159,14 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
             matches(&mut reduced.find, table, source, f)?;
         }
         Kind::Ask(ask) => {
+            if let Some(column) = &mut ask.suggest_column {
+                f(Reference::Column(column), Role::Existing)?;
+            }
             if let Some(initial) = &mut ask.initial {
                 value(initial, source, f)?;
             }
         }
-        Kind::Row(_) | Kind::Fixed(_) => {}
+        Kind::Row(_) | Kind::Fixed(_) | Kind::Today(_) => {}
     }
     Ok(())
 }

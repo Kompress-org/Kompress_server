@@ -2,6 +2,7 @@ use super::data::Store;
 use super::evaluate::{Eval, Values, fit, input};
 use super::select::{Memory, Selection};
 use super::sources::Scope;
+use super::taken::{Line, Taken};
 use super::*;
 use crate::{
     auth::rbac::{self, action},
@@ -10,6 +11,12 @@ use crate::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+
+pub(super) enum Purpose {
+    Preview,
+    Allow,
+    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool },
+}
 
 pub(super) struct Edit {
     pub table: api::Table,
@@ -21,6 +28,11 @@ pub(super) struct Edit {
 pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
+    pub removals: Vec<(api::Table, i64)>,
+    pub taken: Option<Taken>,
+    pub tracking_changed: bool,
+    prior: Option<Line>,
+    refresh_dates: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
@@ -95,12 +107,29 @@ impl Plan {
         store: &mut Store<'_>,
         scope: &Scope,
         request: &api::ReviewRequest,
-        allowing: bool,
+        purpose: Purpose,
     ) -> Result<Self> {
-        let root = scope.root(store, request.source, allowing).await?;
+        let allowing = matches!(purpose, Purpose::Allow);
+        let mut plan = Plan::default();
+        let mut previous = Taken::default();
+        let mut omitted = None;
+        let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates } = purpose {
+            previous = saved;
+            omitted = deleting;
+            plan.refresh_dates = refresh_dates;
+            let table = need(&scope.definition.source)?.id;
+            let root = store.get(table, request.source).await?;
+            if deleting == Some((table, root.id)) || !scope.matches(&root) {
+                plan.removals = previous.removals(&Taken::default(), &scope.definition)?;
+                return Ok(plan);
+            }
+            plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), ..Default::default() });
+            root
+        } else {
+            scope.root(store, request.source, allowing).await?
+        };
         let doc = scope.document(store, &root).await?;
         doc.check_owner()?;
-        let mut plan = Plan::default();
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
         if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
@@ -121,6 +150,9 @@ impl Plan {
         for group in &scope.definition.groups {
             let sources = doc.rows(&root, group);
             for source in sources {
+                if omitted == Some((source.table, source.id)) {
+                    continue;
+                }
                 let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),
@@ -129,7 +161,13 @@ impl Plan {
                     source: store.relation(source.table).await?.source_fields(source),
                     ..Default::default()
                 };
-                let empty = api::Answer::default();
+                let mut empty = api::Answer::default();
+                if let Some(taken) = &mut plan.taken {
+                    plan.prior = previous.rows.iter().find(|r| r.group == group.key && r.source == source.id).cloned();
+                    let line = Line::read(group, &root, source)?;
+                    line.select(plan.prior.as_ref(), group, &mut empty);
+                    taken.rows.push(line);
+                }
                 let answer = answers
                     .remove(&(group.key.as_str(), source.id))
                     .unwrap_or(&empty);
@@ -147,8 +185,21 @@ impl Plan {
                     missing_result: false,
                     allow_fixed: true,
                 };
+                if plan.taken.is_some() {
+                    plan.line(&mut eval, scope, group, &mut row, false).await?;
+                    let line = plan.taken.as_mut().and_then(|t| t.rows.last_mut()).ok_or_else(invalid)?;
+                    for t in &group.targets {
+                        if let Some(id) = eval.rows.get(&t.key).and_then(Cell::link_id) {
+                            line.targets.insert(t.key.clone(), id);
+                        }
+                    }
+                    if group.each.is_none() {
+                        earlier = eval.rows;
+                    }
+                    continue;
+                }
                 if state == api::RowState::Waiting {
-                    plan.line(&mut eval, group, &mut row, allowing).await?;
+                    plan.line(&mut eval, scope, group, &mut row, allowing).await?;
                     plan.review.complete &= !eval.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
@@ -179,6 +230,11 @@ impl Plan {
                 }
                 plan.review.rows.push(row);
             }
+        }
+        if let Some(taken) = &plan.taken {
+            plan.tracking_changed = previous.rows != taken.rows;
+            plan.removals = previous.removals(taken, &scope.definition)?;
+            return Ok(plan);
         }
         if !answers.is_empty() {
             return Err(invalid());
@@ -211,6 +267,7 @@ impl Plan {
     async fn line(
         &mut self,
         eval: &mut Eval<'_, '_>,
+        scope: &Scope,
         group: &api::Group,
         out: &mut api::ReviewRow,
         allowing: bool,
@@ -228,7 +285,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(group, choice, main_rows.get(index).copied(), &self.memories)
+                .select(scope, group, choice, main_rows.get(index).copied(), &self.memories, &self.edits)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
@@ -250,12 +307,23 @@ impl Plan {
                 self.left_out.insert((eval.source.table, eval.source.id));
                 eval.questions.clear();
             } else {
-                if index == 0 {
+                if index == 0 && self.taken.is_none() {
                     eval.confirm_inputs(group, selected.choice).await?;
                 }
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
+                    if let Some(taken) = &mut self.taken {
+                        let line = taken.rows.last_mut().ok_or_else(invalid)?;
+                        let back = if main { group.link_back.as_ref() } else { None };
+                        if let Some(values) = line.values(eval, group, target, pick.row.as_ref(),
+                            self.prior.as_ref(), back, self.refresh_dates).await?
+                        {
+                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values);
+                            eval.rows.insert(target.key.clone(), value);
+                        }
+                        continue;
+                    }
                     let key = (
                         target.key.clone(),
                         pick.row.as_ref().map_or(0, |row| row.id),

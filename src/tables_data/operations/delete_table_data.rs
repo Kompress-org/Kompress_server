@@ -200,6 +200,18 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
+    if matches!(purpose, DeletePurpose::Ordinary) {
+        let event = crate::capabilities::contracts::RecordEvent::Saved {
+            mutation: crate::capabilities::RowMutation::Delete,
+            previous: None,
+            pool: db_pool,
+            actor: actor_id,
+            indexer: indexer_tx,
+        };
+        Box::pin(crate::capabilities::registry().record_event(
+            &mut tx, resolved.table_definition_id, request.record_id, event,
+        )).await?;
+    }
     let owners = crate::tables_data::row_locks::guard_owner_on_delete(
         &mut tx,
         &source,

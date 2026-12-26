@@ -1,0 +1,549 @@
+use super::*;
+use crate::{
+    capabilities::contracts::RecordEvent,
+    modules::{connect_tables::setup, xml},
+};
+use common::proto::kompress::{common::CellWrite, tables_data as rows};
+use std::collections::HashMap;
+
+fn money(amount: &str) -> Cell {
+    Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
+}
+
+async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
+    tables_data::get_table_data(
+        &f.api.db,
+        rows::GetTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: table.into(),
+            id,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn edit(
+    f: &Fixture,
+    table: &str,
+    id: i64,
+    fields: &[(&str, CellWrite)],
+) -> Result<rows::PutTableDataResponse> {
+    let old = get(f, table, id).await;
+    tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
+        &f.api.db,
+        rows::PutTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: table.into(),
+            id,
+            expected_revision: old.data["row_revision"].parse().unwrap(),
+            data: fields
+                .iter()
+                .map(|(key, value)| ((*key).into(), value.clone()))
+                .collect(),
+        },
+        f.actor,
+        &f.api.indexer,
+        "UTC",
+        None,
+    )
+    .await
+}
+
+async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
+    let old = get(f, table, id).await;
+    tables_data::operations::delete_table_data::delete_table_data(
+        &f.api.db,
+        rows::DeleteTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: table.into(),
+            record_id: id,
+            expected_revision: old.data["row_revision"].parse().unwrap(),
+        },
+        &f.api.indexer,
+        Some(f.actor),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn check(
+    f: &Fixture,
+    invoice: i64,
+) -> common::proto::kompress::einvoicing::CheckDocumentResponse {
+    use common::proto::kompress::einvoicing::{
+        CheckDocumentRequest, einvoicing_server::Einvoicing,
+    };
+    crate::modules::einvoicing::grpc::EinvoicingService {
+        db_pool: f.api.db.clone(),
+        indexer_tx: f.api.indexer.clone(),
+    }
+    .check_document(request(
+        f.actor,
+        CheckDocumentRequest {
+            profile_name: "global".into(),
+            channel: "eFaktúra".into(),
+            record_id: invoice,
+        },
+    ))
+    .await
+    .unwrap()
+    .into_inner()
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP"]
+#[serial_test::serial]
+async fn outgoing_follow(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(150), exercise(pool))
+        .await
+        .unwrap();
+}
+
+async fn exercise(pool: PgPool) {
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
+    // Keep the invoice header for CheckDocument and the real line, VAT and total scripts.
+    let mut global = setup::tests::invoice_preset("Peppol invoice");
+    let profile = &mut global["profile"];
+    profile["einvoicing"]["channels"][0]["layouts"] = serde_json::json!([]);
+    profile["einvoicing"]["formats"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    profile["xml_mappings"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|n| {
+            matches!(
+                n["path"].as_str(),
+                Some(
+                    "cbc:CustomizationID"
+                        | "cbc:ProfileID"
+                        | "cbc:ID"
+                        | "cbc:IssueDate"
+                        | "cbc:DueDate"
+                        | "cbc:InvoiceTypeCode"
+                        | "cbc:DocumentCurrencyCode"
+                        | "cac:Delivery/cbc:ActualDeliveryDate"
+                )
+            )
+        });
+    global["tables"].as_array_mut().unwrap().retain_mut(|t| {
+        let keep: &[&str] = match t["name"].as_str().unwrap() {
+            "einvoice_adresar" => &[fields["company"], fields["account"], "Currency code"],
+            "einvoice_accounts" => &["Invoice", "IBAN"],
+            "einvoices" => &[
+                "Number",
+                "Issue date",
+                "Due date",
+                "Delivery date",
+                "Type code",
+                "Seller",
+                "Buyer",
+                "Tax exclusive total",
+                "Tax total",
+                "Tax inclusive total",
+            ],
+            "einvoice_lines" => &[
+                "Invoice",
+                "Line ID",
+                "Item",
+                "Quantity",
+                "Unit",
+                "Unit price",
+                "Line amount",
+                "VAT row",
+                "Price base quantity",
+            ],
+            "einvoice_discounts" => &[
+                "Invoice",
+                "VAT row",
+                "Charge",
+                "Amount",
+                "Discount",
+                "Surcharge",
+            ],
+            "einvoice_line_discounts" => &["Invoice", "Line", "Charge", "Amount", "Net change"],
+            "einvoice_vat" => return true,
+            _ => return false,
+        };
+        for (key, name) in [
+            ("columns", "name"),
+            ("scripts", "column"),
+            ("validations", "column"),
+        ] {
+            if let Some(items) = t.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+                items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
+            }
+        }
+        true
+    });
+    setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
+    let mut year = setup::tests::year_file();
+    let mut connections = year["profile"]["table_connections"].take();
+    connections
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| c["follow"] == true);
+    let name = connections[0]["name"].as_str().unwrap().to_owned();
+    // The complete year is imported by the receipt tests.
+    let tables: std::collections::HashSet<_> =
+        ["address", "order", "item_table", "card", "line", "posting"]
+            .map(|t| fields[t])
+            .into();
+    setup::tests::only_tables(&mut year, &tables);
+    year["profile"]["table_connections"] = connections;
+    for table in year["tables"].as_array_mut().unwrap() {
+        if table["name"] == fields["posting"] {
+            continue;
+        }
+        let table = table.as_object_mut().unwrap();
+        for key in [
+            "carry",
+            "ui_helper",
+            "indexes",
+            "scripts",
+            "row_display_columns",
+        ] {
+            table.remove(key);
+        }
+        if table["name"] == fields["card"] {
+            table.remove("lifecycle_policy");
+        }
+        table
+            .get_mut("columns")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .retain(|c| fields.values().any(|name| c["name"] == *name));
+    }
+    setup::tests::import(&db, YEAR, year.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let mut tx = db.begin().await.unwrap();
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, YEAR)
+        .await
+        .unwrap();
+    let saved = setup::load(&mut tx, schema, &name).await.unwrap();
+    tx.commit().await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture {
+        api: ReviewService { db, indexer },
+        actor,
+    };
+    let party = async |name: &str| -> i64 {
+        sqlx::query_scalar("INSERT INTO company_directory (schema_id, name, country_code) SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id")
+        .bind(name).fetch_one(&f.api.db).await.unwrap()
+    };
+    let customer = party("Buyer").await;
+    let address = f
+        .insert(
+            "global",
+            fields["address"],
+            &[(fields["company"], link(customer))],
+        )
+        .await;
+    let seller = f
+        .insert(
+            "global",
+            "einvoice_adresar",
+            &[
+                (fields["company"], link(party("Seller").await)),
+                (fields["account"], text("SK3112000000198742637541")),
+                ("Currency code", text("EUR")),
+            ],
+        )
+        .await;
+    let date = Cell::Temporal("2026-12-01".into());
+    let order = async |order: &str, number: &str| {
+        f.insert(
+            YEAR,
+            fields["order"],
+            &[
+                (fields["order_number"], text(order)),
+                (fields["number"], text(number)),
+                (fields["buyer"], link(address)),
+                (fields["date"], date.clone()),
+            ],
+        )
+        .await
+    };
+    let source = order("1508", "2601").await;
+    let tracked = async |source: i64| -> taken::Taken {
+        sqlx::query_scalar::<_, sqlx::types::Json<taken::Taken>>(
+            "SELECT taken FROM table_connection_reviews WHERE source_id = $1",
+        )
+        .bind(source)
+        .fetch_one(&f.api.db)
+        .await
+        .unwrap()
+        .0
+    };
+    let draft = tracked(source).await;
+    let invoice = draft.rows[0].targets["invoice"];
+    assert_eq!(draft.rows[0].targets["seller"], seller);
+    let initial = get(&f, "einvoices", invoice).await;
+    assert_eq!(initial.data["Number"], "2601");
+    assert_eq!(initial.data["Delivery date"], "2026-12-01");
+    assert!(
+        f.preview(&api::ReviewRequest {
+            profile: YEAR.into(),
+            connection: saved.name.clone(),
+            source,
+            ..Default::default()
+        })
+        .await
+        .is_err()
+    );
+    let due = Cell::Temporal("2027-01-02".into());
+    edit(
+        &f,
+        "einvoices",
+        invoice,
+        &[("Due date", due.to_proto().into())],
+    )
+    .await
+    .unwrap();
+    let buyer = f
+        .insert(
+            "global",
+            "einvoice_adresar",
+            &[(fields["company"], link(party("Manual").await))],
+        )
+        .await;
+    edit(
+        &f,
+        "einvoices",
+        invoice,
+        &[("Buyer", link(buyer).to_proto().into())],
+    )
+    .await
+    .unwrap();
+    let buyer_revision = get(&f, "einvoices", invoice).await.data["row_revision"].clone();
+    edit(
+        &f,
+        fields["order"],
+        source,
+        &[(fields["driver"], text("Eva").to_proto().into())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get(&f, "einvoices", invoice).await.data["row_revision"],
+        buyer_revision
+    );
+    assert!(delete(&f, "einvoices", invoice).await.is_err());
+    let add = async |source: i64, name: &str, rate: i64| {
+        let item = f
+            .insert(YEAR, fields["item_table"], &[(fields["item"], text(name))])
+            .await;
+        let card = f
+            .insert(
+                YEAR,
+                fields["card"],
+                &[
+                    (fields["item_link"], link(item)),
+                    (fields["card_link"], text(name)),
+                    (fields["price"], money("2.00")),
+                    (fields["rate"], Cell::Decimal(rate.into())),
+                ],
+            )
+            .await;
+        let data = [
+            (fields["order_number"], link(source)),
+            (fields["card_link"], link(card)),
+            (fields["quantity"], Cell::Decimal(dec!(1))),
+        ];
+        let response =
+            tables_data::operations::post_table_data::post_table_data_idempotent_for_timezone(
+                &f.api.db,
+                rows::PostTableDataRequest {
+                    profile_name: YEAR.into(),
+                    table_name: fields["line"].into(),
+                    data: common::cell_input::value_writes(
+                        data.into_iter().map(|(key, v)| (key.into(), v.to_proto())),
+                    ),
+                },
+                f.actor,
+                uuid::Uuid::new_v4(),
+                &f.api.indexer,
+                "UTC",
+                None,
+            )
+            .await
+            .unwrap();
+        let current = get(&f, fields["line"], response.inserted_id).await;
+        assert_eq!(
+            current.data["row_revision"],
+            response.row_revision.to_string()
+        );
+        assert_eq!(current.data[fields["state"]], "k");
+        response.inserted_id
+    };
+    let first = add(source, "Pero", 23).await;
+    let second = add(source, "Papier", 23).await;
+    let draft = tracked(source).await;
+    assert_eq!(draft.rows[1].targets["vat"], draft.rows[2].targets["vat"]);
+    let line = draft.rows[1].targets["line"];
+    let line2 = draft.rows[2].targets["line"];
+    let data = get(&f, "einvoice_lines", line).await.data;
+    assert_eq!(data["Unit"], "H87");
+    assert_eq!(data["Item"], "Pero");
+    assert_eq!(data["Unit price"], "2.00");
+    assert!(delete(&f, "einvoice_lines", line).await.is_err());
+    let quantity = Cell::Decimal(dec!(2)).to_proto();
+    assert!(
+        edit(
+            &f,
+            "einvoice_lines",
+            line,
+            &[("Quantity", quantity.clone().into())]
+        )
+        .await
+        .is_err()
+    );
+    edit(
+        &f,
+        "einvoice_lines",
+        line,
+        &[("Unit", text("XBX").to_proto().into())],
+    )
+    .await
+    .unwrap();
+    let change = async |id| {
+        let response = edit(
+            &f,
+            fields["line"],
+            id,
+            &[(fields["quantity"], quantity.clone().into())],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get(&f, fields["line"], id).await.data["row_revision"],
+            response.row_revision.to_string()
+        );
+    };
+    tokio::join!(change(first), change(second));
+    assert_eq!(tracked(source).await.rows.len(), 3);
+    assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
+    assert_eq!(get(&f, "einvoice_lines", line2).await.data["Line ID"], "2");
+    let header = get(&f, "einvoices", invoice).await.data;
+    assert_eq!(header["Due date"], "2027-01-02");
+    assert_eq!(header["Tax inclusive total"], "9.84");
+    delete(&f, fields["line"], second).await.unwrap();
+    assert_eq!(tracked(source).await.rows.len(), 2);
+    assert_eq!(
+        get(&f, "einvoices", invoice).await.data["Tax inclusive total"],
+        "4.92"
+    );
+    check(&f, invoice).await;
+
+    let cancel = async |value| {
+        edit(
+            &f,
+            fields["order"],
+            source,
+            &[(fields["cancel"], Cell::Boolean(value).to_proto().into())],
+        )
+        .await
+    };
+    cancel(true).await.unwrap();
+    assert_eq!(
+        get(&f, fields["line"], first).await.data[fields["state"]],
+        "e"
+    );
+    let table = saved.groups[0]
+        .targets
+        .iter()
+        .find(|t| t.key == "invoice")
+        .unwrap()
+        .table
+        .as_ref()
+        .unwrap()
+        .id;
+    let gone = async |id| {
+        write::revision(&mut f.api.db.acquire().await.unwrap(), table, id)
+            .await
+            .unwrap()
+            .is_none()
+    };
+    assert!(gone(invoice).await);
+    cancel(false).await.unwrap();
+    let recreated = tracked(source).await.rows[0].targets["invoice"];
+    assert_ne!(invoice, recreated);
+    assert_eq!(
+        get(&f, fields["line"], first).await.data[fields["state"]],
+        "k"
+    );
+
+    let unfinished = f
+        .insert(
+            YEAR,
+            fields["order"],
+            &[(fields["order_number"], text("1509"))],
+        )
+        .await;
+    let empty = tracked(unfinished).await.rows[0].targets["invoice"];
+    delete(&f, fields["order"], unfinished).await.unwrap();
+    assert!(gone(empty).await);
+
+    let revision = get(&f, "einvoices", recreated).await.data["row_revision"]
+        .parse()
+        .unwrap();
+    tables_data::operations::freeze_row(
+        &f.api.db,
+        "global",
+        "einvoices",
+        recreated,
+        revision,
+        Some(f.actor),
+        "",
+    )
+    .await
+    .unwrap();
+    assert!(cancel(true).await.is_err());
+    let mut tx = tables_data::write_transaction::begin(&f.api.db)
+        .await
+        .unwrap();
+    let at = "2026-12-27T12:00:00Z".parse().unwrap();
+    crate::capabilities::registry()
+        .record_event(
+            &mut tx,
+            table,
+            recreated,
+            RecordEvent::Sealed {
+                pool: f.api.db.pool(),
+                at,
+            },
+        )
+        .await
+        .unwrap();
+    tables_data::write_transaction::commit(tx, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        get(&f, fields["line"], first).await.data[fields["state"]],
+        "fs"
+    );
+    assert!(delete(&f, fields["line"], first).await.is_err());
+    assert!(
+        edit(
+            &f,
+            fields["order"],
+            source,
+            &[(fields["number"], text("2605").to_proto().into())]
+        )
+        .await
+        .is_err()
+    );
+    assert!(cancel(true).await.is_err());
+    edit(
+        &f,
+        fields["order"],
+        source,
+        &[(fields["driver"], text("Adam").to_proto().into())],
+    )
+    .await
+    .unwrap();
+}

@@ -368,6 +368,13 @@ pub(crate) async fn load_user_table_preferences(
     db_pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {
+    table_preferences_on(db_pool, user_id).await
+}
+
+pub(crate) async fn table_preferences_on(
+    db_pool: impl sqlx::PgExecutor<'_>,
+    user_id: Uuid,
+) -> Result<UserTablePreferences, Status> {
     let preferences = sqlx::query!(
         "SELECT timezone, phone_country FROM users WHERE id = $1",
         user_id,

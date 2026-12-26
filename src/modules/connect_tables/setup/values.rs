@@ -127,6 +127,7 @@ pub(super) struct Scope<'a> {
     pub catalog: &'a Catalog,
     pub source: i64,
     pub current: i64,
+    pub target: i64,
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
     pub in_initial: bool,
@@ -203,6 +204,7 @@ impl Scope<'_> {
         self.conditions(&expr.only_when)?;
         let kind = require(&expr.kind)?;
         let ty = match kind {
+            Kind::Today(_) => Type::plain(FieldType::Date),
             Kind::Source(column) => Type::from(self.source_column(column)?),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {
@@ -250,6 +252,17 @@ impl Scope<'_> {
                     None
                 };
                 let t = expected.or(initial.as_ref()).ok_or_else(invalid)?;
+                if let Some(column) = &ask.suggest_column {
+                    let owner = self.rows.get(&ask.suggest_from).ok_or_else(|| key_error(&ask.suggest_from))?;
+                    if ask.initial.is_some() { return Err(invalid()); }
+                    if ask.suggest_next {
+                        Type::from(self.catalog.column(column, self.target)?).fits(&Type::link(owner), name)?;
+                    } else {
+                        Type::from(self.catalog.column(column, owner.id)?).fits(t, name)?;
+                    }
+                } else if !ask.suggest_from.is_empty() {
+                    return Err(invalid());
+                }
                 if ask.suggest_next
                     && !matches!(
                         t.storage()?,

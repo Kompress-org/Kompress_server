@@ -27,3 +27,16 @@ CREATE TABLE table_connection_columns (
     PRIMARY KEY (connection_id, column_id)
 );
 CREATE INDEX table_connection_column ON table_connection_columns (column_id);
+
+-- Keep the generated row ids and match keys of each following connection.
+CREATE TABLE table_connection_reviews (
+    connection_id BIGINT NOT NULL REFERENCES table_connections(id) ON DELETE CASCADE,
+    source_id BIGINT NOT NULL,
+    target_table BIGINT NOT NULL,
+    target_id BIGINT NOT NULL,
+    taken JSONB NOT NULL,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (connection_id, source_id),
+    UNIQUE (target_table, target_id)
+);
+CREATE INDEX table_connection_reviews_latest ON table_connection_reviews (connection_id, saved_at DESC);

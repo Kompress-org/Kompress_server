@@ -87,6 +87,14 @@ pub(super) async fn conditions(
 }
 
 impl Scope {
+    pub async fn review(store: &mut Store<'_>, profile: &str, name: &str) -> Result<Self> {
+        let scope = Self::load(store, profile, name).await?;
+        if scope.definition.follow {
+            return Err(super::taken::change_source(need(&scope.definition.source)?));
+        }
+        Ok(scope)
+    }
+
     pub async fn load(store: &mut Store<'_>, profile: &str, name: &str) -> Result<Self> {
         let schema =
             crate::catalog::shared::table_resolution::require_data_scope(&mut *store.db, profile)
@@ -136,6 +144,13 @@ impl Scope {
             conditions,
             tracks,
             matching_profiles,
+        })
+    }
+
+    pub fn matches(&self, root: &Record) -> bool {
+        self.conditions.iter().all(|(id, values)| {
+            let actual = root.cells.get(id).unwrap_or(&Cell::Empty);
+            values.iter().any(|v| actual.same_value(v) || actual.is_empty() && *v == Cell::Boolean(false))
         })
     }
 

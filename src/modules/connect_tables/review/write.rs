@@ -14,20 +14,37 @@ use crate::{
         },
     },
 };
-use common::proto::kompress::tables_data::PutTableDataRequest;
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 use uuid::Uuid;
 
 impl Plan {
+    pub(super) async fn apply_nested(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &sqlx::PgPool,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        scope: &sources::Scope,
+        actor: Uuid,
+        preferences: &UserTablePreferences,
+    ) -> Result<()> {
+        let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
+        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+        let mut batch = RowBatch::in_transaction(pool, indexer, options, nested);
+        self.apply(&mut batch, scope.schema, &scope.definition, actor, preferences).await?;
+        batch.commit().await
+    }
+
     pub async fn apply(
         self,
         batch: &mut RowBatch<'_>,
         schema: i64,
-        profile: &str,
+        definition: &api::Connection,
         actor: Uuid,
         preferences: &UserTablePreferences,
     ) -> Result<api::Allowed> {
+        let profile = definition.profile.as_str();
         let mut allowed = api::Allowed::default();
         for edit in self.edits {
             let table = edit.table;
@@ -50,16 +67,7 @@ impl Plan {
             let profile_name = if table.global { "global" } else { profile }.to_string();
             let row = if let Some(id) = edit.row {
                 // Earlier writes may have refreshed derived fields of this row.
-                let relation = table_source::load(batch.connection(), table.id).await?;
-                let sql = format!(
-                    "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
-                    relation.read_sql()
-                );
-                let expected_revision = sqlx::query_scalar(AssertSqlSafe(sql))
-                    .bind(id)
-                    .fetch_one(batch.connection())
-                    .await
-                    .map_err(crate::error::database)?;
+                let expected_revision = revision(batch.connection(), table.id, id).await?.ok_or_else(missing)?;
                 let names = ColumnNames::from_mappings(&fields)?;
                 let mut changes = HashMap::new();
                 for (physical, value) in data {
@@ -100,10 +108,63 @@ impl Plan {
                 created: edit.row.is_none(),
             });
         }
+        for (table, record_id) in self.removals {
+            remove(batch, table, record_id, profile, actor).await?;
+        }
+        if let Some(mut taken) = self.taken {
+            taken.actor = actor;
+            let group = definition.groups.first().ok_or_else(invalid)?;
+            let target = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
+            taken.save(batch.connection(), definition, &group.main, need(&target.table)?.id, &allowed).await?;
+        }
         for (table, row) in self.left_out {
             sqlx::query("INSERT INTO connect_tables_left_out (source_table_id, source_row_id, schema_id) VALUES ($1, $2, $3)")
                 .bind(table).bind(row).bind(schema).execute(batch.connection()).await.map_err(crate::error::database)?;
         }
         Ok(allowed)
     }
+}
+
+pub(super) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -> Result<Option<i64>> {
+    let relation = table_source::load(&mut *db, table).await?;
+    let sql = format!(
+        "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
+        relation.read_sql()
+    );
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await
+        .map_err(crate::error::database)
+}
+
+// A draft can also own rows entered by hand, such as attachments.
+async fn remove(
+    batch: &mut RowBatch<'_>,
+    table: api::Table,
+    record_id: i64,
+    profile: &str,
+    actor: Uuid,
+) -> Result<()> {
+    let source = table_source::load(batch.connection(), table.id).await?;
+    let children = crate::tables_data::row_locks::lock_owned_children(
+        batch.connection(), source.schema_id, table.id, &[record_id],
+    ).await?;
+    for (id, rows) in children {
+        let name = crate::catalog::repo::tables::name_by_id(batch.connection(), id)
+            .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
+        let child = api::Table { id, name, global: table.global };
+        for row in rows {
+            Box::pin(remove(batch, child.clone(), row, profile, actor)).await?;
+        }
+    }
+    if let Some(expected_revision) = revision(batch.connection(), table.id, record_id).await? {
+        batch.delete(DeleteTableDataRequest {
+            profile_name: if table.global { "global" } else { profile }.into(),
+            table_name: table.name,
+            record_id,
+            expected_revision,
+        }, actor).await?;
+    }
+    Ok(())
 }
