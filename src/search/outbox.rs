@@ -170,6 +170,45 @@ pub async fn enqueue_search_index_rows_for_profile(
     Ok(result.rows_affected())
 }
 
+/// A new profile was absent from the fan-out when existing global rows were saved.
+/// Queue only its copy, including rows that now have only a saved version.
+pub(crate) async fn enqueue_shared_rows_for_new_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+) -> Result<(), tonic::Status> {
+    let tables = sqlx::query_as::<_, (i64, i64, String, String, Option<serde_json::Value>)>(
+        "SELECT d.id, d.schema_id, owner.name, d.table_name, binding.storage
+         FROM active_table_definitions d
+         JOIN schemas owner ON owner.id = d.schema_id
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = d.id
+         WHERE d.is_global ORDER BY d.id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    for (id, schema_id, owner, name, storage) in tables {
+        let source = crate::catalog::shared::table_source::from_metadata(schema_id, owner, name, storage)?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO search_index_outbox (profile_name, table_name, row_id, operation, priority)
+             SELECT $1, $2, ids.id, 'upsert', $3 FROM (
+                 SELECT id FROM {} shared
+                 UNION
+                 SELECT source_row_id FROM table_row_versions WHERE table_definition_id = $4
+             ) ids ORDER BY ids.id
+             ON CONFLICT DO NOTHING",
+            source.read_sql(),
+        )))
+        .bind(profile)
+        .bind(&source.relation)
+        .bind(SearchIndexPriority::Rebuild.value())
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    Ok(())
+}
+
 pub async fn enqueue_table_search_reindex(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
