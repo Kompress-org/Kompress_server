@@ -8,7 +8,7 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
-use common::iso_money::{IsoMoney, money_from_decimal};
+use common::iso_money::{IsoMoney, money_from_decimal, round_money};
 
 use crate::catalog::repo::columns::{self as column_repo, StoredColumn};
 use crate::catalog::shared::typed_column::{
@@ -526,11 +526,17 @@ async fn load_source_posting(
     let amount = if currency == accounting_currency {
         Some(posting.lines()[0].money())
     } else {
+        // The copied amount rounds as Debit and Credit do: as the accounting column is set.
+        let rounding = sqlx::query_scalar::<_, String>(
+            "SELECT rounding FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+        )
+        .bind(table_definition_id).bind(definition.debit.physical())
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?
+        .parse::<common::money::MoneyRounding>().map_err(crate::error::internal)?;
         definition.accounting_amount.as_ref()
             .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-accounting-amount-column"))?
             .read_from_row_in(&row, "accounting_amount", accounting_currency)?
-            // The row moves a foreign amount, so zero only means it is not known yet.
-            .filter(|amount| !amount.amount().is_zero())
+            .map(|amount| round_money(amount, rounding))
     };
     Ok((journal_name, tax_point_date, account_id, posting, amount))
 }
@@ -895,7 +901,7 @@ pub(crate) async fn require_accounting_amounts_until(
         let source = crate::catalog::shared::link_paths::load(&mut **tx, table.id, false, None).await?;
         let sql = format!(
             "SELECT source.id FROM {} source JOIN {} account_row ON account_row.id = source.{}
-             WHERE NOT source.deleted AND source.{} <= $1 AND COALESCE(source.{}, 0) = 0
+             WHERE NOT source.deleted AND source.{} <= $1 AND source.{} IS NULL
                AND account_row.denomination_currency <> $2 ORDER BY source.id",
             source.read_sql(), accounts.table(), quote_identifier(&table.account),
             quote_identifier(&table.date), quote_identifier(&table.amount),

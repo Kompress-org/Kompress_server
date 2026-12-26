@@ -9,7 +9,7 @@ use common::proto::kompress::accounting::{
 };
 use common::proto::kompress::common::CurrencyFill;
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ExchangeRateDefinition, LinkMode, MoneyRounding, RowCurrencyDefinition,
+    AccountingDefinition, ColumnDefinition, ExchangeRateDefinition, LinkMode, MoneyRounding, RowCurrencyDefinition,
 };
 use server::modules::accounting::configure_accounting_period;
 
@@ -319,9 +319,8 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
     close().await.unwrap();
 }
 
-async fn posting_fixture(bound: bool) -> Fixture {
+async fn posting_profile() -> Fixture {
     use crate::common::{AccountFixture, configure_accounting_dates_fixture, create_account_fixture};
-    use common::proto::kompress::table_definition::AccountingDefinition;
 
     let f = Fixture::new().await;
     provision_accounting(&f.pool, &f.profile).await;
@@ -329,6 +328,11 @@ async fn posting_fixture(bound: bool) -> Fixture {
     create_account_fixture(&f.pool, AccountFixture {
         profile_name: f.profile.clone(), account: "311".into(), denomination_currency: "USD".into(),
     }).await.unwrap();
+    f
+}
+
+async fn posting_fixture(bound: bool) -> Fixture {
+    let f = posting_profile().await;
     f.define("invoices", vec![
         ColumnDefinition { required: true, ..column("issued", "date") },
         column("note", "text"),
@@ -391,11 +395,11 @@ async fn invoice_posting_copies_the_eur_column_and_keeps_the_usd_original() {
     let amount = f.read("invoices", id, "total").await;
     assert_eq!(amount, "147.60");
     let lines = journal_lines(&f).await;
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].amount, crate::common::money(&amount, "EUR"));
-    assert_eq!(lines[0].original, crate::common::money("184.50", "USD"));
-    assert_eq!(lines[0].conversion_evidence_id, 0);
-    assert_eq!(lines[0].conversion_table_definition_id, 0);
+    let posted = lines.last().unwrap();
+    assert_eq!(posted.amount, crate::common::money(&amount, "EUR"));
+    assert_eq!(posted.original, crate::common::money("184.50", "USD"));
+    assert_eq!(posted.conversion_evidence_id, 0);
+    assert_eq!(posted.conversion_table_definition_id, 0);
     let conversions: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)",
     ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
@@ -406,7 +410,7 @@ async fn invoice_posting_copies_the_eur_column_and_keeps_the_usd_original() {
 async fn invoice_posting_survives_a_description_edit_after_an_ecb_correction() {
     let (f, id) = posted_invoice().await;
     let before = journal_lines(&f).await;
-    assert_eq!(before.len(), 1);
+    assert_eq!(before.last().unwrap().amount, crate::common::money("147.60", "EUR"));
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
     f.put("invoices", id, vec![("note", text("Sent"))]).await.unwrap();
     assert_eq!(journal_lines(&f).await, before);
@@ -420,6 +424,7 @@ async fn invoice_posting_reviews_the_changed_rate_through_lines() {
     };
 
     let (f, id) = posted_invoice().await;
+    let before = journal_lines(&f).await;
     let change = manual_cell(decimal_cell("1.5"));
     let error = f.put("invoices", id, vec![("rate", change.clone())]).await.unwrap_err();
     assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
@@ -447,13 +452,13 @@ async fn invoice_posting_reviews_the_changed_rate_through_lines() {
     let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
     assert!(preview.changes.iter().any(|c| c.column == "total"
         && c.before == Some(money_cell("147.60", "EUR")) && c.after == Some(money_cell("123.00", "EUR"))));
-    assert_eq!(journal_lines(&f).await.len(), 1);
+    assert_eq!(journal_lines(&f).await, before);
     service.put_table_data_confirmed(request(preview.preview_token)).await.unwrap();
-    let lines = journal_lines(&f).await;
-    assert_eq!(lines.len(), 3);
-    assert_eq!(lines[1].amount, crate::common::money("-147.60", "EUR"));
-    assert_eq!(lines[2].amount, crate::common::money("123.00", "EUR"));
-    assert_eq!(lines[2].original, crate::common::money("184.50", "USD"));
+    let lines = &journal_lines(&f).await[before.len()..];
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].amount, crate::common::money("-147.60", "EUR"));
+    assert_eq!(lines[1].amount, crate::common::money("123.00", "EUR"));
+    assert_eq!(lines[1].original, crate::common::money("184.50", "USD"));
 }
 
 #[tokio::test]
@@ -467,10 +472,11 @@ async fn invoice_posting_requires_the_binding_and_waits_for_an_empty_amount() {
     let id = entry(&f, "debit").await.unwrap();
     line(&f, id, "184.50").await;
     assert_eq!(f.read("invoices", id, "total").await, "");
-    assert!(journal_lines(&f).await.is_empty());
+    let reversed = journal_lines(&f).await;
+    assert_eq!(reversed.last().unwrap().original, crate::common::money("-184.50", "USD"));
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
     f.put("invoices", id, vec![("note", text("Ready"))]).await.unwrap();
-    assert_eq!(journal_lines(&f).await[0].amount, crate::common::money("147.60", "EUR"));
+    assert_eq!(journal_lines(&f).await[reversed.len()].amount, crate::common::money("147.60", "EUR"));
 
     crate::common::reviewed_update(&f.pool, common::proto::kompress::tables_data::PutTableDataRequest {
         profile_name: f.profile.clone(), table_name: "invoices".into(), id,
@@ -479,18 +485,25 @@ async fn invoice_posting_requires_the_binding_and_waits_for_an_empty_amount() {
     }).await.unwrap();
     assert_eq!(f.read("invoices", id, "total").await, "");
     let lines = journal_lines(&f).await;
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[1].amount, crate::common::money("-147.60", "EUR"));
-    assert_eq!(lines[1].original, crate::common::money("-184.50", "USD"));
+    assert_eq!(lines.len(), reversed.len() + 2);
+    assert_eq!(lines.last().unwrap().amount, crate::common::money("-147.60", "EUR"));
+    assert_eq!(lines.last().unwrap().original, crate::common::money("-184.50", "USD"));
 }
 
 #[tokio::test]
-async fn an_unposted_foreign_record_blocks_closing() {
+async fn a_zero_amount_is_posted_and_only_an_empty_one_blocks_closing() {
     let f = posting_fixture(true).await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
     let id = entry(&f, "debit").await.unwrap();
     assert_eq!(f.read("invoices", id, "total").await, "0.00");
-    assert!(journal_lines(&f).await.is_empty());
+    let lines = journal_lines(&f).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].amount, crate::common::money("0.00", "EUR"));
+    assert_eq!(lines[0].original, crate::common::money("184.50", "USD"));
+
+    // A line without an amount makes the total unknown.
+    f.post("lines", vec![("invoice", link_cell(id))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "total").await, "");
     let (period, actor): (i64, uuid::Uuid) = sqlx::query_as(
         "SELECT p.id, u.id FROM periods p JOIN schemas s ON s.id = p.schema_id, users u
          WHERE s.name = $1 AND p.period_end >= '2026-11-30' AND u.username = 'superadmin' ORDER BY p.period_start LIMIT 1",
@@ -498,6 +511,35 @@ async fn an_unposted_foreign_record_blocks_closing() {
     let error = close_balance_only_fixture(&f.pool,
         CloseAccountingPeriodRequest { period_id: period, ..Default::default() }, actor).await.unwrap_err();
     assert!(error.message().contains(&format!("invoices #{id}")), "{error}");
+}
+
+#[tokio::test]
+async fn the_accounting_column_decides_if_the_copied_amount_is_rounded() {
+    for (rounding, posted) in [(MoneyRounding::HalfUp, "2.33"), (MoneyRounding::None, "2.3333")] {
+        let f = posting_profile().await;
+        f.define("vouchers", vec![
+            ColumnDefinition { required: true, ..column("issued", "date") },
+            ColumnDefinition { currency: "EUR".into(), ..column("value", "money") },
+            ColumnDefinition {
+                rounding: rounding.into(),
+                accounting: Some(AccountingDefinition {
+                    tax_point_date_column: "issued".into(),
+                    accounting_amount_column: "value".into(),
+                    ..Default::default()
+                }),
+                ..column("accounting", "accounting")
+            },
+        ]).await;
+        let id = f.post("vouchers", vec![
+            ("name", text("INV-1")),
+            ("issued", temporal_cell("2026-11-02")),
+            ("account", text("311")),
+            ("debit", money_cell("70.00", "USD")),
+            ("value", money_cell("2.3333", "EUR")),
+        ]).await.unwrap();
+        assert_eq!(f.read("vouchers", id, "value").await, "2.3333");
+        assert_eq!(journal_lines(&f).await[0].amount, crate::common::money(posted, "EUR"));
+    }
 }
 
 #[tokio::test]
@@ -563,14 +605,7 @@ async fn moving_a_link_to_the_same_currency_keeps_both_overrides() {
 }
 
 async fn header_rate(linked: bool, live_currency: bool) -> Fixture {
-    use crate::common::{AccountFixture, configure_accounting_dates_fixture, create_account_fixture};
-    use common::proto::kompress::table_definition::AccountingDefinition;
-    let f = Fixture::new().await;
-    provision_accounting(&f.pool, &f.profile).await;
-    configure_accounting_dates_fixture(&f.pool, &f.profile, "2026-01-01", "2026-12-31").await;
-    create_account_fixture(&f.pool, AccountFixture {
-        profile_name: f.profile.clone(), account: "311".into(), denomination_currency: "USD".into(),
-    }).await.unwrap();
+    let f = posting_profile().await;
     f.define("headers", vec![column("issued", "date"), column("currency", "currency")]).await;
     let mut inputs = vec![
         column("header", "link(headers)"),
