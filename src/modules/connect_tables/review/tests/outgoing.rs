@@ -130,11 +130,14 @@ async fn exercise(pool: PgPool) {
     });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
     eprintln!("TIME global {:?}", started.elapsed());
-    let year = std::fs::read(std::env::var("CONNECT_ERP").unwrap()).unwrap();
-    let mut year: serde_json::Value = serde_json::from_slice(&year).unwrap();
+    let mut year = setup::tests::year_file();
+    let mut connections = year["profile"]["table_connections"].take();
+    connections.as_array_mut().unwrap().retain(|c| c["compare_taken"] == true);
+    let name = connections[0]["name"].as_str().unwrap().to_owned();
     // The complete year is imported by the receipt tests.
     let tables: std::collections::HashSet<_> = ["address", "order", "item_table", "card", "line", "posting"].map(|t| fields[t]).into();
     setup::tests::only_tables(&mut year, &tables);
+    year["profile"]["table_connections"] = connections;
     for table in year["tables"].as_array_mut().unwrap() {
         if table["name"] == fields["posting"] { continue; }
         let table = table.as_object_mut().unwrap();
@@ -153,13 +156,7 @@ async fn exercise(pool: PgPool) {
     let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, YEAR)
         .await
         .unwrap();
-    let def = setup::presets(&mut tx, schema, YEAR)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|d| d.compare_taken)
-        .unwrap_or_else(|| panic!("outgoing preset unavailable"));
-    let saved = setup::put(&mut tx, def, "").await.unwrap();
+    let saved = setup::load(&mut tx, schema, &name).await.unwrap();
     tx.commit().await.unwrap();
     let (indexer, _rx) = tokio::sync::mpsc::channel(128);
     let f = Fixture {

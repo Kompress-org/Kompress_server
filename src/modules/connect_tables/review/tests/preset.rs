@@ -50,7 +50,7 @@ pub(super) async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<S
 #[sqlx::test(migrations = false)]
 #[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
 #[serial_test::serial]
-async fn receipt_preset_from_put_to_allow(pool: PgPool) {
+async fn receipt_connection_from_import_to_allow(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), receive_preset(pool))
         .await
         .unwrap();
@@ -66,8 +66,8 @@ async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
     let actor = fixture::reviewer(&db).await;
     let (indexer, _rx) = tokio::sync::mpsc::channel(64);
     let setup = SetupService { db: db.clone() };
-    let preset = setup
-        .list_presets(request(
+    let saved = setup
+        .list_connections(request(
             admin,
             api::ConnectionsRequest {
                 profile: YEAR.into(),
@@ -79,25 +79,19 @@ async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
         .connections
         .pop()
         .unwrap();
-    assert!(!preset.compare_taken);
+    assert!(!saved.compare_taken);
     let put = api::PutConnectionRequest {
-        connection: Some(preset),
+        connection: Some(saved.clone()),
         ..Default::default()
     };
     assert_eq!(
         setup
-            .put_connection(request(actor, put.clone()))
+            .put_connection(request(actor, put))
             .await
             .unwrap_err()
             .code(),
         Code::PermissionDenied
     );
-    let saved = setup
-        .put_connection(request(admin, put))
-        .await
-        .unwrap()
-        .into_inner();
-
     let f = Fixture {
         api: ReviewService { db, indexer },
         actor,

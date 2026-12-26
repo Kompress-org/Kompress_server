@@ -76,7 +76,7 @@ async fn renamed(db: &DatabaseContext, profile: &str, column: &api::Column) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
-async fn receipt_preset_on_erp_blueprint(pool: PgPool) {
+async fn receipt_connection_on_erp_blueprint(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), receipt_roundtrip(pool))
         .await
         .unwrap();
@@ -92,8 +92,7 @@ pub(in crate::modules::connect_tables) fn only_tables(
         .retain(|table| names.contains(table["name"].as_str().unwrap()));
     blueprint["profile"] = serde_json::json!({"is_active":true});
     blueprint["module_tables"] = serde_json::json!([]);
-    blueprint["modules"].as_array_mut().unwrap()
-        .retain(|m| m == super::super::ID || m == common::company_registry::DIRECTORY_MODULE);
+    blueprint["modules"] = serde_json::json!([super::super::ID]);
 }
 
 pub(in crate::modules::connect_tables) fn invoice_preset(name: &str) -> serde_json::Value {
@@ -103,6 +102,11 @@ pub(in crate::modules::connect_tables) fn invoice_preset(name: &str) -> serde_js
     .unwrap();
     preset["profile"]["xml_mappings"].as_array_mut().unwrap().retain(|m| m["name"] == name);
     preset
+}
+
+pub(in crate::modules::connect_tables) fn year_file() -> serde_json::Value {
+    let path = std::env::var("CONNECT_ERP").unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 pub(in crate::modules::connect_tables) async fn import_year(
@@ -133,10 +137,33 @@ pub(in crate::modules::connect_tables) async fn import_year(
             Some("Seller" | "Buyer" | "Counted amount")
         )
     });
+    let mut blueprint = year_file();
+    // The connection from an order has its own test, its invoice tables are not here.
+    blueprint["profile"]["table_connections"].as_array_mut().unwrap()
+        .retain(|c| c["source"]["global"] == true);
+    if selected.is_none() {
+        // The company directory is there, the invoice tables are not yet.
+        let mut directory = received.clone();
+        directory["modules"] = serde_json::json!(["company_directory"]);
+        directory["profile"] = serde_json::json!({"is_active":true});
+        directory["tables"] = serde_json::json!([]);
+        import(db, "global", directory.to_string(), actor).await;
+        let plan = td::plan_profile_blueprint_import(
+            db,
+            proto::PlanProfileBlueprintImportRequest {
+                target_profile_name: year.into(),
+                blueprint_json: blueprint.to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!plan.can_import);
+        assert!(plan.actions.iter().any(|item| {
+            item.action == "conflict" && item.resource == "global/received_lines"
+        }));
+    }
     import(db, "global", received.to_string(), actor).await;
-    let path = std::env::var("CONNECT_ERP").unwrap();
-    let mut blueprint: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     // Round-tripping imports three years in a single test. Keep the actual
     // table definitions, without provisioning unrelated modules each time.
     // Review and approval use the complete fiscal profile.
@@ -148,6 +175,11 @@ pub(in crate::modules::connect_tables) async fn import_year(
             .map(|target| target.table.as_ref().unwrap().name.as_str())
             .collect::<std::collections::HashSet<_>>();
         only_tables(&mut blueprint, &names);
+        // Saving the connection adds the link back and the remembered table.
+        let back = &def.groups[1].link_back.as_ref().unwrap().name;
+        for table in blueprint["tables"].as_array_mut().unwrap() {
+            table["columns"].as_array_mut().unwrap().retain(|c| c["name"] != back.as_str());
+        }
     }
     import(db, year, blueprint.to_string(), actor).await;
 }
@@ -156,12 +188,12 @@ async fn receipt_roundtrip(pool: PgPool) {
     let (db, writer) = database::setup(&pool, &[]).await;
     let year = "year_one";
     let mut def: api::Connection =
-        serde_json::from_str(include_str!("prijem_tovaru.json")).unwrap();
+        serde_json::from_value(year_file()["profile"]["table_connections"][0].take()).unwrap();
     import_year(&db, writer.actor, year, Some(&def)).await;
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, year).await.unwrap();
     def.profile = year.into();
-    let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Preset)
+    let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Put)
         .await
         .unwrap();
     validate::check(&def, &catalog).unwrap();
@@ -317,7 +349,6 @@ async fn invalid_bindings_and_stale_edits_are_refused(pool: PgPool) {
     .await;
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, PROFILE).await.unwrap();
-    assert!(presets(&mut tx, schema, PROFILE).await.unwrap().is_empty());
     let mut def: api::Connection = serde_json::from_value(serde_json::json!({
         "name":"connection", "profile": PROFILE, "source":{"name":"setup_documents"},
         "groups":[{"key":"record","main":"entry","link_back":{"name":"Document"},

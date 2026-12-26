@@ -17,7 +17,6 @@ use super::{invalid, problem};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Existing,
-    Preset,
     Put,
 }
 
