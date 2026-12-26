@@ -877,20 +877,51 @@ pub(crate) async fn guard_result_refresh(
     guard_stored_owners(tx, &source, table_id, policy, row_id).await
 }
 
-pub(crate) async fn guard_ledger_projection(
+async fn ledger_policy(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    row_id: i64,
-    target_physical_columns: &[String],
-) -> Result<(), Status> {
+) -> Result<(i64, TableLifecyclePolicy), Status> {
     let (schema_id, value): (i64, serde_json::Value) = sqlx::query_as(
         "SELECT schema_id, lifecycle_policy FROM table_definitions WHERE id = $1 FOR SHARE",
     )
     .bind(table_definition_id)
     .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let policy = crate::table_definition::lifecycle_policy::read_lifecycle_policy(table_definition_id, value)?;
+    Ok((schema_id, policy))
+}
+
+pub(crate) async fn guard_ledger_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    row_id: i64,
+    target_physical_columns: &[String],
+) -> Result<(), Status> {
+    let (schema_id, policy) = ledger_policy(tx, table_definition_id).await?;
     guard_result_refresh(tx, schema_id, table_definition_id, row_id, &policy).await?;
     guard_row_mutation(tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update).await
+}
+
+/// Only the enum ledger's own column may follow postings through a freeze.
+/// The caller has locked the target row and ruled out retirement.
+pub(crate) async fn guard_enum_ledger_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    row_id: i64,
+    column: &str,
+) -> Result<(), Status> {
+    let (schema_id, policy) = ledger_policy(tx, table_id).await?;
+    let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
+    reject_sealed(&locks)?;
+    if let Some(lock) = locks.iter().find(|lock| {
+        lock.lock_level == RowLockLevel::Columns && lock.locked_columns.iter().any(|name| name == column)
+    }) {
+        return Err(column_locked(tx, table_id, lock, column).await);
+    }
+    if policy.owner_link_column.is_some() {
+        let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+        lock_stored_owners(tx, &source, table_id, &policy, row_id, OwnerAccess::EnumLedger).await?;
+    }
+    Ok(())
 }
 
 /// Explains a write the row lock triggers refused.
@@ -905,7 +936,7 @@ pub fn immutability_status(error: &sqlx::Error) -> Option<Status> {
     ))
 }
 
-fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
+fn reject_sealed(locks: &[RowLockRecord]) -> Result<(), Status> {
     if let Some(lock) = locks
         .iter()
         .find(|lock| lock.lock_level == RowLockLevel::Sealed)
@@ -916,6 +947,11 @@ fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
             &[("owner", lock.owner())],
         ));
     }
+    Ok(())
+}
+
+fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
+    reject_sealed(locks)?;
     if let Some(lock) = locks
         .iter()
         .find(|lock| lock.lock_level == RowLockLevel::Frozen)
@@ -1127,6 +1163,7 @@ pub(crate) async fn owner_link(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OwnerAccess {
     Change,
+    EnumLedger,
     Reference,
     CheckEditable,
 }
@@ -1158,7 +1195,7 @@ async fn lock_owners(
         // Serialize changes to the same tree, but allow independent references
         // to coexist with each other and with ledger balance updates.
         let lock = match access {
-            OwnerAccess::Change | OwnerAccess::CheckEditable => "NO KEY UPDATE",
+            OwnerAccess::Change | OwnerAccess::EnumLedger | OwnerAccess::CheckEditable => "NO KEY UPDATE",
             OwnerAccess::Reference => "KEY SHARE",
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1188,7 +1225,12 @@ async fn lock_owners(
             let state = FreezeState::parse(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
-            if retired || (access != OwnerAccess::Reference && state != FreezeState::Open) {
+            let blocked = match access {
+                OwnerAccess::Change | OwnerAccess::CheckEditable => state != FreezeState::Open,
+                OwnerAccess::EnumLedger => state == FreezeState::Sealed,
+                OwnerAccess::Reference => false,
+            };
+            if retired || blocked {
                 if access == OwnerAccess::CheckEditable {
                     return Ok(None);
                 }
@@ -1270,12 +1312,23 @@ pub(crate) async fn guard_stored_owners(
     policy: &TableLifecyclePolicy,
     row_id: i64,
 ) -> Result<Option<OwnerChain>, Status> {
+    lock_stored_owners(tx, source, table_id, policy, row_id, OwnerAccess::Change).await
+}
+
+async fn lock_stored_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    policy: &TableLifecyclePolicy,
+    row_id: i64,
+    access: OwnerAccess,
+) -> Result<Option<OwnerChain>, Status> {
     let Some(column) = &policy.owner_link_column else {
         return Ok(None);
     };
     let id = stored_parent(tx, source, column, row_id).await?.ok_or_else(missing_owner)?;
     let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-    guard_owner_chain(tx, parent, BTreeSet::from([id])).await.map(Some)
+    lock_owners(tx, parent, BTreeSet::from([id]), access).await
 }
 
 /// Check the final physical cells, including imports and script results. A

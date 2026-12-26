@@ -38,7 +38,7 @@ struct OpenedRow {
     source: TableSource,
 }
 
-/// Freezes the row for all writers, including ledger postings.
+/// Freezes the row. Only enum ledger postings can still change its values.
 pub async fn freeze_row(
     db_pool: &PgPool,
     profile_name: &str,
