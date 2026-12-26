@@ -67,6 +67,26 @@ impl Capability for ConnectTablesCapability {
         Ok(())
     }
 
+    async fn column_lock_source(
+        &self,
+        db: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        let Some((connection, source)) = super::review::lock_owner(lock) else {
+            return Ok(None);
+        };
+        sqlx::query_scalar(
+            "SELECT c.source_id FROM table_connections c
+             JOIN table_connection_reviews r ON r.connection_id = c.id
+             WHERE c.id = $1 AND r.source_id = $2",
+        )
+        .bind(connection)
+        .bind(source)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)
+    }
+
     async fn record_event(
         &self,
         tx: &mut Transaction<'_, Postgres>,

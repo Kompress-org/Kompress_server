@@ -338,7 +338,7 @@ pub(super) fn change_source(table: &api::Table) -> Status {
     )
 }
 
-fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }
@@ -465,21 +465,6 @@ pub(in crate::modules::connect_tables) async fn record_event(
     row: i64,
     event: &mut RecordEvent<'_>,
 ) -> Result<()> {
-    if let RecordEvent::ColumnLocked { lock, source_table } = event {
-        if let Some((connection, source)) = lock_owner(lock) {
-            **source_table = sqlx::query_scalar(
-                "SELECT c.source_id FROM table_connections c
-                 JOIN table_connection_reviews r ON r.connection_id = c.id
-                 WHERE c.id = $1 AND r.source_id = $2",
-            )
-            .bind(connection)
-            .bind(source)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(database)?;
-        }
-        return Ok(());
-    }
     if let RecordEvent::Saved {
         mutation,
         posted_by,
@@ -670,7 +655,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
-        RecordEvent::Saved { .. } | RecordEvent::ColumnLocked { .. } => unreachable!(),
+        RecordEvent::Saved { .. } => unreachable!(),
         RecordEvent::Prepare {
             pool,
             today,

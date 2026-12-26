@@ -8,7 +8,7 @@ mod sources;
 mod taken;
 mod write;
 
-pub(super) use taken::record_event;
+pub(super) use taken::{lock_owner, record_event};
 
 #[cfg(test)]
 mod tests;

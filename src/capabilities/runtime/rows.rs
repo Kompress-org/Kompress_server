@@ -92,6 +92,17 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    pub(crate) async fn column_lock_source(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        let Some(owner) = self.entries.iter().find(|module| module.id() == lock.owner_module) else {
+            return Ok(None);
+        };
+        owner.column_lock_source(connection, lock).await
+    }
+
     pub(crate) async fn record_event(
         &self,
         tx: &mut Transaction<'_, Postgres>,

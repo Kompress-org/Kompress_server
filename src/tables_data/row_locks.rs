@@ -830,12 +830,7 @@ pub async fn guard_row_mutation(
                 Some(column)
             }
         };
-        let mut source_table = None;
-        let event = crate::capabilities::contracts::RecordEvent::ColumnLocked {
-            lock, source_table: &mut source_table,
-        };
-        Box::pin(crate::capabilities::registry().record_event(tx, table_definition_id, row_id, event)).await?;
-        if let Some(id) = source_table
+        if let Some(id) = crate::capabilities::registry().column_lock_source(tx, lock).await?
             && let Some(table) = crate::catalog::repo::tables::name_by_id(&mut **tx, id)
                 .await.map_err(crate::error::internal)?
         {

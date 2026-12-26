@@ -2663,6 +2663,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn column_lock_source(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        match self {
+            Self::Accounting(module) => module.column_lock_source(connection, lock).await,
+            Self::ExchangeRates(module) => module.column_lock_source(connection, lock).await,
+            Self::DocumentsTypst(module) => module.column_lock_source(connection, lock).await,
+            Self::DocumentsText(module) => module.column_lock_source(connection, lock).await,
+            Self::FinancialReports(module) => module.column_lock_source(connection, lock).await,
+            Self::PostingTemplates(module) => module.column_lock_source(connection, lock).await,
+            Self::CarryManual(module) => module.column_lock_source(connection, lock).await,
+            Self::CarryAccounts(module) => module.column_lock_source(connection, lock).await,
+            Self::LegalArchive(module) => module.column_lock_source(connection, lock).await,
+            Self::ConnectTables(module) => module.column_lock_source(connection, lock).await,
+            Self::Xml(module) => module.column_lock_source(connection, lock).await,
+            Self::Einvoicing(module) => module.column_lock_source(connection, lock).await,
+            Self::Eshop(module) => module.column_lock_source(connection, lock).await,
+            Self::BankReconciliation(module) => module.column_lock_source(connection, lock).await,
+            Self::SingleEntryAccounting(module) => module.column_lock_source(connection, lock).await,
+            Self::Sales(module) => module.column_lock_source(connection, lock).await,
+            Self::Companies(module) => module.column_lock_source(connection, lock).await,
+            Self::CompanyDirectory(module) => module.column_lock_source(connection, lock).await,
+            Self::InventoryValuation(module) => module.column_lock_source(connection, lock).await,
+            Self::Pricing(module) => module.column_lock_source(connection, lock).await,
+        }
+    }
+
     pub(crate) async fn record_event(
         &self,
         tx: &mut Transaction<'_, Postgres>,

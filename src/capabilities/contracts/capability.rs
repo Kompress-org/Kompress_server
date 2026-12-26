@@ -378,6 +378,15 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// The table where a user can change the value held by this module's lock.
+    async fn column_lock_source(
+        &self,
+        _connection: &mut PgConnection,
+        _lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Option<i64>, Status> {
+        Ok(None)
+    }
+
     async fn record_event(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
