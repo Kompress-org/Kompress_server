@@ -166,6 +166,22 @@ impl Line {
 }
 
 impl Taken {
+    pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, key: &str) -> Result<Option<i64>> {
+        let saved: Option<Json<Self>> = sqlx::query_scalar(
+            "SELECT r.taken FROM table_connection_reviews r
+             JOIN table_connections c ON c.id = r.connection_id
+             WHERE c.schema_id = $1 AND c.revision = $2
+             ORDER BY r.saved_at DESC LIMIT 1",
+        )
+        .bind(scope.schema)
+        .bind(scope.definition.revision)
+        .fetch_optional(&mut *store.db)
+        .await
+        .map_err(crate::error::database)?;
+        Ok(saved.and_then(|taken| taken.rows.iter().rev().find_map(|r| r.targets.get(key).copied())))
+    }
+
+
     pub async fn load(store: &mut Store<'_>, scope: &Scope, source: i64) -> Result<Self> {
         let saved: Option<(i64, i64, Json<Self>)> = sqlx::query_as(
             "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
@@ -260,7 +276,7 @@ impl Taken {
             .ok_or_else(invalid)?;
         sqlx::query("INSERT INTO table_connection_reviews (connection_id, source_id, target_table, target_id, taken)
             VALUES ((SELECT id FROM table_connections WHERE schema_id = $1 AND name = $2), $3, $4, $5, $6)
-            ON CONFLICT (connection_id, source_id) DO UPDATE SET taken = excluded.taken")
+            ON CONFLICT (connection_id, source_id) DO UPDATE SET taken = excluded.taken, saved_at = excluded.saved_at")
             .bind(schema).bind(name).bind(self.source).bind(table).bind(target).bind(Json(self))
             .execute(db).await.map_err(crate::error::database)?;
         Ok(())

@@ -193,7 +193,7 @@ impl Plan {
                     allow_fixed: true,
                 };
                 if active {
-                    plan.line(&mut eval, group, &mut row, allowing).await?;
+                    plan.line(&mut eval, scope, group, &mut row, allowing).await?;
                     plan.review.complete &= !eval.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
@@ -288,6 +288,7 @@ impl Plan {
     async fn line(
         &mut self,
         eval: &mut Eval<'_, '_>,
+        scope: &Scope,
         group: &api::Group,
         out: &mut api::ReviewRow,
         allowing: bool,
@@ -305,7 +306,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(group, choice, main_rows.get(index).copied(), &self.memories, &self.edits, self.comparing)
+                .select(scope, group, choice, main_rows.get(index).copied(), &self.memories, &self.edits, self.comparing)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;

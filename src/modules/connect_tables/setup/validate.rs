@@ -83,7 +83,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 return Err(key_error(&target.key));
             }
             let table = require(&target.table)?;
-            if target.suggest_only && (target.can_create || !target.find.is_empty()) {
+            if target.suggest_last && (target.can_create || !target.find.is_empty()) {
                 return Err(invalid());
             }
             if sources.contains(&table.id) {

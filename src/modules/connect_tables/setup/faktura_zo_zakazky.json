@@ -16,7 +16,7 @@
         {
           "key": "seller", "label": "Vlastná firma",
           "table": {"name": "einvoice_adresar", "global": true},
-          "suggest_only": true
+          "suggest_last": true
         },
         {
           "key": "invoice", "label": "Faktúra",

@@ -35,7 +35,9 @@ CREATE TABLE table_connection_reviews (
     target_table BIGINT NOT NULL,
     target_id BIGINT NOT NULL,
     taken JSONB NOT NULL,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (connection_id, source_id),
     UNIQUE (target_table, target_id)
 );
 CREATE INDEX table_connection_reviews_rows ON table_connection_reviews USING gin ((taken->'rows') jsonb_path_ops);
+CREATE INDEX table_connection_reviews_latest ON table_connection_reviews (connection_id, saved_at DESC);
