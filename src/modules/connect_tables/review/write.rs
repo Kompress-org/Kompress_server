@@ -20,6 +20,22 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 impl Plan {
+    pub(super) async fn apply_nested(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &sqlx::PgPool,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        scope: &sources::Scope,
+        actor: Uuid,
+        preferences: &UserTablePreferences,
+    ) -> Result<()> {
+        let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
+        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+        let mut batch = RowBatch::in_transaction(pool, indexer, options, nested);
+        self.apply(&mut batch, scope.schema, &scope.definition, actor, preferences).await?;
+        batch.commit().await
+    }
+
     pub async fn apply(
         self,
         batch: &mut RowBatch<'_>,

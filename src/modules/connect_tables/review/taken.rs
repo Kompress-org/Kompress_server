@@ -261,7 +261,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
         indexer,
     } = event
     {
-        let reviews:Vec<(String,String,bool,Json<Taken>)>=sqlx::query_as(
+        let reviews: Vec<(String, String, bool, Json<Taken>)> = sqlx::query_as(
             "SELECT s.name, c.name, r.target_table = $1 AND r.target_id = $2, r.taken
              FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
              JOIN schemas s ON s.id = c.schema_id
@@ -317,24 +317,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             }
             let preferences =
                 crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
-            let nested = sqlx::Acquire::begin(&mut *tx)
-                .await
-                .map_err(crate::error::database)?;
-            let mut batch = crate::tables_data::operations::row_batch::RowBatch::in_transaction(
-                pool,
-                indexer,
-                crate::capabilities::RowOptions::new(Default::default(), vec![]),
-                nested,
-            );
-            plan.apply(
-                &mut batch,
-                scope.schema,
-                &scope.definition,
-                actor,
-                &preferences,
-            )
-            .await?;
-            batch.commit().await?;
+            plan.apply_nested(tx, pool, indexer, &scope, actor, &preferences).await?;
         }
         return Ok(());
     }
@@ -400,24 +383,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 }
             }
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
-            let nested = sqlx::Acquire::begin(&mut *tx)
-                .await
-                .map_err(crate::error::database)?;
-            let mut batch = crate::tables_data::operations::row_batch::RowBatch::in_transaction(
-                pool,
-                &indexer,
-                crate::capabilities::RowOptions::new(Default::default(), vec![]),
-                nested,
-            );
-            plan.apply(
-                &mut batch,
-                scope.schema,
-                &scope.definition,
-                taken.actor,
-                &preferences,
-            )
-            .await?;
-            batch.commit().await?;
+            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences).await?;
             sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{sealed}', 'true') WHERE target_table = $1 AND target_id = $2")
                 .bind(table).bind(row).execute(&mut **tx).await.map_err(crate::error::database)?;
         }
@@ -438,6 +404,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     .iter()
                     .find(|g| g.key == row.group)
                     .ok_or_else(invalid)?;
+                let mut seen = BTreeSet::new();
                 let name = row
                     .source
                     .iter()
@@ -528,7 +495,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 change.after = field.value.clone();
                             }
                         }
-                        if !source.changes.contains(&change) {
+                        if seen.insert(change.what.clone()) {
                             source.changes.push(change);
                         }
                     }
