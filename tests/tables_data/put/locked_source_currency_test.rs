@@ -85,6 +85,20 @@ async fn customers_and_invoices(pool: &DatabaseContext) -> String {
 }
 
 #[tokio::test]
+async fn a_linked_amount_still_requires_its_currency_source() {
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let (indexer, _rx) = mpsc::channel(16);
+    let error = post_table_data(&pool, PostTableDataRequest {
+        profile_name,
+        table_name: "invoices".into(),
+        data: row(&[("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() }))]),
+    }, &indexer).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    crate::common::close_isolated_db_and_wait(&pool).await;
+}
+
+#[tokio::test]
 async fn a_source_currency_is_final_once_a_locked_row_took_it() {
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;

@@ -737,6 +737,9 @@ pub(crate) async fn settle_row_currencies(
     data: &mut PhysicalRow<Cell>,
     current_row: Option<i64>,
 ) -> Result<(), Status> {
+    if !columns.iter().any(|column| matches!(column.row_currency, RowCurrency::Currency { .. })) {
+        return settle_source_amounts(tx, table_definition_id, qualified_table, columns, data, current_row).await;
+    }
     let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_definition_id).await?;
     for currency_mapping in columns {
         if virtual_columns.contains(&currency_mapping.physical_name) {
