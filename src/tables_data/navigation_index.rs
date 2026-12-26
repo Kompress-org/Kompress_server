@@ -178,9 +178,7 @@ pub async fn id_at_position(
     }
     let position = i64::try_from(position)
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = db_pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(crate::error::internal)?;
     let block = sqlx::query!(
@@ -263,9 +261,7 @@ pub async fn position_of_id(
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = db_pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(crate::error::internal)?;
     let counts = sqlx::query!(

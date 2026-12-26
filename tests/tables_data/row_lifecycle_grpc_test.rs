@@ -375,6 +375,24 @@ fn assert_transition(
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn record_status_returns_the_open_row_revision() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let get = common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+    };
+    let status = service.get_record_status(authenticated(writer, get)).await.unwrap().into_inner();
+    assert!(status.supported && status.dynamic);
+    assert_eq!(status.row_revision, f.revision("orders", id).await);
+    assert_eq!(status.freeze_state(), RowFreezeState::Open);
+    crate::common::close_isolated_db_and_wait(&f.pool).await;
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
     use common::proto::kompress::tables_data::{GetTableDataRequest, RetiredRecordsRequest};
     let f = Fixture::new().await;

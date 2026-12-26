@@ -88,8 +88,7 @@ pub(super) async fn get_record_status(
         db, role, &args.profile_name, &args.table_name,
     ).await?;
     require_data_scope(db, &args.profile_name).await?;
-    let mut tx = db.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = db.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await.map_err(internal)?;
     let mut result = RecordStatus::default();
     let mut attempt = None;
     let mut seen = BTreeSet::new();

@@ -17,12 +17,9 @@ use super::retry::{
 };
 
 pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Status> {
-    let mut tx = pool.begin().await.map_err(crate::error::database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
+    pool.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
         .await
-        .map_err(crate::error::database)?;
-    Ok(tx)
+        .map_err(crate::error::database)
 }
 
 /// Keep the read-plan gate through commit, including request cancellation.
