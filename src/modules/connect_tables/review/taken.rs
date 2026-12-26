@@ -191,13 +191,14 @@ impl Taken {
             .read(need(&pair.column)?)?
             .link_id())
     }
-    async fn lock(&self, db: &mut PgConnection, definition: &api::Connection) -> Result<()> {
+    async fn lock(&self, db: &mut PgConnection, connection: i64, definition: &api::Connection) -> Result<()> {
         let mut store = Store::new(db, crate::auth::rbac::SUPERADMIN);
         for group in &definition.groups {
             for target in group.targets.iter().filter(|t| t.can_create) {
                 let table = need(&target.table)?.id;
                 let relation = store.relation(table).await?;
                 let mut seen = BTreeSet::new();
+                let mut batches = BTreeMap::<Vec<String>, Vec<i64>>::new();
                 for line in self.rows.iter().filter(|r| r.group == group.key) {
                     let Some(&row) = line.targets.get(&target.key) else {
                         continue;
@@ -211,12 +212,14 @@ impl Taken {
                         .filter(|c| line.locked.contains(&c.id))
                         .map(|c| c.physical_name.clone())
                         .collect();
-                    if columns.is_empty() {
-                        continue;
+                    if !columns.is_empty() {
+                        batches.entry(columns).or_default().push(row);
                     }
+                }
+                for (columns, rows) in batches {
                     let spec = RowLockSpec {
                         owner_module: super::super::ID.into(),
-                        owner_ref: format!("{}:{}", definition.revision, self.source),
+                        owner_ref: format!("{connection}:{}", self.source),
                         lock_level: RowLockLevel::Columns,
                         locked_columns: columns,
                         locked_by: Some(self.actor),
@@ -226,7 +229,7 @@ impl Taken {
                         store.db,
                         relation.source.schema_id,
                         table,
-                        &[row],
+                        &rows,
                         &spec,
                     )
                     .await?;
@@ -286,13 +289,13 @@ impl Taken {
             .first()
             .and_then(|r| r.targets.get(main))
             .ok_or_else(invalid)?;
-        self.lock(db, definition).await?;
-        sqlx::query("INSERT INTO table_connection_reviews (connection_id, source_id, target_table, target_id, taken)
+        let connection = sqlx::query_scalar("INSERT INTO table_connection_reviews (connection_id, source_id, target_table, target_id, taken)
             VALUES ((SELECT id FROM table_connections WHERE revision = $1), $2, $3, $4, $5)
-            ON CONFLICT (connection_id, source_id) DO UPDATE SET taken = excluded.taken, saved_at = excluded.saved_at")
-            .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(self))
-            .execute(db).await.map_err(crate::error::database)?;
-        Ok(())
+            ON CONFLICT (connection_id, source_id) DO UPDATE SET taken = excluded.taken, saved_at = excluded.saved_at
+            RETURNING connection_id")
+            .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
+            .fetch_one(&mut *db).await.map_err(database)?;
+        self.lock(db, connection, definition).await
     }
 }
 
@@ -375,12 +378,12 @@ pub(in crate::modules::connect_tables) async fn record_event(
         indexer,
     } = event
     {
-        let definitions: Vec<(String, Json<api::Connection>)> = sqlx::query_as(
-            "SELECT s.name, c.definition FROM table_connection_tables t
+        let definitions: Vec<(i64, String, Json<api::Connection>)> = sqlx::query_as(
+            "SELECT c.id, s.name, c.definition FROM table_connection_tables t
              JOIN table_connections c ON c.id = t.connection_id JOIN schemas s ON s.id = c.schema_id
              WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}' ORDER BY c.id FOR SHARE OF c",
         ).bind(table).fetch_all(&mut **tx).await.map_err(database)?;
-        for (profile, Json(def)) in definitions {
+        for (connection, profile, Json(def)) in definitions {
             let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
@@ -417,10 +420,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 store.lock(need(&def.source)?.id, source).await?;
                 let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                     "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
-                     JOIN table_connections c ON c.id = r.connection_id
-                     WHERE c.revision = $1 AND r.source_id = $2",
+                     WHERE r.connection_id = $1 AND r.source_id = $2",
                 )
-                .bind(scope.definition.revision)
+                .bind(connection)
                 .bind(source)
                 .fetch_optional(&mut *store.db)
                 .await
@@ -435,9 +437,8 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             let current = store.get(table, row).await?;
                             let relation = store.relation(table).await?;
                             let inputs: Vec<i64> = sqlx::query_scalar(
-                                "SELECT column_id FROM table_connection_columns t
-                                 JOIN table_connections c ON c.id = t.connection_id WHERE c.revision = $1"
-                            ).bind(scope.definition.revision).fetch_all(&mut *store.db).await.map_err(database)?;
+                                "SELECT column_id FROM table_connection_columns WHERE connection_id = $1"
+                            ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
                             if !relation.columns.iter().any(|c| {
                                 inputs.contains(&c.id)
                                     && current.cells.get(&c.id).is_some_and(|now| {
@@ -457,8 +458,10 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             Code::FailedPrecondition,
                             if sent {
                                 "server-connect-sent"
-                            } else {
+                            } else if locks.iter().any(|l| l.held_for_delivery()) {
                                 "server-connect-sending"
+                            } else {
+                                "server-connect-locked"
                             },
                         ));
                     }
@@ -466,15 +469,15 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 }
                 let actor = actor.unwrap_or(taken.actor);
                 sync(
-                    tx, pool, indexer, &scope, source, taken, actor, deleting, None,
+                    tx, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
                 )
                 .await?;
             }
         }
         return Ok(());
     }
-    let found: Option<(String, String, Json<Taken>)> = sqlx::query_as(
-        "SELECT s.name, c.name, r.taken FROM table_connection_reviews r
+    let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
+        "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
          WHERE r.target_table = $1 AND r.target_id = $2 FOR SHARE OF c",
     )
@@ -483,9 +486,12 @@ pub(in crate::modules::connect_tables) async fn record_event(
     .fetch_optional(&mut **tx)
     .await
     .map_err(database)?;
-    let Some((profile, name, Json(taken))) = found else {
+    let Some((connection, profile, name, Json(taken))) = found else {
         return Ok(());
     };
+    if let RecordEvent::Prepare { follows, .. } = event {
+        **follows = true;
+    }
     if taken.sealed {
         return Ok(());
     }
@@ -496,7 +502,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
         RecordEvent::Prepare {
             pool,
             today,
-            follows,
+            ..
         } => {
             let schema = store.relation(table).await?.source.schema_id;
             if row_locks::list_row_locks(store.db, schema, table, row)
@@ -506,7 +512,6 @@ pub(in crate::modules::connect_tables) async fn record_event(
             {
                 return Ok(());
             }
-            **follows = true;
             store
                 .lock(need(&scope.definition.source)?.id, taken.source)
                 .await?;
@@ -517,6 +522,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 pool,
                 &indexer,
                 &scope,
+                connection,
                 taken.source,
                 taken,
                 actor,
@@ -567,10 +573,10 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 }
             }
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
-            unlock(tx, scope.definition.revision, taken.source).await?;
+            unlock(tx, connection, taken.source).await?;
             plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences)
                 .await?;
-            taken.lock(tx, &scope.definition).await?;
+            taken.lock(tx, connection, &scope.definition).await?;
             sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{sealed}', 'true') WHERE target_table = $1 AND target_id = $2")
                 .bind(table).bind(row).execute(&mut **tx).await.map_err(crate::error::database)?;
         }
@@ -583,6 +589,7 @@ async fn sync(
     pool: &sqlx::PgPool,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     scope: &Scope,
+    connection: i64,
     source: i64,
     previous: Taken,
     actor: uuid::Uuid,
@@ -611,14 +618,12 @@ async fn sync(
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(());
     }
-    let revision = scope.definition.revision;
-    unlock(tx, revision, source).await?;
+    unlock(tx, connection, source).await?;
     if plan.taken.is_none() {
         sqlx::query(
-            "DELETE FROM table_connection_reviews WHERE connection_id =
-            (SELECT id FROM table_connections WHERE revision = $1) AND source_id = $2",
+            "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",
         )
-        .bind(revision)
+        .bind(connection)
         .bind(source)
         .execute(&mut **tx)
         .await
@@ -628,8 +633,8 @@ async fn sync(
         .await
 }
 
-async fn unlock(db: &mut PgConnection, revision: i64, source: i64) -> Result<()> {
+async fn unlock(db: &mut PgConnection, connection: i64, source: i64) -> Result<()> {
     sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'")
-        .bind(super::super::ID).bind(format!("{revision}:{source}")).execute(db).await.map_err(database)?;
+        .bind(super::super::ID).bind(format!("{connection}:{source}")).execute(db).await.map_err(database)?;
     Ok(())
 }

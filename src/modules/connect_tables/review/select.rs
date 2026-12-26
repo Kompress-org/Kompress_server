@@ -132,9 +132,19 @@ impl Eval<'_, '_> {
             if let Some(id) = id {
                 // A draft keeps an address that was retired after it was written.
                 let filter = Filter { id: Some(id), include_retired: scope.definition.follow, ..Default::default() };
-                let Some(row) = self.store.rows(table, filter).await?.pop() else {
-                    if scope.definition.follow && !t.can_create { continue; }
-                    return Err(missing());
+                // Multiple lines can share one target, such as a VAT row.
+                let shared = scope.definition.follow && t.key != group.main;
+                let row = if shared && let Some(row) = self.store.shared_targets.get(&(table, id)) {
+                    row.clone()
+                } else {
+                    let Some(row) = self.store.rows(table, filter).await?.pop() else {
+                        if scope.definition.follow && !t.can_create { continue; }
+                        return Err(missing());
+                    };
+                    if shared {
+                        self.store.shared_targets.insert((table, id), row.clone());
+                    }
+                    row
                 };
                 self.rows.insert(t.key.clone(), link(row.id));
                 picks.insert(

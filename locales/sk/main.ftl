@@ -3487,4 +3487,5 @@ server-connect-review-duplicate = Uloženej voľbe zodpovedá viacero riadkov. O
 server-connect-review-calculation = Skontrolujte čísla. Výsledok je príliš veľký alebo je deliteľ nulový.
 server-row-lock-source = Urobte túto zmenu v zdrojovej tabuľke { $table }.
 server-connect-sending = Faktúra sa odosiela. Teraz ju nemožno zmeniť.
+server-connect-locked = Faktúra je uzamknutá. Najprv ju odomknite.
 server-connect-sent = Faktúra už bola odoslaná. Opravte ju dobropisom.

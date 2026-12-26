@@ -1399,6 +1399,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(ready.xml.as_bytes());
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
@@ -1460,6 +1461,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &saved, layout: saved.primary_layout(), schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
@@ -1661,6 +1663,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
@@ -1695,6 +1698,7 @@ pub(super) mod database {
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
@@ -1727,6 +1731,7 @@ pub(super) mod database {
         let mut connection = db.acquire().await.unwrap();
         let xml = checked.xml;
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
@@ -1948,6 +1953,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
@@ -2989,6 +2995,7 @@ pub(super) mod database {
         let original = xml::export_template_on(&mut tx, schema, &template, record).await.unwrap().xml;
         let hash = crate::digest::sha256_hex(original.as_bytes());
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            follows: false,
             sandbox: false,
             schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
@@ -3475,6 +3482,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                follows: false,
                 sandbox: false,
                 channel: &channel, layout: channel.primary_layout(),
                 schema_id,

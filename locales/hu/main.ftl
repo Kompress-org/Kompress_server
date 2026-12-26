@@ -3487,4 +3487,5 @@ server-connect-review-duplicate = Több sor is megfelel a mentett választásnak
 server-connect-review-calculation = Ellenőrizze a számokat. Az eredmény túl nagy vagy az osztó nulla.
 server-row-lock-source = A módosítást a(z) { $table } forrástáblában végezze el.
 server-connect-sending = A számla küldése folyamatban van. Most nem módosítható.
+server-connect-locked = A számla zárolva van. Először oldja fel a zárolást.
 server-connect-sent = A számlát már elküldték. A javításhoz állítson ki jóváíró számlát.

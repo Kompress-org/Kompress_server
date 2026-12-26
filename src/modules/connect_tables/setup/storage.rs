@@ -42,21 +42,43 @@ pub(super) async fn revision(
     }
 }
 
+fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
+    fn created(group: &api::Group) -> BTreeSet<(&str, Option<i64>, Option<i64>)> {
+        group.targets.iter().filter(|t| t.can_create)
+            .map(|t| (t.key.as_str(), t.table.as_ref().map(|t| t.id), t.reached_by.as_ref().map(|c| c.id)))
+            .collect()
+    }
+
+    next.follow
+        && saved.source.as_ref().map(|t| t.id) == next.source.as_ref().map(|t| t.id)
+        && saved.groups.first().map(|g| &g.key) == next.groups.first().map(|g| &g.key)
+        && saved.groups.len() == next.groups.len()
+        && saved.groups.iter().all(|group| next.groups.iter().any(|g| {
+            g.key == group.key && g.main == group.main
+                && g.each.as_ref().map(|c| c.id) == group.each.as_ref().map(|c| c.id)
+                && g.link_back.as_ref().map(|c| c.id) == group.link_back.as_ref().map(|c| c.id)
+                && created(g) == created(group)
+        }))
+}
+
 pub(super) async fn protect_links(
     conn: &mut PgConnection,
+    id: i64,
     saved: &api::Connection,
     replacement: Option<&api::Connection>,
 ) -> Result<(), Status> {
     if saved.follow {
+        if replacement.is_some_and(|next| keeps_drafts(saved, next)) {
+            return Ok(());
+        }
         // Column locks have no freeze state to undo. A global draft can be
         // owned by a connection in any year.
         sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND lock_level = 'columns'
                      AND owner_ref LIKE $2")
-            .bind(super::super::ID).bind(format!("{}:%", saved.revision))
+            .bind(super::super::ID).bind(format!("{id}:%"))
             .execute(&mut *conn).await.map_err(database)?;
-        sqlx::query("DELETE FROM table_connection_reviews WHERE connection_id =
-                     (SELECT id FROM table_connections WHERE revision = $1)")
-            .bind(saved.revision).execute(conn).await.map_err(database)?;
+        sqlx::query("DELETE FROM table_connection_reviews WHERE connection_id = $1")
+            .bind(id).execute(conn).await.map_err(database)?;
         return Ok(());
     }
     for group in &saved.groups {
@@ -87,7 +109,7 @@ pub(super) async fn delete(
 ) -> Result<(), Status> {
     let (id, saved) = revision(conn, schema, &request.name, request.revision, "")
         .await?.ok_or_else(stale)?;
-    protect_links(conn, &saved, None).await?;
+    protect_links(conn, id, &saved, None).await?;
     sqlx::query("DELETE FROM table_connections WHERE id = $1")
         .bind(id).execute(conn).await.map_err(database)?;
     Ok(())

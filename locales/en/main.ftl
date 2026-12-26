@@ -3487,4 +3487,5 @@ server-connect-review-duplicate = Several rows match the same remembered choice.
 server-connect-review-calculation = Check the numbers. The result is too large or the divisor is zero.
 server-row-lock-source = Make this change in the source table { $table }.
 server-connect-sending = This invoice is being sent. You cannot change it now.
+server-connect-locked = This invoice is locked. Please unlock it first.
 server-connect-sent = This invoice has been sent. Correct it with a credit note.

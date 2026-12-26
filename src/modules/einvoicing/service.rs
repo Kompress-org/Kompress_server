@@ -164,7 +164,29 @@ impl Prepared {
         self.channel == other.channel && self.layout == other.layout && self.schema_id == other.schema_id
             && self.table_id == other.table_id && self.record_id == other.record_id
             && self.source_table_ids == other.source_table_ids
-            && self.xml == other.xml
+            && self.follows == other.follows && self.xml == other.xml
+    }
+
+    async fn reserve(
+        self,
+        tx: &mut PgConnection,
+        sandbox: bool,
+        document_sha256: &str,
+        request_sha256: &str,
+    ) -> Result<Option<storage::Reservation>, Status> {
+        storage::begin_delivery(tx, BeginDelivery {
+            follows: self.follows,
+            sandbox,
+            channel: &self.channel,
+            layout: self.layout,
+            record_id: self.record_id,
+            schema_id: self.schema_id,
+            table_id: self.table_id,
+            source_table_ids: &self.source_table_ids,
+            request_sha256,
+            xml: &self.xml,
+            document_sha256,
+        }).await
     }
 
     fn can_send(&self) -> bool {
@@ -236,10 +258,9 @@ async fn prepare(
     let event = crate::capabilities::contracts::RecordEvent::Prepare { pool: db.pool(), today, follows: &mut follows };
     crate::capabilities::registry().record_event(tx, root.table_id, record_id, event).await?;
     let freeze_state = match operation {
-        Operation::Send if follows => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, None).await?,
-        Operation::Preview => row_lifecycle::preview_for_check(tx, profile, &root.table_name, record_id).await?,
-        Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
-        Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
+        Operation::Check(actor) if !follows => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
+        Operation::Send => storage::lock_source(tx, root.table_id, record_id, follows).await?.1,
+        _ => row_lifecycle::preview_for_check(tx, profile, &root.table_name, record_id).await?,
     };
     let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id, true).await?;
     let (layout, template) = select_layout(tx, schema_id, &channel, record_id, template).await?;
@@ -375,6 +396,23 @@ async fn prepare_send(
     prepare(tx, db, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
 }
 
+#[cfg(test)]
+pub(crate) async fn reserve_for_test(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+    record: i64,
+    sandbox: bool,
+) -> storage::Reservation {
+    let mut tx = write_transaction::begin(db).await.unwrap();
+    let prepared = prepare(&mut tx, db, profile, channel, record, Operation::Send, jiff::Zoned::now().date())
+        .await.unwrap();
+    let digest = crate::digest::sha256_hex(prepared.xml.as_bytes());
+    let reservation = prepared.reserve(&mut tx, sandbox, &digest, &digest).await.unwrap().unwrap();
+    write_transaction::commit(tx, None).await.unwrap();
+    reservation
+}
+
 /// Sends a record unless its check found errors or it was already sent.
 /// Without a delivery in the answer nothing was sent; the check says why.
 pub(crate) async fn send_document(
@@ -437,22 +475,7 @@ pub(crate) async fn send_document(
         if !check.can_send {
             return Ok((check, None));
         }
-        let reservation = storage::begin_delivery(
-            &mut tx,
-            BeginDelivery {
-                sandbox: sandbox.unwrap_or(false),
-                channel,
-                layout: current.layout,
-                record_id,
-                schema_id: prepared.schema_id,
-                table_id: prepared.table_id,
-                source_table_ids: &prepared.source_table_ids,
-                request_sha256: &request_sha256,
-                xml: &prepared.xml,
-                document_sha256: &document_sha256,
-            },
-        )
-        .await?;
+        let reservation = current.reserve(&mut tx, sandbox.unwrap_or(false), &document_sha256, &request_sha256).await?;
         if reservation.is_some() {
             write_transaction::commit(tx, actor).await?;
         } else {

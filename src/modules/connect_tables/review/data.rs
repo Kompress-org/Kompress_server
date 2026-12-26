@@ -150,6 +150,7 @@ pub(super) struct Store<'a> {
     pub role: &'a str,
     pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
+    pub shared_targets: HashMap<(i64, i64), Record>,
     labels: HashMap<(i64, i64), String>,
     checked_labels: HashSet<i64>,
 }
@@ -161,6 +162,7 @@ impl<'a> Store<'a> {
             role,
             today: jiff::Zoned::now().date(),
             relations: HashMap::new(),
+            shared_targets: HashMap::new(),
             labels: HashMap::new(),
             checked_labels: HashSet::new(),
         }

@@ -69,8 +69,8 @@ pub(super) async fn put(
     let existing = storage::revision(tx, schema, &def.name, def.revision, previous).await?;
     let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Put).await?;
     let changes = validate::check(&def, &catalog)?;
-    if let Some((_, saved)) = &existing {
-        storage::protect_links(tx, saved, Some(&def)).await?;
+    if let Some((id, saved)) = &existing {
+        storage::protect_links(tx, *id, saved, Some(&def)).await?;
     }
     if !changes.links.is_empty() || !changes.tables.is_empty() {
         changes.apply(tx, &def.profile).await?;

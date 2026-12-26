@@ -600,6 +600,7 @@ pub(super) async fn lock_channel(
 
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
+    pub follows: bool,
     pub sandbox: bool,
     pub channel: &'a Channel,
     pub layout: Layout,
@@ -622,13 +623,14 @@ pub(super) async fn lock_source(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     record_id: i64,
+    follows: bool,
 ) -> Result<(TableSource, FreezeState), Status> {
     let source = table_source::load(&mut **tx, table_id).await?;
     let Some((false, _)) = row_locks::lock_physical_row(tx, &source, record_id).await? else {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-row-lock-row-missing"));
     };
     let state = row_lifecycle::invoice_state(tx, &source, record_id).await?;
-    if state == FreezeState::Open {
+    if !follows && state == FreezeState::Open {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-check-first"));
     }
     Ok((source, state))
@@ -779,8 +781,8 @@ pub(crate) async fn begin_delivery(
     let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
     super::postman::require_active(delivery.channel)?;
     // Always lock the source before claiming a delivery or its retry key.
-    let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id).await?;
-    if state != FreezeState::Sealed {
+    let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id, delivery.follows).await?;
+    if !delivery.follows && state != FreezeState::Sealed {
         row_lifecycle::ensure_manual_lock(&mut tx, &source, delivery.table_id, delivery.record_id).await?;
     }
     let replay = (delivery.channel.protocol == Protocol::Ipostar).then_some(digital_postman::Kind::Ipostar);
