@@ -1,5 +1,5 @@
 use super::{
-    data::{Record, Store},
+    data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
     sources::Scope,
     *,
@@ -194,7 +194,12 @@ impl Taken {
     async fn lock(&self, db: &mut PgConnection, connection: i64, definition: &api::Connection) -> Result<()> {
         let mut store = Store::new(db, crate::auth::rbac::SUPERADMIN);
         for group in &definition.groups {
-            for target in group.targets.iter().filter(|t| t.can_create) {
+            for target in &group.targets {
+                let sealed = self.sealed && !target.can_create
+                    && (!target.on_seal.is_empty() || target.seal_date.is_some());
+                if !target.can_create && !sealed {
+                    continue;
+                }
                 let table = need(&target.table)?.id;
                 let relation = store.relation(table).await?;
                 let mut seen = BTreeSet::new();
@@ -203,13 +208,13 @@ impl Taken {
                     let Some(&row) = line.targets.get(&target.key) else {
                         continue;
                     };
-                    if !self.created.contains(&(target.key.clone(), row)) || !seen.insert(row) {
+                    if (!sealed && !self.created.contains(&(target.key.clone(), row))) || !seen.insert(row) {
                         continue;
                     }
                     let columns: Vec<_> = relation
                         .columns
                         .iter()
-                        .filter(|c| line.locked.contains(&c.id))
+                        .filter(|c| sealed || line.locked.contains(&c.id))
                         .map(|c| c.physical_name.clone())
                         .collect();
                     if !columns.is_empty() {
@@ -223,7 +228,11 @@ impl Taken {
                         lock_level: RowLockLevel::Columns,
                         locked_columns: columns,
                         locked_by: Some(self.actor),
-                        reason: format!("source:{}", need(&definition.source)?.name),
+                        reason: if sealed {
+                            String::new()
+                        } else {
+                            format!("source:{}", need(&definition.source)?.name)
+                        },
                     };
                     row_locks::acquire_row_locks_batch_in_tx(
                         store.db,
@@ -364,6 +373,19 @@ async fn guard_added(
     Ok(())
 }
 
+fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
+    let mut values = Values::new();
+    for pair in &target.on_seal {
+        let c = need(&pair.column)?;
+        let Kind::Fixed(value) = need(&need(&pair.value)?.kind)? else {
+            return Err(invalid());
+        };
+        let column = relation.column(c.id)?;
+        values.insert(c.id, fit(input(value, Some(column))?, column)?);
+    }
+    Ok(values)
+}
+
 pub(in crate::modules::connect_tables) async fn record_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table: i64,
@@ -372,6 +394,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
 ) -> Result<()> {
     if let RecordEvent::Saved {
         mutation,
+        posted_by,
         previous,
         pool,
         actor,
@@ -409,7 +432,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 }
             }
             if sources.is_empty() {
-                if deleting.is_none() {
+                if deleting.is_none() && posted_by.is_none() {
                     guard_added(&mut store, &def, table, row, *previous).await?;
                 }
                 continue;
@@ -429,6 +452,16 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 .map_err(database)?;
                 let mut taken = Taken::default();
                 if let Some((target, id, Json(saved))) = saved {
+                    let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
+                        (!t.on_seal.is_empty() || t.seal_date.is_some())
+                            && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
+                    });
+                    // The seal records its targets before their postings raise this event.
+                    if saved.sealed && let Some((_, record)) = *posted_by
+                        && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
+                    {
+                        continue;
+                    }
                     let schema = store.relation(target).await?.source.schema_id;
                     let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
                     if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
@@ -442,8 +475,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             if !relation.columns.iter().any(|c| {
                                 inputs.contains(&c.id)
                                     && current.cells.get(&c.id).is_some_and(|now| {
-                                        let old =
-                                            before.get(&c.physical_name).unwrap_or(&Cell::Empty);
+                                        let Some(old) = before.get(&c.physical_name) else {
+                                            return false;
+                                        };
                                         !old.same_value(now)
                                             && !(old.is_empty() && *now == Cell::Boolean(false))
                                             && !(now.is_empty() && *old == Cell::Boolean(false))
@@ -464,6 +498,18 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 "server-connect-locked"
                             },
                         ));
+                    }
+                    if let Some((posting, record)) = *posted_by {
+                        for target in postings.filter(|t| !t.on_seal.is_empty()) {
+                            let filter = Filter { id: Some(record), ..Default::default() };
+                            let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
+                            let relation = store.relation(posting).await?;
+                            if seal_values(target, &relation)?.iter().any(|(id, value)| {
+                                posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                            }) {
+                                return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-after-send"));
+                            }
+                        }
                     }
                     taken = saved;
                 }
@@ -486,7 +532,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
     .fetch_optional(&mut **tx)
     .await
     .map_err(database)?;
-    let Some((connection, profile, name, Json(taken))) = found else {
+    let Some((connection, profile, name, Json(mut taken))) = found else {
         return Ok(());
     };
     if let RecordEvent::Prepare { follows, .. } = event {
@@ -539,31 +585,45 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 .map_err(crate::error::internal)?
                 .date();
             let mut plan = plan::Plan::default();
-            for target in scope
-                .definition
-                .groups
-                .iter()
-                .flat_map(|g| &g.targets)
-                .filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some())
-            {
-                let table = need(&target.table)?;
-                let relation = store.relation(table.id).await?;
-                let mut values = evaluate::Values::new();
-                if let Some(c) = &target.seal_date {
-                    values.insert(c.id, Cell::Temporal(date.to_string()));
-                }
-                for pair in &target.on_seal {
-                    let c = need(&pair.column)?;
-                    let api::value::Kind::Fixed(value) = need(&need(&pair.value)?.kind)? else {
-                        return Err(invalid());
+            let root = store.get(need(&scope.definition.source)?.id, taken.source).await?;
+            let mut earlier = std::collections::HashMap::new();
+            for group in &scope.definition.groups {
+                for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
+                    let table = need(&target.table)?;
+                    let relation = store.relation(table.id).await?;
+                    let mut values = seal_values(target, &relation)?;
+                    if let Some(c) = &target.seal_date {
+                        values.insert(c.id, Cell::Temporal(date.to_string()));
+                    }
+                    let children;
+                    let sources = if !target.can_create && let Some(each) = &group.each {
+                        children = store.rows(need(&each.table)?.id, Filter::linked(each, root.id)).await?;
+                        children.as_slice()
+                    } else {
+                        std::slice::from_ref(&root)
                     };
-                    let column = relation.column(c.id)?;
-                    values.insert(c.id, evaluate::fit(input(value, Some(column))?, column)?);
-                }
-                for line in &taken.rows {
-                    if let Some(&id) = line.targets.get(&target.key)
-                        && write::revision(store.db, table.id, id).await?.is_some()
-                    {
+                    for line in taken.rows.iter_mut().filter(|r| r.group == group.key) {
+                        let id = if target.can_create {
+                            let Some(&id) = line.targets.get(&target.key) else { continue };
+                            if write::revision(store.db, table.id, id).await?.is_none() {
+                                continue;
+                            }
+                            id
+                        } else {
+                            let source = sources.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
+                            let mut rows = earlier.clone();
+                            rows.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
+                            let mut eval = Eval {
+                                store: &mut store, root: &root, source, sources, rows,
+                                answer: &api::Answer::default(), numbers: &mut Default::default(),
+                                parts: vec![], defaults: Default::default(), questions: vec![],
+                                missing_result: false, allow_fixed: true,
+                            };
+                            let found = eval.find(table.id, &target.find, None, &[]).await?;
+                            let id = found.agreed().ok_or_else(missing)?.id;
+                            line.targets.insert(target.key.clone(), id);
+                            id
+                        };
                         plan.edits.push(plan::Edit {
                             table: table.clone(),
                             row: Some(id),
@@ -571,14 +631,18 @@ pub(in crate::modules::connect_tables) async fn record_event(
                         });
                     }
                 }
+                if group.each.is_none() && let Some(line) = taken.rows.iter().find(|r| r.group == group.key) {
+                    earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
+                }
             }
+            taken.sealed = true;
+            sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
+                .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             unlock(tx, connection, taken.source).await?;
             plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences)
                 .await?;
             taken.lock(tx, connection, &scope.definition).await?;
-            sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{sealed}', 'true') WHERE target_table = $1 AND target_id = $2")
-                .bind(table).bind(row).execute(&mut **tx).await.map_err(crate::error::database)?;
         }
     }
     Ok(())

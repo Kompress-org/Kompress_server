@@ -2,7 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
@@ -17,7 +17,7 @@ use crate::steel::builtins::functions::{
     QuantityLedgerEffect, QuantityLedgerOperation, ScriptLedgerAmount,
 };
 
-use super::super::{ContributionOrigin, TouchedTarget};
+use super::super::{ContributionOrigin, TouchedTargets};
 use super::ledger::{post_column_money_entry, post_quantity_entry_in_transaction};
 use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
@@ -103,7 +103,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query_as!(
         StoredContributionRow,
@@ -312,7 +312,7 @@ pub(crate) async fn reverse_row_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     source_row_revision: i64,
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut TouchedTargets,
 ) -> Result<(), Status> {
     let rows = sqlx::query_as!(
         StoredContributionRow,
@@ -618,13 +618,14 @@ async fn lock_target_row(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &ResolvedTarget,
-) -> Result<(), Status> {
+) -> Result<Decimal, Status> {
     let sql = format!(
-        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted, {}::numeric FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        quote_identifier(&target.physical_column),
         quote_identifier(profile_name),
         quote_identifier(&target.table_name)
     );
-    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+    let (deleted, held) = sqlx::query_as::<_, (bool, StoredDecimal)>(sqlx::AssertSqlSafe(sql))
         .bind(target.row_id)
         .fetch_optional(&mut **tx)
         .await
@@ -653,7 +654,7 @@ async fn lock_target_row(
             ],
         ));
     }
-    Ok(())
+    Ok(held.0)
 }
 
 async fn apply_delta(
@@ -663,12 +664,12 @@ async fn apply_delta(
     delta: Contribution,
     corrects_entry_id: Option<i64>,
     source: &LedgerSource,
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut TouchedTargets,
 ) -> Result<Option<i64>, Status> {
     if delta.is_zero() {
         return Ok(None);
     }
-    lock_target_row(tx, profile_name, target).await?;
+    let held = lock_target_row(tx, profile_name, target).await?;
     crate::tables_data::row_locks::guard_ledger_projection(
         tx,
         target.table_definition_id,
@@ -676,7 +677,7 @@ async fn apply_delta(
         std::slice::from_ref(&target.physical_column),
     )
     .await?;
-    touched.insert((target.table_definition_id, target.row_id));
+    touched.rows.insert((target.table_definition_id, target.row_id));
     let name = super::column_ledger_name(
         target.table_definition_id, target.row_id, &target.physical_column,
     );
@@ -730,6 +731,21 @@ async fn apply_delta(
                 ))
             })
         })?;
+    if held != balance {
+        let cell = |value: Decimal| -> Result<Cell, Status> {
+            Ok(match &target.contribution {
+                Contribution::Money(amount) => Cell::Money(IsoMoney::from_decimal(value, amount.currency())),
+                Contribution::Quantity { kind: QuantityKind::Integer, .. } => {
+                    Cell::Integer(i64::try_from(value).map_err(crate::error::internal)?)
+                }
+                Contribution::Quantity { .. } => Cell::Decimal(value),
+            })
+        };
+        touched.changes.push((
+            (target.table_definition_id, target.row_id), target.physical_column.clone(),
+            cell(held)?, cell(balance)?,
+        ));
+    }
     enqueue_search_index_job(
         tx,
         profile_name,

@@ -629,16 +629,17 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
+    if restore_terms.is_some() && !touched_ledger_targets.rows.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
-        stock.finish(&mut **tx, &touched_ledger_targets).await?;
+        stock.finish(&mut **tx, &touched_ledger_targets.rows).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     let event = crate::capabilities::contracts::RecordEvent::Saved {
+        posted_by: None,
         mutation: crate::capabilities::RowMutation::Insert,
         previous: None,
         pool: db_pool,
@@ -646,6 +647,9 @@ async fn post_table_data_attempt(
         indexer: indexer_tx,
     };
     Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, inserted_id, event)).await?;
+    super::live_results::ledger_events(
+        tx, touched_ledger_targets, (table_def.id, inserted_id), db_pool, selected_by_user_id, indexer_tx,
+    ).await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

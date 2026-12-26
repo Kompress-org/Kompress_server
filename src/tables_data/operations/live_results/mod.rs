@@ -29,8 +29,8 @@ use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::ledgers::TouchedTarget;
-pub(super) use hooks::{after_write, run as run_callbacks};
+use crate::ledgers::{TouchedTarget, TouchedTargets};
+pub(super) use hooks::{after_write, ledger_events, run as run_callbacks};
 use order::{Output, Work};
 pub(super) use readers::Readers;
 
@@ -201,7 +201,7 @@ pub(crate) async fn unlock(
         let mut columns = BTreeMap::new();
         // A formula can read a linked field directly, with no projected column.
         let mut probe_review = Review { changed: Some(&mut columns), ..Default::default() };
-        follow(&mut probe, Vec::new(), &BTreeSet::new(), actor, None, &mut probe_review).await?;
+        follow(&mut probe, Vec::new(), TouchedTargets::default(), actor, None, &mut probe_review).await?;
         let mut renamed = BTreeMap::new();
         for (table, ids) in &held {
             let live = row_locks::lookup_values(&mut probe, *table, ids).await?;
@@ -272,7 +272,7 @@ async fn calculate(
             local: Local::All,
         });
     }
-    follow(tx, changes, &BTreeSet::new(), actor, None, review).await.map(|_| ())
+    follow(tx, changes, TouchedTargets::default(), actor, None, review).await.map(|_| ())
 }
 
 /// Drain exactly the writes made since the last step, including trigger and
@@ -320,7 +320,7 @@ pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    follow(tx, Vec::new(), &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
+    follow(tx, Vec::new(), TouchedTargets::default(), actor, None, &mut Review::default()).await.map(|_| ())
 }
 
 pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data::row_locks::OwnerChain>) -> TouchedTarget {
@@ -347,15 +347,15 @@ pub(crate) struct Review<'a> {
 pub(super) fn follow<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
     mut changes: Vec<Change>,
-    ledgers: &'a BTreeSet<TouchedTarget>,
+    ledgers: TouchedTargets,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
     review: &'a mut Review<'_>,
-) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<TouchedTargets, Status>> + Send + 'a>> {
     Box::pin(async move {
         changes.extend(take(tx).await?);
         if changes.is_empty() {
-            return Ok(ledgers.clone());
+            return Ok(ledgers);
         }
         order::run(tx, changes, ledgers, actor, source, &mut BTreeMap::new(), review).await
     })
@@ -396,12 +396,12 @@ impl<'a> Saving<'a> {
         saves: &'b mut BTreeMap<TouchedTarget, Self>,
         tx: &'b mut Transaction<'c, Postgres>,
         mut changes: Vec<Change>,
-        ledgers: &'b BTreeSet<TouchedTarget>,
+        ledgers: TouchedTargets,
         actor: Option<Uuid>,
         review: &'b mut Review<'_>,
-    ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'b>> {
+    ) -> Pin<Box<dyn Future<Output = Result<TouchedTargets, Status>> + Send + 'b>> {
         Box::pin(async move {
-            if !ledgers.is_empty() {
+            if !ledgers.rows.is_empty() {
                 changes.extend(take(tx).await?);
             }
             order::run(tx, changes, ledgers, actor, None, saves, review).await

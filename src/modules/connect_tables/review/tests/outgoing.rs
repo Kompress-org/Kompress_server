@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    capabilities::contracts::RecordEvent,
-    modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml},
-};
+use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::HashMap;
 
@@ -227,7 +224,10 @@ async fn exercise(pool: PgPool) {
         .await
         .unwrap();
     let mut saved = setup::load(&mut tx, schema, &name).await.unwrap();
-    tx.commit().await.unwrap();
+    let mut invalid = saved.clone();
+    invalid.conditions[0].values.push("unknown".into());
+    assert_eq!(setup::put(&mut tx, invalid, &name).await.unwrap_err().code(), Code::InvalidArgument);
+    tx.rollback().await.unwrap();
     let (indexer, _rx) = tokio::sync::mpsc::channel(128);
     let f = Fixture {
         api: ReviewService { db, indexer },
@@ -281,7 +281,28 @@ async fn exercise(pool: PgPool) {
         .unwrap()
         .0
     };
+    let post = async |source: i64, value: &str| {
+        f.insert(YEAR, fields["posting"], &[
+            (fields["order"], link(source)),
+            (fields["date"], date.clone()),
+            (fields["state"], text(value)),
+        ]).await
+    };
+    let no_draft = async |source: i64| {
+        sqlx::query_scalar::<_, bool>("SELECT NOT EXISTS (SELECT 1 FROM table_connection_reviews WHERE source_id = $1)")
+            .bind(source).fetch_one(&f.api.db).await.unwrap()
+    };
+    assert_eq!(get(&f, fields["order"], source).await.data[fields["state"]], "e");
+    assert!(no_draft(source).await);
+    let posting = post(source, "e").await;
+    assert!(no_draft(source).await);
+    let letter = async |value: &str| {
+        edit(&f, fields["posting"], posting, &[(fields["state"], text(value).to_proto().into())]).await
+    };
+    letter("k").await.unwrap();
+    assert_eq!(get(&f, fields["order"], source).await.data[fields["state"]], "k");
     let draft = tracked(source).await;
+    assert_eq!(draft.rows[0].targets["posting"], posting);
     let invoice = draft.rows[0].targets["invoice"];
     assert_eq!(draft.rows[0].targets["seller"], seller);
     let initial = get(&f, "einvoices", invoice).await;
@@ -441,14 +462,11 @@ async fn exercise(pool: PgPool) {
     );
     check(&f, invoice).await;
 
-    let cancel = async |value| {
-        edit(
-            &f,
-            fields["order"],
-            source,
-            &[(fields["cancel"], Cell::Boolean(value).to_proto().into())],
-        )
-        .await
+    assert_eq!(letter("fs").await.unwrap_err().message(), crate::i18n::text("server-connect-after-send"));
+    assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
+    let external = order("1510", "2610").await;
+    let move_posting = async || {
+        edit(&f, fields["posting"], posting, &[(fields["order"], link(external).to_proto().into())]).await
     };
     let reserve = async |id, sandbox| {
         einvoicing::reserve_for_test(&f.api.db, "global", "eFaktúra", id, sandbox).await
@@ -463,12 +481,22 @@ async fn exercise(pool: PgPool) {
         }).await.unwrap();
     };
     let attempt = reserve(invoice, false).await;
-    assert_eq!(cancel(true).await.unwrap_err().message(), crate::i18n::text("server-connect-sending"));
+    let sending = crate::i18n::text("server-connect-sending");
+    let later = Cell::Temporal("2026-12-02".into());
+    edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
+    edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.unwrap();
+    assert_eq!(letter("s").await.unwrap_err().message(), sending);
+    assert_eq!(delete(&f, fields["posting"], posting).await.unwrap_err().message(), sending);
+    assert_eq!(move_posting().await.unwrap_err().message(), sending);
+    assert!(no_draft(external).await);
+    assert_eq!(get(&f, fields["posting"], posting).await.data[fields["state"]], "k");
     finish(attempt.id, DeliveryStatus::Failed).await;
     let retry = reserve(invoice, false).await;
     assert!(retry.retry);
     assert_eq!(retry.key, attempt.key);
     finish(retry.id, DeliveryStatus::Rejected).await;
+    assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
+    assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
 
     let renumber = async |number: &str| {
         edit(&f, fields["order"], source, &[(fields["number"], text(number).to_proto().into())])
@@ -493,7 +521,7 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, "einvoices", invoice).await.data["Number"], "2603");
     assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
 
-    cancel(true).await.unwrap();
+    letter("e").await.unwrap();
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "e"
@@ -514,9 +542,39 @@ async fn exercise(pool: PgPool) {
             .is_none()
     };
     assert!(gone(invoice).await);
-    cancel(false).await.unwrap();
+    assert!(no_draft(source).await);
+    let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
+    let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+    let mut batch = tables_data::operations::row_batch::RowBatch::begin(&f.api.db, &f.api.indexer, options).await.unwrap();
+    batch.update(rows::PutTableDataRequest {
+        profile_name: YEAR.into(),
+        table_name: fields["posting"].into(),
+        id: posting,
+        expected_revision: revision,
+        data: HashMap::from([(fields["state"].into(), text("k").to_proto().into())]),
+    }, actor, "UTC", None, false, &[]).await.unwrap();
+    let next: i64 = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
+        .bind(source).fetch_one(batch.connection()).await.unwrap();
+    batch.commit().await.unwrap();
+    assert_ne!(invoice, next);
+    letter("s").await.unwrap();
+    assert!(gone(next).await);
+    assert!(no_draft(source).await);
+    assert_eq!(get(&f, fields["line"], first).await.data[fields["state"]], "s");
+    assert_eq!(get(&f, fields["posting"], posting).await.data[fields["date"]], "2026-12-01");
+
+    let other = Fixture {
+        api: ReviewService { db: f.api.db.clone(), indexer: f.api.indexer.clone() },
+        actor: writer.actor,
+    };
+    let update = [(fields["quantity"], Cell::Decimal(dec!(3)).to_proto().into())];
+    let (edited, posted) = tokio::join!(edit(&other, fields["line"], first, &update), letter("k"));
+    edited.unwrap();
+    posted.unwrap();
     let recreated = tracked(source).await.rows[0].targets["invoice"];
-    assert_ne!(invoice, recreated);
+    assert_ne!(next, recreated);
+    assert_eq!(tracked(source).await.rows.len(), 2);
+    assert_eq!(get(&f, "einvoices", recreated).await.data["Tax inclusive total"], "7.38");
     let new_line = tracked(source).await.rows[1].targets["line"];
     assert_eq!(get(&f, "einvoice_lines", new_line).await.data["Unit"], "KGM");
     assert_eq!(
@@ -531,9 +589,16 @@ async fn exercise(pool: PgPool) {
             &[(fields["order_number"], text("1509"))],
         )
         .await;
+    let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
-    delete(&f, fields["order"], unfinished).await.unwrap();
+    delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
+    assert_eq!(get(&f, fields["order"], unfinished).await.data[fields["state"]], "e");
+    delete(&f, fields["order"], unfinished).await.unwrap();
+
+    let issued = post(external, "fs").await;
+    assert_eq!(get(&f, fields["order"], external).await.data[fields["state"]], "fs");
+    assert!(no_draft(external).await);
 
     let revision = get(&f, "einvoices", recreated).await.data["row_revision"]
         .parse()
@@ -550,26 +615,42 @@ async fn exercise(pool: PgPool) {
     .await
     .unwrap();
     finish(reserve(recreated, true).await.id, DeliveryStatus::Tested).await;
-    assert_eq!(cancel(true).await.unwrap_err().message(), crate::i18n::text("server-connect-locked"));
-    let mut tx = tables_data::write_transaction::begin(&f.api.db)
-        .await
-        .unwrap();
-    let at = "2026-12-27T12:00:00Z".parse().unwrap();
-    crate::capabilities::registry()
-        .record_event(
-            &mut tx,
-            table,
-            recreated,
-            RecordEvent::Sealed {
-                pool: f.api.db.pool(),
-                at,
-            },
-        )
-        .await
-        .unwrap();
-    tables_data::write_transaction::commit(tx, None)
-        .await
-        .unwrap();
+    assert_eq!(letter("s").await.unwrap_err().message(), crate::i18n::text("server-connect-locked"));
+    let delivery = reserve(recreated, false).await;
+    // A replacement can leave an obsolete id in the saved selection. Seal by the current match.
+    sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{rows,0,targets,posting}', to_jsonb($2::bigint))
+                 WHERE target_id = $1")
+        .bind(recreated).bind(issued).execute(&f.api.db).await.unwrap();
+    let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
+    let frozen = tables_data::operations::freeze_row(
+        &f.api.db, YEAR, fields["posting"], posting, revision, Some(actor), "",
+    ).await.unwrap();
+    finish(delivery.id, DeliveryStatus::Accepted).await;
+    let pending = async || {
+        sqlx::query_scalar::<_, bool>("SELECT seal_pending FROM einvoicing_deliveries WHERE id = $1")
+            .bind(delivery.id).fetch_one(&f.api.db).await.unwrap()
+    };
+    assert!(pending().await);
+    assert!(!tracked(source).await.sealed);
+    tables_data::operations::unfreeze_row(
+        &f.api.db, YEAR, fields["posting"], posting, frozen.row_revision, Some(actor), "",
+    ).await.unwrap();
+    check(&f, recreated).await;
+    assert!(!pending().await);
+    let sealed = tracked(source).await;
+    assert!(sealed.sealed);
+    assert_eq!(sealed.rows[0].targets["posting"], posting);
+    let at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
+        "SELECT locked_at FROM table_row_locks WHERE table_definition_id = $1 AND row_id = $2 AND lock_level = 'sealed'",
+    ).bind(table).bind(recreated).fetch_one(&f.api.db).await.unwrap();
+    let preferences = tables_data::grpc::load_user_table_preferences(&f.api.db, sealed.actor).await.unwrap();
+    let sent = get(&f, fields["posting"], posting).await.data;
+    assert_eq!(sent[fields["date"]], at.to_jiff().in_tz(&preferences.timezone).unwrap().date().to_string());
+    assert_eq!(sent[fields["state"]], "fs");
+    assert_eq!(get(&f, fields["order"], source).await.data[fields["state"]], "fs");
+    assert!(letter("k").await.is_err());
+    assert!(edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.is_err());
+    assert!(delete(&f, fields["posting"], posting).await.is_err());
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "fs"
@@ -590,7 +671,7 @@ async fn exercise(pool: PgPool) {
     renamed.name.push_str(" edited");
     let mut renamed = setup::put(&mut tx, renamed, &name).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(cancel(true).await.unwrap_err().message(), crate::i18n::text("server-connect-sent"));
+    assert_eq!(delete(&f, fields["line"], first).await.unwrap_err().message(), crate::i18n::text("server-connect-sent"));
     edit(
         &f,
         fields["order"],

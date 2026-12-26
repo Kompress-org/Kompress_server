@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::super::write_pipeline::{RateInput, WriteSchema};
 use super::{Change, Changed, Local, Readers, Review, Saving, refresh};
-use crate::ledgers::TouchedTarget;
+use crate::ledgers::{TouchedTarget, TouchedTargets};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Output {
@@ -110,7 +110,7 @@ struct Engine {
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
     dirty: BTreeMap<Work, Dirty>,
     causes: Causes,
-    touched: BTreeSet<TouchedTarget>,
+    touched: TouchedTargets,
 }
 
 impl Engine {
@@ -233,7 +233,7 @@ impl Engine {
         let previous = std::mem::take(&mut row.changed);
         let (ledgers, unchanged) = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
         if let Some(effects) = effects {
-            effects.touched.extend(&ledgers);
+            effects.touched.extend(&ledgers.rows);
         }
         self.touched.extend(ledgers);
         if work.output == Output::Rate && review.document.is_some()
@@ -342,22 +342,22 @@ impl Plan {
 pub(super) async fn run(
     tx: &mut Transaction<'_, Postgres>,
     changes: Vec<Change>,
-    balances: &BTreeSet<TouchedTarget>,
+    balances: TouchedTargets,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
     saves: &mut BTreeMap<TouchedTarget, Saving<'_>>,
     review: &mut Review<'_>,
-) -> Result<BTreeSet<TouchedTarget>, Status> {
-    let membership = balances.is_empty()
+) -> Result<TouchedTargets, Status> {
+    let membership = balances.rows.is_empty()
         && changes
             .iter()
             .all(|change| change.changed == Changed::Whole);
     let mut engine = Engine {
+        touched: balances,
         editing: saves.keys().copied().collect(),
         readers: saves.values().next().map(|save| save.readers.clone()).unwrap_or_default(),
         ..Default::default()
     };
-    engine.touched.extend(balances);
     engine.dirty = engine.readers.stale(tx, changes).await?;
     if let Some(row) = source {
         engine.causes.posted(row, BTreeSet::new(), &engine.dirty);

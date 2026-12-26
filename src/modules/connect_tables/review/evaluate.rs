@@ -366,6 +366,7 @@ impl Eval<'_, '_> {
             }
             Ok(match need(&value.kind)? {
                 Today(_) => Cell::Temporal(self.store.today.to_string()),
+                ThisRecord(_) => link(self.source.id),
                 Source(c) => {
                     if need(&c.table)?.id == self.root.table {
                         self.root.read(c)?

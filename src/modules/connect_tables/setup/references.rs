@@ -166,7 +166,7 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
                 value(initial, source, f)?;
             }
         }
-        Kind::Row(_) | Kind::Fixed(_) | Kind::Today(_) => {}
+        Kind::Row(_) | Kind::Fixed(_) | Kind::Today(_) | Kind::ThisRecord(_) => {}
     }
     Ok(())
 }

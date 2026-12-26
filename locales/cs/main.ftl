@@ -3486,6 +3486,7 @@ server-connect-review-linked = Tento řádek již je propojený. Vyberte jiný �
 server-connect-review-duplicate = Uložené volbě odpovídá více řádků. Odstraňte duplicity.
 server-connect-review-calculation = Zkontrolujte čísla. Výsledek je příliš velký nebo je dělitel nulový.
 server-row-lock-source = Proveďte tuto změnu ve zdrojové tabulce { $table }.
+server-connect-after-send = Tuto hodnotu nastaví program po odeslání faktury.
 server-connect-sending = Faktura se odesílá. Nyní ji nelze změnit.
 server-connect-locked = Faktura je uzamčená. Nejprve ji odemkněte.
 server-connect-sent = Faktura již byla odeslána. Opravte ji dobropisem.

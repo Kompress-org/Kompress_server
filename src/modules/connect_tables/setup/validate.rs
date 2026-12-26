@@ -25,7 +25,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     let mut scope = Scope {
         catalog,
         source: source.id,
-        current: source.id,
+        current: source,
         target: 0,
         rows: HashMap::new(),
         asks: HashMap::new(),
@@ -54,7 +54,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             Some(each) => require(&each.table)?,
             None => source,
         };
-        scope.current = current.id;
+        scope.current = current;
         scope.each = group.each.is_some();
         scope.asks.clear();
         let main = group
@@ -146,7 +146,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
             }
             if !target.on_seal.is_empty() || target.seal_date.is_some() {
-                if !def.follow || !target.can_create || !target.find.is_empty() {
+                if !def.follow || target.can_create != target.find.is_empty() {
                     return Err(invalid());
                 }
                 let mut sealed = HashSet::new();

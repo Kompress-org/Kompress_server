@@ -126,7 +126,7 @@ impl Type {
 pub(super) struct Scope<'a> {
     pub catalog: &'a Catalog,
     pub source: i64,
-    pub current: i64,
+    pub current: &'a api::Table,
     pub target: i64,
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
@@ -137,7 +137,7 @@ pub(super) struct Scope<'a> {
 impl Scope<'_> {
     fn source_column(&self, column: &api::Column) -> Result<&StoredColumn, Status> {
         let table = require(&column.table)?.id;
-        if table != self.current && table != self.source {
+        if table != self.current.id && table != self.source {
             return Err(problem("server-connect-reference", &column.name));
         }
         self.catalog.column(column, table)
@@ -152,6 +152,11 @@ impl Scope<'_> {
             for value in &item.values {
                 if value.is_empty() {
                     return Err(invalid());
+                }
+                if let Some(options) = column.field_type.enum_ledger_options()
+                    && options.position(value).is_none()
+                {
+                    return Err(problem("server-connect-type", &column.display_name));
                 }
                 Cell::parse(
                     value,
@@ -205,6 +210,7 @@ impl Scope<'_> {
         let kind = require(&expr.kind)?;
         let ty = match kind {
             Kind::Today(_) => Type::plain(FieldType::Date),
+            Kind::ThisRecord(_) => Type::link(self.current),
             Kind::Source(column) => Type::from(self.source_column(column)?),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {
@@ -227,7 +233,7 @@ impl Scope<'_> {
                 let table = self.child(require(&reduced.via)?)?;
                 let amount = self
                     .catalog
-                    .column(require(&reduced.amount)?, self.current)?;
+                    .column(require(&reduced.amount)?, self.current.id)?;
                 let part = self.catalog.column(require(&reduced.column)?, table)?;
                 if !amount.field_type.is_money() || !part.field_type.is_money() {
                     return Err(problem("server-connect-type", name));

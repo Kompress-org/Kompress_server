@@ -128,6 +128,8 @@ pub(crate) enum RecordEvent<'a> {
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
         mutation: RowMutation,
+        // On a ledger update, the write that caused it. Only changed ledger columns are in previous.
+        posted_by: Option<(i64, i64)>,
         previous: Option<&'a PhysicalRow<Cell>>,
         pool: &'a sqlx::PgPool,
         actor: Option<Uuid>,

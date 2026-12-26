@@ -588,15 +588,16 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // The owner check below is independent and still applies to every writer.
     let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
+    let mut unreviewed_posting = None;
     if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch)
         && !shop_exchange && !resolved.is_global && source.storage.is_none()
     {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
             evaluated.changes().get(&name).cloned().map(|value| (name, value))
         }).collect());
-        super::owner_move::guard_replacements(
+        unreviewed_posting = super::owner_move::guard_replacements(
             tx, table_def.id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
-            &accepted_link_versions, effects_review.as_deref_mut(),
+            &accepted_link_versions, &table_def.postings, effects_review.as_deref_mut(),
         ).await?;
     }
     let (validated, owners) = evaluated.validate(
@@ -735,7 +736,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         document, effects: effects_review, ..Default::default()
     };
     let mut touched_ledger_targets = if empty && table_def.deferred.is_empty() {
-        BTreeSet::new()
+        crate::ledgers::TouchedTargets::default()
     } else {
         stored.settle_and_follow(
             tx, super::live_results::Change::updated(table_def.id, updated_id, affected, &current_row_data),
@@ -743,7 +744,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             &mut follow_review,
         ).await?
     };
-    if empty && stored.changes().is_empty() && touched_ledger_targets.is_empty() {
+    if empty && stored.changes().is_empty() && touched_ledger_targets.rows.is_empty() {
         return Ok(PutTableDataResponse {
             success: true,
             message: crate::i18n::text("server-final-e5b951565823").into(),
@@ -787,27 +788,27 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // A correction must show every affected ledger. Do not silently include
     // a third target reached through a script or another posting.
     if let UpdatePurpose::CorrectLedgers(allowed) = purpose
-        && touched_ledger_targets.iter().any(|target| !allowed.contains(target))
+        && touched_ledger_targets.rows.iter().any(|target| !allowed.contains(target))
     {
         return Err(super::ledger_correction::unsupported());
     }
     // A restore must never replay or reverse historical ledger effects,
     // including contributions produced indirectly by recalculated scripts.
-    if restore_from.is_some() && !touched_ledger_targets.is_empty() {
+    if restore_from.is_some() && !touched_ledger_targets.rows.is_empty() {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition, "server-row-restore-ledger",
         ));
     }
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
-        stock.finish(&mut tx, &touched_ledger_targets).await?;
+        stock.finish(&mut tx, &touched_ledger_targets.rows).await?;
     }
 
     if (owns_transaction || review.is_some()) && let Some(options) = &capability_options {
         options.values().rows_written(tx).await?;
-        super::live_results::follow(
-            tx, Vec::new(), &BTreeSet::new(), selected_by_user_id, None, &mut follow_review,
-        ).await?;
+        touched_ledger_targets.extend(super::live_results::follow(
+            tx, Vec::new(), Default::default(), selected_by_user_id, None, &mut follow_review,
+        ).await?);
     }
     let amounts = follow_review.rate_changes.unwrap_or_default();
     follow_review.required |= !amounts.is_empty();
@@ -836,14 +837,25 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    let event = crate::capabilities::contracts::RecordEvent::Saved {
-        mutation: crate::capabilities::RowMutation::Update,
-        previous: Some(&current_row_data),
-        pool: db_pool,
-        actor: selected_by_user_id,
-        indexer: indexer_tx,
-    };
-    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
+    if let Some(previous) = unreviewed_posting {
+        touched_ledger_targets.changes.retain(|(target, ..)| *target == previous);
+    } else {
+        let event = crate::capabilities::contracts::RecordEvent::Saved {
+            posted_by: None,
+            mutation: crate::capabilities::RowMutation::Update,
+            previous: Some(&current_row_data),
+            pool: db_pool,
+            actor: selected_by_user_id,
+            indexer: indexer_tx,
+        };
+        Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
+    }
+    super::live_results::ledger_events(
+        tx, touched_ledger_targets, (table_def.id, updated_id), db_pool, selected_by_user_id, indexer_tx,
+    ).await?;
+    if unreviewed_posting.is_some() {
+        return Err(super::owner_move::required());
+    }
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit(tx, selected_by_user_id).await?;
