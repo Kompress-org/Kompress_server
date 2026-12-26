@@ -242,14 +242,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     post_in_transaction(tx, quantity_post(entry)?).await?.try_into()
 }
 
-pub(crate) async fn post_money_entry_in_transaction(
-    tx: &mut Transaction<'_, Postgres>,
-    entry: MoneyEntry,
-) -> Result<MoneyLedgerEntry, Status> {
-    Ok(post_in_transaction(tx, money_post(entry)?).await?.into())
-}
-
-pub(super) async fn post_column_money_entry(
+pub(crate) async fn post_column_money_entry(
     tx: &mut Transaction<'_, Postgres>,
     entry: MoneyEntry,
 ) -> Result<MoneyLedgerEntry, Status> {

@@ -8,7 +8,7 @@ use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
 };
 use crate::ledgers::numeric::{
-    LedgerSource, MoneyChange, MoneyEntry, ledger::post_money_entry_in_transaction,
+    LedgerSource, MoneyChange, MoneyEntry, ledger::post_column_money_entry,
     resolve_quantity_ledger_relation_in_transaction,
 };
 
@@ -100,24 +100,30 @@ async fn record_lines(
                 -amount
             };
             let corrects_entry_id = if let Some(root) = root {
-                Some(
-                    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT id FROM {}
-                       WHERE source_table_definition_id = $1 AND source_row_id = $2
-                         AND name = $3 AND corrects_entry_id IS NULL"#,
-                        ledger.table()
-                    )))
-                    .bind(definition_id)
-                    .bind(root)
-                    .bind(&name)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(crate::error::internal)?,
-                )
+                // A line of zero writes no entry, so the first entry may belong to a later correction.
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT id FROM {}
+                       WHERE source_table_definition_id = $1 AND name = $3 AND corrects_entry_id IS NULL
+                         AND source_row_id IN (
+                             SELECT $2 UNION ALL
+                             SELECT line.id FROM journal_lines root
+                             JOIN journal_lines line ON line.schema_id = root.schema_id AND line.corrects_line_id = root.id
+                              AND line.source_table_definition_id = root.source_table_definition_id AND line.source_record_id = root.source_record_id
+                             WHERE root.id = $2 AND root.schema_id = $4)
+                       ORDER BY id LIMIT 1"#,
+                    ledger.table()
+                )))
+                .bind(definition_id)
+                .bind(root)
+                .bind(&name)
+                .bind(relations.schema_id())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?
             } else {
                 None
             };
-            post_money_entry_in_transaction(
+            post_column_money_entry(
                 tx,
                 MoneyEntry {
                     source: Some(LedgerSource {

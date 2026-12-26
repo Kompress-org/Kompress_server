@@ -504,10 +504,14 @@ async fn a_zero_amount_is_posted_and_only_an_empty_one_blocks_closing() {
     // A line without an amount makes the total unknown.
     f.post("lines", vec![("invoice", link_cell(id))]).await.unwrap();
     assert_eq!(f.read("invoices", id, "total").await, "");
-    let (period, actor): (i64, uuid::Uuid) = sqlx::query_as(
-        "SELECT p.id, u.id FROM periods p JOIN schemas s ON s.id = p.schema_id, users u
+    let (period, journal_id, actor): (i64, i64, uuid::Uuid) = sqlx::query_as(
+        "SELECT p.id, b.id, u.id FROM periods p JOIN schemas s ON s.id = p.schema_id
+         JOIN journal_books b ON b.schema_id = s.id AND b.journal_name = 'INV-1', users u
          WHERE s.name = $1 AND p.period_end >= '2026-11-30' AND u.username = 'superadmin' ORDER BY p.period_start LIMIT 1",
     ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    server::modules::accounting::close_journal(&f.pool, common::proto::kompress::accounting::CloseJournalRequest {
+        profile_name: f.profile.clone(), journal_id,
+    }, actor).await.unwrap();
     let error = close_balance_only_fixture(&f.pool,
         CloseAccountingPeriodRequest { period_id: period, ..Default::default() }, actor).await.unwrap_err();
     assert!(error.message().contains(&format!("invoices #{id}")), "{error}");
