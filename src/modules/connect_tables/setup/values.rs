@@ -251,6 +251,13 @@ impl Scope<'_> {
                     None
                 };
                 let t = expected.or(initial.as_ref()).ok_or_else(invalid)?;
+                if let Some(column) = &ask.suggest_column {
+                    let owner = self.rows.get(&ask.suggest_from).ok_or_else(|| key_error(&ask.suggest_from))?;
+                    if ask.suggest_next || ask.initial.is_some() { return Err(invalid()); }
+                    Type::from(self.catalog.column(column, owner.id)?).fits(t, name)?;
+                } else if !ask.suggest_from.is_empty() {
+                    return Err(invalid());
+                }
                 if ask.suggest_next
                     && !matches!(
                         t.storage()?,

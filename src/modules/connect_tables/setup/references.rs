@@ -159,6 +159,9 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
             matches(&mut reduced.find, table, source, f)?;
         }
         Kind::Ask(ask) => {
+            if let Some(column) = &mut ask.suggest_column {
+                f(Reference::Column(column), Role::Existing)?;
+            }
             if let Some(initial) = &mut ask.initial {
                 value(initial, source, f)?;
             }

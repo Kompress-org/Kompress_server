@@ -246,6 +246,10 @@ impl Eval<'_, '_> {
         if ask.suggest_next {
             let table = need(&column.ok_or_else(invalid)?.table)?.id;
             value = Some(self.number(table, need(&mapping)?, value).await?);
+        } else if value.is_none() && let Some(column) = &ask.suggest_column
+            && let Some(id) = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0)
+        {
+            value = Some(self.store.get(need(&column.table)?.id, id).await?.read(column)?);
         } else if value.is_none() && let Some(initial) = &ask.initial
             && (self.allow_fixed || !matches!(initial.kind, Some(api::value::Kind::Fixed(_))))
         {

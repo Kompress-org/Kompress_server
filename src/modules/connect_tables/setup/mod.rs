@@ -86,7 +86,7 @@ pub(super) async fn presets(
     profile: &str,
 ) -> Result<Vec<api::Connection>, Status> {
     let mut result = Vec::new();
-    for json in [include_str!("prijem_tovaru.json")] {
+    for json in [include_str!("prijem_tovaru.json"), include_str!("faktura_zo_zakazky.json")] {
         let mut def: api::Connection =
             serde_json::from_str(json).map_err(crate::error::internal)?;
         def.profile = profile.into();
