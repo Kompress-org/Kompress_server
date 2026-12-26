@@ -66,34 +66,12 @@ impl ValueBindings {
         &self,
         pool: &PgPool,
         profile_name: &str,
-        ids: impl Fn(OutputKey<'_>) -> Vec<i64>,
+        ids: impl Fn(OutputKey<'_>) -> Vec<i64> + Sync,
     ) -> Self {
         let mut batch = self.clone();
-        if batch.values.is_empty() { return batch; }
-        let bindings = Arc::make_mut(&mut batch.values)
-            .iter_mut()
-            .filter_map(|binding| match binding {
-                ModuleValueBinding::Accounting(module) => Some(module),
-                ModuleValueBinding::ExchangeRates(())
-                | ModuleValueBinding::DocumentsTypst(())
-                | ModuleValueBinding::DocumentsText(())
-                | ModuleValueBinding::FinancialReports(())
-                | ModuleValueBinding::PostingTemplates(())
-                | ModuleValueBinding::CarryManual(())
-                | ModuleValueBinding::CarryAccounts(())
-                | ModuleValueBinding::LegalArchive(())
-                | ModuleValueBinding::ConnectTables(())
-                | ModuleValueBinding::Xml(())
-                | ModuleValueBinding::Einvoicing(())
-                | ModuleValueBinding::BankReconciliation(())
-                | ModuleValueBinding::SingleEntryAccounting(())
-                | ModuleValueBinding::Companies(())
-                | ModuleValueBinding::CompanyDirectory(())
-                | ModuleValueBinding::InventoryValuation(())
-                | ModuleValueBinding::Pricing(()) => None,
-            })
-            .collect::<Vec<_>>();
-        ValueBinding::prepare_outputs(bindings, pool, profile_name, ids).await;
+        for binding in Arc::make_mut(&mut batch.values) {
+            binding.prepare_outputs(pool, profile_name, &ids).await;
+        }
         batch
     }
 
@@ -240,6 +218,34 @@ impl ModuleValueBinding {
             Self::CompanyDirectory(module) => ValueBinding::expose_name(module, name),
             Self::InventoryValuation(module) => ValueBinding::expose_name(module, name),
             Self::Pricing(module) => ValueBinding::expose_name(module, name),
+        }
+    }
+
+    pub(crate) async fn prepare_outputs(
+        &mut self,
+        pool: &PgPool,
+        profile_name: &str,
+        ids: &(impl Fn(OutputKey<'_>) -> Vec<i64> + Sync),
+    ) {
+        match self {
+            Self::Accounting(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::ExchangeRates(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::DocumentsTypst(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::DocumentsText(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::FinancialReports(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::PostingTemplates(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::CarryManual(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::CarryAccounts(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::LegalArchive(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::ConnectTables(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::Xml(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::Einvoicing(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::BankReconciliation(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::SingleEntryAccounting(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::Companies(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::CompanyDirectory(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::InventoryValuation(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
+            Self::Pricing(module) => ValueBinding::prepare_outputs(module, pool, profile_name, ids).await,
         }
     }
 

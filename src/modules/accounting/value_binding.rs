@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use common::field_type::FieldType;
 use common::proto::kompress::tables_data::ImportReferenceMatch;
@@ -11,11 +10,28 @@ use crate::catalog::shared::cell::Cell;
 use crate::modules::accounting::{AccountNumber, JOURNAL_LINES_TABLE_NAME};
 
 #[derive(Clone, Debug, Default)]
-struct OutputNumbers(Option<Arc<HashMap<i64, String>>>);
+struct OutputNumbers(HashMap<i64, String>);
 
 impl OutputNumbers {
+    async fn load(pool: &PgPool, profile: &str, ids: Vec<i64>) -> Self {
+        if ids.is_empty() { return Self::default(); }
+        // A speculative lookup must not record a diagnostic ahead of the row that fails.
+        let Ok(Some(accounts)) = super::accounts::tracking::find_account_tracking_relation(pool, profile).await else {
+            return Self::default();
+        };
+        let rows = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+            "SELECT id, number FROM {} WHERE id = ANY($1) AND deleted = FALSE",
+            accounts.table()
+        )))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        Self(rows.into_iter().collect())
+    }
+
     async fn number(&self, pool: &PgPool, profile: &str, id: i64) -> Result<String, Status> {
-        if let Some(number) = self.0.as_ref().and_then(|numbers| numbers.get(&id)) {
+        if let Some(number) = self.0.get(&id) {
             return Ok(number.clone());
         }
         super::external_account_for_id(pool, profile, id).await
@@ -625,33 +641,18 @@ pub(crate) enum AccountValueBinding {
 
 impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
     async fn prepare_outputs(
-        bindings: Vec<&mut Self>,
+        &mut self,
         pool: &PgPool,
         profile_name: &str,
-        ids: impl Fn(OutputKey<'_>) -> Vec<i64>,
+        ids: &(impl Fn(OutputKey<'_>) -> Vec<i64> + Sync),
     ) {
-        let ids = bindings.iter().flat_map(|binding| match binding {
-            Self::Account(binding) => ids(OutputKey::Column(&binding.mapped_name)),
-            Self::Managed(_) => ids(OutputKey::RecordId),
-        }).collect::<Vec<_>>();
-        if ids.is_empty() { return; }
-
-        // A speculative lookup must not record a diagnostic ahead of the row that fails.
-        let Ok(Some(accounts)) = super::accounts::tracking::find_account_tracking_relation(pool, profile_name).await else {
-            return;
-        };
-        let Ok(rows) = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-            "SELECT id, number FROM {} WHERE id = ANY($1) AND deleted = FALSE",
-            accounts.table()
-        )))
-        .bind(ids)
-        .fetch_all(pool)
-        .await else { return };
-        let numbers = OutputNumbers(Some(Arc::new(rows.into_iter().collect())));
-        for binding in bindings {
-            match binding {
-                Self::Account(binding) => binding.numbers = numbers.clone(),
-                Self::Managed(binding) => binding.numbers = numbers.clone(),
+        match self {
+            Self::Account(binding) => {
+                let ids = ids(OutputKey::Column(&binding.mapped_name));
+                binding.numbers = OutputNumbers::load(pool, profile_name, ids).await;
+            }
+            Self::Managed(binding) => {
+                binding.numbers = OutputNumbers::load(pool, profile_name, ids(OutputKey::RecordId)).await;
             }
         }
     }
