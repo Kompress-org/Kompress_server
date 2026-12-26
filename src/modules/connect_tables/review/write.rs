@@ -44,7 +44,7 @@ impl Plan {
             relations,
         )
         .await?;
-        batch.commit().await
+        batch.commit_nested().await
     }
 
     pub async fn apply(
@@ -129,6 +129,10 @@ impl Plan {
                 created: edit.row.is_none(),
             });
         }
+        // A hand-entered child can still point to a sibling about to be removed.
+        for (table, record_id) in &self.removals {
+            remove_untracked(batch, table, *record_id, profile, actor, &self.removals).await?;
+        }
         for (table, record_id) in self.removals {
             remove(batch, table, record_id, profile, actor).await?;
         }
@@ -183,13 +187,13 @@ async fn revision_with(
         .map_err(crate::error::database)
 }
 
-// A draft can also own rows entered by hand, such as attachments.
-async fn remove(
+async fn remove_untracked(
     batch: &mut RowBatch<'_>,
-    table: api::Table,
+    table: &api::Table,
     record_id: i64,
     profile: &str,
     actor: Uuid,
+    tracked: &[(api::Table, i64)],
 ) -> Result<()> {
     let source = table_source::load(batch.connection(), table.id).await?;
     let children = crate::tables_data::row_locks::lock_owned_children(
@@ -200,9 +204,23 @@ async fn remove(
             .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
         let child = api::Table { id, name, global: table.global };
         for row in rows {
-            Box::pin(remove(batch, child.clone(), row, profile, actor)).await?;
+            if tracked.iter().any(|(t, r)| t.id == id && *r == row) {
+                continue;
+            }
+            Box::pin(remove_untracked(batch, &child, row, profile, actor, tracked)).await?;
+            remove(batch, child.clone(), row, profile, actor).await?;
         }
     }
+    Ok(())
+}
+
+async fn remove(
+    batch: &mut RowBatch<'_>,
+    table: api::Table,
+    record_id: i64,
+    profile: &str,
+    actor: Uuid,
+) -> Result<()> {
     if let Some(expected_revision) = revision(batch.connection(), table.id, record_id).await? {
         batch.delete(DeleteTableDataRequest {
             profile_name: if table.global { "global" } else { profile }.into(),

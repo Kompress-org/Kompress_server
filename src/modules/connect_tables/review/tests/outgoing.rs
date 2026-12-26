@@ -92,7 +92,7 @@ async fn check(
 #[ignore = "requires CONNECT_ERP"]
 #[serial_test::serial]
 async fn outgoing_follow(pool: PgPool) {
-    tokio::time::timeout(std::time::Duration::from_secs(150), exercise(pool))
+    tokio::time::timeout(std::time::Duration::from_secs(58), exercise(pool))
         .await
         .unwrap();
 }
@@ -228,7 +228,7 @@ async fn exercise(pool: PgPool) {
     invalid.conditions[0].values.push("unknown".into());
     assert_eq!(setup::put(&mut tx, invalid, &name).await.unwrap_err().code(), Code::InvalidArgument);
     tx.rollback().await.unwrap();
-    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let (indexer, mut rx) = tokio::sync::mpsc::channel(128);
     let f = Fixture {
         api: ReviewService { db, indexer },
         actor,
@@ -535,7 +535,18 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, "einvoices", invoice).await.data["Number"], "2603");
     assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
 
+    let discount = f.insert("global", "einvoice_discounts", &[
+        ("Invoice", link(invoice)),
+        ("VAT row", link(updated.rows[1].targets["vat"])),
+        ("Charge", Cell::Boolean(false)),
+        ("Amount", money("1.00")),
+    ]).await;
     letter("e").await.unwrap();
+    let discounts = crate::catalog::shared::table_resolution::resolve_visible_table(
+        &f.api.db, "global", "einvoice_discounts",
+    ).await.unwrap();
+    assert!(write::revision(&mut f.api.db.acquire().await.unwrap(), discounts.table_definition_id, discount)
+        .await.unwrap().is_none());
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "e"
@@ -559,6 +570,7 @@ async fn exercise(pool: PgPool) {
     assert!(no_draft(source).await);
     let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
     let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+    while rx.try_recv().is_ok() {}
     let mut batch = tables_data::operations::row_batch::RowBatch::begin(&f.api.db, &f.api.indexer, options).await.unwrap();
     batch.update(rows::PutTableDataRequest {
         profile_name: YEAR.into(),
@@ -569,7 +581,9 @@ async fn exercise(pool: PgPool) {
     }, actor, "UTC", None, false, &[]).await.unwrap();
     let next: i64 = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
         .bind(source).fetch_one(batch.connection()).await.unwrap();
+    assert!(rx.is_empty());
     batch.commit().await.unwrap();
+    assert!(!rx.is_empty());
     assert_ne!(invoice, next);
     letter("s").await.unwrap();
     assert!(gone(next).await);

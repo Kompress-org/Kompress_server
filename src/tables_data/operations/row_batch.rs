@@ -140,11 +140,18 @@ impl<'a> RowBatch<'a> {
         Ok(())
     }
 
-    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+    /// A savepoint leaves its durable index jobs for the outer write's wake-up.
+    pub(crate) async fn commit_nested(mut self) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
-        write_transaction::commit(self.tx, self.actor).await?;
-        for command in self.written {
-            notify_indexer(self.indexer, command);
+        write_transaction::commit(self.tx, self.actor).await
+    }
+
+    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+        let indexer = self.indexer;
+        let written = std::mem::take(&mut self.written);
+        self.commit_nested().await?;
+        for command in written {
+            notify_indexer(indexer, command);
         }
         Ok(())
     }
