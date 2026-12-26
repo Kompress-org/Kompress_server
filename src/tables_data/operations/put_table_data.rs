@@ -165,11 +165,12 @@ pub(super) async fn update_row_in_transaction(
     confirmed: bool,
     affected_profiles: &[String],
     options: crate::capabilities::RowOptions,
+    purpose: UpdatePurpose<'_>,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        Some(transaction), UpdatePurpose::ModuleOrBatch, None, None,
+        Some(transaction), purpose, None, None,
     ))
     .await
 }
@@ -364,6 +365,7 @@ pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
+    Mapped(&'a PhysicalRow<Cell>),
     Restore {
         owner_review: Option<(i64, i64)>,
         version: i64,
@@ -430,9 +432,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
-    let mut parsed = table_def.parse(super::value_overrides::write_cells(
-        request.data, &table_def.names,
-    )?)?;
+    let mut parsed = match purpose {
+        UpdatePurpose::Mapped(data) => table_def.mapped_changes(data.clone())?,
+        _ => table_def.parse(super::value_overrides::write_cells(request.data, &table_def.names)?)?,
+    };
     let mut accepted_link_versions =
         super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
     parsed.normalize(tx, false, phone_country).await?;
@@ -588,7 +591,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // The owner check below is independent and still applies to every writer.
     let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
-    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch)
+    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch | UpdatePurpose::Mapped(_))
         && !shop_exchange && !resolved.is_global && source.storage.is_none()
     {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {

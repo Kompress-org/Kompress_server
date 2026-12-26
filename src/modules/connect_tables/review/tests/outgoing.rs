@@ -812,7 +812,7 @@ async fn dispatch(pool: PgPool) {
     let card = f.insert(YEAR, "stock_cards", &[("Name", text("Paper"))]).await;
     let balance = async || get(&f, "stock_cards", card).await.data["Available"].clone();
     f.insert(YEAR, "receipts", &[("Card", link(card)), ("Quantity", Cell::Decimal(dec!(10)))]).await;
-    let order = f.insert(YEAR, "orders", &[("Note", text("First"))]).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("First")), ("Total", money("15.00"))]).await;
     let initial = get(&f, "orders", order).await.data;
     assert_eq!(initial["State"], "e");
     assert_eq!(initial["Stage"], initial["State"]);
@@ -828,6 +828,16 @@ async fn dispatch(pool: PgPool) {
         ).bind(order).fetch_one(&f.api.db).await.unwrap().0
     };
     let header = tracked().await.rows[0].targets["dispatch"];
+    let advance = async |value: Cell, expected: &str| {
+        edit(&f, "orders", order, &[("Advance", value.to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "dispatches", header).await.data["Advance"], expected);
+    };
+    assert_eq!(get(&f, "dispatches", header).await.data["Advance"], "0.00");
+    advance(money("2.00"), "2.00").await;
+    advance(money("5.00"), "5.00").await;
+    advance(Cell::Empty, "0.00").await;
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_row_value_overrides")
+        .fetch_one(&f.api.db).await.unwrap(), 0);
     let number = async || get(&f, "dispatches", header).await.data["Number"].clone();
     assert_eq!(number().await, "1");
     edit(&f, "dispatches", header, &[("Number", text("17").to_proto().into())]).await.unwrap();

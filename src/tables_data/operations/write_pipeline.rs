@@ -269,6 +269,18 @@ impl WriteSchema {
         self.parse((data, modes))
     }
 
+    pub fn mapped_changes(&self, data: PhysicalRow<Cell>) -> Result<ParsedWrite<'_>, Status> {
+        let mut parsed = self.mapped_inputs(data)?;
+        // A cleared mapping omits this input on insert. Release its previous override.
+        for (name, mode) in &mut parsed.modes {
+            if parsed.data[name].is_empty() {
+                parsed.data.remove(name);
+                *mode = OverrideWrite::Automatic;
+            }
+        }
+        Ok(parsed)
+    }
+
     pub fn read_columns(&self) -> HashSet<String> {
         let mut columns = HashSet::from([
             "id".to_string(),

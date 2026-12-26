@@ -155,7 +155,10 @@ impl Line {
                 {
                     continue;
                 }
-                if row.read(column)?.same_value(&value) {
+                // Taking over an automatic value still changes its mode, even at the same amount.
+                if row.read(column)?.same_value(&value)
+                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == !value.is_empty()
+                {
                     continue;
                 }
             } else if value.is_empty() {

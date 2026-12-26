@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     catalog::shared::{
         column_mapping::load_table_column_mappings,
-        row_data::{ColumnNames, PhysicalRow},
+        row_data::PhysicalRow,
         table_source,
     },
     tables_data::{
@@ -89,25 +89,19 @@ impl Plan {
                     revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))
                         .await?
                         .ok_or_else(missing)?;
-                let names = ColumnNames::from_mappings(fields)?;
-                let mut changes = HashMap::new();
-                for (physical, value) in data {
-                    changes.insert(names.alias(&physical)?.to_owned(), value.to_proto().into());
-                }
                 batch
-                    .update(
+                    .update_mapped(
                         PutTableDataRequest {
                             profile_name,
                             table_name,
                             id,
                             expected_revision,
-                            data: changes,
+                            data: Default::default(),
                         },
+                        PhysicalRow::from_storage(data),
                         actor,
                         &preferences.timezone,
                         Some(&preferences.phone_country),
-                        false,
-                        &[],
                     )
                     .await?;
                 id

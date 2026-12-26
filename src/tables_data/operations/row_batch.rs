@@ -11,7 +11,8 @@ use crate::tables_data::write_transaction;
 use super::delete_table_data::delete_row_in_transaction;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
-use super::put_table_data::update_row_in_transaction;
+use super::put_table_data::{UpdatePurpose, update_row_in_transaction};
+use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 
 /// Record writes that commit together in one serializable transaction. Each
 /// write takes the ordinary table-data path and row hooks with the batch's
@@ -93,6 +94,32 @@ impl<'a> RowBatch<'a> {
         confirmed: bool,
         affected_profiles: &[String],
     ) -> Result<(), Status> {
+        self.update_with(request, actor, user_timezone, phone_country, confirmed, affected_profiles,
+            UpdatePurpose::ModuleOrBatch).await
+    }
+
+    pub(crate) async fn update_mapped(
+        &mut self,
+        request: PutTableDataRequest,
+        data: PhysicalRow<Cell>,
+        actor: Uuid,
+        user_timezone: &str,
+        phone_country: Option<&str>,
+    ) -> Result<(), Status> {
+        self.update_with(request, actor, user_timezone, phone_country, false, &[],
+            UpdatePurpose::Mapped(&data)).await
+    }
+
+    async fn update_with(
+        &mut self,
+        request: PutTableDataRequest,
+        actor: Uuid,
+        user_timezone: &str,
+        phone_country: Option<&str>,
+        confirmed: bool,
+        affected_profiles: &[String],
+        purpose: UpdatePurpose<'_>,
+    ) -> Result<(), Status> {
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(),
             table_name: request.table_name.clone(),
@@ -110,6 +137,7 @@ impl<'a> RowBatch<'a> {
             confirmed,
             affected_profiles,
             self.options.clone(),
+            purpose,
         )
         .await?;
         self.written.push(command);
