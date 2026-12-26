@@ -1,7 +1,8 @@
 //! Enum ledger: rows of other tables push one of a column's options, each
 //! with its date, and the column holds the winner. The latest date wins; on
 //! the same date the option declared later wins. With no push the column
-//! holds its first option.
+//! holds its first option. A frozen row or owner still allows this column
+//! to follow its pushes, while the row's calculated results wait for unlock.
 //!
 //! A final option wins over every date, and a column that holds one keeps it:
 //! later pushes are stored but change nothing, and the push that set it cannot
@@ -385,7 +386,8 @@ async fn resolve_target_metadata(
     })
 }
 
-/// Locks the target row and returns what its column holds.
+/// Locks the target row and returns what its column holds. Retirement also
+/// freezes the row, so check it separately from ordinary freezes.
 async fn lock_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -394,12 +396,12 @@ async fn lock_target(
     physical_column: &str,
 ) -> Result<String, Status> {
     let sql = format!(
-        "SELECT deleted, {} FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted, retired_at IS NOT NULL, {} FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
         quote_identifier(physical_column),
         quote_identifier(profile_name),
         quote_identifier(table_name)
     );
-    let (deleted, held) = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
+    let (deleted, retired, held) = sqlx::query_as::<_, (bool, bool, String)>(sqlx::AssertSqlSafe(sql))
         .bind(row_id)
         .fetch_optional(&mut **tx)
         .await
@@ -416,6 +418,12 @@ async fn lock_target(
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-enum-ledger-row-deleted",
+        ));
+    }
+    if retired {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-lifecycle-already-retired",
         ));
     }
     Ok(held)
@@ -474,11 +482,11 @@ async fn project_target(
         quote_identifier(&target.physical_column),
         quote_identifier(&target.physical_column)
     );
-    crate::tables_data::row_locks::guard_ledger_projection(
+    crate::tables_data::row_locks::guard_enum_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,
-        std::slice::from_ref(&target.physical_column),
+        &target.physical_column,
     )
     .await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(update))
