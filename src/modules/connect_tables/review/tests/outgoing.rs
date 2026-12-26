@@ -97,15 +97,35 @@ async fn outgoing_review(pool: PgPool) {
 }
 
 async fn exercise(pool: PgPool) {
+    let started = std::time::Instant::now();
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    let mut global: serde_json::Value =
-        serde_json::from_str(include_str!("../../../einvoicing/presets/sk_efaktura_peppol_bis3.json")).unwrap();
-    // Received invoices have their own tests.
-    global["tables"].as_array_mut().unwrap()
-        .retain(|t| !t["name"].as_str().unwrap().starts_with("received_"));
-    global["profile"]["xml_mappings"].as_array_mut().unwrap()
-        .retain(|m| !m["name"].as_str().unwrap().ends_with("(received)"));
+    // Keep the invoice header for CheckDocument and the real line, VAT and total scripts.
+    let mut global = setup::tests::invoice_preset("Peppol invoice");
+    let profile = &mut global["profile"];
+    profile["einvoicing"]["channels"][0]["layouts"] = serde_json::json!([]);
+    profile["einvoicing"]["formats"].as_array_mut().unwrap().truncate(1);
+    profile["xml_mappings"][0]["nodes"].as_array_mut().unwrap().retain(|n| {
+        matches!(n["path"].as_str(), Some("cbc:CustomizationID" | "cbc:ProfileID" | "cbc:ID" | "cbc:IssueDate"
+            | "cbc:DueDate" | "cbc:InvoiceTypeCode" | "cbc:DocumentCurrencyCode" | "cac:Delivery/cbc:ActualDeliveryDate"))
+    });
+    global["tables"].as_array_mut().unwrap().retain_mut(|t| {
+        let keep: &[&str] = match t["name"].as_str().unwrap() {
+            "einvoice_adresar" => &[fields["company"], fields["account"], "Currency code"],
+            "einvoice_accounts" => &["Invoice", "IBAN"],
+            "einvoices" => &["Number", "Issue date", "Due date", "Delivery date", "Type code", "Seller", "Buyer",
+                "Tax exclusive total", "Tax total", "Tax inclusive total"],
+            "einvoice_lines" => &["Invoice", "Line ID", "Item", "Quantity", "Unit", "Unit price", "Line amount", "VAT row", "Price base quantity"],
+            "einvoice_vat" | "einvoice_discounts" | "einvoice_line_discounts" => return true,
+            _ => return false,
+        };
+        for (key, name) in [("columns", "name"), ("scripts", "column"), ("validations", "column")] {
+            if let Some(items) = t[key].as_array_mut() {
+                items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
+            }
+        }
+        true
+    });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
     let year = std::fs::read(std::env::var("CONNECT_ERP").unwrap()).unwrap();
     let mut year: serde_json::Value = serde_json::from_slice(&year).unwrap();
@@ -131,6 +151,7 @@ async fn exercise(pool: PgPool) {
         api: ReviewService { db, indexer },
         actor,
     };
+    eprintln!("TIME setup {:?}", started.elapsed());
     let party = async |name: &str| -> i64 {
         sqlx::query_scalar("INSERT INTO company_directory (schema_id, name, country_code) SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id")
         .bind(name).fetch_one(&f.api.db).await.unwrap()
@@ -207,6 +228,7 @@ async fn exercise(pool: PgPool) {
     };
     let missing = f.preview(&request).await.unwrap();
     assert!(target(&missing, "buyer").needs_choice);
+    assert_eq!(target(&missing, "seller").row, seller);
     let buyer = f
         .insert(
             "global",
@@ -214,6 +236,9 @@ async fn exercise(pool: PgPool) {
             &[(fields["company"], link(customer))],
         )
         .await;
+    let multiple = f.preview(&request).await.unwrap();
+    assert!(target(&multiple, "seller").needs_choice);
+    assert!(target(&multiple, "seller").candidates.is_empty());
     request.answers.push(api::Answer {
         group: "document".into(),
         source_row: source,
@@ -350,7 +375,15 @@ async fn exercise(pool: PgPool) {
     assert!(removed.rows[0].remove);
     assert!(!warning(&f, invoice).await.source_changes.is_empty());
     f.allow(&request, &removed).await.unwrap();
+    let replacement = f.insert("global", "einvoice_adresar", &[
+        (fields["company"], link(party("Replacement").await)),
+    ]).await;
+    edit(&f, "einvoices", invoice.row, &[("Buyer", link(replacement))]).await;
+    delete(&f, "einvoice_adresar", buyer).await.unwrap();
+    assert!(f.preview(&request).await.unwrap().rows.is_empty());
+    assert!(warning(&f, invoice).await.source_changes.is_empty());
     delete(&f, "einvoices", invoice.row).await.unwrap();
+    f.insert("global", "einvoice_adresar", &[(fields["company"], link(customer))]).await;
     assert_eq!(
         get(&f, fields["line"], first).await.data[fields["state"]],
         "e"
@@ -417,19 +450,56 @@ async fn exercise(pool: PgPool) {
     request.source = source;
     request.answers = original.answers.clone();
     request.answers[0].source_row = source;
+    request.answers[0].rows.clear();
     let preview = f.preview(&request).await.unwrap();
+    assert_eq!(target(&preview, "seller").row, seller);
     let made = f.allow(&request, &preview).await.unwrap().rows;
     let row = |table: &str| made.iter().find(|w| w.table.as_ref().unwrap().name == table).unwrap();
     assert_eq!(preset::stored_row(&f, row("einvoice_lines")).await["Line ID"], "1");
+    request.answers.clear();
+    delete(&f, "einvoice_accounts", row("einvoice_accounts").row).await.unwrap();
+    assert!(f.preview(&request).await.unwrap().rows.is_empty());
     delete(&f, "einvoice_lines", row("einvoice_lines").row).await.unwrap();
     assert!(!warning(&f, row("einvoices")).await.source_changes.is_empty());
     let preview = f.preview(&request).await.unwrap();
     let again = f.allow(&request, &preview).await.unwrap().rows;
     assert_eq!(again.iter().filter(|w| w.created).count(), 1);
     assert!(warning(&f, row("einvoices")).await.source_changes.is_empty());
+
+    edit(&f, fields["order"], source, &[(fields["number"], Cell::Empty)]).await;
+    edit(&f, fields["line"], only, &[(fields["rate"], Cell::Decimal(dec!(0)))]).await;
+    let offered = f.preview(&request).await.unwrap();
+    for (group, source_row, key) in [("document", source, "invoice"), ("items", only, "line")] {
+        let target = target(&offered, key);
+        let cell = target.cells.iter().find(|c| c.accepted).unwrap();
+        request.answers.push(api::Answer {
+            group: group.into(),
+            source_row,
+            declined: vec![api::Accepted {
+                target: key.into(),
+                row: target.row,
+                column: cell.column.as_ref().unwrap().id,
+                after: cell.after.clone(),
+            }],
+            ..Default::default()
+        });
+    }
+    let declined = f.preview(&request).await.unwrap();
+    assert!(declined.complete, "{declined:?}");
+    assert!(declined.rows.iter().all(|r| r.questions.is_empty() && r.targets.iter().all(|t| t.key != "vat")));
+    assert!(f.allow(&request, &declined).await.unwrap().rows.is_empty());
+    request.answers.clear();
+
+    let new_address = f.insert("global", fields["address"], &[
+        (fields["company"], link(party("New customer").await)),
+    ]).await;
+    edit(&f, fields["order"], source, &[(fields["buyer"], link(new_address))]).await;
+    let changes = warning(&f, row("einvoices")).await;
+    assert!(changes.source_changes.iter().any(|c| c.after_display.contains("New customer")), "{changes:?}");
     delete(&f, fields["line"], only).await.unwrap();
     delete(&f, fields["order"], source).await.unwrap();
     let changes = warning(&f, row("einvoices")).await;
     assert_eq!(changes.source_record.unwrap().row, source);
     assert!(changes.source_changes.iter().all(|c| c.after.is_none()));
+    eprintln!("TIME outgoing_review {:?}", started.elapsed());
 }

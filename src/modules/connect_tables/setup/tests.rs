@@ -92,7 +92,17 @@ pub(in crate::modules::connect_tables) fn only_tables(
         .retain(|table| names.contains(table["name"].as_str().unwrap()));
     blueprint["profile"] = serde_json::json!({"is_active":true});
     blueprint["module_tables"] = serde_json::json!([]);
-    blueprint["modules"] = serde_json::json!([super::super::ID]);
+    blueprint["modules"].as_array_mut().unwrap()
+        .retain(|m| m == super::super::ID || m == common::company_registry::DIRECTORY_MODULE);
+}
+
+pub(in crate::modules::connect_tables) fn invoice_preset(name: &str) -> serde_json::Value {
+    let mut preset: serde_json::Value = serde_json::from_str(include_str!(
+        "../../einvoicing/presets/sk_efaktura_peppol_bis3.json"
+    ))
+    .unwrap();
+    preset["profile"]["xml_mappings"].as_array_mut().unwrap().retain(|m| m["name"] == name);
+    preset
 }
 
 pub(in crate::modules::connect_tables) async fn import_year(
@@ -103,23 +113,12 @@ pub(in crate::modules::connect_tables) async fn import_year(
 ) {
     // Keep the received invoice mapping and its ordinary tables. Outbound
     // formats, delivery channels and the sender's address book are unrelated.
-    let mut received: serde_json::Value = serde_json::from_str(include_str!(
-        "../../einvoicing/presets/sk_efaktura_peppol_bis3.json"
-    ))
-    .unwrap();
-    let mapping = received["profile"]["xml_mappings"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|m| m["name"] == "Peppol invoice (received)")
-        .unwrap();
-    mapping.as_object_mut().unwrap().remove("link_rules");
-    let mapping = mapping.take();
+    let mut received = invoice_preset("Peppol invoice (received)");
+    received["profile"]["xml_mappings"][0].as_object_mut().unwrap().remove("link_rules");
     received["profile"]
         .as_object_mut()
         .unwrap()
         .remove("einvoicing");
-    received["profile"]["xml_mappings"] = serde_json::json!([mapping]);
     received["modules"] = serde_json::json!(["company_directory", "xml"]);
     let tables = received["tables"].as_array_mut().unwrap();
     tables.retain(|t| t["name"].as_str().unwrap().starts_with("received_"));
