@@ -2659,7 +2659,7 @@ server-7f934dab6021 = Měnu a výkazovou třídu účtu nelze změnit po zaúčt
 
 server-text-pdf-layout-invalid = Neplatné rozložení PDF: { $detail0 }
 
-server-enum-ledger-options = Typ sloupce '{ $v0 }' potřebuje alespoň dvě různé možnosti bez čárek a závorek
+server-enum-ledger-options = Typ sloupce '{ $v0 }' potřebuje alespoň dvě různé možnosti bez čárek a závorek a první možnost nemůže být konečná
 server-enum-ledger-too-many-effects = Příliš mnoho zápisů do enum ledgeru
 server-enum-ledger-needs-link = Zápis do enum ledgeru na '{ $v0 }' musí vést přes propojení
 server-enum-ledger-needs-foreign-key = Zápis do enum ledgeru vyžaduje cizí klíč '{ $v0 }'
@@ -2669,6 +2669,7 @@ server-enum-ledger-target-gone = Cíl enum ledgeru již neexistuje
 server-enum-ledger-column-gone = Sloupec enum ledgeru již neexistuje
 server-enum-ledger-not-backed = Sloupec '{ $v0 }.{ $v1 }' není enum ledger
 server-enum-ledger-unknown-option = '{ $v0 }' není možnost sloupce '{ $v1 }.{ $v2 }'; možnosti jsou { $v3 }
+server-enum-ledger-final = Stav '{ $v0 }' ve sloupci '{ $v1 }.{ $v2 }' je konečný. Záznam, který ho nastavil, nelze smazat a nemůže ho vzít zpět
 server-enum-ledger-row-missing = Cílový řádek enum ledgeru neexistuje
 server-enum-ledger-row-deleted = Cílový řádek enum ledgeru je smazán
 server-ledger-posting-source = „{ $v0 }“ nemůže zapisovat do knihy. Mohou jen číselné, peněžní, ano/ne a textové sloupce, které samy nejsou knihou.

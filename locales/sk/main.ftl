@@ -2659,7 +2659,7 @@ server-7f934dab6021 = Menu a výkazovú triedu účtu nemožno zmeniť po zaúč
 
 server-text-pdf-layout-invalid = Neplatné rozloženie PDF: { $detail0 }
 
-server-enum-ledger-options = Typ stĺpca '{ $v0 }' potrebuje aspoň dve rôzne možnosti bez čiarok a zátvoriek
+server-enum-ledger-options = Typ stĺpca '{ $v0 }' potrebuje aspoň dve rôzne možnosti bez čiarok a zátvoriek a prvá možnosť nemôže byť konečná
 server-enum-ledger-too-many-effects = Príliš veľa zápisov do enum ledgera
 server-enum-ledger-needs-link = Zápis do enum ledgera na '{ $v0 }' musí ísť cez prepojenie
 server-enum-ledger-needs-foreign-key = Zápis do enum ledgera vyžaduje cudzí kľúč '{ $v0 }'
@@ -2669,6 +2669,7 @@ server-enum-ledger-target-gone = Cieľ enum ledgera už neexistuje
 server-enum-ledger-column-gone = Stĺpec enum ledgera už neexistuje
 server-enum-ledger-not-backed = Stĺpec '{ $v0 }.{ $v1 }' nie je enum ledger
 server-enum-ledger-unknown-option = '{ $v0 }' nie je možnosť stĺpca '{ $v1 }.{ $v2 }'; možnosti sú { $v3 }
+server-enum-ledger-final = Stav '{ $v0 }' v stĺpci '{ $v1 }.{ $v2 }' je konečný. Záznam, ktorý ho nastavil, sa nedá zmazať a nemôže ho vziať späť
 server-enum-ledger-row-missing = Cieľový riadok enum ledgera neexistuje
 server-enum-ledger-row-deleted = Cieľový riadok enum ledgera je zmazaný
 server-ledger-posting-source = „{ $v0 }“ nemôže zapisovať do knihy. Môžu len číselné, peňažné, áno/nie a textové stĺpce, ktoré samy nie sú knihou.

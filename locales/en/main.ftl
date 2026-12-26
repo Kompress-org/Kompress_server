@@ -2659,7 +2659,7 @@ server-7f934dab6021 = An account's currency and statement class cannot change af
 
 server-text-pdf-layout-invalid = Invalid PDF layout: { $detail0 }
 
-server-enum-ledger-options = Column type '{ $v0 }' needs at least two different options without commas or parentheses
+server-enum-ledger-options = Column type '{ $v0 }' needs at least two different options without commas or parentheses, and the first option cannot be final
 server-enum-ledger-too-many-effects = Too many enum ledger pushes
 server-enum-ledger-needs-link = Enum ledger push on '{ $v0 }' must travel a link
 server-enum-ledger-needs-foreign-key = Enum ledger push requires foreign key '{ $v0 }'
@@ -2669,6 +2669,7 @@ server-enum-ledger-target-gone = Enum ledger target no longer exists
 server-enum-ledger-column-gone = Enum ledger column no longer exists
 server-enum-ledger-not-backed = Column '{ $v0 }.{ $v1 }' is not an enum ledger
 server-enum-ledger-unknown-option = '{ $v0 }' is not an option of '{ $v1 }.{ $v2 }'; the options are { $v3 }
+server-enum-ledger-final = '{ $v0 }' in '{ $v1 }.{ $v2 }' is final. The record that set it cannot be deleted and cannot take it back
 server-enum-ledger-row-missing = Enum ledger target row does not exist
 server-enum-ledger-row-deleted = Enum ledger target row is deleted
 server-ledger-posting-source = '{ $v0 }' cannot post to a ledger. Only number, money, yes/no and text columns that are not ledgers themselves can.

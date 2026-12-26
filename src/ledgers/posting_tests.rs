@@ -233,6 +233,101 @@ async fn delete_move(
     .unwrap();
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    define(
+        &pool,
+        "goods",
+        vec![column("name", "text"), column("state", "enum_ledger(e, k, fs!)")],
+    )
+    .await
+    .unwrap();
+    define(
+        &pool,
+        "moves",
+        vec![
+            column("goods", "link(goods)"),
+            ColumnDefinition {
+                required: true,
+                ..column("moved_on", "date")
+            },
+            posting("stage", "text", "state", "moved_on"),
+        ],
+    )
+    .await
+    .unwrap();
+    let line = goods(&pool, &indexer_tx).await;
+    let other = goods(&pool, &indexer_tx).await;
+    let push = |goods, stage, date| vec![("goods", link(goods)), ("stage", text(stage)), ("moved_on", day(date))];
+    let put = |id, revision, data: Vec<(&'static str, Value)>| PutTableDataRequest {
+        profile_name: PROFILE.to_string(),
+        table_name: "moves".to_string(),
+        id,
+        data: data.into_iter().map(|(name, value)| (name.to_string(), value.into())).collect(),
+        expected_revision: revision,
+    };
+
+    let draft = post_move(&pool, &indexer_tx, push(line, "k", "2026-12-10")).await.unwrap();
+    assert_eq!(read(&pool, line, "state").await, "k");
+    let sent = post_move(&pool, &indexer_tx, push(line, "fs", "2026-12-05")).await.unwrap();
+    assert_eq!(read(&pool, line, "state").await, "fs", "a final state wins over a later date");
+    let later = post_move(&pool, &indexer_tx, push(line, "k", "2026-12-20")).await.unwrap();
+    assert_eq!(read(&pool, line, "state").await, "fs", "a later push is stored and changes nothing");
+
+    for (what, change) in [
+        ("another state", ("stage", text("k"))),
+        ("no state", ("stage", text(""))),
+        ("another row", ("goods", link(other))),
+    ] {
+        let refused = put_table_data(&pool, put(sent.inserted_id, sent.row_revision, vec![change]), &indexer_tx)
+            .await
+            .expect_err(what);
+        assert_eq!(refused.code(), Code::FailedPrecondition, "{what}: {refused}");
+    }
+    let delete = |id, revision| DeleteTableDataRequest {
+        profile_name: PROFILE.to_string(),
+        table_name: "moves".to_string(),
+        record_id: id,
+        expected_revision: revision,
+    };
+    let refused = delete_table_data(&pool, delete(sent.inserted_id, sent.row_revision), &indexer_tx, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+
+    let (column_id, row_version) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT column_definition.id, definition.row_revision
+         FROM table_definition_columns column_definition
+         JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'moves'
+           AND column_definition.display_name = 'stage'",
+    )
+    .bind(PROFILE)
+    .fetch_one(pool.pool())
+    .await
+    .unwrap();
+    let refused = set_column_ledger_postings(&pool, SetColumnLedgerPostingsRequest {
+        profile_name: PROFILE.to_string(),
+        table_name: "moves".to_string(),
+        column_id,
+        ledger_postings: Vec::new(),
+        expected_row_version: row_version,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+
+    put_move(&pool, &indexer_tx, sent.inserted_id, sent.row_revision, vec![("moved_on", day("2026-12-06"))]).await;
+    delete_move(&pool, &indexer_tx, later.inserted_id, later.row_revision).await;
+    delete_move(&pool, &indexer_tx, draft.inserted_id, draft.row_revision).await;
+    assert_eq!(read(&pool, line, "state").await, "fs");
+    assert_eq!(read(&pool, other, "state").await, "e");
+}
+
 async fn moves_without_postings(
     pool: &DatabaseContext,
     indexer_tx: &mpsc::Sender<IndexCommand>,
