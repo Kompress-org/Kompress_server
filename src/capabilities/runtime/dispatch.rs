@@ -11,61 +11,49 @@ use crate::table_definition::models::{
     ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
 };
 
-/// Every module type once. Code that needs all of them passes its own macro here instead of naming them.
-macro_rules! for_each_module {
-    ($generate:ident) => {
-        $generate! {
-            Accounting(crate::modules::accounting::capability::AccountingCapability),
-            ExchangeRates(crate::modules::exchange_rates::application::capability::ExchangeRatesCapability),
-            DocumentsTypst(crate::modules::documents_typst::TypstCapability),
-            DocumentsText(crate::modules::documents_text::TextCapability),
-            FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
-            PostingTemplates(crate::modules::posting_templates::PostingTemplatesCapability),
-            CarryManual(crate::modules::carry_manual::CarryManualCapability),
-            CarryAccounts(crate::modules::carry_accounts::CarryAccountsCapability),
-            LegalArchive(crate::modules::legal_archive::LegalArchiveCapability),
-            ConnectTables(crate::modules::connect_tables::ConnectTablesCapability),
-            Xml(crate::modules::xml::XmlCapability),
-            Einvoicing(crate::modules::einvoicing::EinvoicingCapability),
-            Eshop(crate::modules::eshop::EshopCapability),
-            BankReconciliation(crate::modules::bank_reconciliation::BankReconciliationCapability),
-            SingleEntryAccounting(crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability),
-            Companies(crate::modules::companies::CompaniesCapability),
-            CompanyDirectory(crate::modules::company_directory::CompanyDirectoryCapability),
-            InventoryValuation(crate::modules::inventory_valuation::InventoryValuationCapability),
-            Pricing(crate::modules::pricing::PricingCapability),
-            Sales(crate::modules::sales::SalesCapability),
-        }
-    };
+use crate::modules::accounting::capability::AccountingCapability;
+use crate::modules::bank_reconciliation::BankReconciliationCapability;
+use crate::modules::companies::CompaniesCapability;
+use crate::modules::company_directory::CompanyDirectoryCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
+use crate::modules::eshop::EshopCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
+use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::legal_archive::LegalArchiveCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
+use crate::modules::carry_manual::CarryManualCapability;
+use crate::modules::carry_accounts::CarryAccountsCapability;
+use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::connect_tables::ConnectTablesCapability;
+use crate::modules::xml::XmlCapability;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Module {
+    Accounting(AccountingCapability),
+    ExchangeRates(ExchangeRatesCapability),
+    DocumentsTypst(TypstCapability),
+    DocumentsText(TextCapability),
+    FinancialReports(ReportsCapability),
+    PostingTemplates(PostingTemplatesCapability),
+    CarryManual(CarryManualCapability),
+    CarryAccounts(CarryAccountsCapability),
+    LegalArchive(LegalArchiveCapability),
+    ConnectTables(ConnectTablesCapability),
+    Xml(XmlCapability),
+    Einvoicing(EinvoicingCapability),
+    Eshop(EshopCapability),
+    BankReconciliation(BankReconciliationCapability),
+    SingleEntryAccounting(SingleEntryAccountingCapability),
+    Companies(CompaniesCapability),
+    CompanyDirectory(CompanyDirectoryCapability),
+    InventoryValuation(InventoryValuationCapability),
+    Pricing(PricingCapability),
+    Sales(crate::modules::sales::SalesCapability),
 }
-pub(super) use for_each_module;
-
-macro_rules! module_enum {
-    ($($module:ident($capability:ty)),+ $(,)?) => {
-        #[derive(Clone, Copy)]
-        pub(crate) enum Module {
-            $($module($capability),)+
-        }
-
-        impl Module {
-            pub(crate) async fn value_bindings(
-                &self,
-                connection: &mut PgConnection,
-                table_definition_id: i64,
-            ) -> Result<Vec<ModuleValueBinding>, Status> {
-                match self {
-                    $(Self::$module(module) => Ok(Capability::value_bindings(module, connection, table_definition_id)
-                        .await?
-                        .into_iter()
-                        .map(ModuleValueBinding::$module)
-                        .collect()),)+
-                }
-            }
-        }
-    };
-}
-
-for_each_module!(module_enum);
 
 impl Module {
     pub(crate) async fn uses_inventory_binding(
@@ -2344,6 +2332,179 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::Pricing)
             .collect()),
+        }
+    }
+
+    pub(crate) async fn value_bindings(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<Vec<ModuleValueBinding>, Status> {
+        match self {
+            Self::Accounting(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Accounting)
+                        .collect(),
+                )
+            }
+            Self::ExchangeRates(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::ExchangeRates)
+                        .collect(),
+                )
+            }
+            Self::DocumentsTypst(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::DocumentsTypst)
+                        .collect(),
+                )
+            }
+            Self::DocumentsText(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::DocumentsText)
+                        .collect(),
+                )
+            }
+            Self::FinancialReports(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::FinancialReports)
+                        .collect(),
+                )
+            }
+            Self::PostingTemplates(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::PostingTemplates)
+                        .collect(),
+                )
+            }
+            Self::CarryManual(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::CarryManual)
+                        .collect(),
+                )
+            }
+            Self::CarryAccounts(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::CarryAccounts)
+                        .collect(),
+                )
+            }
+            Self::LegalArchive(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::LegalArchive)
+                        .collect(),
+                )
+            }
+            Self::ConnectTables(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::ConnectTables)
+                        .collect(),
+                )
+            }
+            Self::Xml(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Xml)
+                        .collect(),
+                )
+            }
+            Self::Einvoicing(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Einvoicing)
+                        .collect(),
+                )
+            }
+            Self::Eshop(_) => Ok(Vec::new()),
+            Self::BankReconciliation(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::BankReconciliation)
+                        .collect(),
+                )
+            }
+            Self::SingleEntryAccounting(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::SingleEntryAccounting)
+                        .collect(),
+                )
+            }
+            Self::Sales(_) => Ok(Vec::new()),
+            Self::Companies(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Companies)
+                        .collect(),
+                )
+            }
+            Self::CompanyDirectory(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::CompanyDirectory)
+                        .collect(),
+                )
+            }
+            Self::InventoryValuation(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::InventoryValuation)
+                        .collect(),
+                )
+            }
+            Self::Pricing(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Pricing)
+                        .collect(),
+                )
+            }
         }
     }
 
