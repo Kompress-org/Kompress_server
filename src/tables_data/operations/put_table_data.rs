@@ -603,9 +603,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         let effects = if !links.is_empty()
             && matches!(purpose, UpdatePurpose::Mapped(_, super::row_batch::MappedLinks::AcceptedAtSource))
         {
-            let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-                .bind(selected_by_user_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            accepted = super::ledger_review::Effects::new(&role, Some((table_def.id, record_id)));
+            accepted = super::ledger_review::Effects::new(crate::auth::rbac::SUPERADMIN, Some((table_def.id, record_id)));
             Some(&mut accepted)
         } else {
             effects_review.as_deref_mut()

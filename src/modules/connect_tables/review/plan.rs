@@ -361,6 +361,12 @@ impl Plan {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
                     if let Some(taken) = &mut self.taken {
+                        // Selection already supplied the link. Only our own rows follow edits.
+                        if let Some(row) = &pick.row
+                            && !taken.created.contains(&(target.key.clone(), row.id))
+                        {
+                            continue;
+                        }
                         let line = taken.rows.last_mut().ok_or_else(invalid)?;
                         let back = if main { group.link_back.as_ref() } else { None };
                         if let Some(values) = line.values(eval, group, target, pick.row.as_ref(),

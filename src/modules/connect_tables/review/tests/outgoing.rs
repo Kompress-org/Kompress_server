@@ -841,6 +841,10 @@ async fn dispatch(pool: PgPool) {
     let orders = setup::put(&mut tx, orders, "").await.unwrap();
     tx.commit().await.unwrap();
 
+    let clerk = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('clerk', 'guest', 'SK') RETURNING id")
+        .fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('guest', $1, 'update')")
+        .bind(crate::auth::rbac::table_object(YEAR, "order_lines")).execute(&db).await.unwrap();
     let actor = fixture::reviewer(&db).await;
     let (indexer, mut rx) = tokio::sync::mpsc::channel(64);
     let f = Fixture { api: ReviewService { db, indexer }, actor };
@@ -941,8 +945,10 @@ async fn dispatch(pool: PgPool) {
     let direct = edit(&f, "receipts", receipt, &[("Card", link(card).to_proto().into())]).await.unwrap_err();
     assert_eq!(direct.message(), crate::i18n::text("server-review-required"));
     let movement = tracked().await.rows[1].targets["item"];
-    for (selected, name, paper, ink) in [(other, "Ink", "10", "5"), (card, "Paper", "7", "8")] {
-        edit(&f, "order_lines", line, &[("Card", link(selected).to_proto().into())]).await.unwrap();
+    // Neither a clerk without card access nor a missing actor can review a second time.
+    for (actor, selected, name, paper, ink) in [(clerk, other, "Ink", "10", "5"), (uuid::Uuid::nil(), card, "Paper", "7", "8")] {
+        let editor = Fixture { api: ReviewService { db: f.api.db.clone(), indexer: f.api.indexer.clone() }, actor };
+        edit(&editor, "order_lines", line, &[("Card", link(selected).to_proto().into())]).await.unwrap();
         let changed = get(&f, "dispatch_lines", movement).await.data;
         assert_eq!(changed["Card"], selected.to_string());
         assert_eq!(changed["Item"], name);
@@ -1012,6 +1018,7 @@ async fn parcels(pool: PgPool) {
     ]).await;
     let parcels = [parcel(dec!(4)).await, parcel(dec!(2)).await];
     assert_eq!(get(&f, "parcels", parcels[0]).await.data["Shown"], "e");
+    let manual = f.insert(YEAR, "packing", &[("Parcel", link(parcels[0])), ("Customer", text("Manual"))]).await;
     let letter = f.insert(YEAR, "letters", &[
         ("Order", link(order)), ("Date", Cell::Temporal("2026-12-01".into())), ("State", text("k")),
     ]).await;
@@ -1026,7 +1033,11 @@ async fn parcels(pool: PgPool) {
         for parcel in parcels {
             let issue = target("Issues", parcel).await.unwrap();
             let label = target("Labels", issue).await.unwrap();
-            assert_eq!(get(&f, "issues", issue).await.data["Customer"], customer);
+            let data = get(&f, "issues", issue).await.data;
+            assert_eq!(data["Customer"], customer);
+            let packing = data["Packing"].parse().unwrap();
+            assert_eq!(packing == manual, parcel == parcels[0]);
+            assert_eq!(get(&f, "packing", packing).await.data["Customer"], if packing == manual { "Manual" } else { customer });
             assert_eq!(get(&f, "labels", label).await.data["Customer"], customer);
         }
     };
@@ -1038,6 +1049,7 @@ async fn parcels(pool: PgPool) {
     };
     state("s").await.unwrap();
     assert_eq!(get(&f, "cards", card).await.data["Issued"], "0");
+    assert_eq!(get(&f, "packing", manual).await.data["Customer"], "Manual");
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_connection_reviews")
         .fetch_one(&f.api.db).await.unwrap(), 0);
     state("k").await.unwrap();

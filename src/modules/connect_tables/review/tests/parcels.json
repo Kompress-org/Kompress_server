@@ -12,8 +12,18 @@
         "name": "Issues", "follow": true, "source": {"name": "parcels"},
         "conditions": [{"column": {"name": "Stage"}, "values": ["k"]}],
         "groups": [{"key": "goods", "main": "issue", "targets": [{
+          "key": "packing", "table": {"name": "packing"}, "can_create": true,
+          "find": [{"pairs": [
+            {"column": {"name": "Parcel"}, "value": {"kind": {"ThisRecord": {}}}}
+          ]}],
+          "pairs": [
+            {"column": {"name": "Parcel"}, "value": {"kind": {"ThisRecord": {}}}},
+            {"column": {"name": "Customer"}, "value": {"kind": {"Source": {"table": {"name": "parcels"}, "name": "Customer"}}}}
+          ]
+        }, {
           "key": "issue", "table": {"name": "issues"}, "can_create": true,
           "pairs": [
+            {"column": {"name": "Packing"}, "value": {"kind": {"Row": "packing"}}},
             {"column": {"name": "Customer"}, "value": {"kind": {"Source": {"table": {"name": "parcels"}, "name": "Customer"}}}},
             {"column": {"name": "Card"}, "value": {"kind": {"Source": {"table": {"name": "parcels"}, "name": "Card"}}}},
             {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "parcels"}, "name": "Quantity"}}}}
@@ -59,7 +69,12 @@
       {"column": "Shown", "script": "(steel_get_column \"Letter\")", "description": "Letter from lookup"},
       {"column": "Stage", "script": "(steel_get_column \"Order\" \"State\")", "description": "Order letter"}
     ]},
+    {"name": "packing", "columns": [
+      {"name": "Parcel", "field_type": "link(parcels)"},
+      {"name": "Customer", "field_type": "text"}
+    ]},
     {"name": "issues", "columns": [
+      {"name": "Packing", "field_type": "link(packing)"},
       {"name": "Customer", "field_type": "text"},
       {"name": "Card", "field_type": "link(cards)"},
       {"name": "Quantity", "field_type": "numeric", "ledger_postings": [
