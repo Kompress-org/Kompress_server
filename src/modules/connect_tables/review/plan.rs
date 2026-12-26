@@ -36,6 +36,7 @@ pub(super) struct Plan {
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
+    withdrawn: BTreeSet<String>,
 }
 
 pub(super) fn change(
@@ -332,6 +333,7 @@ impl Plan {
                     eval.confirm_inputs(group, selected.choice).await?;
                 }
                 let mut proposals = Vec::new();
+                self.withdrawn.clear();
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
@@ -358,15 +360,15 @@ impl Plan {
                         .await?;
                     let value = eval.rows.get(&target.key).cloned().unwrap_or(Cell::Empty);
                     if self.comparing && review.row == 0 {
-                        proposals.push((&target.key, value.clone(), asked..eval.questions.len()));
+                        proposals.push((&target.key, asked..eval.questions.len()));
                     }
                     if shown.insert(key, value).is_none() {
                         out.targets.push(review);
                     }
                 }
                 // A later link can decline a proposed row, including its questions.
-                for (key, proposed, questions) in proposals.into_iter().rev() {
-                    if eval.rows.get(key).is_some_and(|kept| !kept.same_value(&proposed)) {
+                for (key, questions) in proposals.into_iter().rev() {
+                    if self.withdrawn.contains(key) {
                         out.targets.retain(|t| &t.key != key);
                         eval.questions.drain(questions);
                     }
@@ -600,11 +602,15 @@ impl Plan {
             {
                 // Keep the actual link. A suggested insert may already serve another line.
                 eval.rows.insert(key.clone(), need(&before)?.clone());
-                if let Some(id) = after.link_id().filter(|id| *id < 0)
-                    && (-id) as usize == self.edits.len()
-                    && !need(&self.taken)?.rows.iter().any(|r| r.targets.get(key) == Some(&id))
-                {
-                    self.edits.pop();
+                let rows = &need(&self.taken)?.rows;
+                let insert = after.link_id()
+                    .filter(|id| *id < 0 && !rows.iter().any(|r| r.targets.get(key) == Some(id)));
+                // An insert with a later edit behind it keeps its number, so it stays in the review.
+                if insert.is_none_or(|id| (-id) as usize == self.edits.len()) {
+                    if insert.is_some() {
+                        self.edits.pop();
+                    }
+                    self.withdrawn.insert(key.clone());
                 }
             }
             if write && (old.is_some() || !after.is_empty()) {
