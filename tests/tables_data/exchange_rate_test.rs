@@ -301,15 +301,7 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
         error.message().contains(&format!("invoices #{id}")),
         "{error}"
     );
-    let schema_id = hold_column(&f, id, "rate").await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
-    f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
-    assert_eq!(f.read("invoices", id, "rate").await, "");
-    assert_eq!(f.read("invoices", id, "rate date").await, "");
-    assert!(close().await.unwrap_err().message().contains(&format!("invoices #{id}")));
-    let mut tx = f.pool.begin().await.unwrap();
-    server::tables_data::row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "tests", "hold", None).await.unwrap();
-    tx.commit().await.unwrap();
     f.put("invoices", id, vec![("note", text("Sent"))])
         .await
         .unwrap();
@@ -317,6 +309,23 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
     assert_eq!(f.read("lines", first, "converted").await, "20.00");
     assert_eq!(f.read("invoices", id, "total").await, "20.00");
     close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_empty_rate_stays_empty_and_its_unlock_asks_first() {
+    let f = invoices().await;
+    let id = invoice(&f).await;
+    let schema_id = hold_column(&f, id, "rate").await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
+    // The unlock would fill the rate, so it needs a confirmation.
+    let mut tx = f.pool.begin().await.unwrap();
+    let error = server::tables_data::row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "tests", "hold", None).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-review-required");
+    tx.commit().await.unwrap();
+    for name in ["rate", "rate date", "converted"] {
+        assert_eq!(f.read("invoices", id, name).await, "");
+    }
 }
 
 async fn posting_profile() -> Fixture {
