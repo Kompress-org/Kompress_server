@@ -153,6 +153,7 @@ async fn exercise(pool: PgPool) {
             "einvoice_lines" => &[
                 "Invoice",
                 "Line ID",
+                "Order line reference",
                 "Item",
                 "Quantity",
                 "Unit",
@@ -198,7 +199,18 @@ async fn exercise(pool: PgPool) {
             .map(|t| fields[t])
             .into();
     setup::tests::only_tables(&mut year, &tables);
+    // Both the reference and the letter reach the mapping through the line.
+    let line = connections[0]["groups"][1]["targets"].as_array_mut().unwrap().iter_mut()
+        .find(|t| t["key"] == "line").unwrap();
+    line["pairs"].as_array_mut().unwrap().push(serde_json::json!({
+        "column": {"name": "Order line reference"},
+        "value": {
+            "kind": {"Source": {"table": {"name": fields["line"]}, "name": "Reference"}},
+            "only_when": [{"column": {"table": {"name": fields["line"]}, "name": fields["state"]}, "values": ["k"]}]
+        }
+    }));
     year["profile"]["table_connections"] = connections;
+    year["tables"].as_array_mut().unwrap().sort_by_key(|t| t["name"] != fields["line"]);
     for table in year["tables"].as_array_mut().unwrap() {
         if table["name"] == fields["posting"] {
             continue;
@@ -222,6 +234,12 @@ async fn exercise(pool: PgPool) {
             .as_array_mut()
             .unwrap()
             .retain(|c| fields.values().any(|name| c["name"] == *name));
+        if table["name"] == fields["line"] {
+            table["columns"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": "Reference",
+                "linked_value": {"link_column": fields["order_number"], "source_column": fields["order_number"]}
+            }));
+        }
     }
     setup::tests::import(&db, YEAR, year.to_string(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
@@ -230,6 +248,7 @@ async fn exercise(pool: PgPool) {
         .await
         .unwrap();
     let mut saved = setup::load(&mut tx, schema, &name).await.unwrap();
+    assert!(saved.groups[1].each.as_ref().unwrap().table.as_ref().unwrap().id < saved.source.as_ref().unwrap().id);
     let mut invalid = saved.clone();
     invalid.conditions[0].values.push("unknown".into());
     assert_eq!(setup::put(&mut tx, invalid, &name).await.unwrap_err().code(), Code::InvalidArgument);
@@ -437,6 +456,7 @@ async fn exercise(pool: PgPool) {
     let line2 = draft.rows[2].targets["line"];
     let data = get(&f, "einvoice_lines", line).await.data;
     assert_eq!(data["Unit"], "H87");
+    assert_eq!(data["Order line reference"], "1508");
     assert_eq!(data["Item"], "Pero");
     assert_eq!(data["Unit price"], "2.00");
     let card: i64 = get(&f, fields["line"], first).await.data[fields["card_link"]].parse().unwrap();
@@ -725,6 +745,10 @@ async fn exercise(pool: PgPool) {
     assert!(!pending().await);
     let sealed = tracked(source).await;
     assert!(sealed.sealed);
+    let error = edit(&f, fields["order"], source, &[(fields["order_number"], text("1511").to_proto().into())])
+        .await.unwrap_err();
+    assert_eq!(error.message(), document_message("server-connect-sent"));
+    assert_eq!(get(&f, fields["order"], source).await.data[fields["order_number"]], "1508");
     rename("Green pen").await;
     assert_eq!(get(&f, "einvoice_lines", new_line).await.data["Item"], "Blue pen");
     assert_eq!(sealed.rows[0].targets["posting"], posting);
@@ -871,13 +895,15 @@ async fn dispatch(pool: PgPool) {
     tables_data::operations::unfreeze_row(
         &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
     ).await.unwrap();
-    let manual = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
-    let error = post_table_data::post_table_data(&f.api.db, rows::PostTableDataRequest {
-        profile_name: YEAR.into(),
-        table_name: "dispatch_lines".into(),
-        data: common::cell_input::value_writes(manual.into_iter().map(|(k, v)| (k.into(), v.to_proto()))),
-    }, &f.api.indexer).await.unwrap_err();
-    assert_eq!(error.message(), refusal.message());
+    let manual = async |header| {
+        let fields = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
+        post_table_data::post_table_data(&f.api.db, rows::PostTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: "dispatch_lines".into(),
+            data: common::cell_input::value_writes(fields.into_iter().map(|(k, v)| (k.into(), v.to_proto()))),
+        }, &f.api.indexer).await.unwrap_err()
+    };
+    assert_eq!(manual(header).await.message(), refusal.message());
     assert_eq!(balance().await, "10");
 
     let saved = row_versioning::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
@@ -929,7 +955,30 @@ async fn dispatch(pool: PgPool) {
         .fetch_one(&f.api.db).await.unwrap(), 0);
     edit(&f, "letters", letter, &[("State", text("k").to_proto().into())]).await.unwrap();
     assert_eq!(balance().await, "7");
+    let header = tracked().await.rows[0].targets["dispatch"];
+    let weigh = async |weight| {
+        edit(&f, "order_lines", line, &[("Weight", Cell::Decimal(weight).to_proto().into())]).await
+    };
+    weigh(dec!(2)).await.unwrap();
+    assert_eq!(get(&f, "dispatches", header).await.data["Weight"], "2");
+    let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
+    let frozen = tables_data::operations::freeze_row(
+        &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
+    ).await.unwrap();
+    let error = weigh(dec!(4)).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-locked");
+    assert_eq!(get(&f, "orders", order).await.data["Weight"], "2");
+    tables_data::operations::unfreeze_row(
+        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    ).await.unwrap();
     delete(&f, "letters", letter).await.unwrap();
+    assert_eq!(balance().await, "10");
+
+    // Quotes supply no header columns, so their dispatch has no column lock.
+    let quote = f.insert(YEAR, "quotes", &[("Number", text("Q"))]).await;
+    let header = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
+        .bind(quote).fetch_one(&f.api.db).await.unwrap();
+    assert_eq!(manual(header).await.metadata().get("kompress-message-key").unwrap(), "server-row-lock-source");
     assert_eq!(balance().await, "10");
 }
 

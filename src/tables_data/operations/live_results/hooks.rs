@@ -112,6 +112,7 @@ impl Results {
             }
         }
         let inputs = capabilities::registry().record_inputs(tx, &candidates).await?;
+        let mut events = Vec::new();
         for (key @ (table, row), cells) in self.cells {
             let mut ledger_columns = ledgers.remove(&key).unwrap_or_default();
             ledger_columns.retain(|name| cells.contains_key(name));
@@ -121,7 +122,11 @@ impl Results {
             if previous.is_empty() {
                 continue;
             }
-            let previous = PhysicalRow::from_storage(previous);
+            events.push((table, row, ledger_columns, PhysicalRow::from_storage(previous)));
+        }
+        // Check postings before their readers can act on the new balances.
+        events.sort_by_key(|(_, _, columns, _)| columns.is_empty());
+        for (table, row, ledger_columns, previous) in events {
             let event = capabilities::contracts::RecordEvent::Saved {
                 mutation: RowMutation::Update,
                 origin: capabilities::contracts::SaveOrigin::Indirect { writer, ledger_columns: &ledger_columns },

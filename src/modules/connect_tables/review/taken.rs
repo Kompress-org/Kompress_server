@@ -171,6 +171,14 @@ impl Line {
 }
 
 impl Taken {
+    fn includes_source(&self, def: &api::Connection, (table, row): (i64, i64)) -> bool {
+        def.source.as_ref().is_some_and(|t| t.id == table && self.source == row)
+            || def.groups.iter().any(|group| {
+                group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
+                    && self.rows.iter().any(|line| line.group == group.key && line.source == row)
+            })
+    }
+
     pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
         let group = scope.definition.groups.first().ok_or_else(invalid)?;
         let key = &target.key;
@@ -349,8 +357,17 @@ pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Op
     Some((connection.parse().ok()?, source.parse().ok()?))
 }
 
+// A main row can be entirely hand-editable and have no column lock.
+async fn review_source(db: &mut PgConnection, connection: i64, table: i64, row: i64) -> Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT source_id FROM table_connection_reviews
+         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3",
+    )
+    .bind(connection).bind(table).bind(row)
+    .fetch_optional(db).await.map_err(database)
+}
+
 // A new line, or a line moved from another document, has no lock of its own yet.
-// During a nested write the module has released its own column locks.
 async fn guard_added(
     db: &mut PgConnection,
     connection: i64,
@@ -362,7 +379,6 @@ async fn guard_added(
     let root = def.groups.first().ok_or_else(invalid)?;
     let mut source = None;
     let mut active = None;
-    let mut main_schema = None;
     for target in def
         .groups
         .iter()
@@ -423,24 +439,8 @@ async fn guard_added(
                 .find(|t| t.key == root.main)
                 .ok_or_else(invalid)?;
             let id = need(&main.table)?.id;
-            let schema = match main_schema {
-                Some(schema) => schema,
-                None => {
-                    let schema: i64 = sqlx::query_scalar(
-                        "SELECT schema_id FROM active_table_definitions WHERE id = $1",
-                    )
-                    .bind(id)
-                    .fetch_optional(&mut *db)
-                    .await
-                    .map_err(database)?
-                    .ok_or_else(invalid)?;
-                    *main_schema.insert(schema)
-                }
-            };
-            if row_locks::list_row_locks(db, schema, id, parent)
-                .await?
-                .iter()
-                .any(|l| lock_owner(l).is_some_and(|(id, _)| id == connection))
+            if let Some(owner) = review_source(db, connection, id, parent).await?
+                && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
             {
                 return Err(change_source(need(&def.source)?));
             }
@@ -523,14 +523,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             }
             if sources.is_empty() {
                 if deleting.is_some() {
-                    // A main row can be entirely hand-editable and have no column lock.
-                    let held: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM table_connection_reviews
-                         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3)",
-                    )
-                    .bind(connection).bind(table).bind(row)
-                    .fetch_one(&mut **tx).await.map_err(database)?;
-                    if held {
+                    if review_source(tx, connection, table, row).await?.is_some() {
                         return Err(change_source(need(&def.source)?));
                     }
                 } else if matches!(origin, SaveOrigin::Direct) {
@@ -573,8 +566,13 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             let schema = document.source.schema_id;
                             let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
                             if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
-                                // Keep the locked copy when another row changes a live input.
-                                if matches!(origin, SaveOrigin::Indirect { ledger_columns, .. } if ledger_columns.is_empty()) {
+                                // External edits can refresh live inputs, but their postings still count.
+                                let postings_only = match *origin {
+                                    SaveOrigin::Indirect { writer, ledger_columns }
+                                        if !saved.includes_source(&def, writer) => Some(ledger_columns),
+                                    _ => None,
+                                };
+                                if postings_only.is_some_and(BTreeSet::is_empty) {
                                     relations = store.into_relations();
                                     continue;
                                 }
@@ -588,8 +586,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
                                     if !relation.columns.iter().any(|c| {
                                         inputs.contains(&c.id)
-                                            && !matches!(origin, SaveOrigin::Indirect { ledger_columns, .. }
-                                                if !ledger_columns.contains(&c.physical_name))
+                                            && postings_only.is_none_or(|columns| columns.contains(&c.physical_name))
                                             && current.cells.get(&c.id).is_some_and(|now| {
                                                 let Some(old) = before.get(&c.physical_name) else {
                                                     return false;
@@ -794,7 +791,7 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
 }
 
 tokio::task_local! {
-    static FOLLOWING: BTreeSet<i64>;
+    static FOLLOWING: BTreeMap<i64, i64>;
 }
 
 async fn sync(
@@ -835,7 +832,7 @@ async fn sync(
     }
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    if !path.insert(connection) {
+    if path.insert(connection, source).is_some() {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
         ));
