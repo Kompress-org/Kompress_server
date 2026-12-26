@@ -297,6 +297,7 @@ impl Eval<'_, '_> {
         table: i64,
         find: &[api::Match],
         via: Option<&api::Column>,
+        planned: &[super::plan::Edit],
     ) -> Result<Matches> {
         let mut result = Matches::default();
         for test in find {
@@ -304,6 +305,16 @@ impl Eval<'_, '_> {
                 continue;
             }
             let values = self.pairs(&test.pairs).await?;
+            if !values.is_empty() && !values.values().any(Cell::is_empty) {
+                for (i, edit) in planned.iter().enumerate() {
+                    if edit.table.id == table && edit.row.is_none() && values.iter().all(|(column, v)| {
+                        edit.values.get(column).is_some_and(|other| other.same_value(v))
+                    }) {
+                        let id = -(i as i64) - 1;
+                        result.rows.insert(id, Record { table, id, cells: edit.values.clone() });
+                    }
+                }
+            }
             if !usable(&values) {
                 continue;
             }
@@ -389,7 +400,7 @@ impl Eval<'_, '_> {
                     Cell::Empty
                 }
                 Lookup(lookup) => self
-                    .find(need(&lookup.table)?.id, &lookup.find, None)
+                    .find(need(&lookup.table)?.id, &lookup.find, None, &[])
                     .await?
                     .agreed()
                     .map_or(Cell::Empty, |row| link(row.id)),
@@ -397,7 +408,7 @@ impl Eval<'_, '_> {
                 Child(child) => {
                     let via = need(&child.via)?;
                     let rows = self
-                        .find(need(&via.table)?.id, &child.find, Some(via))
+                        .find(need(&via.table)?.id, &child.find, Some(via), &[])
                         .await?;
                     let mut unique = Cell::Empty;
                     for row in rows.rows.values() {

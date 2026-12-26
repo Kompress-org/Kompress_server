@@ -116,6 +116,7 @@ impl Eval<'_, '_> {
         choice: api::Choice,
         main_id: Option<i64>,
         pending: &[(Memory, Edit)],
+        planned: &[Edit],
     ) -> Result<Selected> {
         use api::Choice;
         let mut picks = HashMap::new();
@@ -189,12 +190,17 @@ impl Eval<'_, '_> {
                 continue;
             }
             if !create && pick.row.is_none() && !pick.needs_choice {
-                let mut found = self.find(table, &t.find, None).await?;
+                let mut found = self.find(table, &t.find, None, if main { &[] } else { planned }).await?;
                 if main && let Some(back) = &group.link_back {
                     found
                         .rows
                         .retain(|_, row| row.cells.get(&back.id).is_some_and(Cell::is_empty));
                 }
+                if let Some(row) = found.agreed().filter(|r| r.id < 0) {
+                    self.rows.insert(t.key.clone(), link(row.id));
+                    continue;
+                }
+                found.rows.retain(|id, _| *id > 0);
                 pick.row = found.agreed().cloned();
                 pick.candidates.extend(found.rows.keys().copied());
                 pick.needs_choice = pick.row.is_none()

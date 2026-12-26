@@ -228,7 +228,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(group, choice, main_rows.get(index).copied(), &self.memories)
+                .select(group, choice, main_rows.get(index).copied(), &self.memories, &self.edits)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
