@@ -90,6 +90,14 @@
       {"column": "Advance", "script": "(money-mul (steel_get_column \"Total\") 0)",
        "description": "No advance", "enforcement": "overridable"}
     ]},
+    {"name": "vat", "lifecycle_policy": {"owner_link_column": "Dispatch"}, "columns": [
+      {"name": "Dispatch", "field_type": "link(dispatches)", "required": true},
+      {"name": "Rate", "field_type": "numeric"}
+    ]},
+    {"name": "discounts", "lifecycle_policy": {"owner_link_column": "Dispatch"}, "columns": [
+      {"name": "Dispatch", "field_type": "link(dispatches)", "required": true},
+      {"name": "VAT row", "field_type": "link(vat)"}
+    ]},
     {"name": "dispatch_lines", "lifecycle_policy": {"owner_link_column": "Dispatch"}, "columns": [
       {"name": "Dispatch", "field_type": "link(dispatches)", "required": true},
       {"name": "Card", "field_type": "link(stock_cards)"},

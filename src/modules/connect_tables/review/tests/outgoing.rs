@@ -949,7 +949,13 @@ async fn dispatch(pool: PgPool) {
         assert_eq!(balance().await, paper);
         assert_eq!(get(&f, "stock_cards", other).await.data["Available"], ink);
     }
+    let vat = f.insert(YEAR, "vat", &[("Dispatch", link(header)), ("Rate", Cell::Decimal(dec!(23)))]).await;
+    let discount = f.insert(YEAR, "discounts", &[("Dispatch", link(header)), ("VAT row", link(vat))]).await;
     edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
+    for (name, row) in [("vat", vat), ("discounts", discount)] {
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, name).await.unwrap();
+        assert!(write::revision(&mut f.api.db.acquire().await.unwrap(), table.table_definition_id, row).await.unwrap().is_none());
+    }
     assert_eq!(balance().await, "10");
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_connection_reviews")
         .fetch_one(&f.api.db).await.unwrap(), 0);

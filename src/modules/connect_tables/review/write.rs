@@ -1,4 +1,4 @@
-use super::data::Relation;
+use super::data::{Filter, Relation, Store};
 use super::plan::Plan;
 use super::*;
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -134,9 +134,8 @@ impl Plan {
                 created: edit.row.is_none(),
             });
         }
-        // A hand-entered child can still point to a sibling about to be removed.
-        for (table, record_id) in &self.removals {
-            remove_untracked(batch, table, *record_id, profile, actor, &self.removals).await?;
+        if !self.removals.is_empty() {
+            remove_untracked(batch, profile, actor, &self.removals).await?;
         }
         for (table, record_id) in self.removals {
             remove(batch, table, record_id, profile, actor).await?;
@@ -194,26 +193,47 @@ async fn revision_with(
 
 async fn remove_untracked(
     batch: &mut RowBatch<'_>,
-    table: &api::Table,
-    record_id: i64,
     profile: &str,
     actor: Uuid,
     tracked: &[(api::Table, i64)],
 ) -> Result<()> {
-    let source = table_source::load(batch.connection(), table.id).await?;
-    let children = crate::tables_data::row_locks::lock_owned_children(
-        batch.connection(), source.schema_id, table.id, &[record_id],
-    ).await?;
-    for (id, rows) in children {
-        let name = crate::catalog::repo::tables::name_by_id(batch.connection(), id)
-            .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
-        let child = api::Table { id, name, global: table.global };
-        for row in rows {
-            if tracked.iter().any(|(t, r)| t.id == id && *r == row) {
+    let mut store = Store::new(batch.connection(), crate::auth::rbac::SUPERADMIN);
+    let mut owners = tracked.to_vec();
+    let mut pending = BTreeMap::new();
+    while let Some((table, record_id)) = owners.pop() {
+        let source = table_source::load(&mut *store.db, table.id).await?;
+        let children = crate::tables_data::row_locks::lock_owned_children(
+            store.db, source.schema_id, table.id, &[record_id],
+        ).await?;
+        for (id, mut ids) in children {
+            ids.retain(|row| !tracked.iter().any(|(t, r)| t.id == id && r == row));
+            if ids.is_empty() {
                 continue;
             }
-            Box::pin(remove_untracked(batch, &child, row, profile, actor, tracked)).await?;
-            remove(batch, child.clone(), row, profile, actor).await?;
+            let name = crate::catalog::repo::tables::name_by_id(&mut *store.db, id)
+                .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
+            let child = api::Table { id, name, global: table.global };
+            let links = store.links(id).await?;
+            let filter = Filter { ids, include_retired: true, ..Filter::default() };
+            for row in store.rows(id, filter).await? {
+                let targets: Vec<_> = links.iter().filter_map(|(column, link)| {
+                    Some((link.target, row.cells.get(column)?.link_id()?))
+                }).collect();
+                owners.push((child.clone(), row.id));
+                pending.insert((id, row.id), (child.clone(), targets));
+            }
+        }
+    }
+    // Hand-entered rows can point to siblings as well as their owner.
+    while !pending.is_empty() {
+        let referenced: HashSet<_> = pending.values().flat_map(|(_, links)| links.iter().copied()).collect();
+        let ready: Vec<_> = pending.keys().copied().filter(|key| !referenced.contains(key)).collect();
+        if ready.is_empty() {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-has-lookup-references"));
+        }
+        for key in ready {
+            let (table, _) = pending.remove(&key).ok_or_else(invalid)?;
+            remove(batch, table, key.1, profile, actor).await?;
         }
     }
     Ok(())
