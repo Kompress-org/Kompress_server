@@ -2659,7 +2659,7 @@ server-7f934dab6021 = A számla pénzneme és kimutatási osztálya nem módosí
 
 server-text-pdf-layout-invalid = Érvénytelen PDF-elrendezés: { $detail0 }
 
-server-enum-ledger-options = A(z) '{ $v0 }' oszloptípusnak legalább két különböző, vessző és zárójel nélküli lehetőség kell
+server-enum-ledger-options = A(z) '{ $v0 }' oszloptípusnak legalább két különböző, vessző és zárójel nélküli lehetőség kell, és az első lehetőség nem lehet végleges
 server-enum-ledger-too-many-effects = Túl sok enum ledger bejegyzés
 server-enum-ledger-needs-link = A(z) '{ $v0 }' enum ledger bejegyzésnek kapcsolaton keresztül kell haladnia
 server-enum-ledger-needs-foreign-key = Az enum ledger bejegyzéshez a(z) '{ $v0 }' idegen kulcs szükséges
@@ -2669,6 +2669,7 @@ server-enum-ledger-target-gone = Az enum ledger célja már nem létezik
 server-enum-ledger-column-gone = Az enum ledger oszlopa már nem létezik
 server-enum-ledger-not-backed = A(z) '{ $v0 }.{ $v1 }' oszlop nem enum ledger
 server-enum-ledger-unknown-option = A(z) '{ $v0 }' nem lehetősége a(z) '{ $v1 }.{ $v2 }' oszlopnak; a lehetőségek: { $v3 }
+server-enum-ledger-final = A(z) '{ $v0 }' állapot a(z) '{ $v1 }.{ $v2 }' oszlopban végleges. Az azt beállító bejegyzés nem törölhető, és nem vonhatja vissza
 server-enum-ledger-row-missing = Az enum ledger célsora nem létezik
 server-enum-ledger-row-deleted = Az enum ledger célsora törölve van
 server-ledger-posting-source = A(z) „{ $v0 }” nem könyvelhet naplóba. Csak szám, pénz, igen/nem és szöveg oszlop könyvelhet, amely maga nem napló.

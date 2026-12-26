@@ -2,6 +2,10 @@
 //! with its date, and the column holds the winner. The latest date wins; on
 //! the same date the option declared later wins. With no push the column
 //! holds its first option.
+//!
+//! A final option wins over every date, and a column that holds one keeps it:
+//! later pushes are stored but change nothing, and the push that set it cannot
+//! be taken back.
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -27,6 +31,24 @@ struct EnumTarget {
     row_id: i64,
     physical_column: String,
     options: EnumLedgerOptions,
+    /// What the column held when the row was locked.
+    held: String,
+}
+
+/// What one source row pushed before the change.
+struct StoredPush {
+    table_definition_id: i64,
+    row_id: i64,
+    physical_column: String,
+    option: String,
+}
+
+impl StoredPush {
+    fn reaches(&self, target: &EnumTarget) -> bool {
+        self.table_definition_id == target.table_definition_id
+            && self.row_id == target.row_id
+            && self.physical_column == target.physical_column
+    }
 }
 
 pub(crate) async fn reconcile_effects(
@@ -41,7 +63,7 @@ pub(crate) async fn reconcile_effects(
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query!(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
-                  target_physical_column
+                  target_physical_column, value
            FROM enum_ledger_contributions
            WHERE source_table_definition_id = $1
              AND source_row_id = $2
@@ -58,6 +80,15 @@ pub(crate) async fn reconcile_effects(
     .map_err(|error| {
         crate::error::internal(format!("Failed to load enum ledger contributions: {error}"))
     })?;
+    let before = existing_rows
+        .iter()
+        .map(|row| StoredPush {
+            table_definition_id: row.target_table_definition_id,
+            row_id: row.target_row_id,
+            physical_column: row.target_physical_column.clone(),
+            option: row.value.clone(),
+        })
+        .collect::<Vec<_>>();
     let mut existing = existing_rows
         .into_iter()
         .map(|row| {
@@ -171,7 +202,7 @@ pub(crate) async fn reconcile_effects(
     }
 
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
+        project_target(tx, profile_name, &target, &before).await?;
         touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
@@ -185,7 +216,7 @@ pub(crate) async fn reverse_row_effects(
     touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
-        r#"SELECT target_table_definition_id, target_row_id, target_physical_column
+        r#"SELECT target_table_definition_id, target_row_id, target_physical_column, value
            FROM enum_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
@@ -197,6 +228,7 @@ pub(crate) async fn reverse_row_effects(
     .map_err(|error| {
         crate::error::internal(format!("Failed to load enum ledger contributions: {error}"))
     })?;
+    let mut before = Vec::with_capacity(rows.len());
     let mut touched = Vec::new();
     for row in rows {
         let target_column: String = row.target_physical_column;
@@ -208,6 +240,12 @@ pub(crate) async fn reverse_row_effects(
             &target_column,
         )
         .await?;
+        before.push(StoredPush {
+            table_definition_id: target.table_definition_id,
+            row_id: target.row_id,
+            physical_column: target_column,
+            option: row.value,
+        });
         push_target(&mut touched, target);
     }
     sqlx::query!(
@@ -222,7 +260,7 @@ pub(crate) async fn reverse_row_effects(
         crate::error::internal(format!("Failed to remove enum ledger contributions: {error}"))
     })?;
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
+        project_target(tx, profile_name, &target, &before).await?;
         touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
@@ -335,30 +373,34 @@ async fn resolve_target_metadata(
                 &[("v0", table_name.clone()), ("v1", display_name.clone())],
             )
         })?;
-    let target = EnumTarget {
+    let held = lock_target(tx, profile_name, &table_name, row_id, physical_column).await?;
+    Ok(EnumTarget {
         table_definition_id,
         table_name,
         display_name,
         row_id,
         physical_column: physical_column.to_string(),
         options,
-    };
-    lock_target(tx, profile_name, &target).await?;
-    Ok(target)
+        held,
+    })
 }
 
+/// Locks the target row and returns what its column holds.
 async fn lock_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
-    target: &EnumTarget,
-) -> Result<(), Status> {
+    table_name: &str,
+    row_id: i64,
+    physical_column: &str,
+) -> Result<String, Status> {
     let sql = format!(
-        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted, {} FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        quote_identifier(physical_column),
         quote_identifier(profile_name),
-        quote_identifier(&target.table_name)
+        quote_identifier(table_name)
     );
-    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-        .bind(target.row_id)
+    let (deleted, held) = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
+        .bind(row_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -376,13 +418,16 @@ async fn lock_target(
             "server-enum-ledger-row-deleted",
         ));
     }
-    Ok(())
+    Ok(held)
 }
 
+/// Writes the winning option to the target. `before` is what the source row
+/// pushed before the change, to notice when it takes back a final option.
 async fn project_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &EnumTarget,
+    before: &[StoredPush],
 ) -> Result<(), Status> {
     let pushes = sqlx::query!(
         r#"SELECT value, effective_on AS "effective_on: jiff_sqlx::Date"
@@ -399,13 +444,29 @@ async fn project_target(
     .map_err(|error| {
         crate::error::internal(format!("Failed to load enum ledger pushes: {error}"))
     })?;
-    let value = winning_option(
-        &target.options,
-        pushes
-            .iter()
-            .map(|push| (push.value.as_str(), push.effective_on.to_jiff())),
-    )
-    .map_err(|option| unknown_option(target, option))?;
+    let value = if target.options.is_final(&target.held) {
+        let set_it = before.iter().any(|push| push.reaches(target) && push.option == target.held);
+        if set_it && !pushes.iter().any(|push| push.value == target.held) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-enum-ledger-final",
+                &[
+                    ("v0", target.held.clone()),
+                    ("v1", target.table_name.clone()),
+                    ("v2", target.display_name.clone()),
+                ],
+            ));
+        }
+        target.held.as_str()
+    } else {
+        winning_option(
+            &target.options,
+            pushes
+                .iter()
+                .map(|push| (push.value.as_str(), push.effective_on.to_jiff())),
+        )
+        .map_err(|option| unknown_option(target, option))?
+    };
     let update = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2 AND {} IS DISTINCT FROM $1",
         quote_identifier(profile_name),
@@ -449,22 +510,24 @@ async fn project_target(
     Ok(())
 }
 
-/// The option the column holds: the push with the latest date, and on the
-/// same date the option declared later. With no push, the first option. A
-/// push of an option the column does not declare is returned as the error.
+/// The option the column holds: a final one, then the push with the latest
+/// date, and on the same date the option declared later. With no push, the
+/// first option. A push of an option the column does not declare is returned
+/// as the error.
 fn winning_option<'a>(
     options: &'a EnumLedgerOptions,
     pushes: impl IntoIterator<Item = (&'a str, jiff::civil::Date)>,
 ) -> Result<&'a str, &'a str> {
-    let mut winner: Option<(jiff::civil::Date, usize)> = None;
+    let mut winner: Option<(bool, jiff::civil::Date, usize)> = None;
     for (option, date) in pushes {
         let position = options.position(option).ok_or(option)?;
-        if winner.is_none_or(|current| (date, position) > current) {
-            winner = Some((date, position));
+        let push = (options.is_final(option), date, position);
+        if winner.is_none_or(|current| push > current) {
+            winner = Some(push);
         }
     }
     Ok(match winner {
-        Some((_, position)) => options.as_slice()[position].as_str(),
+        Some((_, _, position)) => options.as_slice()[position].as_str(),
         None => options.default_option().unwrap_or_default(),
     })
 }
@@ -523,6 +586,13 @@ mod tests {
             ("received", date(2026, 11, 4)),
         ];
         assert_eq!(winning_option(&options, pushes), Ok("shipped"));
+    }
+
+    #[test]
+    fn a_final_option_wins_over_a_later_date() {
+        let options = EnumLedgerOptions::new(["e", "k", "fs!"]).unwrap();
+        let pushes = [("fs", date(2026, 11, 5)), ("k", date(2026, 11, 7))];
+        assert_eq!(winning_option(&options, pushes), Ok("fs"));
     }
 
     #[test]
