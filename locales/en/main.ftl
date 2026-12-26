@@ -3491,4 +3491,5 @@ server-connect-sending = Please wait until the document in { $table } has been s
 server-connect-locked = Unlock the document in { $table } first.
 server-connect-sent = The document in { $table } has already been sent. Record any correction separately.
 server-connect-final-letter = The letter is final. { server-connect-sent }
+server-connect-cycle = Change connection { $name }. Its writes trigger the same connection again.
 server-connect-seal-target = Choose a table outside the document. Records in { $name } are already locked when the seal is applied.

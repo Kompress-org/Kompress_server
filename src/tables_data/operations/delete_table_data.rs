@@ -202,7 +202,7 @@ async fn delete_table_data_attempt_with_transaction(
     .await?;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Delete,
-        posted_by: None,
+        origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: None,
         pool: db_pool,
         actor: actor_id,
@@ -392,20 +392,22 @@ async fn delete_table_data_attempt_with_transaction(
             &mut balances,
         )
         .await?;
+        let mut results = super::live_results::Results::default();
+        let mut follow_review = super::live_results::Review { results: Some(&mut results), ..Default::default() };
         let mut touched_ledger_targets = super::live_results::follow(
             tx,
             Vec::new(),
             balances,
             actor_id,
             None,
-            &mut Default::default(),
+            &mut follow_review,
         )
         .await?;
-        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut Default::default()).await?;
+        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut follow_review).await?;
         if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.rows.is_empty() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }
-        super::live_results::ledger_events(
+        results.events(
             tx, touched_ledger_targets, (resolved.table_definition_id, request.record_id),
             db_pool, actor_id, indexer_tx,
         ).await?;

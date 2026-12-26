@@ -439,6 +439,15 @@ async fn exercise(pool: PgPool) {
     assert_eq!(data["Unit"], "H87");
     assert_eq!(data["Item"], "Pero");
     assert_eq!(data["Unit price"], "2.00");
+    let card: i64 = get(&f, fields["line"], first).await.data[fields["card_link"]].parse().unwrap();
+    let item: i64 = get(&f, fields["card"], card).await.data[fields["item_link"]].parse().unwrap();
+    let rename = async |name: &str| {
+        edit(&f, fields["item_table"], item, &[(fields["item"], text(name).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, fields["card"], card).await.data[fields["item"]], name);
+        assert_eq!(get(&f, fields["line"], first).await.data[fields["item"]], name);
+    };
+    rename("Blue pen").await;
+    assert_eq!(get(&f, "einvoice_lines", line).await.data["Item"], "Blue pen");
     assert!(delete(&f, "einvoice_lines", line).await.is_err());
     let quantity = Cell::Decimal(dec!(2)).to_proto();
     assert!(
@@ -716,6 +725,8 @@ async fn exercise(pool: PgPool) {
     assert!(!pending().await);
     let sealed = tracked(source).await;
     assert!(sealed.sealed);
+    rename("Green pen").await;
+    assert_eq!(get(&f, "einvoice_lines", new_line).await.data["Item"], "Blue pen");
     assert_eq!(sealed.rows[0].targets["posting"], posting);
     let at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
         "SELECT locked_at FROM table_row_locks WHERE table_definition_id = $1 AND row_id = $2 AND lock_level = 'sealed'",
@@ -920,4 +931,74 @@ async fn dispatch(pool: PgPool) {
     assert_eq!(balance().await, "7");
     delete(&f, "letters", letter).await.unwrap();
     assert_eq!(balance().await, "10");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn outgoing_parcels(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), parcels(pool)).await.unwrap();
+}
+
+async fn parcels(pool: PgPool) {
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let profile = include_str!("parcels.json");
+    setup::tests::import(&db, YEAR, profile.into(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let card = f.insert(YEAR, "cards", &[("Name", text("Ink"))]).await;
+    let order = f.insert(YEAR, "orders", &[("Customer", text("A"))]).await;
+    let parcel = async |quantity| f.insert(YEAR, "parcels", &[
+        ("Order", link(order)), ("Card", link(card)), ("Quantity", Cell::Decimal(quantity)),
+    ]).await;
+    let parcels = [parcel(dec!(4)).await, parcel(dec!(2)).await];
+    let letter = f.insert(YEAR, "letters", &[
+        ("Order", link(order)), ("Date", Cell::Temporal("2026-12-01".into())), ("State", text("k")),
+    ]).await;
+    let target = async |connection: &str, source: i64| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT r.target_id FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
+             WHERE c.name = $1 AND r.source_id = $2",
+        ).bind(connection).bind(source).fetch_optional(&f.api.db).await.unwrap()
+    };
+    let issued = async |customer: &str| {
+        assert_eq!(get(&f, "cards", card).await.data["Issued"], "6");
+        for parcel in parcels {
+            let issue = target("Issues", parcel).await.unwrap();
+            let label = target("Labels", issue).await.unwrap();
+            assert_eq!(get(&f, "issues", issue).await.data["Customer"], customer);
+            assert_eq!(get(&f, "labels", label).await.data["Customer"], customer);
+        }
+    };
+    issued("A").await;
+    edit(&f, "orders", order, &[("Customer", text("B").to_proto().into())]).await.unwrap();
+    issued("B").await;
+    let state = async |value: &str| {
+        edit(&f, "letters", letter, &[("State", text(value).to_proto().into())]).await
+    };
+    state("s").await.unwrap();
+    assert_eq!(get(&f, "cards", card).await.data["Issued"], "0");
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_connection_reviews")
+        .fetch_one(&f.api.db).await.unwrap(), 0);
+    state("k").await.unwrap();
+    issued("B").await;
+
+    // Close the chain with a connection that would keep creating new rows.
+    state("s").await.unwrap();
+    let mut profile: serde_json::Value = serde_json::from_str(profile).unwrap();
+    let mut reverse: api::Connection = serde_json::from_value(profile["profile"]["table_connections"][1].take()).unwrap();
+    reverse.name = "Back".into();
+    reverse.profile = YEAR.into();
+    reverse.source.as_mut().unwrap().name = "labels".into();
+    let target = &mut reverse.groups[0].targets[0];
+    target.table.as_mut().unwrap().name = "issues".into();
+    let Some(api::value::Kind::Source(column)) = &mut target.pairs[0].value.as_mut().unwrap().kind else { panic!() };
+    column.table.as_mut().unwrap().name = "labels".into();
+    let mut tx = f.api.db.begin().await.unwrap();
+    setup::put(&mut tx, reverse, "").await.unwrap();
+    tx.commit().await.unwrap();
+    let error = state("k").await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-cycle");
+    assert_eq!(get(&f, "cards", card).await.data["Issued"], "0");
+    assert_eq!(get(&f, "orders", order).await.data["State"], "s");
 }

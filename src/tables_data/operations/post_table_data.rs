@@ -594,9 +594,11 @@ async fn post_table_data_attempt(
         return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
     }
     let quantity_reconciliation_started = Instant::now();
+    let mut results = super::live_results::Results::default();
+    let mut follow_review = super::live_results::Review { results: Some(&mut results), ..Default::default() };
     let mut touched_ledger_targets = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
-        capability_table, selected_by_user_id, capability_values, &mut Default::default(),
+        capability_table, selected_by_user_id, capability_values, &mut follow_review,
     ).await?;
     if let Some(review) = duplicate_review {
         let omit = stored.review_duplicate(tx, review).await?;
@@ -625,7 +627,7 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
         &mut touched_ledger_targets,
-        &mut Default::default(),
+        &mut follow_review,
     )
     .await?;
 
@@ -639,7 +641,7 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     let event = crate::capabilities::contracts::RecordEvent::Saved {
-        posted_by: None,
+        origin: crate::capabilities::contracts::SaveOrigin::Direct,
         mutation: crate::capabilities::RowMutation::Insert,
         previous: None,
         pool: db_pool,
@@ -647,7 +649,7 @@ async fn post_table_data_attempt(
         indexer: indexer_tx,
     };
     Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, inserted_id, event)).await?;
-    super::live_results::ledger_events(
+    results.events(
         tx, touched_ledger_targets, (table_def.id, inserted_id), db_pool, selected_by_user_id, indexer_tx,
     ).await?;
     let committed = stored.finish(tx, &profile_name).await?;

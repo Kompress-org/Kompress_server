@@ -95,6 +95,28 @@ impl Capability for ConnectTablesCapability {
         }
     }
 
+    async fn record_inputs(
+        &self,
+        db: &mut PgConnection,
+        columns: &std::collections::BTreeSet<(i64, String)>,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        let (tables, names): (Vec<_>, Vec<_>) = columns.iter().cloned().unzip();
+        sqlx::query_as(
+            "SELECT DISTINCT t.table_id, f.physical_name
+             FROM unnest($1::bigint[], $2::text[]) changed(table_id, name)
+             JOIN table_connection_tables t ON t.table_id = changed.table_id
+             JOIN table_connections c ON c.id = t.connection_id
+             JOIN table_definition_columns f ON f.table_definition_id = t.table_id AND f.physical_name = changed.name
+             JOIN table_connection_columns i ON i.connection_id = c.id AND i.column_id = f.id
+             WHERE c.definition @> '{\"follow\":true}'
+               AND (c.source_id = t.table_id OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(c.definition->'groups') g
+                   WHERE (g #>> '{each,table,id}')::bigint = t.table_id
+               ))",
+        )
+        .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
+    }
+
     async fn record_event(
         &self,
         tx: &mut Transaction<'_, Postgres>,

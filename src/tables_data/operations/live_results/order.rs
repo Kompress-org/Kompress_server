@@ -201,7 +201,7 @@ impl Engine {
                 }
                 _ => {}
             }
-            for reader in self.readers.stale(tx, possible).await?.into_keys() {
+            for reader in self.readers.stale(tx, possible, None).await?.into_keys() {
                 if self.open(tx, &reader).await? {
                     plan.inputs
                         .entry(reader.clone())
@@ -231,7 +231,12 @@ impl Engine {
         let mut effects = review.effects.as_deref_mut()
             .filter(|_| saving.is_some() || review.document.is_some() || review.unlocking);
         let previous = std::mem::take(&mut row.changed);
-        let (ledgers, unchanged) = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
+        let (ledgers, unchanged) = row.apply(
+            tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut(), review.results.as_deref_mut(),
+        ).await?;
+        if let Some(results) = &mut review.results {
+            results.postings(&ledgers);
+        }
         if let Some(effects) = effects {
             effects.touched.extend(&ledgers.rows);
         }
@@ -275,7 +280,7 @@ impl Engine {
             }
         }
         let changed = !changes.is_empty();
-        for (reader, cause) in self.readers.stale(tx, changes).await? {
+        for (reader, cause) in self.readers.stale(tx, changes, review.results.as_deref_mut()).await? {
             if self.open(tx, &reader).await? {
                 self.causes.pending.entry(reader.clone()).or_default().insert(run);
                 let dirty = self.dirty.entry(reader).or_default();
@@ -358,7 +363,10 @@ pub(super) async fn run(
         readers: saves.values().next().map(|save| save.readers.clone()).unwrap_or_default(),
         ..Default::default()
     };
-    engine.dirty = engine.readers.stale(tx, changes).await?;
+    if let Some(results) = &mut review.results {
+        results.postings(&engine.touched);
+    }
+    engine.dirty = engine.readers.stale(tx, changes, review.results.as_deref_mut()).await?;
     if let Some(row) = source {
         engine.causes.posted(row, BTreeSet::new(), &engine.dirty);
     }
@@ -431,7 +439,7 @@ pub(super) async fn run(
             sums.clear();
             // The hooks may have written or locked a row that was only looked at.
             engine.rows.retain(|_, row| row.as_ref().is_some_and(|row| !row.changed.is_empty()));
-            engine.dirty = engine.readers.stale(tx, posted).await?;
+            engine.dirty = engine.readers.stale(tx, posted, review.results.as_deref_mut()).await?;
             engine.causes.posted(key, inputs, &engine.dirty).ok_or_else(|| engine.cycle(key))?;
         }
     }

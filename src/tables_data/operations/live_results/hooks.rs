@@ -1,6 +1,6 @@
 //! A posting can write several journal lines and update the same balance
 //! after each one. Readers must see the result of the complete callback.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -56,36 +56,82 @@ pub(in crate::tables_data::operations) async fn after_write(
     Ok(output)
 }
 
-pub(in crate::tables_data::operations) async fn ledger_events(
-    tx: &mut Transaction<'_, Postgres>,
-    touched: TouchedTargets,
-    posted_by: TouchedTarget,
-    pool: &sqlx::PgPool,
-    actor: Option<uuid::Uuid>,
-    indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
-) -> Result<(), Status> {
-    // A correction may undo and replace a posting. Compare the first value with the last.
-    let mut rows = BTreeMap::<_, HashMap<String, Cell>>::new();
-    for (target, column, before, after) in touched.changes {
-        let previous = rows.entry(target).or_default();
-        if previous.entry(column.clone()).or_insert(before).same_value(&after) {
-            previous.remove(&column);
+/// First and last values across all rounds of a save. A virtual LOOKUP has no
+/// write of its own, so carry the values along the same edges as its readers.
+#[derive(Default)]
+pub(in crate::tables_data::operations) struct Results {
+    cells: BTreeMap<TouchedTarget, HashMap<String, (Cell, Cell)>>,
+}
+
+impl Results {
+    pub(in crate::tables_data::operations) fn record(
+        &mut self, row: TouchedTarget, name: &str, before: &Cell, after: &Cell,
+    ) {
+        if !before.same_value(after) {
+            self.cells.entry(row).or_default().entry(name.to_owned())
+                .and_modify(|pair| pair.1 = after.clone())
+                .or_insert_with(|| (before.clone(), after.clone()));
         }
     }
-    for ((table, row), previous) in rows {
-        if previous.is_empty() {
-            continue;
+
+    pub(super) fn lookup(&mut self, from: TouchedTarget, input: &str, to: TouchedTarget, output: &str) {
+        if let Some(pair) = self.cells.get(&from).and_then(|values| values.get(input)).cloned() {
+            self.cells.entry(to).or_default().entry(output.to_owned())
+                .and_modify(|current| current.1 = pair.1.clone()).or_insert(pair);
         }
-        let previous = PhysicalRow::from_storage(previous);
-        let event = capabilities::contracts::RecordEvent::Saved {
-            mutation: RowMutation::Update,
-            posted_by: Some(posted_by),
-            previous: Some(&previous),
-            pool,
-            actor,
-            indexer,
-        };
-        Box::pin(capabilities::registry().record_event(tx, table, row, event)).await?;
     }
-    Ok(())
+
+    pub(super) fn postings(&mut self, touched: &TouchedTargets) {
+        for (row, column, before, after) in &touched.changes {
+            self.record(*row, column, before, after);
+        }
+    }
+
+    pub(in crate::tables_data::operations) async fn events(
+        mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        touched: TouchedTargets,
+        writer: TouchedTarget,
+        pool: &sqlx::PgPool,
+        actor: Option<uuid::Uuid>,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    ) -> Result<(), Status> {
+        // The writer already raised its own event with the full original row.
+        self.cells.remove(&writer);
+        let mut ledgers = BTreeMap::<_, BTreeSet<String>>::new();
+        for (row, column, _, _) in touched.changes {
+            ledgers.entry(row).or_default().insert(column);
+        }
+        let mut candidates = BTreeSet::new();
+        for (&key, cells) in &mut self.cells {
+            cells.retain(|_, (before, after)| !before.same_value(after));
+            for name in cells.keys() {
+                if !ledgers.get(&key).is_some_and(|columns| columns.contains(name)) {
+                    candidates.insert((key.0, name.clone()));
+                }
+            }
+        }
+        let inputs = capabilities::registry().record_inputs(tx, &candidates).await?;
+        for (key @ (table, row), cells) in self.cells {
+            let mut ledger_columns = ledgers.remove(&key).unwrap_or_default();
+            ledger_columns.retain(|name| cells.contains_key(name));
+            let previous: HashMap<_, _> = cells.into_iter()
+                .filter(|(name, _)| ledger_columns.contains(name) || inputs.contains(&(table, name.clone())))
+                .map(|(name, (before, _))| (name, before)).collect();
+            if previous.is_empty() {
+                continue;
+            }
+            let previous = PhysicalRow::from_storage(previous);
+            let event = capabilities::contracts::RecordEvent::Saved {
+                mutation: RowMutation::Update,
+                origin: capabilities::contracts::SaveOrigin::Indirect { writer, ledger_columns: &ledger_columns },
+                previous: Some(&previous),
+                pool,
+                actor,
+                indexer,
+            };
+            Box::pin(capabilities::registry().record_event(tx, table, row, event)).await?;
+        }
+        Ok(())
+    }
 }

@@ -147,6 +147,7 @@ impl Row {
         dirty: &super::order::Dirty,
         saving: Option<&mut super::Saving<'_>>,
         mut effects: Option<&mut super::super::ledger_review::Effects>,
+        results: Option<&mut super::Results>,
     ) -> Result<(TouchedTargets, BTreeSet<String>), Status> {
         let table = &schema.table;
         let source = &schema.source;
@@ -206,6 +207,9 @@ impl Row {
                 effects.followed(tx, table, id, self.revision, &self.before).await?;
             }
             let written = bound.persist(tx, &[]).await?;
+            if let Some(results) = results {
+                written.record_results(results);
+            }
             if written.writes_links() {
                 link_positions::after_write(tx, schema.id, source, id, Some(&changed)).await?;
             }

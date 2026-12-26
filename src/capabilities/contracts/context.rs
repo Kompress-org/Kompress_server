@@ -124,12 +124,21 @@ pub(crate) struct ModuleContext<'a> {
     pub global: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SaveOrigin<'a> {
+    Direct,
+    // A row can have both postings and recalculated inputs in the same save.
+    Indirect {
+        writer: (i64, i64),
+        ledger_columns: &'a std::collections::BTreeSet<String>,
+    },
+}
+
 pub(crate) enum RecordEvent<'a> {
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
         mutation: RowMutation,
-        // On a ledger update, the write that caused it. Only changed ledger columns are in previous.
-        posted_by: Option<(i64, i64)>,
+        origin: SaveOrigin<'a>,
         previous: Option<&'a PhysicalRow<Cell>>,
         pool: &'a sqlx::PgPool,
         actor: Option<Uuid>,

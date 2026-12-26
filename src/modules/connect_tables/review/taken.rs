@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    capabilities::contracts::{RecordEvent, RowMutation},
+    capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin},
     catalog::shared::row_data::PhysicalRow,
     error::database,
     tables_data::{
@@ -470,18 +470,30 @@ pub(in crate::modules::connect_tables) async fn record_event(
 ) -> Result<()> {
     if let RecordEvent::Saved {
         mutation,
-        posted_by,
+        origin,
         previous,
         pool,
         actor,
         indexer,
     } = event
     {
+        let (posted_by, changed) = match *origin {
+            SaveOrigin::Direct => (None, None),
+            SaveOrigin::Indirect { writer, ledger_columns } => (
+                (!ledger_columns.is_empty()).then_some(writer),
+                previous.map(|cells| cells.keys().cloned().collect::<Vec<_>>()),
+            ),
+        };
         let definitions: Vec<(i64, String, Json<api::Connection>)> = sqlx::query_as(
             "SELECT c.id, s.name, c.definition FROM table_connection_tables t
              JOIN table_connections c ON c.id = t.connection_id JOIN schemas s ON s.id = c.schema_id
-             WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}' ORDER BY c.id FOR SHARE OF c",
-        ).bind(table).fetch_all(&mut **tx).await.map_err(database)?;
+             WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}'
+               AND ($2::text[] IS NULL OR EXISTS (
+                   SELECT 1 FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
+                   WHERE i.connection_id = c.id AND f.table_definition_id = $1 AND f.physical_name = ANY($2)
+               ))
+             ORDER BY c.id FOR SHARE OF c",
+        ).bind(table).bind(changed).fetch_all(&mut **tx).await.map_err(database)?;
         for (connection, profile, Json(def)) in definitions {
             let mut relations = HashMap::new();
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
@@ -521,7 +533,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     if held {
                         return Err(change_source(need(&def.source)?));
                     }
-                } else if posted_by.is_none() {
+                } else if matches!(origin, SaveOrigin::Direct) {
                     guard_added(tx, connection, &def, table, row, *previous).await?;
                 }
                 continue;
@@ -552,7 +564,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                         });
                         // The seal records its targets before their postings raise this event.
-                        if saved.sealed && let Some((_, record)) = *posted_by
+                        if saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
                         {
                             taken = None;
@@ -561,6 +573,11 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             let schema = document.source.schema_id;
                             let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
                             if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
+                                // Keep the locked copy when another row changes a live input.
+                                if matches!(origin, SaveOrigin::Indirect { ledger_columns, .. } if ledger_columns.is_empty()) {
+                                    relations = store.into_relations();
+                                    continue;
+                                }
                                 let mut unchanged = false;
                                 if let Some(before) = previous {
                                     // Only the current edit matters. A later LOOKUP may already differ from the sealed copy.
@@ -571,6 +588,8 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     ).bind(connection).fetch_all(&mut *store.db).await.map_err(database)?;
                                     if !relation.columns.iter().any(|c| {
                                         inputs.contains(&c.id)
+                                            && !matches!(origin, SaveOrigin::Indirect { ledger_columns, .. }
+                                                if !ledger_columns.contains(&c.physical_name))
                                             && current.cells.get(&c.id).is_some_and(|now| {
                                                 let Some(old) = before.get(&c.physical_name) else {
                                                     return false;
@@ -601,7 +620,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                     ));
                                 }
                             } else {
-                                if let Some((posting, record)) = *posted_by {
+                                if let Some((posting, record)) = posted_by {
                                     for target in postings.filter(|t| !t.on_seal.is_empty()) {
                                         let filter = Filter { id: Some(record), ..Default::default() };
                                         let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
@@ -774,6 +793,10 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
     Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
 }
 
+tokio::task_local! {
+    static FOLLOWING: BTreeSet<i64>;
+}
+
 async fn sync(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     pool: &sqlx::PgPool,
@@ -810,6 +833,13 @@ async fn sync(
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
+    // A cycle of inserts can produce a fresh row id on every visit.
+    let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
+    if !path.insert(connection) {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
+        ));
+    }
     unlock(tx, connection, source).await?;
     if plan.taken.is_none() {
         sqlx::query(
@@ -821,8 +851,7 @@ async fn sync(
         .await
         .map_err(database)?;
     }
-    plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &mut relations)
-        .await?;
+    FOLLOWING.scope(path, plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &mut relations)).await?;
     Ok(relations)
 }
 

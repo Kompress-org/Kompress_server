@@ -358,6 +358,16 @@ impl StoredRow<'_> {
         &self.row.effective
     }
 
+    pub fn record_results(&self, results: &mut live_results::Results) {
+        let Some(old) = self.row.existing else { return };
+        let projections = self.row.links.projections.iter().map(|p| &p.output_physical_name);
+        for name in self.row.changes.keys().chain(projections) {
+            if let Some((before, after)) = old.data.get(name).zip(self.row.effective.get(name)) {
+                results.record((self.row.schema.id, self.id), name, before, after);
+            }
+        }
+    }
+
     pub fn writes_links(&self) -> bool {
         !self.row.links.versions.is_empty()
     }
@@ -412,6 +422,9 @@ impl StoredRow<'_> {
         // This save must wait for its sources before checking assertions,
         // validating the row and reporting its ledger effects to the caller.
         let (changes, balances) = self.stage(tx, change, review.document.is_some()).await?;
+        if let Some(results) = &mut review.results {
+            self.record_results(results);
+        }
         if let Some(effects) = review.effects.as_deref_mut() {
             effects.touched.extend(&balances.rows);
         }

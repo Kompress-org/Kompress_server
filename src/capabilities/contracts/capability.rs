@@ -387,6 +387,15 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Physical columns for which the module needs a save after recalculation.
+    async fn record_inputs(
+        &self,
+        _connection: &mut PgConnection,
+        _columns: &BTreeSet<(i64, String)>,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
+    }
+
     async fn record_event(
         &self,
         _tx: &mut Transaction<'_, Postgres>,

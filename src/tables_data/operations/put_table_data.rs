@@ -746,7 +746,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         current_row_data.get(&columns.rate).is_some_and(|old| !old.is_empty()
             && stored.changes().get(&columns.rate).is_some_and(|new| !old.same_value(new)))
     });
+    let mut results = super::live_results::Results::default();
     let mut follow_review = super::live_results::Review {
+        results: Some(&mut results),
         rate_changes: rate_changed.then(Vec::new),
         document, effects: effects_review, ..Default::default()
     };
@@ -854,14 +856,14 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Update,
-        posted_by: None,
+        origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: Some(&current_row_data),
         pool: db_pool,
         actor: selected_by_user_id,
         indexer: indexer_tx,
     };
     Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
-    super::live_results::ledger_events(
+    results.events(
         tx, touched_ledger_targets, (table_def.id, updated_id), db_pool, selected_by_user_id, indexer_tx,
     ).await?;
     let committed = stored.finish(tx, &profile_name).await?;

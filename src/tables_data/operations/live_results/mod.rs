@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::{TouchedTarget, TouchedTargets};
-pub(super) use hooks::{after_write, ledger_events, run as run_callbacks};
+pub(super) use hooks::{Results, after_write, run as run_callbacks};
 use order::{Output, Work};
 pub(super) use readers::Readers;
 
@@ -335,6 +335,7 @@ pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data:
 #[derive(Default)]
 pub(crate) struct Review<'a> {
     pub document: Option<TouchedTarget>,
+    pub(super) results: Option<&'a mut Results>,
     pub(super) effects: Option<&'a mut super::ledger_review::Effects>,
     pub required: bool,
     pub(super) unlocking: bool,
@@ -355,6 +356,9 @@ pub(super) fn follow<'a, 'c: 'a>(
     Box::pin(async move {
         changes.extend(take(tx).await?);
         if changes.is_empty() {
+            if let Some(results) = &mut review.results {
+                results.postings(&ledgers);
+            }
             return Ok(ledgers);
         }
         order::run(tx, changes, ledgers, actor, source, &mut BTreeMap::new(), review).await

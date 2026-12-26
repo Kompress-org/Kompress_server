@@ -3491,4 +3491,5 @@ server-connect-sending = Várja meg, amíg a program elküldi a(z) { $table } t�
 server-connect-locked = Először oldja fel a(z) { $table } táblában lévő bizonylat zárolását.
 server-connect-sent = A(z) { $table } táblában lévő bizonylatot már elküldték. A javítást külön rögzítse.
 server-connect-final-letter = A betűjel végleges. { server-connect-sent }
+server-connect-cycle = Módosítsa a(z) { $name } kapcsolatot. A bejegyzései újra elindítják ugyanezt a kapcsolatot.
 server-connect-seal-target = Válasszon olyan táblát, amely nem része a bizonylatnak. A lezáráskor a(z) { $name } tábla érintett sorai már zárolva vannak.

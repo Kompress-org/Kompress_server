@@ -3491,4 +3491,5 @@ server-connect-sending = Počkajte, kým sa odošle doklad z tabuľky { $table }
 server-connect-locked = Najprv odomknite doklad v tabuľke { $table }.
 server-connect-sent = Doklad z tabuľky { $table } už bol odoslaný. Opravu zaevidujte samostatne.
 server-connect-final-letter = Písmeno je konečné. { server-connect-sent }
+server-connect-cycle = Upravte prepojenie { $name }. Jeho zápisy znova spúšťajú to isté prepojenie.
 server-connect-seal-target = Vyberte tabuľku mimo dokladu. Pri zapečatení sú záznamy v tabuľke { $name } už uzamknuté.
