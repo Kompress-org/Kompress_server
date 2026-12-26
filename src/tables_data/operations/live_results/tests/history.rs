@@ -159,6 +159,16 @@ impl Fixture {
 }
 
 #[sqlx::test(migrations = false)]
+async fn live_history_uses_the_same_visible_fields_as_the_saved_version(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    let id = f.insert("product", vec![("price", int(10))]).await;
+    assert_eq!(f.saved_int("product", id, 0, "price").await, 10);
+    let version = f.save("product", id).await;
+    assert_eq!(f.saved_int("product", id, version, "price").await, 10);
+}
+
+#[sqlx::test(migrations = false)]
 async fn price_and_amount_follow_without_changing_business_history(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.price_change(f.order(false).await).await;

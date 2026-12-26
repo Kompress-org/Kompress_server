@@ -120,6 +120,19 @@ fn quantity(receipt: &api::ReviewTarget) -> &api::Cell {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn review_lists_a_source_with_the_selected_modules(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let invoice = f.invoice("380", "item").await;
+    let list = f.api.list_sources(request(f.actor, api::SourcesRequest {
+        profile: invoice.profile,
+        connection: invoice.connection,
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    assert!(list.sources.iter().any(|row| row.id == invoice.source));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn receiving_review_from_first_invoice_to_reopening_a_line(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), receive(pool))
         .await

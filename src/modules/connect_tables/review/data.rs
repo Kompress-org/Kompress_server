@@ -193,12 +193,9 @@ impl<'a> Store<'a> {
              JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
              WHERE c.table_definition_id = $1 AND (v.config ->> 'required')::boolean")
             .bind(table).fetch_all(&mut *self.db).await.map_err(database)?.into_iter().collect();
-        let visible = crate::capabilities::for_table_on(self.db, table)
-            .await?
-            .column_visibility(&source.relation, &columns)?;
-        let bindings = crate::capabilities::registry()
-            .value_bindings(self.db, table)
-            .await?;
+        let modules = crate::capabilities::for_table_on(self.db, table).await?;
+        let visible = modules.column_visibility(&source.relation, &columns)?;
+        let bindings = modules.selected_value_bindings(self.db, table).await?;
         let types: HashMap<_, _> = columns
             .iter()
             .filter(|c| {

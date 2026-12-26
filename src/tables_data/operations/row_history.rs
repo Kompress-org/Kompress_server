@@ -273,8 +273,8 @@ pub(super) async fn capture_fields(
     typed: &PhysicalRow<Cell>,
     snapshot: &mut Value,
 ) -> Result<(), Status> {
-    let visibility = crate::capabilities::for_table_on(conn, table.table_definition_id).await?
-        .column_visibility(&table.table_name, projected.unwrap_or(stored))?;
+    let modules = crate::capabilities::for_table_on(conn, table.table_definition_id).await?;
+    let visibility = modules.column_visibility(&table.table_name, projected.unwrap_or(stored))?;
     let mut fields = if let Some(all) = projected {
         // The physical row lock is already held. Resolve virtual fields in
         // this transaction, at the same instant as their stored inputs.
@@ -286,7 +286,7 @@ pub(super) async fn capture_fields(
     // Module bindings (such as accounting numbers) are internal identities
     // whose public labels may change independently. Do not preserve an id as
     // a historical label, or expose a future label for an old generation.
-    let bindings = crate::capabilities::registry().value_bindings(conn, table.table_definition_id).await?;
+    let bindings = modules.selected_value_bindings(conn, table.table_definition_id).await?;
     let bound = bindings.import_bindings();
     fields.retain(|field| !bound.iter().any(|binding| binding.physical_name == field.physical));
     let aliases = option_aliases::load_output_aliases(&mut *conn, table.table_definition_id).await?;
@@ -444,8 +444,8 @@ pub(crate) async fn get(
     let table_id = table.table_definition_id;
     if table_id != authorized_table_id { return Err(missing()) }
     let columns = load_table_column_mappings(&mut *tx, table_id, &[]).await.map_err(internal)?;
-    let visibility = crate::capabilities::for_table_on(&mut tx, table_id).await?
-        .column_visibility(&table.table_name, &columns)?;
+    let modules = crate::capabilities::for_table_on(&mut tx, table_id).await?;
+    let visibility = modules.column_visibility(&table.table_name, &columns)?;
     let source = table_source::load(&mut *tx, table_id).await?;
     let versions: Vec<(i64, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT version_number, saved_at FROM table_row_versions
@@ -476,7 +476,7 @@ pub(crate) async fn get(
     let saved = versions.iter().any(|(version, _)| *version == request.version);
     if !saved || !schema_captured {
         let aliases = option_aliases::load_output_aliases(&mut *tx, table_id).await?;
-        let bindings = crate::capabilities::registry().value_bindings(&mut tx, table_id).await?;
+        let bindings = modules.selected_value_bindings(&mut tx, table_id).await?;
         let bound = bindings.import_bindings();
         if saved {
             fields.retain(|field| !bound.iter().any(|binding| binding.physical_name == field.physical));

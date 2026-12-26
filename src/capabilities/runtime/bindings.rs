@@ -554,9 +554,17 @@ impl CapabilityRegistry {
     ) -> Result<super::ValueBindings, Status> {
         let selected =
             super::selection::for_table_on(&mut *connection, table_definition_id).await?;
-        selected.validate()?;
+        selected.selected_value_bindings(connection, table_definition_id).await
+    }
+
+    pub(crate) async fn selected_value_bindings(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<super::ValueBindings, Status> {
+        self.validate()?;
         let mut values = Vec::new();
-        for entry in &selected.entries {
+        for entry in &self.entries {
             values.extend(
                 entry
                     .value_bindings(connection, table_definition_id)
