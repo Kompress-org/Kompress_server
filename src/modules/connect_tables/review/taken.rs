@@ -576,11 +576,11 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 let table = need(&linked.table)?.id;
                                 change.after = field.value.clone();
                                 let after = input(need(&change.after)?, None)?;
+                                let relation = store.relation(table).await?;
+                                let link = relation.links.get(&key_column.id);
                                 change.after_display.clear();
                                 if let Some(id) = after.link_id() {
-                                    let relation = store.relation(table).await?;
-                                    let link = relation.links.get(&key_column.id).ok_or_else(invalid)?;
-                                    change.after_display = store.label(link.target, id).await?;
+                                    change.after_display = store.label(link.ok_or_else(invalid)?.target, id).await?;
                                 }
                                 if linked.can_create {
                                     changed_column = key_column.id;
@@ -592,6 +592,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                         let old = store.get(table, id).await?.read(key_column)?;
                                         if old.same_value(&after) {
                                             continue;
+                                        }
+                                        if let Some(id) = old.link_id() {
+                                            change.before_display = store.label(link.ok_or_else(invalid)?.target, id).await?;
                                         }
                                         change.before = Some(old.to_proto());
                                     }
