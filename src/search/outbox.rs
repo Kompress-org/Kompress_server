@@ -127,7 +127,7 @@ async fn enqueue_search_index_jobs(
            SELECT profiles.name, $2, requested.row_id, $4::TEXT, $6::SMALLINT
            FROM profiles CROSS JOIN UNNEST($3::BIGINT[]) AS requested(row_id)
            ORDER BY profiles.name, requested.row_id
-           ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+           ON CONFLICT (profile_name, table_name, row_id, (fanout_depth > 0)) DO UPDATE
            SET operation = EXCLUDED.operation,
                fanout_depth = 0,
                priority = LEAST(search_index_outbox.priority, EXCLUDED.priority),
@@ -158,7 +158,8 @@ pub async fn enqueue_search_index_rows_for_profile(
                (profile_name, table_name, row_id, operation, priority)
            SELECT $1, $2, requested.row_id, 'upsert', $4
            FROM UNNEST($3::BIGINT[]) AS requested(row_id)
-           ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+           ORDER BY requested.row_id
+           ON CONFLICT (profile_name, table_name, row_id, (fanout_depth > 0)) DO UPDATE
            SET operation = EXCLUDED.operation,
                fanout_depth = 0,
                priority = LEAST(search_index_outbox.priority, EXCLUDED.priority),
@@ -322,7 +323,8 @@ pub(crate) async fn record_indexed_values(
                  FROM {} owner JOIN UNNEST($3::BIGINT[], $4::SMALLINT[]) changed(id, depth)
                    ON owner.{column} = changed.id
                  WHERE NOT owner.deleted GROUP BY owner.id
-                 ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+                 ORDER BY owner.id
+                 ON CONFLICT (profile_name, table_name, row_id, (fanout_depth > 0)) DO UPDATE
                  SET operation = EXCLUDED.operation,
                      fanout_depth = LEAST(pending.fanout_depth, EXCLUDED.fanout_depth),
                      priority = LEAST(pending.priority, EXCLUDED.priority),

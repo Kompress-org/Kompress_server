@@ -102,6 +102,46 @@ async fn found(service: &AuthorizedSearchService, request: SearchRequest) -> Vec
 
 #[tokio::test]
 #[parallel(db)]
+async fn indexing_a_lookup_and_acknowledging_jobs_do_not_wait_on_a_save() {
+    use server::search::{SearchIndexOperation, enqueue_search_index_job};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "firms", vec![column("name", "text")]).await;
+    let mut firm = column("firm", "link(firms)");
+    firm.link_mode = LinkMode::Lookup as i32;
+    table(&pool, &profile, "orders", vec![firm]).await;
+    let firm_id = insert(&pool, &profile, "firms", vec![("name", text("november"))]).await;
+    let order = insert(&pool, &profile, "orders", vec![("firm", link(firm_id))]).await;
+
+    // Both committed jobs are still visible. The save holds the order's job while
+    // the worker discovers the lookup and tries to acknowledge the old order job.
+    let mut save = pool.begin().await.unwrap();
+    enqueue_search_index_job(&mut save, &profile, "orders", order, SearchIndexOperation::Upsert)
+        .await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), synchronize_search_index(&pool))
+        .await.expect("indexing waited on the open save").unwrap();
+    let pending = sqlx::query_scalar::<_, i64>(
+        "SELECT generation FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'orders'",
+    ).bind(&profile).fetch_all(&mut *save).await.unwrap();
+    assert_eq!(pending, [1]);
+    save.commit().await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let remaining = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1",
+    ).bind(&profile).fetch_one(pool.pool()).await.unwrap();
+    assert_eq!(remaining, 0);
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let hits = found(&service, SearchRequest {
+        profile_name: profile, table_name: Some("orders".into()), free_query: "november".into(),
+        ..Default::default()
+    }).await;
+    assert_eq!(hits, [("orders".into(), order)]);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn hidden_tables_consume_neither_page_slots_nor_offsets() {
     use server::auth::{middleware::AuthenticatedUser, rbac};
 
