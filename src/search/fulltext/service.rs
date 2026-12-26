@@ -63,6 +63,14 @@ impl SearcherService {
 
     /// The rows matching `request`, in result order.
     pub async fn find(&self, request: SearchRequest) -> Result<Vec<FoundRow>, Status> {
+        self.find_in_tables(request, None).await
+    }
+
+    pub(super) async fn find_in_tables(
+        &self,
+        request: SearchRequest,
+        tables: Option<&[String]>,
+    ) -> Result<Vec<FoundRow>, Status> {
         let mut normalized = normalize_request(request)?;
 
         if !profile_exists(&self.pool, &normalized.profile_name).await? {
@@ -123,13 +131,13 @@ impl SearcherService {
             return Ok(Vec::new());
         }
         let run = profile
-            .search(IndexQuery {
+            .search_in_tables(IndexQuery {
                 free_query: &normalized.free_query,
                 constraints: &resolved_must,
                 table_name: normalized.table_name.as_deref(),
                 version_scope: normalized.version_scope,
                 allowed_ids: allowed_ids.as_ref(),
-            })
+            }, tables)
             .map_err(index_status)?;
         let hits = run_search(
             &self.pool,

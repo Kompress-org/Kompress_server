@@ -501,6 +501,54 @@ async fn export(pool: &DatabaseContext, profile: &str) -> String {
     .blueprint_json
 }
 
+#[cfg(feature = "tantivy")]
+#[tokio::test]
+#[parallel(db)]
+async fn imported_profile_finds_global_rows_saved_before_it_existed() {
+    use common::proto::kompress::search::{SearchRequest, searcher_server::Searcher};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use server::search::{AuthorizedSearchService, synchronize_search_index};
+
+    let pool = setup_isolated_db().await;
+    ensure_rbac(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let source = unique_profile_name();
+    let target = unique_profile_name();
+    create_source_contract(&pool, &source).await;
+    let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+    let row = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: source.clone(),
+        table_name: GLOBAL_TABLE.into(),
+        data: common::cell_input::value_writes([("code".into(), common::proto::kompress::common::CellValue {
+            kind: Some(common::proto::kompress::common::cell_value::Kind::Text("AlreadyShared".into())),
+        })]),
+    }, &sender).await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+
+    let blueprint_json = export(&pool, &source).await;
+    let plan = plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.clone(), blueprint_json: blueprint_json.clone(),
+        ..Default::default()
+    }).await.unwrap();
+    let imported = import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256,
+        ..Default::default()
+    }, actor).await.unwrap();
+    assert!(imported.globals_reused > 0);
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT profile_name FROM search_index_outbox WHERE table_name = $1 AND row_id = $2",
+    ).bind(GLOBAL_TABLE).bind(row.inserted_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(queued, [target.clone()]);
+    synchronize_search_index(&pool).await.unwrap();
+    let hits = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+        profile_name: target, table_name: Some(GLOBAL_TABLE.into()), free_query: "AlreadyShared".into(),
+        ..Default::default()
+    })).await.unwrap().into_inner().hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, row.inserted_id);
+}
+
 #[tokio::test]
 #[parallel(db)]
 async fn portable_import_creates_missing_global_and_never_copies_rows() {

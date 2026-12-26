@@ -763,6 +763,7 @@ async fn drain_search_index_outbox(
     scheduler: &mut IndexScheduler,
     shutdown_receiver: Option<&Receiver<IndexCommand>>,
 ) -> anyhow::Result<()> {
+    let mut skipped = Vec::new();
     loop {
         if shutdown_receiver.is_some_and(|receiver| receiver.is_closed() || !receiver.is_empty()) {
             return Ok(());
@@ -787,9 +788,9 @@ async fn drain_search_index_outbox(
         let jobs = sqlx::query_as!(
             SearchIndexOutboxJob,
             r#"WITH next_bucket AS MATERIALIZED (
-                   SELECT profile_name, table_name, operation, priority
+                   SELECT profile_name, table_name, operation, priority, fanout_depth > 0 AS propagated
                    FROM search_index_outbox
-                   WHERE available_at <= CURRENT_TIMESTAMP
+                   WHERE available_at <= CURRENT_TIMESTAMP AND id <> ALL($3::BIGINT[])
                    ORDER BY
                        CASE
                            WHEN $2 AND priority > 0 THEN 0
@@ -809,11 +810,13 @@ async fn drain_search_index_outbox(
                 AND bucket.table_name = job.table_name
                 AND bucket.operation = job.operation
                 AND bucket.priority = job.priority
-               WHERE job.available_at <= CURRENT_TIMESTAMP
+                AND bucket.propagated = (job.fanout_depth > 0)
+               WHERE job.available_at <= CURRENT_TIMESTAMP AND job.id <> ALL($3::BIGINT[])
                ORDER BY job.id
                LIMIT $1"#,
             MAX_OUTBOX_BATCH_ROWS,
             scheduler.prefer_background(),
+            skipped.as_slice(),
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -835,7 +838,7 @@ async fn drain_search_index_outbox(
                 sqlx::query("RELEASE SAVEPOINT search_index_batch")
                     .execute(&mut *tx)
                     .await?;
-                delete_outbox_jobs(&mut tx, &jobs).await?;
+                delete_outbox_jobs(&mut tx, &jobs, &mut skipped).await?;
                 tx.commit().await?;
                 scheduler.record_batch(first_priority);
             }
@@ -851,7 +854,7 @@ async fn drain_search_index_outbox(
                     .await?;
 
                 if jobs.len() == 1 {
-                    defer_outbox_jobs(&mut tx, &jobs, &batch_error.to_string()).await?;
+                    defer_outbox_jobs(&mut tx, &jobs, &batch_error.to_string(), &mut skipped).await?;
                     error!(
                         job_id = first.id,
                         profile_name = %first.profile_name,
@@ -880,7 +883,7 @@ async fn drain_search_index_outbox(
                             sqlx::query("RELEASE SAVEPOINT search_index_job")
                                 .execute(&mut *tx)
                                 .await?;
-                            delete_outbox_jobs(&mut tx, std::slice::from_ref(&job)).await?;
+                            delete_outbox_jobs(&mut tx, std::slice::from_ref(&job), &mut skipped).await?;
                         }
                         Err(job_error) => {
                             if writers.is_closed() {
@@ -896,6 +899,7 @@ async fn drain_search_index_outbox(
                                 &mut tx,
                                 std::slice::from_ref(&job),
                                 &job_error.to_string(),
+                                &mut skipped,
                             )
                             .await?;
                             error!(
@@ -986,12 +990,37 @@ async fn process_outbox_jobs(
     })
 }
 
+// Lock only at cleanup, after the index commit. A save may still be updating
+// several jobs in any order. Leave its jobs for the next drain, even if it
+// rolls back, and never acknowledge a generation we did not process.
+async fn lock_processed_jobs(
+    tx: &mut Transaction<'_, Postgres>,
+    jobs: &[SearchIndexOutboxJob],
+    skipped: &mut Vec<i64>,
+) -> Result<(Vec<i64>, Vec<i64>), sqlx::Error> {
+    let ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+    let locked = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM search_index_outbox WHERE id = ANY($1) ORDER BY id FOR UPDATE SKIP LOCKED",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(jobs.iter().filter_map(|job| {
+        if locked.binary_search(&job.id).is_ok() {
+            Some((job.id, job.generation))
+        } else {
+            skipped.push(job.id);
+            None
+        }
+    }).unzip())
+}
+
 async fn delete_outbox_jobs(
     tx: &mut Transaction<'_, Postgres>,
     jobs: &[SearchIndexOutboxJob],
+    skipped: &mut Vec<i64>,
 ) -> Result<(), sqlx::Error> {
-    let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
-    let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
+    let (job_ids, generations) = lock_processed_jobs(tx, jobs, skipped).await?;
     sqlx::query!(
         r#"DELETE FROM search_index_outbox pending
            USING UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)
@@ -1009,9 +1038,9 @@ async fn defer_outbox_jobs(
     tx: &mut Transaction<'_, Postgres>,
     jobs: &[SearchIndexOutboxJob],
     last_error: &str,
+    skipped: &mut Vec<i64>,
 ) -> Result<(), sqlx::Error> {
-    let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
-    let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
+    let (job_ids, generations) = lock_processed_jobs(tx, jobs, skipped).await?;
     sqlx::query!(
         r#"UPDATE search_index_outbox pending
            SET attempts = attempts + 1,

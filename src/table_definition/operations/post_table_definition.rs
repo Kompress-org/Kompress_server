@@ -821,6 +821,7 @@ pub(crate) async fn execute_table_definition(
         profile_is_new,
     };
     if profile_is_new {
+        crate::search::enqueue_shared_rows_for_new_profile(tx, &profile_name).await?;
         crate::capabilities::runtime::configuration::initialize_profile_selection(
             tx,
             &profile_name,

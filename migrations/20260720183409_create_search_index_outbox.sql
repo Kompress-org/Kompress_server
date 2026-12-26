@@ -16,8 +16,9 @@ CREATE TABLE search_index_outbox (
 CREATE INDEX search_index_outbox_available
     ON search_index_outbox (priority, available_at, id);
 
+-- Saves and lookup propagation must never update each other's pending job.
 CREATE UNIQUE INDEX search_index_outbox_pending_row
-    ON search_index_outbox (profile_name, table_name, row_id);
+    ON search_index_outbox (profile_name, table_name, row_id, (fanout_depth > 0));
 
 CREATE TABLE search_index_row_values (
     profile_name TEXT NOT NULL REFERENCES schemas(name) ON UPDATE CASCADE ON DELETE CASCADE,

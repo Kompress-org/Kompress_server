@@ -585,6 +585,7 @@ async fn get_or_create_target_schema(
                 crate::error::internal(format!("Failed to resolve copied module scope: {error}"))
             })?;
     ensure_physical_schema(tx, target_profile_name).await?;
+    crate::search::enqueue_shared_rows_for_new_profile(tx, target_profile_name).await?;
     crate::capabilities::runtime::configuration::copy_selection(
         tx,
         &source_profile_name,

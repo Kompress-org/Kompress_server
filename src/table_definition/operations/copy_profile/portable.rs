@@ -3726,6 +3726,7 @@ async fn ensure_destination_profile(
     .map_err(internal("Failed to create destination profile metadata"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-extra-b9fc838666cc"))?;
     ensure_physical_schema(tx, target).await?;
+    crate::search::enqueue_shared_rows_for_new_profile(tx, target).await?;
     Ok((id, true))
 }
 

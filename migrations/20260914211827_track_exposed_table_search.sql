@@ -195,7 +195,8 @@ BEGIN
                     (profile_name, table_name, row_id, operation, priority)
                  SELECT profile.name, $2, $3, $4, 0 FROM %I.schemas profile
                  WHERE ($5 AND profile.name <> ''global'') OR (NOT $5 AND profile.name = $1)
-                 ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+                 ORDER BY profile.name
+                 ON CONFLICT (profile_name, table_name, row_id, (fanout_depth > 0)) DO UPDATE
                  SET operation = EXCLUDED.operation, fanout_depth = 0, priority = LEAST(pending.priority, EXCLUDED.priority),
                      generation = pending.generation + 1, attempts = 0,
                      available_at = LEAST(pending.available_at, CURRENT_TIMESTAMP), last_error = NULL',

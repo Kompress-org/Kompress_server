@@ -102,6 +102,127 @@ async fn found(service: &AuthorizedSearchService, request: SearchRequest) -> Vec
 
 #[tokio::test]
 #[parallel(db)]
+async fn indexing_a_lookup_and_acknowledging_jobs_do_not_wait_on_a_save() {
+    use server::search::{SearchIndexOperation, enqueue_search_index_job};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "firms", vec![column("name", "text")]).await;
+    let mut firm = column("firm", "link(firms)");
+    firm.link_mode = LinkMode::Lookup as i32;
+    table(&pool, &profile, "orders", vec![firm]).await;
+    let firm_id = insert(&pool, &profile, "firms", vec![("name", text("november"))]).await;
+    let order = insert(&pool, &profile, "orders", vec![("firm", link(firm_id))]).await;
+
+    // Both committed jobs are still visible. The save holds the order's job while
+    // the worker discovers the lookup and tries to acknowledge the old order job.
+    let mut save = pool.begin().await.unwrap();
+    enqueue_search_index_job(&mut save, &profile, "orders", order, SearchIndexOperation::Upsert)
+        .await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), synchronize_search_index(&pool))
+        .await.expect("indexing waited on the open save").unwrap();
+    let pending = sqlx::query_scalar::<_, i64>(
+        "SELECT generation FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'orders'",
+    ).bind(&profile).fetch_all(&mut *save).await.unwrap();
+    assert_eq!(pending, [1]);
+    save.commit().await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let remaining = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1",
+    ).bind(&profile).fetch_one(pool.pool()).await.unwrap();
+    assert_eq!(remaining, 0);
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let hits = found(&service, SearchRequest {
+        profile_name: profile, table_name: Some("orders".into()), free_query: "november".into(),
+        ..Default::default()
+    }).await;
+    assert_eq!(hits, [("orders".into(), order)]);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn hidden_tables_consume_neither_page_slots_nor_offsets() {
+    use server::auth::{middleware::AuthenticatedUser, rbac};
+
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    for name in ["firms", "suppliers"] {
+        table(&pool, &profile, name, vec![column("name", "text")]).await;
+        for _ in 0..2 {
+            insert(&pool, &profile, name, vec![("name", text("november"))]).await;
+        }
+    }
+    synchronize_search_index(&pool).await.unwrap();
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let query = SearchRequest {
+        profile_name: profile.clone(),
+        free_query: "november".into(),
+        ..Default::default()
+    };
+    let all = found(&service, query.clone()).await;
+    assert_eq!(all.len(), 4);
+    let visible = if all[0].0 == "firms" { "suppliers" } else { "firms" };
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('search_reader', 'data', FALSE)")
+        .execute(pool.pool()).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('search_reader', $1, $2)")
+        .bind(rbac::table_object(&profile, visible)).bind(rbac::action::READ)
+        .execute(pool.pool()).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let mut ids = Vec::new();
+    for offset in 0..=2 {
+        let mut request = superadmin_request(SearchRequest {
+            limit: Some(1), offset: Some(offset), ..query.clone()
+        });
+        request.extensions_mut().insert(AuthenticatedUser {
+            id: uuid::Uuid::nil(), role: "search_reader".into(),
+        });
+        let hits = service.search(request).await.unwrap().into_inner().hits;
+        assert_eq!(hits.len(), usize::from(offset < 2));
+        for hit in hits {
+            assert_eq!(hit.table_name, visible);
+            ids.push(hit.id);
+        }
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn full_text_tracks_freeze_release_and_batch_seal_revisions() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "bills", vec![column("name", "text")]).await;
+    let id = insert(&pool, &profile, "bills", vec![("name", text("november"))]).await;
+    let revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT row_revision FROM "{profile}".bills WHERE id = $1"#,
+    ))).bind(id).fetch_one(pool.pool()).await.unwrap();
+    let request = SearchRequest {
+        profile_name: profile.clone(),
+        table_name: Some("bills".into()),
+        free_query: "november".into(),
+        ..Default::default()
+    };
+    let assert_visible = || async {
+        synchronize_search_index(&pool).await.unwrap();
+        let service = AuthorizedSearchService::new(pool.pool().clone());
+        assert_eq!(found(&service, request.clone()).await, [("bills".into(), id)]);
+    };
+    assert_visible().await;
+    let frozen = server::tables_data::freeze_row(&pool, &profile, "bills", id, revision, None, "review")
+        .await.unwrap();
+    assert_visible().await;
+    server::tables_data::unfreeze_row(&pool, &profile, "bills", id, frozen.row_revision, None, "done")
+        .await.unwrap();
+    assert_visible().await;
+    crate::common::seal_test_rows(&pool, &profile, "bills", &[id]).await;
+    assert_visible().await;
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn searches_read_linked_values_only_where_they_sort_or_follow_one() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;

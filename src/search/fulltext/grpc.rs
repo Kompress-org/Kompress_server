@@ -1,12 +1,7 @@
 // src/search/fulltext/grpc.rs
 //
-// The full-text index is built once per profile and shared by every caller, so
-// permissions cannot be pushed down into the query the way analytics narrows
-// its catalog. Instead the search runs, and its hits are filtered against the
-// caller's read grants before anything leaves the server.
-//
-// A hit count is itself information, so filtering happens on the hits and not
-// merely on their contents.
+// The index is shared across roles. Limit all-table searches to readable tables
+// before ranking so hidden hits cannot consume a page or shift its offset.
 
 use std::collections::HashMap;
 use std::sync::{
@@ -265,12 +260,12 @@ impl Searcher for AuthorizedSearchService {
         mut request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let profile_name = request.get_ref().profile_name.clone();
+        let profile_name = request.get_ref().profile_name.trim().to_owned();
 
         // A search naming one table is refused outright when that table is out
         // of reach: there is nothing to filter and a silent empty result would
         // be misleading.
-        if let Some(table_name) = request.get_ref().table_name.clone() {
+        if let Some(table_name) = request.get_ref().table_name.clone().filter(|name| !name.trim().is_empty()) {
             rbac::authorize_table(
                 &self.db_pool,
                 &request,
@@ -296,33 +291,13 @@ impl Searcher for AuthorizedSearchService {
         }
 
         self.require_ready()?;
+        let tables = super::catalog::readable_tables(&self.db_pool, &profile_name, &role).await?;
         let found = self
             .inner
-            .find(request.into_inner())
+            .find_in_tables(request.into_inner(), Some(&tables))
             .await
             .map_err(|error| crate::error::from_error(&error))?;
-
-        let mut decisions: HashMap<String, bool> = HashMap::new();
-        let mut visible = Vec::with_capacity(found.len());
-        for hit in found {
-            // A failure here must surface, not read as "not permitted": a
-            // database outage would otherwise look to the caller like an
-            // ordinary empty result.
-            let readable = match decisions.get(&hit.table_name) {
-                Some(readable) => *readable,
-                None => {
-                    let readable =
-                        rbac::may_read_table(&self.db_pool, &role, &profile_name, &hit.table_name)
-                            .await?;
-                    decisions.insert(hit.table_name.clone(), readable);
-                    readable
-                }
-            };
-            if readable {
-                visible.push(hit);
-            }
-        }
-        let hits = read_hits(&self.db_pool, &profile_name, visible).await?;
+        let hits = read_hits(&self.db_pool, &profile_name, found).await?;
 
         Ok(Response::new(SearchResponse { hits }))
     }

@@ -66,6 +66,7 @@ async fn create_profile_attempt(
         &profile_name,
     )
     .await?;
+    crate::search::enqueue_shared_rows_for_new_profile(&mut tx, &profile_name).await?;
     write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(schema_id)
 }
