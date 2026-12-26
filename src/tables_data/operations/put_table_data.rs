@@ -533,7 +533,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     )
     .await?;
     crate::modules::company_directory::check_company_sources(
-        &mut tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions,
+        &mut tx, table_def.id, schema_id, &table_def.company_inputs, &table_def.companions,
         &parsed.data, Some(&current_row_data),
     ).await?;
 

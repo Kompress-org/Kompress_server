@@ -456,7 +456,7 @@ async fn post_table_data_attempt(
     parsed.require_known_columns()?;
 
     crate::modules::company_directory::check_company_sources(
-        &mut *tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions, &parsed.data, None,
+        &mut *tx, table_def.id, schema_id, &table_def.company_inputs, &table_def.companions, &parsed.data, None,
     ).await?;
 
     let capability_state = crate::capabilities::registry()
