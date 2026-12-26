@@ -8,7 +8,7 @@ use common::proto::kompress::table_definition as proto;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
+pub(in crate::modules::connect_tables) async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
     let plan = td::plan_profile_blueprint_import(
         db,
         proto::PlanProfileBlueprintImportRequest {
@@ -125,6 +125,9 @@ pub(in crate::modules::connect_tables) async fn import_year(
     let path = std::env::var("CONNECT_ERP").unwrap();
     let mut blueprint: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let outgoing: api::Connection = serde_json::from_str(include_str!("faktura_zo_zakazky.json")).unwrap();
+    let posting = outgoing.groups.last().unwrap().targets.last().unwrap().table.as_ref().unwrap();
+    blueprint["tables"].as_array_mut().unwrap().retain(|t| t["name"] != posting.name);
     // Round-tripping imports three years in a single test. Keep the actual
     // table definitions, without provisioning unrelated modules each time.
     // Review and approval use the complete fiscal profile.
@@ -141,12 +144,8 @@ pub(in crate::modules::connect_tables) async fn import_year(
             .retain(|table| names.contains(table["name"].as_str().unwrap()));
         blueprint["profile"] = serde_json::json!({"is_active":true});
         blueprint["module_tables"] = serde_json::json!([]);
-        blueprint["modules"] = serde_json::json!([]);
+        blueprint["modules"] = serde_json::json!([super::super::ID]);
     }
-    blueprint["modules"]
-        .as_array_mut()
-        .unwrap()
-        .push(super::super::ID.into());
     import(db, year, blueprint.to_string(), actor).await;
 }
 

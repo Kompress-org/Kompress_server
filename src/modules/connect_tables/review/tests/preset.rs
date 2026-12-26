@@ -79,6 +79,7 @@ async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
         .connections
         .pop()
         .unwrap();
+    assert!(!preset.compare_taken);
     let put = api::PutConnectionRequest {
         connection: Some(preset),
         ..Default::default()

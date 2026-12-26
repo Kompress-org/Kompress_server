@@ -230,6 +230,34 @@ fn source_digest(source: &SourceReview) -> String {
     crate::digest::sha256_hex(&bytes)
 }
 
+fn confirm_source(request: &api::SendDocumentRequest, current: &str) -> Result<(), Status> {
+    if request.source_changes_sha256 != current {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed"));
+    }
+    Ok(())
+}
+
+#[test]
+fn outgoing_review_acknowledgement() {
+    use common::proto::kompress::common::{SourceChange, SourceRecord};
+    let mut request = api::SendDocumentRequest::default();
+    let mut source = SourceReview::default();
+    assert!(confirm_source(&request, &source_digest(&source)).is_ok());
+    source.record = Some(SourceRecord { row: 1, ..Default::default() });
+    source.changes.push(SourceChange {
+        what: "Pen, Quantity".into(),
+        before: Some(crate::catalog::shared::cell::Cell::Integer(1).to_proto()),
+        after: Some(crate::catalog::shared::cell::Cell::Integer(2).to_proto()),
+        ..Default::default()
+    });
+    let checked = source_digest(&source);
+    assert!(confirm_source(&request, &checked).is_err());
+    request.source_changes_sha256 = checked.clone();
+    assert!(confirm_source(&request, &checked).is_ok());
+    source.changes[0].after = Some(crate::catalog::shared::cell::Cell::Integer(3).to_proto());
+    assert!(confirm_source(&request, &source_digest(&source)).is_err());
+}
+
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
@@ -417,9 +445,7 @@ pub(crate) async fn send_document_for_role(
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
     // Send only what the user reviewed, even if someone unlocked, changed and
     // locked the record again since the check.
-    if request.source_changes_sha256 != check.source_changes_sha256 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed"));
-    }
+    confirm_source(request, &check.source_changes_sha256)?;
     if request.xml_sha256 != document_sha256 {
         return Err(invoice_changed());
     }
