@@ -561,7 +561,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_account_numbers_skip_empty_and_invalid_references() {
+    async fn a_reference_without_a_loaded_number_reads_as_before() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused").unwrap();
         pool.close().await;
