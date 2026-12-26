@@ -15,22 +15,7 @@ pub(crate) struct ImportBinding<'a> {
     pub reference: bool,
 }
 
-pub(crate) enum OutputKey<'a> {
-    RecordId,
-    Column(&'a str),
-}
-
 pub(crate) trait ValueBinding {
-    /// Loads what `expose_output` needs for many rows at once. Rows whose
-    /// values are not loaded here are looked up by `expose_output` itself.
-    async fn prepare_outputs(
-        &mut self,
-        _pool: &PgPool,
-        _profile_name: &str,
-        _ids: &(impl Fn(OutputKey<'_>) -> Vec<i64> + Sync),
-    ) {
-    }
-
     fn import_binding(&self) -> Option<ImportBinding<'_>> {
         None
     }

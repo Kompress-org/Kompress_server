@@ -18,6 +18,6 @@ pub(crate) use projection::{
 };
 pub use provisioning::provision_accounts_system_table;
 pub use relations::LEDGER_ACCOUNTS_TABLE_NAME;
-pub(crate) use relations::{find_account_tracking_relation, resolve_account_tracking_relation};
+pub(crate) use relations::resolve_account_tracking_relation;
 
 pub(crate) use ledger::{record_journal_lines, record_removed_journal_lines};

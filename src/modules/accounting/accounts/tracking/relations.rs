@@ -53,22 +53,6 @@ pub(crate) async fn resolve_account_tracking_relation<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    find_account_tracking_relation(executor, profile_name)
-        .await
-        .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-51e6b847ab69",
-                &[("v0", format!("{}", profile_name))],
-            )
-        })
-}
-
-pub(crate) async fn find_account_tracking_relation(
-    executor: impl sqlx::PgExecutor<'_>,
-    profile_name: &str,
-) -> Result<Option<AccountTrackingRelation>, sqlx::Error> {
     let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
@@ -82,10 +66,18 @@ pub(crate) async fn find_account_tracking_relation(
         LEDGER_ACCOUNTS_TABLE_NAME,
     )
     .fetch_optional(executor)
-    .await?;
-    Ok(profile.map(|profile| AccountTrackingRelation::new(
+    .await
+    .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-51e6b847ab69",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
+    Ok(AccountTrackingRelation::new(
         profile.id,
         profile.name,
         profile.nspname,
-    )))
+    ))
 }

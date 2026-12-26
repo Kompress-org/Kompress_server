@@ -516,45 +516,6 @@ fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<S
     }
 }
 
-fn batch_output_ids(
-    rows: &[sqlx::postgres::PgRow],
-    columns: &[String],
-    include_full_data: bool,
-    key: crate::capabilities::contracts::OutputKey<'_>,
-) -> Vec<i64> {
-    use crate::capabilities::contracts::OutputKey;
-
-    let aliases = match key {
-        OutputKey::RecordId => None,
-        OutputKey::Column(name) => {
-            let Some(index) = columns.iter().position(|column| column == name) else {
-                return Vec::new();
-            };
-            Some((format!("__saved_{index}"), format!("__current_{index}")))
-        }
-    };
-    let mut ids = Vec::new();
-    for row in rows {
-        let (Ok(id), Ok(saved), Ok(current), Ok(deleted)) = (
-            row.try_get::<i64, _>("__requested_id"),
-            row.try_get::<i64, _>("__saved_version"),
-            row.try_get::<i64, _>("__current_version"),
-            row.try_get::<bool, _>("__current_deleted"),
-        ) else { continue };
-        if deleted && saved == current { continue; }
-        if let Some((saved_alias, current_alias)) = &aliases {
-            let read = |alias: &str| row.try_get::<&str, _>(alias).ok()?.parse::<i64>().ok();
-            ids.extend(read(saved_alias));
-            if include_full_data && !deleted && saved != 0 {
-                ids.extend(read(current_alias));
-            }
-        } else {
-            ids.push(id);
-        }
-    }
-    ids
-}
-
 pub(crate) async fn load_link_rows_batch(
     db_pool: &DatabaseContext,
     profile_name: &str,
@@ -710,13 +671,6 @@ pub(crate) async fn load_link_rows_batch(
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
         })?;
-    let bindings = if rows.len() > 1 {
-        plan.value_bindings.prepare_outputs(db_pool, profile_name, |key| {
-            batch_output_ids(&rows, &selected_public_columns, include_full_data, key)
-        }).await
-    } else {
-        plan.value_bindings.clone()
-    };
     let mut loaded = HashMap::new();
     for row in rows {
         let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
@@ -734,7 +688,7 @@ pub(crate) async fn load_link_rows_batch(
             "__saved_",
             instants,
         )?;
-        bindings
+        plan.value_bindings
             .expose_output(db_pool, profile_name, id, &mut saved_data)
             .await?;
         crate::catalog::shared::option_aliases::expose_output_aliases(
@@ -766,7 +720,7 @@ pub(crate) async fn load_link_rows_batch(
                 "__current_",
                 instants,
             )?;
-            bindings
+            plan.value_bindings
                 .expose_output(db_pool, profile_name, id, &mut current_data)
                 .await?;
             crate::catalog::shared::option_aliases::expose_output_aliases(

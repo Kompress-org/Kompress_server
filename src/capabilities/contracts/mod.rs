@@ -11,7 +11,7 @@ mod profile;
 mod public_projection;
 mod table_group;
 
-pub(crate) use bindings::{ImportBinding, OutputKey, ValueBinding};
+pub(crate) use bindings::{ImportBinding, ValueBinding};
 pub(crate) use blueprint::*;
 pub(crate) use blueprint_contract::*;
 pub(crate) use capability::Capability;
