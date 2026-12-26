@@ -134,7 +134,20 @@ impl Eval<'_, '_> {
         table: i64,
         c: &TableColumnMapping,
         supplied: Option<Cell>,
+        ask: &api::Ask,
     ) -> Result<Cell> {
+        if !self.numbers.contains_key(&c.id) && let Some(via) = &ask.suggest_column {
+            let from = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0);
+            let rows = match from {
+                Some(id) => self.store.rows(table, Filter::linked(via, id)).await?,
+                None => vec![],
+            };
+            let last = rows.iter().filter_map(|row| {
+                let text = row.cells.get(&c.id)?.to_string();
+                Some((text.parse().ok()?, text.len()))
+            }).max().unwrap_or((0, 1));
+            self.numbers.insert(c.id, last);
+        }
         if !self.numbers.contains_key(&c.id) {
             let r = self.store.relation(table).await?;
             let name = quote(&c.physical_name);
@@ -245,7 +258,7 @@ impl Eval<'_, '_> {
             });
         if ask.suggest_next {
             let table = need(&column.ok_or_else(invalid)?.table)?.id;
-            value = Some(self.number(table, need(&mapping)?, value).await?);
+            value = Some(self.number(table, need(&mapping)?, value, ask).await?);
         } else if value.is_none() && let Some(column) = &ask.suggest_column
             && let Some(id) = self.rows.get(&ask.suggest_from).and_then(Cell::link_id).filter(|id| *id > 0)
         {

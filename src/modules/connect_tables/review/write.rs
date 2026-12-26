@@ -16,7 +16,7 @@ use crate::{
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 impl Plan {
@@ -143,4 +143,15 @@ pub(super) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -
         .fetch_optional(&mut *db)
         .await
         .map_err(crate::error::database)
+}
+
+pub(super) async fn live(db: &mut sqlx::PgConnection, table: i64, ids: Vec<i64>) -> Result<HashSet<i64>> {
+    let relation = table_source::load(&mut *db, table).await?;
+    let sql = format!("SELECT id FROM {} WHERE id = ANY($1) AND NOT deleted", relation.read_sql());
+    let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(&mut *db)
+        .await
+        .map_err(crate::error::database)?;
+    Ok(ids.into_iter().collect())
 }

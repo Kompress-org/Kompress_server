@@ -127,6 +127,7 @@ impl Plan {
                 Purpose::Check(saved) => saved,
                 _ => Taken::load(store, scope, root.id).await?,
             };
+            previous.forget_deleted(store, &scope.definition).await?;
             plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), ..Default::default() });
         } else if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
@@ -585,7 +586,7 @@ impl Plan {
             }
             out.cells.push(cell);
         }
-        if !self.comparing && let Some(back) = back {
+        if (!self.comparing || old.is_none()) && let Some(back) = back {
             values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
         let value = self.push(table, old.map(|r| r.id), values);

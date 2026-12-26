@@ -138,8 +138,9 @@ impl Line {
     }
 
     pub fn select(&self, prior: &Self, group: &api::Group, answer: &mut api::Answer) -> Result<()> {
-        answer.choice = api::Choice::Link.into();
-        answer.main_rows = vec![*prior.targets.get(&group.main).ok_or_else(invalid)?];
+        let main = prior.targets.get(&group.main);
+        answer.choice = if main.is_some() { api::Choice::Link } else { api::Choice::Create }.into();
+        answer.main_rows = main.copied().into_iter().collect();
         for t in &group.targets {
             if t.key == group.main {
                 continue;
@@ -187,6 +188,23 @@ impl Taken {
             crate::tables_data::row_locks::reject_frozen(&locks)?;
         }
         Ok(taken)
+    }
+
+    // A created row the person deleted by hand is offered again.
+    pub async fn forget_deleted(
+        &mut self,
+        store: &mut Store<'_>,
+        definition: &api::Connection,
+    ) -> Result<()> {
+        let targets = definition.groups.iter().flat_map(|g| &g.targets);
+        for t in targets.filter(|t| t.can_create) {
+            let ids = self.rows.iter().filter_map(|r| r.targets.get(&t.key).copied()).collect();
+            let live = write::live(store.db, need(&t.table)?.id, ids).await?;
+            for line in &mut self.rows {
+                line.targets.retain(|key, id| *key != t.key || live.contains(id));
+            }
+        }
+        Ok(())
     }
 
     pub fn removals(
@@ -394,9 +412,26 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 source: taken.source,
                 ..Default::default()
             };
-            let plan =
-                plan::Plan::compute(&mut store, &scope, &request, plan::Purpose::Check(taken))
+            let source_table = need(&scope.definition.source)?.id;
+            let filter = data::Filter {
+                id: Some(taken.source),
+                ..Default::default()
+            };
+            let mut plan = plan::Plan::default();
+            if store.rows(source_table, filter).await?.is_empty() {
+                // The whole source record was deleted, so nothing of the draft is right.
+                for line in &taken.rows {
+                    plan.review.rows.push(api::ReviewRow {
+                        group: line.group.clone(),
+                        state: api::RowState::Removed.into(),
+                        source: line.removed_fields(&mut store, &scope.definition).await?,
+                        ..Default::default()
+                    });
+                }
+            } else {
+                plan = plan::Plan::compute(&mut store, &scope, &request, plan::Purpose::Check(taken))
                     .await?;
+            }
             for row in &plan.review.rows {
                 let group = scope
                     .definition
@@ -436,7 +471,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                         let Some(field) = line.offered.get(&column.id) else {
                             continue;
                         };
-                        if !cell.accepted && row.state() != api::RowState::Waiting {
+                        let missing = cell.state() == api::CellState::New
+                            && group.targets.iter().any(|t| t.key == target.key && t.find.is_empty());
+                        if !cell.accepted && !missing && row.state() != api::RowState::Waiting {
                             continue;
                         }
                         let mut changed_column = column.id;

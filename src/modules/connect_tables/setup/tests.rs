@@ -82,6 +82,19 @@ async fn receipt_preset_on_erp_blueprint(pool: PgPool) {
         .unwrap();
 }
 
+pub(in crate::modules::connect_tables) fn only_tables(
+    blueprint: &mut serde_json::Value,
+    names: &std::collections::HashSet<&str>,
+) {
+    blueprint["tables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|table| names.contains(table["name"].as_str().unwrap()));
+    blueprint["profile"] = serde_json::json!({"is_active":true});
+    blueprint["module_tables"] = serde_json::json!([]);
+    blueprint["modules"] = serde_json::json!([super::super::ID]);
+}
+
 pub(in crate::modules::connect_tables) async fn import_year(
     db: &DatabaseContext,
     actor: Uuid,
@@ -125,9 +138,6 @@ pub(in crate::modules::connect_tables) async fn import_year(
     let path = std::env::var("CONNECT_ERP").unwrap();
     let mut blueprint: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let outgoing: api::Connection = serde_json::from_str(include_str!("faktura_zo_zakazky.json")).unwrap();
-    let posting = outgoing.groups.last().unwrap().targets.last().unwrap().table.as_ref().unwrap();
-    blueprint["tables"].as_array_mut().unwrap().retain(|t| t["name"] != posting.name);
     // Round-tripping imports three years in a single test. Keep the actual
     // table definitions, without provisioning unrelated modules each time.
     // Review and approval use the complete fiscal profile.
@@ -138,13 +148,7 @@ pub(in crate::modules::connect_tables) async fn import_year(
             .flat_map(|group| &group.targets)
             .map(|target| target.table.as_ref().unwrap().name.as_str())
             .collect::<std::collections::HashSet<_>>();
-        blueprint["tables"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|table| names.contains(table["name"].as_str().unwrap()));
-        blueprint["profile"] = serde_json::json!({"is_active":true});
-        blueprint["module_tables"] = serde_json::json!([]);
-        blueprint["modules"] = serde_json::json!([super::super::ID]);
+        only_tables(&mut blueprint, &names);
     }
     import(db, year, blueprint.to_string(), actor).await;
 }

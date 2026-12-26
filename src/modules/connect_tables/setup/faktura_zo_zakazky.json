@@ -78,7 +78,10 @@
           "table": {"name": "einvoice_lines", "global": true}, "can_create": true,
           "pairs": [
             {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
-            {"column": {"name": "Line ID"}, "value": {"kind": {"Ask": {"key": "line_number", "label": "Číslo riadka", "suggest_next": true}}}},
+            {"column": {"name": "Line ID"}, "value": {"kind": {"Ask": {
+              "key": "line_number", "label": "Číslo riadka", "suggest_next": true, "suggest_from": "invoice",
+              "suggest_column": {"table": {"name": "einvoice_lines", "global": true}, "name": "Invoice"}
+            }}}},
             {"column": {"name": "Item"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "Tovar"}}}},
             {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "PocetMJ"}}}},
             {"column": {"name": "Unit"}, "value": {"kind": {"Ask": {"key": "unit", "label": "Jednotka", "initial": {"kind": {"Fixed": {"kind": {"Text": "ks"}}}}}}}},
@@ -89,7 +92,6 @@
         {
           "key": "posting", "label": "Fakturácia", "table": {"name": "Fakturacia"}, "can_create": true,
           "pairs": [
-            {"column": {"name": "Riadok"}, "value": {"kind": {"Row": "line"}}},
             {"column": {"name": "Datum"}, "value": {"kind": {"Today": {}}}},
             {"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "k"}}}}}
           ],

@@ -99,10 +99,20 @@ async fn outgoing_review(pool: PgPool) {
 async fn exercise(pool: PgPool) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    let global = include_str!("../../../einvoicing/presets/sk_efaktura_peppol_bis3.json");
-    setup::tests::import(&db, "global", global.into(), writer.actor).await;
-    let year = std::fs::read_to_string(std::env::var("CONNECT_ERP").unwrap()).unwrap();
-    setup::tests::import(&db, YEAR, year, writer.actor).await;
+    let mut global: serde_json::Value =
+        serde_json::from_str(include_str!("../../../einvoicing/presets/sk_efaktura_peppol_bis3.json")).unwrap();
+    // Received invoices have their own tests.
+    global["tables"].as_array_mut().unwrap()
+        .retain(|t| !t["name"].as_str().unwrap().starts_with("received_"));
+    global["profile"]["xml_mappings"].as_array_mut().unwrap()
+        .retain(|m| !m["name"].as_str().unwrap().ends_with("(received)"));
+    setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
+    let year = std::fs::read(std::env::var("CONNECT_ERP").unwrap()).unwrap();
+    let mut year: serde_json::Value = serde_json::from_slice(&year).unwrap();
+    // The complete year is imported by the receipt tests.
+    let tables: std::collections::HashSet<_> = ["address", "order", "item_table", "card", "receipt", "line", "posting"].map(|t| fields[t]).into();
+    setup::tests::only_tables(&mut year, &tables);
+    setup::tests::import(&db, YEAR, year.to_string(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
     let mut tx = db.begin().await.unwrap();
     let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, YEAR)
@@ -145,19 +155,21 @@ async fn exercise(pool: PgPool) {
         )
         .await;
     let date = Cell::Temporal("2026-12-01".into());
-    let source = f
-        .insert(
+    let order = async |order: &str, number: &str| {
+        f.insert(
             YEAR,
             fields["order"],
             &[
-                (fields["order_number"], text("1508")),
-                (fields["number"], text("2601")),
+                (fields["order_number"], text(order)),
+                (fields["number"], text(number)),
                 (fields["buyer"], link(address)),
                 (fields["date"], date.clone()),
             ],
         )
-        .await;
-    let add = async |name: &str, rate: i64| {
+        .await
+    };
+    let source = order("1508", "2601").await;
+    let add = async |source: i64, name: &str, rate: i64| {
         let item = f
             .insert(YEAR, fields["item_table"], &[(fields["item"], text(name))])
             .await;
@@ -184,9 +196,9 @@ async fn exercise(pool: PgPool) {
         )
         .await
     };
-    let first = add("Pero", 23).await;
-    let second = add("Papier", 23).await;
-    let third = add("Kniha", 5).await;
+    let first = add(source, "Pero", 23).await;
+    let second = add(source, "Papier", 23).await;
+    let third = add(source, "Kniha", 5).await;
     let mut request = api::ReviewRequest {
         profile: YEAR.into(),
         connection: saved.name,
@@ -238,6 +250,9 @@ async fn exercise(pool: PgPool) {
             .to_string()
     );
     assert_eq!(data["Tax inclusive total"], "7.02");
+    for (i, row) in made("einvoice_lines").into_iter().enumerate() {
+        assert_eq!(preset::stored_row(&f, row).await["Line ID"], (i + 1).to_string());
+    }
     let line = preset::stored_row(&f, row).await;
     assert_eq!(line["Item"], "Pero");
     assert_eq!(line["Unit"], "ks");
@@ -322,7 +337,7 @@ async fn exercise(pool: PgPool) {
             .is_none()
     );
     drop(conn);
-    let extra = add("Zošit", 19).await;
+    let extra = add(source, "Zošit", 19).await;
     let added = f.preview(&request).await.unwrap();
     assert_eq!(added.rows[0].state(), api::RowState::Waiting);
     f.allow(&request, &added).await.unwrap();
@@ -395,4 +410,26 @@ async fn exercise(pool: PgPool) {
         );
     }
     assert!(delete(&f, fields["line"], first).await.is_err());
+
+    // Another invoice numbers its lines from one, and a deleted source is reported.
+    let source = order("1509", "2602").await;
+    let only = add(source, "Guma", 23).await;
+    request.source = source;
+    request.answers = original.answers.clone();
+    request.answers[0].source_row = source;
+    let preview = f.preview(&request).await.unwrap();
+    let made = f.allow(&request, &preview).await.unwrap().rows;
+    let row = |table: &str| made.iter().find(|w| w.table.as_ref().unwrap().name == table).unwrap();
+    assert_eq!(preset::stored_row(&f, row("einvoice_lines")).await["Line ID"], "1");
+    delete(&f, "einvoice_lines", row("einvoice_lines").row).await.unwrap();
+    assert!(!warning(&f, row("einvoices")).await.source_changes.is_empty());
+    let preview = f.preview(&request).await.unwrap();
+    let again = f.allow(&request, &preview).await.unwrap().rows;
+    assert_eq!(again.iter().filter(|w| w.created).count(), 1);
+    assert!(warning(&f, row("einvoices")).await.source_changes.is_empty());
+    delete(&f, fields["line"], only).await.unwrap();
+    delete(&f, fields["order"], source).await.unwrap();
+    let changes = warning(&f, row("einvoices")).await;
+    assert_eq!(changes.source_record.unwrap().row, source);
+    assert!(changes.source_changes.iter().all(|c| c.after.is_none()));
 }
