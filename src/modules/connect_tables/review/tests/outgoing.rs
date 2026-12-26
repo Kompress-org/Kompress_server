@@ -508,7 +508,21 @@ async fn exercise(pool: PgPool) {
     let new_address = f.insert("global", fields["address"], &[
         (fields["company"], link(party("New customer").await)),
     ]).await;
-    edit(&f, fields["order"], source, &[(fields["buyer"], link(new_address).to_proto().into())]).await;
+    let change_buyer = rows::PutTableDataRequest {
+        profile_name: YEAR.into(),
+        table_name: fields["order"].into(),
+        id: source,
+        expected_revision: get(&f, fields["order"], source).await.data["row_revision"].parse().unwrap(),
+        data: [(fields["buyer"].into(), link(new_address).to_proto().into())].into(),
+    };
+    let mut review = rows::OwnerMoveReview::default();
+    for apply in [false, true] {
+        let (_, preview) = tables_data::operations::owner_move::run(
+            &f.api.db, &f.api.indexer, change_buyer.clone(), f.actor, "UTC", None,
+            false, &[], None, review.clone(), apply,
+        ).await.unwrap();
+        review.preview_token = preview.preview_token;
+    }
     let changes = warning(&f, row("einvoices")).await;
     assert!(changes.source_changes.iter().any(|c| c.after_display.contains("New customer")), "{changes:?}");
     delete(&f, fields["line"], only).await.unwrap();
