@@ -177,7 +177,7 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn an_enabled_module_and_an_added_currency_wake_the_importer(pool: PgPool) {
-        crate::db::MIGRATOR.run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         sqlx::query("INSERT INTO schemas (name) VALUES ('books')").execute(&pool).await.unwrap();
         let requested = Notify::new();
         let woken = async |limit| tokio::time::timeout(limit, requested.notified()).await.is_ok();
