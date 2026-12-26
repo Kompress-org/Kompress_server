@@ -115,3 +115,57 @@ async fn check(f: &Fixture, categories: [(i64, i64); 2]) {
         assert_eq!(sum.parse::<Decimal>().unwrap(), Decimal::from(total));
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn batch_account_numbers_match_single_reads(pool: sqlx::PgPool) {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use crate::column_types::temporal::InstantText;
+    use crate::tables_data::operations::get_table_data::{load_link_rows_batch, load_table_read_plan};
+
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    f.define("postings", super::posting::entry()).await;
+    let mut keys = Vec::new();
+    for (number, account) in [("A", "311"), ("B", "311"), ("C", "221")] {
+        let id = f.insert("postings", vec![
+            ("number", text(number)), ("issued", super::posting::date()),
+            ("account", text(account)), ("debit", eur("1")),
+        ]).await;
+        keys.push((id, 0));
+    }
+    let table = resolve_visible_table(&f.pool, PROFILE, "postings").await.unwrap();
+    let schema = table.schema_id;
+    let plan = load_table_read_plan(&f.pool, table).await.unwrap();
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    for size in [2, 3] {
+        let statements = Statements::default();
+        let counting = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(statements.clone()),
+        );
+        let rows = load_link_rows_batch(
+            &f.pool, PROFILE, &plan, &keys[..size], InstantText::Canonical, true,
+        ).await.unwrap();
+        drop(counting);
+        assert_eq!(statements.0.load(Ordering::Relaxed), 3);
+        for key in &keys[..size] {
+            assert_eq!(rows[key].saved.data["account"], f.read("postings", key.0, "account").await);
+        }
+    }
+
+    // Only the isolated fixture can contain a deleted ledger account.
+    sqlx::query("ALTER TABLE ledger_accounts DROP CONSTRAINT ledger_accounts_deleted_check")
+        .execute(f.pool.pool()).await.unwrap();
+    let deleted: i64 = sqlx::query_scalar(
+        "UPDATE ledger_accounts SET deleted = TRUE WHERE schema_id = $1 AND number = '221' RETURNING id",
+    ).bind(schema).fetch_one(f.pool.pool()).await.unwrap();
+    let single = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "postings".into(), id: keys[2].0,
+    }).await.unwrap_err();
+    let batch = load_link_rows_batch(
+        &f.pool, PROFILE, &plan, &keys, InstantText::Canonical, true,
+    ).await.err().unwrap();
+    assert_eq!(batch.code(), Code::Internal);
+    assert_eq!(batch.code(), single.code());
+    assert_eq!(batch.message().split(" (reference: ").next(), single.message().split(" (reference: ").next());
+    assert_eq!(std::error::Error::source(&batch).unwrap().to_string(), format!("Account {deleted} was not found"));
+}

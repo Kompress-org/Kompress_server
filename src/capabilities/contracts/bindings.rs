@@ -15,7 +15,19 @@ pub(crate) struct ImportBinding<'a> {
     pub reference: bool,
 }
 
+pub(crate) enum OutputKey<'a> {
+    RecordId,
+    Column(&'a str),
+}
+
 pub(crate) trait ValueBinding {
+    async fn prepare_outputs(
+        _bindings: Vec<&mut Self>,
+        _pool: &PgPool,
+        _profile_name: &str,
+        _ids: impl Fn(OutputKey<'_>) -> Vec<i64>,
+    ) where Self: Sized {}
+
     fn import_binding(&self) -> Option<ImportBinding<'_>> {
         None
     }

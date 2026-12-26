@@ -62,6 +62,41 @@ impl ValueBindings {
 }
 
 impl ValueBindings {
+    pub(crate) async fn prepare_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        ids: impl Fn(OutputKey<'_>) -> Vec<i64>,
+    ) -> Self {
+        let mut batch = self.clone();
+        if batch.values.is_empty() { return batch; }
+        let bindings = Arc::make_mut(&mut batch.values)
+            .iter_mut()
+            .filter_map(|binding| match binding {
+                ModuleValueBinding::Accounting(module) => Some(module),
+                ModuleValueBinding::ExchangeRates(())
+                | ModuleValueBinding::DocumentsTypst(())
+                | ModuleValueBinding::DocumentsText(())
+                | ModuleValueBinding::FinancialReports(())
+                | ModuleValueBinding::PostingTemplates(())
+                | ModuleValueBinding::CarryManual(())
+                | ModuleValueBinding::CarryAccounts(())
+                | ModuleValueBinding::LegalArchive(())
+                | ModuleValueBinding::ConnectTables(())
+                | ModuleValueBinding::Xml(())
+                | ModuleValueBinding::Einvoicing(())
+                | ModuleValueBinding::BankReconciliation(())
+                | ModuleValueBinding::SingleEntryAccounting(())
+                | ModuleValueBinding::Companies(())
+                | ModuleValueBinding::CompanyDirectory(())
+                | ModuleValueBinding::InventoryValuation(())
+                | ModuleValueBinding::Pricing(()) => None,
+            })
+            .collect::<Vec<_>>();
+        ValueBinding::prepare_outputs(bindings, pool, profile_name, ids).await;
+        batch
+    }
+
     pub(crate) async fn expose_output(
         &self,
         pool: &PgPool,
@@ -115,6 +150,8 @@ impl ValueBindings {
         Ok(())
     }
 }
+
+#[derive(Clone)]
 pub(crate) enum ModuleValueBinding {
     Accounting(<AccountingCapability as Capability>::ValueBinding),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ValueBinding),

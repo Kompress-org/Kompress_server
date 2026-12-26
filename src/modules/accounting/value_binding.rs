@@ -1,15 +1,30 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use common::field_type::FieldType;
 use common::proto::kompress::tables_data::ImportReferenceMatch;
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
+use crate::capabilities::contracts::OutputKey;
 use crate::catalog::shared::cell::Cell;
 use crate::modules::accounting::{AccountNumber, JOURNAL_LINES_TABLE_NAME};
 
+#[derive(Clone, Debug, Default)]
+struct OutputNumbers(Option<Arc<HashMap<i64, String>>>);
+
+impl OutputNumbers {
+    async fn number(&self, pool: &PgPool, profile: &str, id: i64) -> Result<String, Status> {
+        if let Some(number) = self.0.as_ref().and_then(|numbers| numbers.get(&id)) {
+            return Ok(number.clone());
+        }
+        super::external_account_for_id(pool, profile, id).await
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct AccountBinding {
+    numbers: OutputNumbers,
     public_name: String,
     mapped_name: String,
     physical_name: String,
@@ -100,6 +115,7 @@ pub(crate) async fn load_account_binding(
         .map(|binding| {
             let field_type = FieldType::parse(&binding.field_type).map_err(crate::error::internal)?;
             Ok(AccountBinding {
+                numbers: OutputNumbers::default(),
                 public_name: binding.public_name,
                 mapped_name: binding.mapped_name,
                 physical_name: binding.physical_name,
@@ -251,8 +267,7 @@ pub(crate) async fn expose_account_output(
         let account_id = stored.parse::<i64>().map_err(|_| {
             crate::error::internal(format!("Stored account reference '{stored}' is invalid"))
         })?;
-        crate::modules::accounting::external_account_for_id(db_pool, profile_name, account_id)
-            .await?
+        binding.numbers.number(db_pool, profile_name, account_id).await?
     };
     data.insert(binding.public_name.clone(), account);
     Ok(())
@@ -365,6 +380,7 @@ mod tests {
         ValueBindings::new(vec![
             crate::capabilities::runtime::ModuleValueBinding::Accounting(
                 AccountValueBinding::Account(AccountBinding {
+                    numbers: OutputNumbers::default(),
                     public_name: public_name.to_string(),
                     mapped_name: "stored_alias".to_string(),
                     physical_name: physical_name.to_string(),
@@ -383,6 +399,7 @@ mod tests {
             for public_name in ["Account", "Renamed Account", "7"] {
                 let bindings = ValueBindings::new(vec![
                     ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
+                        numbers: OutputNumbers::default(),
                         public_name: public_name.into(),
                         mapped_name: public_name.into(),
                         physical_name: "8".into(),
@@ -390,7 +407,7 @@ mod tests {
                         link: false,
                     })),
                     ModuleValueBinding::Accounting(AccountValueBinding::Managed(
-                        ManagedAccountBinding,
+                        ManagedAccountBinding::default(),
                     )),
                 ]);
                 let imports = bindings.import_bindings();
@@ -411,6 +428,7 @@ mod tests {
         }
         fn binding(mapped: &str, public: &str) -> AccountValueBinding {
             AccountValueBinding::Account(AccountBinding {
+                numbers: OutputNumbers::default(),
                 public_name: public.to_string(),
                 mapped_name: mapped.to_string(),
                 physical_name: "7".to_string(),
@@ -542,6 +560,23 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn batch_account_numbers_skip_empty_and_invalid_references() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let batch = bindings("Account", "7").prepare_outputs(&pool, "profile", |_| Vec::new()).await;
+        let mut data = HashMap::from([("stored_alias".into(), String::new())]);
+        batch.expose_output(&pool, "profile", 1, &mut data).await.unwrap();
+        assert_eq!(data["Account"], "");
+
+        data.insert("stored_alias".into(), "invalid".into());
+        let error = batch.expose_output(&pool, "profile", 2, &mut data).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Internal);
+        assert_eq!(std::error::Error::source(&error).unwrap().to_string(),
+            "Stored account reference 'invalid' is invalid");
+    }
+
     #[test]
     fn registered_bindings_preserve_physical_looking_aliases_and_reject_conflicts() {
         let mut names = ColumnNames::default();
@@ -563,7 +598,10 @@ mod tests {
     }
 }
 
-pub(crate) struct ManagedAccountBinding;
+#[derive(Clone, Default)]
+pub(crate) struct ManagedAccountBinding {
+    numbers: OutputNumbers,
+}
 
 impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
     async fn expose_output(
@@ -573,18 +611,51 @@ impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
         record_id: i64,
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status> {
-        let path = super::external_account_for_id(pool, profile_name, record_id).await?;
+        let path = self.numbers.number(pool, profile_name, record_id).await?;
         data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), path);
         Ok(())
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum AccountValueBinding {
     Account(AccountBinding),
     Managed(ManagedAccountBinding),
 }
 
 impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
+    async fn prepare_outputs(
+        bindings: Vec<&mut Self>,
+        pool: &PgPool,
+        profile_name: &str,
+        ids: impl Fn(OutputKey<'_>) -> Vec<i64>,
+    ) {
+        let ids = bindings.iter().flat_map(|binding| match binding {
+            Self::Account(binding) => ids(OutputKey::Column(&binding.mapped_name)),
+            Self::Managed(_) => ids(OutputKey::RecordId),
+        }).collect::<Vec<_>>();
+        if ids.is_empty() { return; }
+
+        // A speculative lookup must not record a diagnostic ahead of the row that fails.
+        let Ok(Some(accounts)) = super::accounts::tracking::find_account_tracking_relation(pool, profile_name).await else {
+            return;
+        };
+        let Ok(rows) = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+            "SELECT id, number FROM {} WHERE id = ANY($1) AND deleted = FALSE",
+            accounts.table()
+        )))
+        .bind(ids)
+        .fetch_all(pool)
+        .await else { return };
+        let numbers = OutputNumbers(Some(Arc::new(rows.into_iter().collect())));
+        for binding in bindings {
+            match binding {
+                Self::Account(binding) => binding.numbers = numbers.clone(),
+                Self::Managed(binding) => binding.numbers = numbers.clone(),
+            }
+        }
+    }
+
     fn import_binding(&self) -> Option<crate::capabilities::contracts::ImportBinding<'_>> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
@@ -709,7 +780,7 @@ pub(crate) async fn load_value_bindings(
         crate::error::internal(format!("Failed to load account table binding: {error}"))
     })?;
     if managed_accounts {
-        bindings.push(AccountValueBinding::Managed(ManagedAccountBinding));
+        bindings.push(AccountValueBinding::Managed(ManagedAccountBinding::default()));
     }
     Ok(bindings)
 }
