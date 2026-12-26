@@ -12,6 +12,12 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 
+pub(super) enum Purpose {
+    Preview,
+    Allow,
+    Check(Taken),
+}
+
 pub(super) struct Edit {
     pub table: api::Table,
     pub row: Option<i64>,
@@ -104,8 +110,9 @@ impl Plan {
         store: &mut Store<'_>,
         scope: &Scope,
         request: &api::ReviewRequest,
-        allowing: bool,
+        purpose: Purpose,
     ) -> Result<Self> {
+        let allowing = matches!(purpose, Purpose::Allow);
         let root = scope.root(store, request.source, allowing).await?;
         let doc = scope.document(store, &root).await?;
         doc.check_owner()?;
@@ -115,7 +122,10 @@ impl Plan {
         let repeat = scope.definition.compare_taken;
         let mut previous = Taken::default();
         if repeat {
-            previous = Taken::load(store, scope, root.id).await?;
+            previous = match purpose {
+                Purpose::Check(saved) => saved,
+                _ => Taken::load(store, scope, root.id).await?,
+            };
             plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), rows: vec![] });
         } else if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
@@ -153,7 +163,6 @@ impl Plan {
                         state = api::RowState::Comparing;
                     } else if state == api::RowState::Waiting {
                         answer.choice = api::Choice::Create.into();
-
                     } else {
                         return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-review-linked"));
                     }

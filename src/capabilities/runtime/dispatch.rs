@@ -2663,6 +2663,37 @@ impl Module {
         }
     }
 
+    pub(crate) async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        event: &mut RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.record_event(tx, table, row, event).await,
+            Self::ExchangeRates(module) => module.record_event(tx, table, row, event).await,
+            Self::DocumentsTypst(module) => module.record_event(tx, table, row, event).await,
+            Self::DocumentsText(module) => module.record_event(tx, table, row, event).await,
+            Self::FinancialReports(module) => module.record_event(tx, table, row, event).await,
+            Self::PostingTemplates(module) => module.record_event(tx, table, row, event).await,
+            Self::CarryManual(module) => module.record_event(tx, table, row, event).await,
+            Self::CarryAccounts(module) => module.record_event(tx, table, row, event).await,
+            Self::LegalArchive(module) => module.record_event(tx, table, row, event).await,
+            Self::ConnectTables(module) => module.record_event(tx, table, row, event).await,
+            Self::Xml(module) => module.record_event(tx, table, row, event).await,
+            Self::Einvoicing(module) => module.record_event(tx, table, row, event).await,
+            Self::Eshop(module) => module.record_event(tx, table, row, event).await,
+            Self::BankReconciliation(module) => module.record_event(tx, table, row, event).await,
+            Self::SingleEntryAccounting(module) => module.record_event(tx, table, row, event).await,
+            Self::Sales(module) => module.record_event(tx, table, row, event).await,
+            Self::Companies(module) => module.record_event(tx, table, row, event).await,
+            Self::CompanyDirectory(module) => module.record_event(tx, table, row, event).await,
+            Self::InventoryValuation(module) => module.record_event(tx, table, row, event).await,
+            Self::Pricing(module) => module.record_event(tx, table, row, event).await,
+        }
+    }
+
     pub(crate) async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,

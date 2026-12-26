@@ -1,4 +1,4 @@
-use super::{api, data::Store, need, plan::Plan, sources::Scope};
+use super::{api, data::Store, need, plan::{Plan, Purpose}, sources::Scope};
 use crate::{
     auth::rbac,
     capabilities::RowOptions,
@@ -41,7 +41,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let mut store = Store::new(&mut tx, &role);
         store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
         let scope = Scope::load(&mut store, &input.profile, &input.connection).await?;
-        let plan = Plan::compute(&mut store, &scope, &input, false).await?;
+        let plan = Plan::compute(&mut store, &scope, &input, Purpose::Preview).await?;
         Ok(Response::new(plan.review))
     }
 
@@ -60,7 +60,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let mut store = Store::new(batch.connection(), &role);
             store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
             let scope = Scope::load(&mut store, &review.profile, &review.connection).await?;
-            let plan = Plan::compute(&mut store, &scope, review, true).await?;
+            let plan = Plan::compute(&mut store, &scope, review, Purpose::Allow).await?;
             plan.verify(&input.digest)?;
             let result = plan
                 .apply(

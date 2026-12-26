@@ -92,6 +92,19 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    pub(crate) async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        mut event: RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        for entry in &self.entries {
+            entry.record_event(tx, table, row, &mut event).await?;
+        }
+        Ok(())
+    }
+
     /// The rows among `ids` that a module of the profile holds as they are.
     pub(crate) async fn held_rows(
         &self,

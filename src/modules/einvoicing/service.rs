@@ -16,6 +16,8 @@ use super::storage::{
 };
 use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
+use crate::capabilities::contracts::{RecordEvent, SourceReview};
+use prost::Message;
 use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
@@ -156,6 +158,7 @@ struct Prepared {
     already_sent: bool,
     freeze_state: FreezeState,
     delivery: storage::RecordAttempt,
+    source: SourceReview,
 }
 
 impl Prepared {
@@ -163,7 +166,7 @@ impl Prepared {
         self.channel == other.channel && self.layout == other.layout && self.schema_id == other.schema_id
             && self.table_id == other.table_id && self.record_id == other.record_id
             && self.source_table_ids == other.source_table_ids
-            && self.xml == other.xml
+            && self.xml == other.xml && self.source == other.source
     }
 
     fn can_send(&self) -> bool {
@@ -173,6 +176,9 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
+            source_changes: self.source.changes.clone(),
+            source_record: self.source.record.clone(),
+            source_changes_sha256: source_digest(&self.source),
             xml_sha256: crate::digest::sha256_hex(self.xml.as_bytes()),
             issues: self
                 .checked
@@ -215,12 +221,22 @@ enum Operation {
     Send,
 }
 
+fn source_digest(source: &SourceReview) -> String {
+    let Some(record) = &source.record else { return String::new() };
+    let mut bytes = record.encode_length_delimited_to_vec();
+    for change in &source.changes {
+        bytes.extend(change.encode_length_delimited_to_vec());
+    }
+    crate::digest::sha256_hex(&bytes)
+}
+
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
     channel_name: &str,
     record_id: i64,
     operation: Operation,
+    role: &str,
     today: Date,
 ) -> Result<Prepared, Status> {
     let schema_id = require_enabled(tx, profile).await?;
@@ -259,7 +275,13 @@ async fn prepare(
     if dispatch == StandaloneDispatch::Unresolved {
         checked.issues.push(unresolved_delivery(&channel));
     }
+    let mut source = SourceReview::default();
+    if freeze_state != FreezeState::Sealed {
+        crate::capabilities::registry().record_event(tx, table_id, record_id,
+            RecordEvent::Review { role, source: &mut source }).await?;
+    }
     Ok(Prepared {
+        source,
         schema_id,
         channel,
         layout,
@@ -313,7 +335,7 @@ pub(super) async fn check_with_validator(
     let mut preview = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let preview = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-            Operation::Preview, today).await?;
+            Operation::Preview, role.unwrap_or(crate::auth::rbac::SUPERADMIN), today).await?;
         tx.rollback().await.map_err(crate::error::internal)?;
         Ok(preview)
     }).await?;
@@ -328,7 +350,7 @@ pub(super) async fn check_with_validator(
         write_transaction::retry(|| async {
             let mut tx = write_transaction::begin(db).await?;
             let mut current = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-                Operation::Check(actor), today).await?;
+                Operation::Check(actor), role.unwrap_or(crate::auth::rbac::SUPERADMIN), today).await?;
             if !preview.same_submission(&current) {
                 return Err(invoice_changed());
             }
@@ -358,22 +380,34 @@ async fn prepare_send(
     tx: &mut Transaction<'_, Postgres>,
     request: &api::SendDocumentRequest,
     today: Date,
+    role: &str,
 ) -> Result<Prepared, Status> {
-    prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
+    prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, role, today).await
 }
 
-/// Sends a record unless its check found errors or it was already sent.
-/// Without a delivery in the answer nothing was sent; the check says why.
+#[cfg(test)]
 pub(crate) async fn send_document(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
+    send_document_for_role(db, request, actor, today, crate::auth::rbac::SUPERADMIN).await
+}
+
+/// Sends a record unless its check found errors or it was already sent.
+/// Without a delivery in the answer nothing was sent; the check says why.
+pub(crate) async fn send_document_for_role(
+    db: &DatabaseContext,
+    request: &api::SendDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+    role: &str,
+) -> Result<api::SendDocumentResponse, Status> {
     storage::retry_pending(db, &request.profile_name).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let prepared = prepare_send(&mut tx, request, today).await?;
+    let prepared = prepare_send(&mut tx, request, today, role).await?;
     let mut check = prepared.response();
     if !check.can_send {
         return Ok(unsent(check));
@@ -383,6 +417,9 @@ pub(crate) async fn send_document(
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
     // Send only what the user reviewed, even if someone unlocked, changed and
     // locked the record again since the check.
+    if request.source_changes_sha256 != check.source_changes_sha256 {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed"));
+    }
     if request.xml_sha256 != document_sha256 {
         return Err(invoice_changed());
     }
@@ -415,7 +452,7 @@ pub(crate) async fn send_document(
     // Retry only the reservation. A committed attempt is never submitted twice.
     let (check, reservation) = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let current = prepare_send(&mut tx, request, today).await?;
+        let current = prepare_send(&mut tx, request, today, role).await?;
         if !prepared.same_submission(&current) {
             return Err(invoice_changed());
         }

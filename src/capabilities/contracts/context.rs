@@ -123,3 +123,14 @@ pub(crate) struct ModuleContext<'a> {
     pub profile_name: &'a str,
     pub global: bool,
 }
+
+// The source can belong to a different profile from the document.
+#[derive(Default, PartialEq)]
+pub(crate) struct SourceReview {
+    pub record: Option<common::proto::kompress::common::SourceRecord>,
+    pub changes: Vec<common::proto::kompress::common::SourceChange>,
+}
+
+pub(crate) enum RecordEvent<'a> {
+    Review { role: &'a str, source: &'a mut SourceReview },
+}

@@ -3485,3 +3485,4 @@ server-connect-review-stale = Údaje sa zmenili. Skontrolujte aktuálne hodnoty 
 server-connect-review-linked = Tento riadok už je prepojený. Vyberte iný riadok.
 server-connect-review-duplicate = Uloženej voľbe zodpovedá viacero riadkov. Odstráňte duplicity.
 server-connect-review-calculation = Skontrolujte čísla. Výsledok je príliš veľký alebo je deliteľ nulový.
+server-invoice-source-changed = Zdrojový záznam sa zmenil. Znova skontrolujte faktúru a pred odoslaním si pozrite zmeny.

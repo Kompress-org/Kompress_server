@@ -67,6 +67,16 @@ impl Capability for ConnectTablesCapability {
         Ok(())
     }
 
+    async fn record_event(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: i64,
+        event: &mut crate::capabilities::contracts::RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        super::review::record_event(tx, table, row, event).await
+    }
+
     async fn column_restrictions(
         &self,
         connection: &mut PgConnection,

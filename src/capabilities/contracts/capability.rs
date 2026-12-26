@@ -378,6 +378,16 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    async fn record_event(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table: i64,
+        _row: i64,
+        _event: &mut super::RecordEvent<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
     /// The rows among `_ids` that the module holds as they are, so their results
     /// stop following the values they read. [`Self::row`] still refuses an edit.
     async fn held_rows(

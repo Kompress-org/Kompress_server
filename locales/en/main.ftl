@@ -3485,3 +3485,4 @@ server-connect-review-stale = The review has changed. Check the current values a
 server-connect-review-linked = This row is already linked. Select another row.
 server-connect-review-duplicate = Several rows match the same remembered choice. Remove the duplicates.
 server-connect-review-calculation = Check the numbers. The result is too large or the divisor is zero.
+server-invoice-source-changed = The source record has changed. Check the invoice again and review the changes before sending.
