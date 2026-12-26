@@ -773,3 +773,122 @@ async fn exercise(pool: PgPool) {
     .unwrap();
     assert!(detached);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn outgoing_dispatch(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), dispatch(pool))
+        .await
+        .unwrap();
+}
+
+async fn dispatch(pool: PgPool) {
+    use tables_data::operations::{post_table_data, row_restore, row_versioning};
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("dispatch.json")).unwrap();
+    let connections = profile["profile"].as_object_mut().unwrap().remove("table_connections").unwrap();
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let mut orders: api::Connection = serde_json::from_value(connections[0].clone()).unwrap();
+    orders.profile = YEAR.into();
+    // Both connections can create dispatch lines. The unrelated one is visited first.
+    let mut quotes = orders.clone();
+    quotes.name = "Quotes".into();
+    quotes.source.as_mut().unwrap().name = "quotes".into();
+    quotes.conditions.clear();
+    quotes.groups[0].targets[0].pairs.clear();
+    quotes.groups[1].each.as_mut().unwrap().name = "Quote".into();
+    let mut tx = db.begin().await.unwrap();
+    setup::put(&mut tx, quotes, "").await.unwrap();
+    let orders = setup::put(&mut tx, orders, "").await.unwrap();
+    tx.commit().await.unwrap();
+
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, mut rx) = tokio::sync::mpsc::channel(64);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let card = f.insert(YEAR, "stock_cards", &[("Name", text("Paper"))]).await;
+    let balance = async || get(&f, "stock_cards", card).await.data["Available"].clone();
+    f.insert(YEAR, "receipts", &[("Card", link(card)), ("Quantity", Cell::Decimal(dec!(10)))]).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("First"))]).await;
+    let add = async || f.insert(YEAR, "order_lines", &[
+        ("Order", link(order)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(3))),
+    ]).await;
+    let letter = f.insert(YEAR, "letters", &[
+        ("Order", link(order)), ("Date", Cell::Temporal("2026-12-01".into())), ("State", text("k")),
+    ]).await;
+    let tracked = async || {
+        sqlx::query_scalar::<_, sqlx::types::Json<taken::Taken>>(
+            "SELECT taken FROM table_connection_reviews WHERE source_id = $1",
+        ).bind(order).fetch_one(&f.api.db).await.unwrap().0
+    };
+    let header = tracked().await.rows[0].targets["dispatch"];
+    let number = async || get(&f, "dispatches", header).await.data["Number"].clone();
+    assert_eq!(number().await, "1");
+    edit(&f, "dispatches", header, &[("Number", text("17").to_proto().into())]).await.unwrap();
+    edit(&f, "orders", order, &[("Note", text("Second").to_proto().into())]).await.unwrap();
+    assert_eq!(number().await, "17");
+    let source = orders.source.as_ref().unwrap();
+    let refusal = taken::change_source(source);
+    assert_eq!(delete(&f, "dispatches", header).await.unwrap_err().message(), refusal.message());
+
+    edit(&f, "orders", order, &[("Number", text("23").to_proto().into())]).await.unwrap();
+    assert_eq!(number().await, "23");
+    let locked = edit(&f, "dispatches", header, &[("Number", text("24").to_proto().into())]).await.unwrap_err();
+    assert_eq!(locked.message(), refusal.message());
+    let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
+    let frozen = tables_data::operations::freeze_row(
+        &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
+    ).await.unwrap();
+    let error = edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap_err();
+    assert!(error.message().contains("dispatches"), "{error}");
+    tables_data::operations::unfreeze_row(
+        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    ).await.unwrap();
+    let manual = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
+    let error = post_table_data::post_table_data(&f.api.db, rows::PostTableDataRequest {
+        profile_name: YEAR.into(),
+        table_name: "dispatch_lines".into(),
+        data: common::cell_input::value_writes(manual.into_iter().map(|(k, v)| (k.into(), v.to_proto()))),
+    }, &f.api.indexer).await.unwrap_err();
+    assert_eq!(error.message(), refusal.message());
+    assert_eq!(balance().await, "10");
+
+    let saved = row_versioning::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
+        expected_revision: get(&f, "orders", order).await.data["row_revision"].parse().unwrap(),
+    }, actor).await.unwrap();
+    let extra = add().await;
+    assert_eq!(tracked().await.rows.len(), 2);
+    assert_eq!(balance().await, "7");
+    let restore = async |request, apply| {
+        row_restore::run(&f.api.db, request, source.id, actor, crate::auth::rbac::SUPERADMIN,
+            "SK", &f.api.indexer, apply).await.unwrap()
+    };
+    let mut request = rows::RowRestoreRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
+        version: saved.saved_version, include_owned: true, ..Default::default()
+    };
+    let preview = restore(request.clone(), false).await;
+    let item = preview.items.iter().find(|item| item.table_name == "order_lines" && item.id == extra).unwrap();
+    request.item_decisions.push(rows::RowRestoreDecision {
+        key: item.decision_key.clone(), action: rows::RowRestoreAction::DeleteExtra.into(),
+    });
+    while rx.try_recv().is_ok() {}
+    request.preview_token = restore(request.clone(), false).await.preview_token;
+    assert!(rx.is_empty());
+    assert_eq!(balance().await, "7");
+    restore(request, true).await;
+    assert_eq!(tracked().await.rows.len(), 1);
+    assert_eq!(balance().await, "10");
+
+    add().await;
+    assert_eq!(balance().await, "7");
+    edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
+    assert_eq!(balance().await, "10");
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_connection_reviews")
+        .fetch_one(&f.api.db).await.unwrap(), 0);
+    edit(&f, "letters", letter, &[("State", text("k").to_proto().into())]).await.unwrap();
+    assert_eq!(balance().await, "7");
+    delete(&f, "letters", letter).await.unwrap();
+    assert_eq!(balance().await, "10");
+}

@@ -171,9 +171,8 @@ impl Taken {
     pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
         let group = scope.definition.groups.first().ok_or_else(invalid)?;
         let key = &target.key;
-        let Some(pair) = group.targets.iter().filter(|t| t.key == group.main).flat_map(|t| &t.pairs)
-            .find(|p| matches!(p.value.as_ref().and_then(|v| v.kind.as_ref()), Some(Kind::Row(k)) if k == key))
-        else { return Ok(None) };
+        let pair = group.targets.iter().filter(|t| t.key == group.main).flat_map(|t| &t.pairs)
+            .find(|p| matches!(p.value.as_ref().and_then(|v| v.kind.as_ref()), Some(Kind::Row(k)) if k == key));
         let latest: Option<(i64, i64)> = sqlx::query_as(
             "SELECT r.target_table, r.target_id FROM table_connection_reviews r
              JOIN table_connections c ON c.id = r.connection_id
@@ -184,7 +183,7 @@ impl Taken {
         .await
         .map_err(database)?;
         let choices = need(&target.table)?.id;
-        if let Some((table, id)) = latest {
+        if let (Some(pair), Some((table, id))) = (pair, latest) {
             let Some(draft) = store.get_by_id(table, id, true).await? else {
                 return Ok(None);
             };
@@ -198,6 +197,7 @@ impl Taken {
         let mut rows = store.rows(choices, page).await?;
         Ok(if rows.len() == 1 { rows.pop() } else { None })
     }
+
     async fn lock(
         &self,
         db: &mut PgConnection,
