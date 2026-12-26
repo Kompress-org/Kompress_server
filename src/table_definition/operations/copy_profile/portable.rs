@@ -4302,6 +4302,8 @@ mod tests {
         let mut source = declaration(serde_json::json!({
             "name": "orders", "columns": [{ "name": "Tax", "field_type": "link(tax_codes)" }],
         }));
+        // A year's table may link to a shared table that the file leaves out.
+        assert!(validate_contract(&blueprint(vec![source.clone()])).is_ok());
         source.global = true;
         assert!(validate_contract(&blueprint(vec![source])).is_err());
     }
