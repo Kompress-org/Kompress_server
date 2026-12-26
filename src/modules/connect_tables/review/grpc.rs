@@ -70,7 +70,6 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                     &scope.definition,
                     actor,
                     &preferences,
-                    &std::collections::BTreeSet::new(),
                     &mut relations,
                 )
                 .await?;

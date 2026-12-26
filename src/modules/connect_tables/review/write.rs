@@ -17,7 +17,7 @@ use crate::{
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::AssertSqlSafe;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -30,7 +30,6 @@ impl Plan {
         scope: &sources::Scope,
         actor: Uuid,
         preferences: &UserTablePreferences,
-        kept_locks: &BTreeSet<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
@@ -42,7 +41,6 @@ impl Plan {
             &scope.definition,
             actor,
             preferences,
-            kept_locks,
             relations,
         )
         .await?;
@@ -56,7 +54,6 @@ impl Plan {
         definition: &api::Connection,
         actor: Uuid,
         preferences: &UserTablePreferences,
-        kept_locks: &BTreeSet<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<api::Allowed> {
         let profile = definition.profile.as_str();
@@ -146,7 +143,6 @@ impl Plan {
                     &group.main,
                     need(&target.table)?.id,
                     &allowed,
-                    kept_locks,
                     relations,
                 )
                 .await?;

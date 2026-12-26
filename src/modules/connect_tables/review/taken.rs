@@ -14,7 +14,7 @@ use api::value::Kind;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -197,7 +197,6 @@ impl Taken {
         db: &mut PgConnection,
         connection: i64,
         definition: &api::Connection,
-        kept: &BTreeSet<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let mut store = Store::with_relations(
@@ -224,7 +223,6 @@ impl Taken {
                         };
                         if (!sealed && !self.created.contains(&(target.key.clone(), row)))
                             || !seen.insert(row)
-                            || kept.contains(&(table, row))
                         {
                             continue;
                         }
@@ -299,7 +297,6 @@ impl Taken {
         main: &str,
         table: i64,
         allowed: &api::Allowed,
-        kept: &BTreeSet<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         for line in &mut self.rows {
@@ -327,7 +324,7 @@ impl Taken {
             RETURNING connection_id")
             .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
             .fetch_one(&mut *db).await.map_err(database)?;
-        self.lock(db, connection, definition, kept, relations).await
+        self.lock(db, connection, definition, relations).await
     }
 }
 
@@ -729,235 +726,13 @@ pub(in crate::modules::connect_tables) async fn record_event(
             sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
                 .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
-            let none = BTreeSet::new();
             unlock(tx, connection, taken.source).await?;
-            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &none, &mut relations)
+            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &mut relations)
                 .await?;
-            taken.lock(tx, connection, &scope.definition, &none, &mut relations).await?;
+            taken.lock(tx, connection, &scope.definition, &mut relations).await?;
         }
     }
     Ok(())
-}
-
-#[derive(PartialEq, Eq)]
-struct HeldLock {
-    columns: Vec<String>,
-    locked_by: Option<uuid::Uuid>,
-    reason: String,
-}
-
-async fn prepare_locks(
-    db: &mut PgConnection,
-    scope: &Scope,
-    connection: i64,
-    source: i64,
-    actor: uuid::Uuid,
-    plan: &plan::Plan,
-    relations: &mut HashMap<i64, Arc<Relation>>,
-) -> Result<BTreeSet<(i64, i64)>> {
-    let Some(next) = &plan.taken else {
-        unlock(db, connection, source).await?;
-        return Ok(BTreeSet::new());
-    };
-    let owner_ref = format!("{connection}:{source}");
-    let held_rows: Vec<(i64, i64, Vec<String>, Option<uuid::Uuid>, String)> = sqlx::query_as(
-        "SELECT table_definition_id, row_id, locked_columns, locked_by, reason
-         FROM table_row_locks
-         WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'",
-    )
-    .bind(super::super::ID)
-    .bind(&owner_ref)
-    .fetch_all(&mut *db)
-    .await
-    .map_err(database)?;
-    if held_rows.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let reason = format!("source:{}", need(&scope.definition.source)?.name);
-    let mut desired = BTreeMap::<(i64, i64), HeldLock>::new();
-    let mut store = Store::with_relations(
-        &mut *db,
-        crate::auth::rbac::SUPERADMIN,
-        std::mem::take(relations),
-    );
-    let build: Result<()> = async {
-        for group in &scope.definition.groups {
-            for target in &group.targets {
-                if !target.can_create {
-                    continue;
-                }
-                let table = need(&target.table)?.id;
-                let relation = store.relation(table).await?;
-                let mut seen = BTreeSet::new();
-                for line in next.rows.iter().filter(|r| r.group == group.key) {
-                    let Some(&row) = line.targets.get(&target.key) else {
-                        continue;
-                    };
-                    if row <= 0
-                        || !next.created.contains(&(target.key.clone(), row))
-                        || !seen.insert(row)
-                    {
-                        continue;
-                    }
-                    let columns: Vec<_> = relation
-                        .columns
-                        .iter()
-                        .filter(|c| line.locked.contains(&c.id))
-                        .map(|c| c.physical_name.clone())
-                        .collect();
-                    if !columns.is_empty() {
-                        desired.insert(
-                            (table, row),
-                            HeldLock {
-                                columns,
-                                locked_by: Some(actor),
-                                reason: reason.clone(),
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    .await;
-    *relations = store.into_relations();
-    build?;
-
-    let mut must_release = BTreeSet::new();
-    let mut must_release_tables = BTreeSet::new();
-    for edit in &plan.edits {
-        if let Some(row) = edit.row {
-            must_release.insert((edit.table.id, row));
-        }
-    }
-    let mut removed_tables = BTreeSet::new();
-    for (table, row) in &plan.removals {
-        must_release.insert((table.id, *row));
-        removed_tables.insert(table.id);
-    }
-    if !removed_tables.is_empty() {
-        let held_tables: Vec<i64> = held_rows
-            .iter()
-            .map(|(t, ..)| *t)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let linked: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT source_table_id FROM table_definition_links
-             WHERE source_table_id = ANY($1) AND linked_table_id = ANY($2)",
-        )
-        .bind(&held_tables)
-        .bind(Vec::from_iter(removed_tables))
-        .fetch_all(&mut *db)
-        .await
-        .map_err(database)?;
-        must_release_tables.extend(linked);
-    }
-    if let Some(root) = scope.definition.groups.first() {
-        let main = root
-            .targets
-            .iter()
-            .find(|t| t.key == root.main)
-            .ok_or_else(invalid)?;
-        let main_table = need(&main.table)?.id;
-        let triggers_guard = scope
-            .definition
-            .groups
-            .iter()
-            .filter(|g| g.each.is_some())
-            .flat_map(|g| &g.targets)
-            .filter(|t| t.can_create)
-            .any(|t| {
-                let Some(t_id) = t.table.as_ref().map(|x| x.id) else {
-                    return false;
-                };
-                t.pairs.iter().any(|pair| {
-                    let is_root_link = pair
-                        .value
-                        .as_ref()
-                        .and_then(|v| v.kind.as_ref())
-                        .is_some_and(|k| matches!(k, Kind::Row(key) if *key == root.main));
-                    let Some(col_id) = pair.column.as_ref().map(|c| c.id) else {
-                        return false;
-                    };
-                    is_root_link
-                        && plan.edits.iter().any(|edit| {
-                            edit.table.id == t_id
-                                && (edit.row.is_none() || edit.values.contains_key(&col_id))
-                        })
-                })
-            });
-        if triggers_guard {
-            must_release_tables.insert(main_table);
-        }
-    }
-    let mut derived_cols = HashSet::<(i64, String)>::new();
-    if !plan.edits.is_empty() || !plan.removals.is_empty() {
-        let candidate_tables: Vec<i64> = held_rows
-            .iter()
-            .map(|(t, ..)| *t)
-            .filter(|t| !must_release_tables.contains(t))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if !candidate_tables.is_empty() {
-            let rows: Vec<(i64, String)> = sqlx::query_as(
-                "SELECT table_definitions_id, target_column
-                 FROM table_scripts
-                 WHERE table_definitions_id = ANY($1)
-                 UNION
-                 SELECT c.table_definition_id, c.physical_name
-                 FROM table_definition_link_projections p
-                 JOIN table_definition_columns c ON c.id = p.output_column_id
-                 WHERE c.table_definition_id = ANY($1)",
-            )
-            .bind(&candidate_tables)
-            .fetch_all(&mut *db)
-            .await
-            .map_err(database)?;
-            derived_cols.extend(rows);
-        }
-    }
-    let mut kept = BTreeSet::new();
-    let mut release_tables = Vec::new();
-    let mut release_rows = Vec::new();
-    for (t_id, r_id, columns, locked_by, rsn) in held_rows {
-        let can_keep = !must_release_tables.contains(&t_id)
-            && !must_release.contains(&(t_id, r_id))
-            && !columns.iter().any(|c| derived_cols.contains(&(t_id, c.clone())))
-            && desired.get(&(t_id, r_id))
-                == Some(&HeldLock {
-                    columns,
-                    locked_by,
-                    reason: rsn,
-                });
-        if can_keep {
-            kept.insert((t_id, r_id));
-        } else {
-            release_tables.push(t_id);
-            release_rows.push(r_id);
-        }
-    }
-    if !release_tables.is_empty() {
-        if kept.is_empty() {
-            unlock(db, connection, source).await?;
-        } else {
-            sqlx::query(
-                "DELETE FROM table_row_locks
-                 WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'columns'
-                   AND (table_definition_id, row_id) IN (SELECT * FROM unnest($3::bigint[], $4::bigint[]))",
-            )
-            .bind(super::super::ID)
-            .bind(&owner_ref)
-            .bind(&release_tables)
-            .bind(&release_rows)
-            .execute(db)
-            .await
-            .map_err(database)?;
-        }
-    }
-    Ok(kept)
 }
 
 async fn sync(
@@ -996,7 +771,7 @@ async fn sync(
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
-    let kept = prepare_locks(tx, scope, connection, source, actor, &plan, &mut relations).await?;
+    unlock(tx, connection, source).await?;
     if plan.taken.is_none() {
         sqlx::query(
             "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",
@@ -1007,7 +782,7 @@ async fn sync(
         .await
         .map_err(database)?;
     }
-    plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &kept, &mut relations)
+    plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &mut relations)
         .await?;
     Ok(relations)
 }
