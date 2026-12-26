@@ -795,6 +795,8 @@ async fn sync_freeze_states(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)))?;
+    let changed = updated.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    crate::search::enqueue_row_revisions(tx, source, &changed).await?;
     let reopened = updated.into_iter().filter_map(|(id, state)| {
         (state == FreezeState::Open.as_str()).then_some(id)
     }).collect::<Vec<_>>();
@@ -1478,6 +1480,7 @@ async fn sync_freeze_state(
             "Locked row disappeared while changing its freeze state",
         ));
     }
+    crate::search::enqueue_row_revisions(tx, source, &[row_id]).await?;
     if current != FreezeState::Open && effective == FreezeState::Open {
         return apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await;
     }
@@ -1601,20 +1604,21 @@ async fn advance_pins(
     source: &TableSource,
     rows: &[i64],
 ) -> Result<(), Status> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let changed = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "UPDATE {} live SET version = live.version + 1
          WHERE live.id = ANY($1) AND NOT live.deleted AND live.freeze_state = 'open' AND {}
            AND EXISTS (SELECT 1 FROM table_row_versions saved
                        WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
-                         AND saved.version_number = live.version)",
+                         AND saved.version_number = live.version)
+         RETURNING live.id",
         source.physical_relation(), source.scope_predicate(),
     )))
     .bind(rows)
     .bind(table_id)
-    .execute(tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(())
+    crate::search::enqueue_row_revisions(tx, source, &changed).await
 }
 
 #[cfg(test)]

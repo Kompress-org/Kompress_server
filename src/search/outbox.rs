@@ -78,49 +78,55 @@ pub async fn enqueue_search_index_job(
     row_id: i64,
     operation: SearchIndexOperation,
 ) -> Result<(), sqlx::Error> {
-    enqueue_search_index_job_with_priority(
+    enqueue_search_index_jobs(
         tx,
         profile_name,
         table_name,
-        row_id,
+        &[row_id],
         operation,
         current_search_index_priority(),
     )
     .await
 }
 
-async fn enqueue_search_index_job_with_priority(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn enqueue_row_revisions(
+    tx: &mut sqlx::PgConnection,
+    source: &crate::catalog::shared::table_source::TableSource,
+    ids: &[i64],
+) -> Result<(), tonic::Status> {
+    // Exposed module tables already enqueue their changes through a trigger.
+    if source.storage.is_some() || ids.is_empty() {
+        return Ok(());
+    }
+    enqueue_search_index_jobs(
+        tx, &source.schema, &source.relation, ids,
+        SearchIndexOperation::Upsert, current_search_index_priority(),
+    )
+    .await
+    .map_err(crate::error::internal)
+}
+
+async fn enqueue_search_index_jobs(
+    tx: &mut sqlx::PgConnection,
     profile_name: &str,
     table_name: &str,
-    row_id: i64,
+    row_ids: &[i64],
     operation: SearchIndexOperation,
     priority: SearchIndexPriority,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
         r#"INSERT INTO search_index_outbox
                (profile_name, table_name, row_id, operation, priority)
-           SELECT visible_profile.name, $2, $3::BIGINT, $4::TEXT, $6::SMALLINT
-           FROM schemas visible_profile
-           WHERE visible_profile.name <> $5
-             AND EXISTS (
-                 SELECT 1
-                 FROM table_definitions definition
-                 JOIN schemas owner ON owner.id = definition.schema_id
-                 WHERE definition.table_name = $2
-                   AND definition.is_global = TRUE
-                   AND definition.deleted = FALSE
-             )
-           UNION ALL
-           SELECT $1, $2, $3, $4, $6
-           WHERE NOT EXISTS (
-               SELECT 1
-               FROM table_definitions definition
-               JOIN schemas owner ON owner.id = definition.schema_id
-               WHERE definition.table_name = $2
-                 AND definition.is_global = TRUE
-                 AND definition.deleted = FALSE
+           WITH shared AS (
+               SELECT 1 FROM active_table_definitions WHERE table_name = $2 AND is_global
+           ), profiles AS (
+               SELECT name FROM schemas WHERE name <> $5 AND EXISTS (SELECT 1 FROM shared)
+               UNION ALL
+               SELECT $1::TEXT WHERE NOT EXISTS (SELECT 1 FROM shared)
            )
+           SELECT profiles.name, $2, requested.row_id, $4::TEXT, $6::SMALLINT
+           FROM profiles CROSS JOIN UNNEST($3::BIGINT[]) AS requested(row_id)
+           ORDER BY profiles.name, requested.row_id
            ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
            SET operation = EXCLUDED.operation,
                fanout_depth = 0,
@@ -131,12 +137,12 @@ async fn enqueue_search_index_job_with_priority(
                last_error = NULL"#,
         profile_name,
         table_name,
-        row_id,
+        row_ids,
         operation.as_str(),
         GLOBAL_SCHEMA_NAME,
         priority.value(),
     )
-    .execute(&mut **tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

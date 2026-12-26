@@ -102,6 +102,39 @@ async fn found(service: &AuthorizedSearchService, request: SearchRequest) -> Vec
 
 #[tokio::test]
 #[parallel(db)]
+async fn full_text_tracks_freeze_release_and_batch_seal_revisions() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "bills", vec![column("name", "text")]).await;
+    let id = insert(&pool, &profile, "bills", vec![("name", text("november"))]).await;
+    let revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT row_revision FROM "{profile}".bills WHERE id = $1"#,
+    ))).bind(id).fetch_one(pool.pool()).await.unwrap();
+    let request = SearchRequest {
+        profile_name: profile.clone(),
+        table_name: Some("bills".into()),
+        free_query: "november".into(),
+        ..Default::default()
+    };
+    let assert_visible = || async {
+        synchronize_search_index(&pool).await.unwrap();
+        let service = AuthorizedSearchService::new(pool.pool().clone());
+        assert_eq!(found(&service, request.clone()).await, [("bills".into(), id)]);
+    };
+    assert_visible().await;
+    let frozen = server::tables_data::freeze_row(&pool, &profile, "bills", id, revision, None, "review")
+        .await.unwrap();
+    assert_visible().await;
+    server::tables_data::unfreeze_row(&pool, &profile, "bills", id, frozen.row_revision, None, "done")
+        .await.unwrap();
+    assert_visible().await;
+    crate::common::seal_test_rows(&pool, &profile, "bills", &[id]).await;
+    assert_visible().await;
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn searches_read_linked_values_only_where_they_sort_or_follow_one() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;

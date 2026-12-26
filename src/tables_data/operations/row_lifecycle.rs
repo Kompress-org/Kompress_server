@@ -12,9 +12,7 @@ use crate::catalog::shared::table_resolution::{
     ResolvedTable, require_data_scope, resolve_visible_table,
 };
 use crate::catalog::shared::table_source::TableSource;
-use crate::search::{
-    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
-};
+use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::tables_data::row_locks::{
     self, FreezeState, RetirementChange, RowLockLevel, RowLockSpec,
@@ -461,15 +459,6 @@ async fn finish(
     // Retirement changes which rows are visible in search.
     if reindex.is_some() && row.source.storage.is_none() {
         reindex_owned_rows(&mut tx, &row.target, row_id).await?;
-        enqueue_search_index_job(
-            &mut tx,
-            &row.target.schema_name,
-            &row.target.table_name,
-            row_id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(crate::error::internal)?;
     }
     write_transaction::commit(tx, actor).await?;
     if let Some(indexer_tx) = reindex

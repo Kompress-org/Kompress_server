@@ -16,7 +16,7 @@ pub use fulltext::{
     notify_indexer, synchronize_search_index,
 };
 pub use health::{SearchHealthService, SearchHealthServiceServer};
-pub(crate) use outbox::enqueue_shared_rows_for_new_profile;
+pub(crate) use outbox::{enqueue_row_revisions, enqueue_shared_rows_for_new_profile};
 pub use outbox::{
     SearchIndexOperation, SearchIndexPriority, enqueue_search_index_job,
     enqueue_search_index_rows_for_profile, enqueue_table_search_reindex,
