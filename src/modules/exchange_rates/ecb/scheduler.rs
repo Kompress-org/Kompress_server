@@ -166,11 +166,13 @@ async fn module_enabled(pool: &PgPool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use common::proto::kompress::table_definition::SetModuleConfigurationRequest;
+    use common::proto::kompress::table_definition::{
+        ModuleScope, SetModuleConfigurationRequest, module_scope,
+    };
     use jiff::civil::date;
 
     use super::*;
-    use crate::capabilities::runtime::configuration::{ModuleScope, set_configuration};
+    use crate::capabilities::runtime::configuration::set_configuration;
     use crate::modules::exchange_rates::application::settings::ensure_coverage_requested;
 
     #[sqlx::test(migrations = false)]
@@ -185,7 +187,7 @@ mod tests {
 
             let db = crate::db::DatabaseContext::uncached(pool.clone());
             set_configuration(&db, SetModuleConfigurationRequest {
-                scope: Some(ModuleScope::Profile("books".into()).to_proto()),
+                scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName("books".into())) }),
                 enabled_modules: vec!["exchange_rates".into()],
                 ..Default::default()
             }).await.unwrap();
