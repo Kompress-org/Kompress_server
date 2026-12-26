@@ -181,7 +181,6 @@ impl Taken {
         Ok(saved.and_then(|taken| taken.rows.iter().rev().find_map(|r| r.targets.get(key).copied())))
     }
 
-
     pub async fn load(store: &mut Store<'_>, scope: &Scope, source: i64) -> Result<Self> {
         let saved: Option<(i64, i64, Json<Self>)> = sqlx::query_as(
             "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
@@ -206,18 +205,42 @@ impl Taken {
         Ok(taken)
     }
 
-    // A created row the person deleted by hand is offered again.
     pub async fn forget_deleted(
         &mut self,
         store: &mut Store<'_>,
         definition: &api::Connection,
     ) -> Result<()> {
-        let targets = definition.groups.iter().flat_map(|g| &g.targets);
-        for t in targets.filter(|t| t.can_create) {
-            let ids = self.rows.iter().filter_map(|r| r.targets.get(&t.key).copied()).collect();
-            let live = write::live(store.db, need(&t.table)?.id, ids).await?;
-            for line in &mut self.rows {
-                line.targets.retain(|key, id| *key != t.key || live.contains(id));
+        for group in &definition.groups {
+            for target in &group.targets {
+                let key = &target.key;
+                let ids: Vec<_> = self.rows.iter().filter_map(|r| r.targets.get(key).copied()).collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                let live = write::live(store.db, need(&target.table)?.id, ids).await?;
+                for line in &mut self.rows {
+                    if !line.targets.get(key).is_some_and(|id| !live.contains(id)) {
+                        continue;
+                    }
+                    line.targets.remove(key);
+                    if target.can_create {
+                        continue;
+                    }
+                    // A hand edit can have replaced the old choice before it was deleted.
+                    for owner in &group.targets {
+                        let Some(&id) = line.targets.get(&owner.key) else { continue };
+                        let Some(pair) = owner.pairs.iter().find(|p| {
+                            matches!(p.value.as_ref().and_then(|v| v.kind.as_ref()), Some(api::value::Kind::Row(k)) if k == key)
+                        }) else { continue };
+                        let filter = data::Filter { id: Some(id), ..Default::default() };
+                        if let Some(row) = store.rows(need(&owner.table)?.id, filter).await?.pop()
+                            && let Some(current) = row.read(need(&pair.column)?)?.link_id()
+                        {
+                            line.targets.insert(key.clone(), current);
+                            break;
+                        }
+                    }
+                }
             }
         }
         Ok(())

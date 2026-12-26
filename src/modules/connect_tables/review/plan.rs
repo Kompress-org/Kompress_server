@@ -334,6 +334,12 @@ impl Plan {
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
+                    // Recreate deleted source rows, but leave optional, answer-only rows deleted.
+                    if self.comparing && target.can_create && !main && pick.row.is_none()
+                        && !target.pairs.iter().any(|p| p.column.as_ref().is_some_and(|c| self.offered.contains(&c.id)))
+                    {
+                        continue;
+                    }
                     let key = (
                         target.key.clone(),
                         pick.row.as_ref().map_or(0, |row| row.id),
