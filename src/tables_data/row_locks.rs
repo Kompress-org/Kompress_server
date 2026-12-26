@@ -1304,9 +1304,19 @@ pub(crate) async fn guard_owner_on_delete(
     table_id: i64,
     policy: &TableLifecyclePolicy,
     row_id: i64,
-) -> Result<Option<OwnerChain>, Status> {
+) -> Result<(Option<OwnerChain>, Vec<(i64, i64, String)>), Status> {
     let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
-    for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
+    let children = owned_child_links(tx, table_id, source.schema_id).await?;
+    Ok((owners, children))
+}
+
+// A module can remove its own children after the owner and definitions are locked.
+pub(crate) async fn reject_remaining_children(
+    tx: &mut Transaction<'_, Postgres>,
+    children: Vec<(i64, i64, String)>,
+    row_id: i64,
+) -> Result<(), Status> {
+    for (child_id, _, column) in children {
         let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
         let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND {})",
@@ -1320,7 +1330,7 @@ pub(crate) async fn guard_owner_on_delete(
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-children"));
         }
     }
-    Ok(owners)
+    Ok(())
 }
 
 /// Keep the same definition locks for deletion and history, including links
