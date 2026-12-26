@@ -138,8 +138,8 @@ async fn exercise(pool: PgPool) {
             "global",
             "einvoice_adresar",
             &[
-                ("Firma", link(party("Seller").await)),
-                ("Ucet", text("SK3112000000198742637541")),
+                (fields["company"], link(party("Seller").await)),
+                (fields["account"], text("SK3112000000198742637541")),
                 ("Currency code", text("EUR")),
             ],
         )
@@ -196,7 +196,11 @@ async fn exercise(pool: PgPool) {
     let missing = f.preview(&request).await.unwrap();
     assert!(target(&missing, "buyer").needs_choice);
     let buyer = f
-        .insert("global", "einvoice_adresar", &[("Firma", link(customer))])
+        .insert(
+            "global",
+            "einvoice_adresar",
+            &[(fields["company"], link(customer))],
+        )
         .await;
     request.answers.push(api::Answer {
         group: "document".into(),
@@ -259,6 +263,8 @@ async fn exercise(pool: PgPool) {
             .iter()
             .any(|c| c.state() == api::CellState::Different && !c.accepted)
     );
+    f.allow(&request, &corrected).await.unwrap();
+    assert_eq!(preset::stored_row(&f, row).await["Unit price"], "2.50");
     assert!(warning(&f, invoice).await.source_changes.is_empty());
     edit(
         &f,
@@ -307,6 +313,15 @@ async fn exercise(pool: PgPool) {
         preset::stored_row(&f, invoice).await["Tax inclusive total"],
         "12.30"
     );
+    let unused = made("einvoice_vat")[1];
+    let mut conn = f.api.db.acquire().await.unwrap();
+    assert!(
+        write::revision(&mut conn, unused.table.as_ref().unwrap().id, unused.row)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(conn);
     let extra = add("Zošit", 19).await;
     let added = f.preview(&request).await.unwrap();
     assert_eq!(added.rows[0].state(), api::RowState::Waiting);
@@ -369,6 +384,14 @@ async fn exercise(pool: PgPool) {
         assert_eq!(
             get(&f, fields["line"], id).await.data[fields["state"]],
             "fs"
+        );
+    }
+    let posting = saved.groups[1].targets.last().unwrap();
+    for written in again.rows.iter().filter(|w| w.table == posting.table) {
+        let data = preset::stored_row(&f, written).await;
+        assert_eq!(
+            data[&posting.seal_date.as_ref().unwrap().name],
+            "2026-12-27"
         );
     }
     assert!(delete(&f, fields["line"], first).await.is_err());

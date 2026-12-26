@@ -1,5 +1,5 @@
 {
-  "address": "adresar", "company": "Firma", "buyer": "Odberatel",
+  "address": "adresar", "company": "Firma", "account": "Ucet", "buyer": "Odberatel",
   "order": "Zakazka", "order_number": "C.Zakazky", "date": "Datum", "number": "C.Faktury",
   "item_table": "Sk_Osnova", "item": "Tovar", "item_link": "C.Tovaru",
   "card": "Skladova_karta", "card_link": "C.Karty", "price": "PC",

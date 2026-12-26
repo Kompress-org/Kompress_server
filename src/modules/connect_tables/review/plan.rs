@@ -31,6 +31,7 @@ pub(super) struct Plan {
     pub taken: Option<Taken>,
     pub removals: Vec<(api::Table, i64)>,
     changed: BTreeSet<i64>,
+    offered: BTreeSet<i64>,
     comparing: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
@@ -153,6 +154,7 @@ impl Plan {
                     answer.create.clear();
                     answer.rows.retain(|key, _| group.targets.iter().any(|t| t.key == *key && !t.can_create));
                     plan.changed.clear();
+                    plan.offered = line.offered.keys().copied().collect();
                     plan.comparing = false;
                     if let Some(old) = previous.rows.iter().find(|r| r.group == group.key && r.source == source.id) {
                         line.select(old, group, &mut answer)?;
@@ -246,7 +248,9 @@ impl Plan {
                 });
                 if !remove { taken.rows.push(old.clone()); }
             }
-            if !previous.rows.is_empty() && plan.review.rows.is_empty() { plan.review.complete = false; }
+            if !previous.rows.is_empty() && plan.review.rows.is_empty() {
+                plan.review.complete = false;
+            }
             plan.removals = previous.removals(taken, &scope.definition)?;
         }
         if !answers.is_empty() {
@@ -466,8 +470,13 @@ impl Plan {
             let expr = need(&pair.value)?;
             let before = old.map(|r| r.read(column)).transpose()?;
             let comparing = self.comparing && old.is_some();
+            if comparing && !self.offered.contains(&column.id) {
+                continue;
+            }
             if comparing && !self.changed.contains(&column.id)
-                && !matches!(&expr.kind, Some(api::value::Kind::Source(_) | api::value::Kind::Row(_)))
+                && let Some(api::value::Kind::First(list)) = &expr.kind
+                && let Some(first) = list.values.first()
+                && eval.value(first, Some(column)).await?.is_empty()
             {
                 continue;
             }
@@ -519,7 +528,7 @@ impl Plan {
                 );
             let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| after.to_proto());
             let matches = |a: &api::Accepted| a.target == target.key && a.row == out.row
-                    && a.column == column.id && a.after == offered;
+                && a.column == column.id && a.after == offered;
             let ticked = eval.answer.accepted.iter().any(matches)
                 || comparing && self.changed.contains(&column.id)
                     && !eval.answer.declined.iter().any(matches);
@@ -557,6 +566,18 @@ impl Plan {
                     } else {
                         cell.after_display = eval.store.label(link.target, id).await?;
                     }
+                }
+            }
+            if comparing && state == api::CellState::Different && !write
+                && let Some(api::value::Kind::Row(key)) = &expr.kind
+            {
+                // Keep the actual link. A suggested insert may already serve another line.
+                eval.rows.insert(key.clone(), need(&before)?.clone());
+                if let Some(id) = after.link_id().filter(|id| *id < 0)
+                    && (-id) as usize == self.edits.len()
+                    && !need(&self.taken)?.rows.iter().any(|r| r.targets.get(key) == Some(&id))
+                {
+                    self.edits.pop();
                 }
             }
             if write && (old.is_some() || !after.is_empty()) {
