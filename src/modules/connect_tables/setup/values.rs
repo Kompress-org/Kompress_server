@@ -203,6 +203,7 @@ impl Scope<'_> {
         self.conditions(&expr.only_when)?;
         let kind = require(&expr.kind)?;
         let ty = match kind {
+            Kind::Today(_) => Type::plain(FieldType::Date),
             Kind::Source(column) => Type::from(self.source_column(column)?),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {

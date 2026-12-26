@@ -351,6 +351,7 @@ impl Eval<'_, '_> {
                 return Ok(Cell::Empty);
             }
             Ok(match need(&value.kind)? {
+                Today(_) => Cell::Temporal(self.store.today.to_string()),
                 Source(c) => {
                     if need(&c.table)?.id == self.root.table {
                         self.root.read(c)?

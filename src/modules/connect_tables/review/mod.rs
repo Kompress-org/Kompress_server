@@ -5,6 +5,7 @@ mod plan;
 mod reduced;
 mod select;
 mod sources;
+mod taken;
 mod write;
 
 #[cfg(test)]

@@ -33,7 +33,10 @@ pub(super) async fn revision(
     .await
     .map_err(database)?;
     match found {
-        Some((id, saved, Json(def))) if revision == saved => Ok(Some((id, def))),
+        Some((id, saved, Json(mut def))) if revision == saved => {
+            def.revision = saved;
+            Ok(Some((id, def)))
+        }
         None if revision == 0 && previous.is_empty() => Ok(None),
         _ => Err(stale()),
     }
@@ -44,6 +47,16 @@ pub(super) async fn protect_links(
     saved: &api::Connection,
     replacement: Option<&api::Connection>,
 ) -> Result<(), Status> {
+    if saved.compare_taken && replacement.is_none_or(|next| {
+        !next.compare_taken || next.source != saved.source || next.groups != saved.groups
+    }) {
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id WHERE c.revision = $1)"
+        ).bind(saved.revision).fetch_one(&mut *conn).await.map_err(database)?;
+        if used {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-in-use"));
+        }
+    }
     for group in &saved.groups {
         let Some(back) = &group.link_back else { continue };
         if let Some(next) = replacement

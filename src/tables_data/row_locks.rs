@@ -411,7 +411,7 @@ pub(crate) async fn release_row_lock_changing(
 }
 
 pub async fn list_row_locks(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
@@ -424,7 +424,7 @@ pub async fn list_row_locks(
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(row_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(tx)
     .await
     .map_err(crate::error::internal)?;
     rows.iter().map(RowLockRecord::from_row).collect()
@@ -905,7 +905,7 @@ pub fn immutability_status(error: &sqlx::Error) -> Option<Status> {
     ))
 }
 
-fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
+pub(crate) fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
     if let Some(lock) = locks
         .iter()
         .find(|lock| lock.lock_level == RowLockLevel::Sealed)

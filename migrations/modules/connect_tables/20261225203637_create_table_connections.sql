@@ -27,3 +27,14 @@ CREATE TABLE table_connection_columns (
     PRIMARY KEY (connection_id, column_id)
 );
 CREATE INDEX table_connection_column ON table_connection_columns (column_id);
+
+-- The offered values can differ from both the source and what the reviewer wrote.
+CREATE TABLE table_connection_reviews (
+    connection_id BIGINT NOT NULL REFERENCES table_connections(id) ON DELETE CASCADE,
+    source_id BIGINT NOT NULL,
+    target_table BIGINT NOT NULL,
+    target_id BIGINT NOT NULL,
+    taken JSONB NOT NULL,
+    PRIMARY KEY (connection_id, source_id),
+    UNIQUE (target_table, target_id)
+);

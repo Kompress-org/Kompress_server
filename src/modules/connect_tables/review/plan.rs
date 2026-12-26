@@ -2,6 +2,7 @@ use super::data::Store;
 use super::evaluate::{Eval, Values, fit, input};
 use super::select::{Memory, Selection};
 use super::sources::Scope;
+use super::taken::{Line, Taken};
 use super::*;
 use crate::{
     auth::rbac::{self, action},
@@ -21,6 +22,10 @@ pub(super) struct Edit {
 pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
+    pub taken: Option<Taken>,
+    pub removals: Vec<(api::Table, i64)>,
+    changed: BTreeSet<i64>,
+    comparing: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
@@ -66,6 +71,10 @@ impl Plan {
         let mut hash = Sha256::new();
         hash.update(definition.encode_length_delimited_to_vec());
         hash.update(self.review.encode_length_delimited_to_vec());
+        for (table, id) in &self.removals {
+            hash.update(table.id.to_be_bytes());
+            hash.update(id.to_be_bytes());
+        }
         for edit in &self.edits {
             hash.update(edit.table.id.to_be_bytes());
             hash.update(edit.row.unwrap_or_default().to_be_bytes());
@@ -103,7 +112,12 @@ impl Plan {
         let mut plan = Plan::default();
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
-        if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
+        let repeat = scope.definition.compare_taken;
+        let mut previous = Taken::default();
+        if repeat {
+            previous = Taken::load(store, scope, root.id).await?;
+            plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), rows: vec![] });
+        } else if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
         }
         plan.review.complete = true;
@@ -121,7 +135,30 @@ impl Plan {
         for group in &scope.definition.groups {
             let sources = doc.rows(&root, group);
             for source in sources {
-                let state = doc.state(group, source);
+                let mut state = doc.state(group, source);
+                let mut answer = answers.remove(&(group.key.as_str(), source.id)).cloned().unwrap_or_default();
+                let mut line = Line::default();
+                if repeat {
+                    line = Line::read(group, &root, source)?;
+                    answer.create.clear();
+                    answer.rows.retain(|key, _| group.targets.iter().any(|t| t.key == *key && !t.can_create));
+                    plan.changed.clear();
+                    plan.comparing = false;
+                    if let Some(old) = previous.rows.iter().find(|r| r.group == group.key && r.source == source.id) {
+                        line.select(old, group, &mut answer)?;
+                        for &id in line.offered.keys() {
+                            if line.changed(old, id)? { plan.changed.insert(id); }
+                        }
+                        plan.comparing = true;
+                        state = api::RowState::Comparing;
+                    } else if state == api::RowState::Waiting {
+                        answer.choice = api::Choice::Create.into();
+
+                    } else {
+                        return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-review-linked"));
+                    }
+                }
+                let active = repeat || state == api::RowState::Waiting;
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),
                     source_row: source.id,
@@ -129,17 +166,13 @@ impl Plan {
                     source: store.relation(source.table).await?.source_fields(source),
                     ..Default::default()
                 };
-                let empty = api::Answer::default();
-                let answer = answers
-                    .remove(&(group.key.as_str(), source.id))
-                    .unwrap_or(&empty);
                 let mut eval = Eval {
                     store,
                     root: &root,
                     source,
                     sources,
                     parts: vec![],
-                    answer,
+                    answer: &answer,
                     numbers: &mut numbers,
                     rows: earlier.clone(),
                     defaults: HashMap::new(),
@@ -147,19 +180,27 @@ impl Plan {
                     missing_result: false,
                     allow_fixed: true,
                 };
-                if state == api::RowState::Waiting {
+                if active {
                     plan.line(&mut eval, group, &mut row, allowing).await?;
                     plan.review.complete &= !eval.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
                         });
                 }
-                if state != api::RowState::Waiting || row.choice() == api::Choice::LeaveOut {
+                if !active || row.choice() == api::Choice::LeaveOut {
                     for pair in group.targets.iter().flat_map(|t| &t.pairs) {
                         eval.show_parts(need(&pair.value)?).await?;
                     }
                 }
-                if group.each.is_none() && state == api::RowState::Waiting {
+                if let Some(taken) = &mut plan.taken {
+                    for target in &group.targets {
+                        if let Some(id) = eval.rows.get(&target.key).and_then(Cell::link_id) {
+                            line.targets.insert(target.key.clone(), id);
+                        }
+                    }
+                    taken.rows.push(line);
+                }
+                if group.each.is_none() && active {
                     earlier = eval.rows;
                 }
                 row.source.extend(eval.parts);
@@ -177,8 +218,27 @@ impl Plan {
                         return Err(invalid());
                     }
                 }
-                plan.review.rows.push(row);
+                if !plan.comparing || row.targets.iter().any(|t| t.needs_choice || t.cells.iter().any(|c| c.state() != api::CellState::Same)) {
+                    plan.review.rows.push(row);
+                }
             }
+        }
+        if let Some(taken) = &mut plan.taken {
+            for old in &previous.rows {
+                if taken.rows.iter().any(|r| r.group == old.group && r.source == old.source) { continue; }
+                let remove = !answers.remove(&(old.group.as_str(), old.source)).is_some_and(|a| a.keep_removed);
+                plan.review.rows.push(api::ReviewRow {
+                    group: old.group.clone(),
+                    source_row: old.source,
+                    state: api::RowState::Removed.into(),
+                    source: old.offered.values().cloned().collect(),
+                    remove,
+                    ..Default::default()
+                });
+                if !remove { taken.rows.push(old.clone()); }
+            }
+            if !previous.rows.is_empty() && plan.review.rows.is_empty() { plan.review.complete = false; }
+            plan.removals = previous.removals(taken, &scope.definition)?;
         }
         if !answers.is_empty() {
             return Err(invalid());
@@ -195,6 +255,9 @@ impl Plan {
             }
         }
         if allowing {
+            for (table, _) in &plan.removals {
+                rbac::authorize_catalogue_on(store.db, store.role, table.id, action::DELETE).await?;
+            }
             for edit in &plan.edits {
                 let action = if edit.row.is_some() {
                     action::UPDATE
@@ -228,7 +291,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(group, choice, main_rows.get(index).copied(), &self.memories, &self.edits)
+                .select(group, choice, main_rows.get(index).copied(), &self.memories, &self.edits, self.comparing)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
@@ -383,7 +446,7 @@ impl Plan {
         let mut values = Values::new();
         // A remembered choice supplies a link. Its fields describe a new
         // row only, never edits to a row picked from the catalogue.
-        let pairs = if target.remember.is_some() && old.is_some() {
+        let pairs = if (target.remember.is_some() || self.taken.is_some() && !target.find.is_empty()) && old.is_some() {
             &[][..]
         } else {
             target.pairs.as_slice()
@@ -393,6 +456,12 @@ impl Plan {
             let mapping = relation.column(column.id)?;
             let expr = need(&pair.value)?;
             let before = old.map(|r| r.read(column)).transpose()?;
+            let comparing = self.comparing && old.is_some();
+            if comparing && !self.changed.contains(&column.id)
+                && !matches!(&expr.kind, Some(api::value::Kind::Source(_) | api::value::Kind::Row(_)))
+            {
+                continue;
+            }
             let (question, next) = match &expr.kind {
                 Some(api::value::Kind::Ask(ask)) => (true, ask.suggest_next),
                 _ => (false, false),
@@ -440,13 +509,16 @@ impl Plan {
                     Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
                 );
             let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| after.to_proto());
-            let ticked = eval
-                .answer
-                .accepted
-                .iter()
-                .any(|a| a.target == target.key && a.row == out.row
-                    && a.column == column.id && a.after == offered);
-            let (state, write) = change(before.as_ref(), &after, ticked, total);
+            let matches = |a: &api::Accepted| a.target == target.key && a.row == out.row
+                    && a.column == column.id && a.after == offered;
+            let ticked = eval.answer.accepted.iter().any(matches)
+                || comparing && self.changed.contains(&column.id)
+                    && !eval.answer.declined.iter().any(matches);
+            let (state, write) = if comparing && before.as_ref().is_some_and(|v| !v.same_value(&after)) {
+                (api::CellState::Different, ticked)
+            } else {
+                change(before.as_ref(), &after, ticked, total)
+            };
             let empty = if write {
                 after.is_empty()
             } else {
@@ -483,7 +555,7 @@ impl Plan {
             }
             out.cells.push(cell);
         }
-        if let Some(back) = back {
+        if !self.comparing && let Some(back) = back {
             values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
         let value = self.push(table, old.map(|r| r.id), values);

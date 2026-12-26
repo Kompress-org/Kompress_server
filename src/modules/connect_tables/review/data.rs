@@ -148,6 +148,7 @@ impl Filter {
 pub(super) struct Store<'a> {
     pub db: &'a mut PgConnection,
     pub role: &'a str,
+    pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
     labels: HashMap<(i64, i64), String>,
     checked_labels: HashSet<i64>,
@@ -158,6 +159,7 @@ impl<'a> Store<'a> {
         Self {
             db,
             role,
+            today: jiff::Zoned::now().date(),
             relations: HashMap::new(),
             labels: HashMap::new(),
             checked_labels: HashSet::new(),

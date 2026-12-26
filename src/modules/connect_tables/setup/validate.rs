@@ -18,6 +18,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
     }
+    if def.compare_taken && def.groups[0].each.is_some() {
+        return Err(invalid());
+    }
     let mut changes = Changes::default();
     let mut scope = Scope {
         catalog,
@@ -59,6 +62,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             .find(|t| t.key == group.main)
             .ok_or_else(|| key_error(&group.main))?;
         let owner = require(&main.table)?;
+        if def.compare_taken && (!main.can_create || group.can_leave_out || !main.find.is_empty()) {
+            return Err(invalid());
+        }
         if let Some(back) = &group.link_back {
             if owner.global || require(&back.table)?.id != owner.id {
                 return Err(problem("server-connect-reference", &back.name));
@@ -77,6 +83,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 return Err(key_error(&target.key));
             }
             let table = require(&target.table)?;
+            if target.suggest_only && (target.can_create || !target.find.is_empty()) {
+                return Err(invalid());
+            }
             if sources.contains(&table.id) {
                 return Err(problem("server-connect-reference", &table.name));
             }

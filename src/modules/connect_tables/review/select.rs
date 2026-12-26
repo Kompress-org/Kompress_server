@@ -117,6 +117,7 @@ impl Eval<'_, '_> {
         main_id: Option<i64>,
         pending: &[(Memory, Edit)],
         planned: &[Edit],
+        comparing: bool,
     ) -> Result<Selected> {
         use api::Choice;
         let mut picks = HashMap::new();
@@ -191,6 +192,11 @@ impl Eval<'_, '_> {
             }
             if !create && pick.row.is_none() && !pick.needs_choice {
                 let mut found = self.find(table, &t.find, None, if main { &[] } else { planned }).await?;
+                if t.suggest_only {
+                    for row in self.store.rows(table, Filter { page: Some((0, 2)), ..Default::default() }).await? {
+                        found.rows.insert(row.id, row);
+                    }
+                }
                 if main && let Some(back) = &group.link_back {
                     found
                         .rows
@@ -227,6 +233,7 @@ impl Eval<'_, '_> {
         let mut effective = if let Some(row) = &main.row {
             if let Some(back) = &group.link_back
                 && !row.read(back)?.is_empty()
+                && !(comparing && row.read(back)?.link_id() == Some(self.source.id))
             {
                 return Err(crate::i18n::status(
                     Code::FailedPrecondition,
@@ -243,7 +250,7 @@ impl Eval<'_, '_> {
         } else {
             Choice::Create
         };
-        if group.link_back.is_some() {
+        if !comparing && group.link_back.is_some() {
             let open = self.fitting(group).await?;
             // The goods may already be in one of these. Only the person knows.
             if choice == Choice::Unspecified && effective == Choice::Create && !open.is_empty() {

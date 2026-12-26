@@ -35,9 +35,11 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         request: Request<api::ReviewRequest>,
     ) -> Result<Response<api::Review>, Status> {
         let role = rbac::role_of(&self.db, &request).await?;
+        let preferences = load_user_table_preferences(&self.db, rbac::claims(&request)?.sub).await?;
         let input = request.into_inner();
         let mut tx = write_transaction::begin(&self.db).await?;
         let mut store = Store::new(&mut tx, &role);
+        store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
         let scope = Scope::load(&mut store, &input.profile, &input.connection).await?;
         let plan = Plan::compute(&mut store, &scope, &input, false).await?;
         Ok(Response::new(plan.review))
@@ -56,6 +58,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let options = RowOptions::new(Default::default(), vec![]);
             let mut batch = RowBatch::begin(&self.db, &self.indexer, options).await?;
             let mut store = Store::new(batch.connection(), &role);
+            store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
             let scope = Scope::load(&mut store, &review.profile, &review.connection).await?;
             let plan = Plan::compute(&mut store, &scope, review, true).await?;
             plan.verify(&input.digest)?;
@@ -63,7 +66,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                 .apply(
                     &mut batch,
                     scope.schema,
-                    &scope.definition.profile,
+                    &scope.definition,
                     actor,
                     &preferences,
                 )
