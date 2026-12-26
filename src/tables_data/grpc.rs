@@ -290,13 +290,10 @@ async fn readable_link_targets(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
-    let mut readable = HashSet::new();
-    for target_table_id in targets {
-        if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
-            readable.insert(target_table_id);
-        }
+    if targets.is_empty() {
+        return Ok(HashSet::new());
     }
-    Ok(readable)
+    rbac::guard::readable_table_definitions(db_pool, role, &targets).await
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
