@@ -170,12 +170,17 @@ pub(crate) async fn calculate_period_balances(
         let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening account is missing"))?;
         add_opening_at_path(&mut balances, path, debit.sub(credit).map_err(crate::error::money)?)?;
     }
+    let mut carry_mode = None;
     for (account_id, debit, credit) in load_denomination_activity(
         tx, relations, ActivityRange::CarryForward { start: period_start, end: period_end },
         JournalScope::Posted,
     ).await? {
         let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening denomination account is missing"))?;
-        if crate::modules::carry_accounts::mode(tx, schema_id).await?.is_none() {
+        let mode = match carry_mode {
+            Some(mode) => mode,
+            None => *carry_mode.insert(crate::modules::carry_accounts::mode(tx, schema_id).await?),
+        };
+        if mode.is_none() {
             ensure_account_denomination(account_id, debit.currency().iso_alpha_code, &account_currencies)?;
         }
         if debit.currency().iso_alpha_code != currency {

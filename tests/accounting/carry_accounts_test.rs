@@ -310,6 +310,20 @@ fn amount(value: &Option<common::proto::kompress::common::Money>) -> Decimal {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn carry_openings_keep_both_sides_across_multiple_accounts() {
+    let f = Fixture::new(Some("carry_exact"), true, false).await;
+    f.close().await;
+    let balances = f.balances(f.target).await;
+    f.finish().await;
+    for (number, expected) in [("123", 1000), ("311101", 200), ("311102", 300), ("321", -1500)] {
+        assert_eq!(amount(&balances[number].opening_balance), Decimal::from(expected));
+        assert_eq!(amount(&balances[number].period_debit), Decimal::ZERO);
+        assert_eq!(amount(&balances[number].period_credit), Decimal::ZERO);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn carry_accounts_basic_opens_roots_and_classifies_opening() {
     let f = Fixture::new(Some("carry_basic"), false, false).await;
     let result = std::panic::AssertUnwindSafe(async {
