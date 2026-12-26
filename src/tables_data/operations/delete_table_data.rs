@@ -200,6 +200,14 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
+    let owners = crate::tables_data::row_locks::guard_owner_on_delete(
+        &mut tx,
+        &source,
+        resolved.table_definition_id,
+        &lifecycle,
+        request.record_id,
+    )
+    .await?;
     if matches!(purpose, DeletePurpose::Ordinary) {
         let event = crate::capabilities::contracts::RecordEvent::BeforeDelete {
             pool: db_pool,
@@ -210,14 +218,6 @@ async fn delete_table_data_attempt_with_transaction(
             &mut tx, resolved.table_definition_id, request.record_id, event,
         )).await?;
     }
-    let owners = crate::tables_data::row_locks::guard_owner_on_delete(
-        &mut tx,
-        &source,
-        resolved.table_definition_id,
-        &lifecycle,
-        request.record_id,
-    )
-    .await?;
     if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {

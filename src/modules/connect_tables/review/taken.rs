@@ -279,14 +279,34 @@ pub(in crate::modules::connect_tables) async fn record_event(
         indexer,
     } = event
     {
+        let connected: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_connection_tables WHERE table_id = $1)",
+        )
+        .bind(table)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::database)?;
+        if !connected {
+            return Ok(());
+        }
         let reviews: Vec<(String, String, bool, Json<Taken>)> = sqlx::query_as(
-            "SELECT s.name, c.name, r.target_table = $1 AND r.target_id = $2, r.taken
-             FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
-             JOIN schemas s ON s.id = c.schema_id
-             WHERE (r.target_table = $1 AND r.target_id = $2)
-                OR (r.taken->'rows' @> $3 AND EXISTS (SELECT 1 FROM table_connection_tables WHERE connection_id = c.id AND table_id = $1))")
-            .bind(table).bind(row).bind(serde_json::json!([{"table":table,"source":row}]))
-            .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+            "SELECT s.name, c.name, r.draft, r.taken
+             FROM (
+                 SELECT connection_id, true AS draft, taken FROM table_connection_reviews
+                 WHERE target_table = $1 AND target_id = $2
+                 UNION ALL
+                 SELECT connection_id, false, taken FROM table_connection_reviews
+                 WHERE taken->'rows' @> $3
+             ) r
+             JOIN table_connections c ON c.id = r.connection_id
+             JOIN schemas s ON s.id = c.schema_id",
+        )
+        .bind(table)
+        .bind(row)
+        .bind(serde_json::json!([{"table":table,"source":row}]))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::database)?;
         for (profile, name, draft, Json(taken)) in reviews {
             let actor = actor.unwrap_or(taken.actor);
             let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
