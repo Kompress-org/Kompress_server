@@ -499,16 +499,13 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     .find(|g| g.key == row.group)
                     .ok_or_else(invalid)?;
                 let mut seen = BTreeSet::new();
-                let name = row
-                    .source
-                    .iter()
-                    .find_map(|field| match field.value.as_ref()?.kind.as_ref()? {
-                        common::proto::kompress::common::cell_value::Kind::Text(s) => {
-                            Some(s.as_str())
-                        }
+                fn text(field: &api::Field) -> Option<&str> {
+                    match field.value.as_ref()?.kind.as_ref()? {
+                        common::proto::kompress::common::cell_value::Kind::Text(s) if !s.is_empty() => Some(s),
                         _ => None,
-                    })
-                    .unwrap_or(&group.label);
+                    }
+                }
+                let name = row.source.iter().find_map(text).unwrap_or(&group.label);
                 if row.state() == api::RowState::Removed {
                     for field in &row.source {
                         source.changes.push(SourceChange {
@@ -524,6 +521,12 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     .iter()
                     .find(|r| r.group == row.group && r.source == row.source_row)
                     .ok_or_else(invalid)?;
+                // A source line may have unrelated text columns before its item description.
+                let name = if group.each.is_some() {
+                    line.offered.values().find_map(text).unwrap_or(name)
+                } else {
+                    name
+                };
                 for target in &row.targets {
                     for cell in &target.cells {
                         let column = need(&cell.column)?;

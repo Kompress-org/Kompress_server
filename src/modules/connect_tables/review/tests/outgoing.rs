@@ -347,7 +347,7 @@ async fn exercise(pool: PgPool) {
         .source_changes
         .iter()
         .find(|v| v.what == "Pero, Unit price")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{:?}", changes.source_changes));
     assert_eq!(price.before, Some(money("2.50").to_proto()));
     assert_eq!(price.after, Some(money("3.00").to_proto()));
     f.allow(&request, &changed).await.unwrap();
