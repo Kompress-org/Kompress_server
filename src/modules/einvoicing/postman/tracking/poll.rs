@@ -102,7 +102,7 @@ pub(in crate::modules::einvoicing) async fn poll(
          FROM einvoicing_deliveries d
          JOIN schemas s ON s.id = d.schema_id
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
-         WHERE s.name = ANY($1) AND NOT c.disabled AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
+         WHERE s.name = ANY($1) AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
            AND NOT d.retried AND d.provider_document_id <> ''
            AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
                 AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))",

@@ -1,9 +1,9 @@
 # Choose an eFaktúra document type
 
-Apply the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
-once in **global** under **E-invoicing → Ready-made setups**. Every year shares
-the same documents and provider account. Follow the [sandbox example](einvoicing_providers.md#send-an-invoice-for-two-chairs-to-your-own-sandbox-inbox)
-to configure the **eFaktúra** channel.
+Connect the company's postman under **E-invoicing → Digital Postman**.
+This installs the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
+in **global** for every year. Follow the [sandbox example](einvoicing_providers.md#send-an-invoice-for-two-chairs-to-your-own-sandbox-inbox)
+to try it with sample invoices.
 
 Create a row in `einvoices`. The **Type code** selects the XML layout.
 Use the saved header's record ID for **Check and send**. Review the XML
@@ -58,7 +58,7 @@ after agreeing the arrangement in writing with the supplier. The parties
 manage the agreement outside Kompress. Confirm that the provider and the
 supplier can exchange Self-Billing documents.
 
-1. As the buyer, use the same eFaktúra channel. The saved
+1. As the buyer, use the current postman. The saved
    participant ID must match the buyer’s electronic address.
 2. Keep the supplier in **Seller** and your company in **Buyer**. Enter the
    explicit type code from the table. For 527 and 261, identify the
@@ -70,7 +70,6 @@ supplier can exchange Self-Billing documents.
    `poacc:selfbilling`. The provider routes the document from buyer to seller.
 
 As a supplier receiving these documents, use [Receive now](receiving_invoices.md)
-on one channel for the provider account. The inbox accepts invoices and
+with the current postman. The inbox accepts invoices and
 credit notes for both processes, retains their original XML and keeps the
-seller and buyer in their legal roles. Polling a shared account on several
-channels can import its documents more than once.
+seller and buyer in their legal roles.

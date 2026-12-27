@@ -265,7 +265,7 @@ pub(super) mod database {
         import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
         let channels = service::list_channels(&db, "global").await.unwrap();
         assert_eq!(channels.len(), 1);
-        assert_eq!(channels[0].name, CHANNEL);
+        assert!(channels[0].disabled);
         assert_eq!(channels[0].layouts.len(), 3);
         let shared: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
@@ -1518,13 +1518,26 @@ pub(super) mod database {
         assert!(retry.retry);
         assert_eq!(first.key, retry.key);
         storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
-            id: retry.id, status: storage::DeliveryStatus::Accepted,
+            id: retry.id, status: storage::DeliveryStatus::Submitted,
             http_status: 202, response: "", provider_document_id: "27",
         }).await.unwrap();
         drop(connection);
         channel.disabled = true;
         service::put_channel(&db, channel.clone()).await.unwrap();
-        let history = service::list_deliveries(&db, PROFILE, CHANNEL, record_id).await.unwrap();
+        let (_, previous) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        use crate::modules::einvoicing::postman;
+        let settled = postman::apply_test_transfer(&db, PROFILE, schema, &previous, retry.id,
+            digital_postman::TransferStatus::Sent, false, None, true).await.unwrap();
+        assert_eq!(settled, storage::DeliveryStatus::Accepted);
+        storage::settle_submission(&db, PROFILE, Some(writer.actor), retry.id, settled).await;
+        let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
+            profile_name: PROFILE.into(), delivery_id: retry.id,
+        }).await.unwrap();
+        assert!(!evidence.receipt_xml.is_empty() && !evidence.evidence_json.is_empty());
+        assert_eq!(service::delivery_xml(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: retry.id,
+        }).await.unwrap(), EXPECTED);
+        let history = service::list_deliveries(&db, PROFILE, "", record_id).await.unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].provider_document_id, "27");
         assert!(history[0].archive_id.is_some());
@@ -1533,7 +1546,9 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(),
         }).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
-        let error = crate::modules::einvoicing::postman::sync(&db, PROFILE, retry.id).await.unwrap_err();
+        let error = service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, xml_sha256: digest.clone(),
+        }, Some(writer.actor), date(2027, 1, 10)).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
         channel.participant_id = "0245:1111111111".into();
         assert!(service::put_channel(&db, channel).await.is_err());

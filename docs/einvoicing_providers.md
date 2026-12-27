@@ -1,8 +1,19 @@
 # Connecting a digital postman
 
 In **E-invoicing → Digital Postman**, choose the access point that serves the
-company. The desktop uses **global** for every year. Each channel uses one provider. Kompress
-never switches providers after an error.
+company. Every year uses the same current postman in **global**. Give each
+connection a name you will recognize in **Received** and **To send → Deliveries**.
+Use the name filter in either list to see invoices from a particular postman.
+
+**Switch postman** checks the new account and collects waiting invoices from
+the old one before switching. If collection fails, retry or choose **Switch
+anyway**. Invoices still waiting at the provider will need **Use again** and
+**Receive now**. A failed connection leaves the current account in place.
+
+Open **Previous postmen** to see earlier invoices or to use an account again.
+Old deliveries still get status updates, proof of delivery and archive entries.
+If several accounts were active, choose one with **Use again** before sending
+or receiving. Kompress never picks an account based on its name.
 
 | Channel | Credentials | Receive | Delivery tracking |
 |---|---|---|---|
@@ -51,9 +62,8 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
 ## Set up iPoštár
 
 1. Open **E-invoicing → Digital Postman** with permission to manage shared
-   tables. Apply the **Slovak eFaktúra** setup if it is missing. The **eFaktúra**
-   channel uses iPoštár by default and selects the format and XML mapping
-   by document type. Use **Advanced → Add channel** for a separate account.
+   tables. Select **iPoštár** and keep or edit its suggested name.
+   **Connect** sets up the invoice tables and document layouts automatically.
 2. In the iPoštár customer zone under **Prepojenie s ERP**, generate a
    company REST key (`ipk_…`). Paste it into **API key** and choose **Connect**.
    An Agent API key (`agk_…`) uses a different protocol.
@@ -65,15 +75,11 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
    access. The test sends no invoice and does not establish that the
    account can send.
 4. Verify the company, Peppol ID and **Sandbox** or **Production** badge.
-   Choose **Turn on**. Production requires confirmation because invoices
-   sent there are real. Use **Received → Receive now** for
+   Production sends real invoices. Use **Received → Receive now** for
    [inbox sync](receiving_invoices.md) and **To send** to check and send.
 
-Use the switch to turn the channel off or on again. Use the channel menu
-to change the key or test the connection. The server keeps the key when
-correcting an unused channel's Peppol ID. Changing provider or endpoint
-clears stored credentials. The iPoštár address is fixed at
-`https://ipostar.app/api/v1` and custom headers are disabled.
+Use **Rename** to update the name throughout both lists. The iPoštár
+address is fixed at `https://ipostar.app/api/v1`.
 
 Start with a sandbox account and synthetic invoices. The
 [iPoštár sandbox](https://ipostar.app/vyvojari) simulates transfer to your
@@ -84,9 +90,7 @@ channels.
 
 ### Send an invoice for two chairs to your own sandbox inbox
 
-Under **E-invoicing → Digital Postman → Ready-made setups**, select **Apply** for
-[`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
-once. Configure **eFaktúra** as above and confirm **Sandbox**.
+Connect the sandbox account as above and confirm **Sandbox**.
 You can also [enable local checks](peppol_validation.md#set-up-and-test-in-kompress).
 Use **Record → New row** and **Save** in this order. The link picker uses
 saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO
@@ -118,7 +122,7 @@ Credit notes start in the original invoice's currency. Import keeps
 the document currency and amounts. Link each imported line to its
 VAT row before sending that invoice.
 
-In **E-invoicing → Check and send**, select **eFaktúra** and enter the
+In **E-invoicing → To send**, confirm the postman name and enter the
 `einvoices` row's **Record ID**. **Check** builds and displays the XML
 locally. Verify the two matching endpoints and the **24.60 EUR** payable.
 **Send** transmits the XML to iPoštár for validation and submission.
@@ -157,7 +161,7 @@ sending. It validates EUR, CZK and JPY invoices and checks VAT, rounding
 and optional fields. After delivering an invoice for two chairs, it selects
 the original invoice and credits one chair. It also issues a separate
 invoice and corrects its buyer address. Invoices (380), credit notes (381)
-and corrections (384) use `einvoices` and the same **eFaktúra** channel
+and corrections (384) use `einvoices` and the same postman
 in `global`. The test reads incoming documents from `received_invoices`.
 
 The test also checks simulated delivery outcomes, duplicates and incoming
@@ -167,29 +171,25 @@ the sandbox account.
 
 ### Change or rotate credentials
 
-Choose **Change key** in the channel menu, paste the replacement and
-choose **Connect**. Kompress checks the key before replacing it. A refusal
-leaves the key and the on or off state unchanged. A blank key retains the
-stored key for the same provider and endpoint.
+Choose **Change key**, paste the replacement and save it. Kompress checks
+the key before replacing it. A refusal leaves the existing account intact.
 The server returns credential names with empty values. It sends the
 key only in the `X-API-Key` header. Exported blueprints omit secrets and
 a copied profile starts with its iPoštár channels disabled and without keys.
 
 Before exchanging documents, Kompress checks the account's participant
-and pins its environment on first use. Rotation for the same company and
+and pins its environment when connecting. Rotation for the same company and
 environment keeps the inbox cursor and delivery history. Give the
 replacement key the same visibility over incoming documents. A key with
 limited access can hide documents from synchronization. For another
-participant, provider or environment, create a new channel and preserve the
-old channel for history. Disabling a channel stops remote operations except
-an explicit connection test. Stored XML and saved evidence
-remain available to authorized users.
+participant, provider or environment, use **Switch postman**. The sandbox
+account and all its invoices keep the **Sandbox** label.
 
 ## Set up SAPI-SK
 
 Select a listed SAPI-SK access point or **Other SAPI-SK provider**. Check
 the provider's HTTPS base URL and enter the OAuth client credentials and
-your Peppol ID. Select **Save and test connection**. Kompress requests a
+your Peppol ID. Select **Connect**. Kompress requests a
 fresh token and, with a participant ID, checks the inbox. Confirm support
 for validation without dispatch before enabling delivery. Leave transport
 headers such as `Authorization`, `Content-Type`, `Idempotency-Key` and
@@ -284,7 +284,7 @@ Create one VAT row for each original VAT row that is affected. The rate is
 the one from the original invoice, as section 25(7) of the VAT Act requires.
 
 For a later discount, type the difference as the **Unit price**.
-Check and send on the same **eFaktúra** channel. The
+Check and send with the current postman. The
 original invoice number is mandatory. Send the credit note within
 **15 days after the end of the calendar month** in which the reason arose.
 For goods returned on 3 February that is 15 March. Kompress does not
@@ -345,13 +345,14 @@ and typed submission outcomes.
 identity, review integration, inbox checkpoints and delivery tracking.
 `ListProviders` reports supported capabilities and credential names.
 `PutChannel` takes `PROTOCOL_IPOSTAR` with `credentials["api_key"]` or
-`PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Pass
-`disabled = true` explicitly when saving a channel for discovery.
-`PutChannel` verifies a new key or client secret before writing. The desktop
-also requests verification with the `kompress-test-channel` metadata flag
-when connecting with retained credentials. The masked channel response
-carries the protobuf `TestChannelResponse` in `kompress-channel-test-bin`
-so the desktop need not call the provider again after saving.
+`PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. The desktop sends
+the operation, target ID, expected current IDs and inbox policy as protobuf
+metadata in `kompress-selection-bin`. The server verifies the connection and
+returns the masked channel and `TestChannelResponse` in `kompress-channel-test-bin`.
+`ListChannels` returns matching account details in `kompress-account-bin`.
+An empty channel filter lists history across all postmen. The document read
+with `kompress-delivery-xml` set to 1 uses the delivery ID and its source
+permissions to return the submitted XML, including sandbox submissions.
 `TestChannel` returns the participant, environment and inbox access.
 `GetDeliveryEvidence`
 reads stored data without contacting the provider.

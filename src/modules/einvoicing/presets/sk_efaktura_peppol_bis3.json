@@ -12,7 +12,7 @@
     "einvoicing": {
       "channels": [
         {
-          "disabled": false,
+          "disabled": true,
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "headers": [],
