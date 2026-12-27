@@ -848,3 +848,33 @@ async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) 
         }
     }
 }
+
+fn user_request<T>(actor: Uuid, input: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(input);
+    request.extensions_mut().insert(crate::auth::jwt::Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+    request
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    let (db, actor) = profile(&pool).await;
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let input = api::GetInvoicePdfRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), source: api::PdfSource::Auto.into(),
+        document: Some(api::get_invoice_pdf_request::Document::InboxId(123)),
+    };
+    let error = server.get_invoice_pdf(user_request(actor, input.clone())).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
+}

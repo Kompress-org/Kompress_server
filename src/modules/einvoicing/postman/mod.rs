@@ -12,6 +12,7 @@ use crate::db::DatabaseContext;
 
 pub(super) mod inbox;
 pub(super) mod routing;
+pub(super) mod pdf;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 
@@ -23,6 +24,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
     let capabilities = protocol.postman().capabilities();
     let mut supported = vec![Send, Receive, Validate];
+    if capabilities.pdf {
+        supported.push(Pdf);
+    }
     if capabilities.invoice_warnings {
         supported.push(InvoiceWarnings);
     }

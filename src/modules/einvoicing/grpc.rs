@@ -366,6 +366,22 @@ impl Einvoicing for EinvoicingService {
         Ok(response)
     }
 
+    async fn get_invoice_pdf(
+        &self, request: Request<GetInvoicePdfRequest>,
+    ) -> Result<Response<InvoicePdf>, Status> {
+        use get_invoice_pdf_request::Document;
+        let input = request.get_ref();
+        match input.document.ok_or_else(postman::changed)? {
+            Document::InboxId(_) => {
+                self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+            }
+            Document::DeliveryId(id) => {
+                self.delivery_source(&request, &input.profile_name, id).await?;
+            }
+        }
+        Ok(Response::new(postman::pdf::get(&self.db_pool, input).await?))
+    }
+
     async fn get_delivery_evidence(
         &self,
         request: Request<GetDeliveryEvidenceRequest>,
