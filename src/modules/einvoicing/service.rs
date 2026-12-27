@@ -2,6 +2,7 @@
 
 use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
+use prost::Message;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -86,6 +87,45 @@ pub(crate) async fn put_channel(
     let saved = storage::load_channel(&mut tx, schema_id, &channel.name).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(saved.to_proto(&channel.profile_name))
+}
+
+/// Verify the proposed connection without holding a database connection during provider calls.
+/// Recheck the snapshot and the pinned environment under the write lock before replacing anything.
+pub(super) async fn connect_channel(
+    db: &DatabaseContext,
+    mut input: api::Channel,
+) -> Result<(api::Channel, api::TestChannelResponse), Status> {
+    let (schema, previous) = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        let schema = require_enabled(&mut connection, &input.profile_name).await?;
+        let previous = storage::find_channel(&mut connection, schema, &input.name).await?;
+        (schema, previous)
+    };
+    let mut candidate = storage::proposed_channel(&input, previous.as_ref())?;
+    let mut result = postman::probe(&candidate).await?;
+    if candidate.protocol == Protocol::Ipostar && candidate.participant_id.is_empty() && !result.participant_id.is_empty() {
+        candidate.participant_id = result.participant_id.clone();
+        let verified = postman::probe(&candidate).await?;
+        if verified.environment() != result.environment() || verified.company_id != result.company_id
+            || (result.company_id.is_empty() && verified.company_name != result.company_name) {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-profile"));
+        }
+        input.participant_id = candidate.participant_id;
+        result = verified;
+    }
+    // Leave room for base64 encoding and the other response headers before committing.
+    if result.encoded_len() > 4096 {
+        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-postman-profile"));
+    }
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    if require_enabled(&mut tx, &input.profile_name).await? != schema {
+        return Err(postman::changed());
+    }
+    let verified = storage::VerifiedChannel { previous: previous.as_ref(), environment: result.environment() };
+    storage::save_channel_if_current(&mut tx, schema, &input, Some(verified)).await?;
+    let saved = storage::load_channel(&mut tx, schema, &input.name).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok((saved.to_proto(&input.profile_name), result))
 }
 
 pub(crate) async fn list_channels(

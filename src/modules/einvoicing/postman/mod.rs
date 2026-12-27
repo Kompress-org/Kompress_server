@@ -49,6 +49,10 @@ pub(super) fn endpoint(protocol: Protocol, input: &api::Channel) -> Result<&str,
     Ok(IPOSTAR_ENDPOINT)
 }
 
+pub(super) fn invalid_key() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-postman-key")
+}
+
 pub(super) fn changed() -> Status {
     crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-postman-changed"))
 }
@@ -100,24 +104,50 @@ pub(super) async fn test(
     schema: i64,
     channel: &Channel,
 ) -> Result<api::TestChannelResponse, Status> {
+    let test = probe(channel).await?;
+    if channel.protocol == Protocol::Ipostar {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        check_environment(&mut connection, schema, channel.id, test.environment()).await?;
+    }
+    Ok(test)
+}
+
+pub(super) async fn check_environment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    id: i64,
+    expected: api::ProviderEnvironment,
+) -> Result<(), Status> {
+    let pinned = sqlx::query_scalar::<_, Option<bool>>(
+        "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema)
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(changed)?;
+    if pinned.is_some() && environment(pinned) != expected {
+        return Err(wrong_account());
+    }
+    Ok(())
+}
+
+pub(super) async fn probe(channel: &Channel) -> Result<api::TestChannelResponse, Status> {
     let test = connector(channel)?
         .test(&channel.participant_id)
         .await
-        .map_err(provider_failed)?;
-    if channel.protocol == Protocol::Ipostar {
-        let pinned = sqlx::query_scalar::<_, Option<bool>>(
-            "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
-        )
-        .bind(schema)
-        .bind(channel.id)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(changed)?;
-        if pinned.is_some() && pinned != test.sandbox {
-            return Err(wrong_account());
-        }
-    }
+        .map_err(|failure| {
+            if channel.protocol == Protocol::Ipostar && failure.http_status == 401 {
+                invalid_key()
+            } else if channel.protocol == Protocol::Ipostar
+                && failure.kind == digital_postman::FailureKind::AccountMismatch
+                && !channel.participant_id.is_empty() {
+                crate::i18n::status(Code::FailedPrecondition, "server-postman-id")
+            } else {
+                provider_failed(failure)
+            }
+        })?;
     Ok(api::TestChannelResponse {
         token_seconds: i64::try_from(test.token_seconds).unwrap_or(i64::MAX),
         inbox_readable: test.inbox_readable,

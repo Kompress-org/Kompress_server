@@ -1,5 +1,6 @@
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
+use prost::Message;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -184,10 +185,22 @@ impl Einvoicing for EinvoicingService {
         request: Request<PutChannelRequest>,
     ) -> Result<Response<Channel>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let connect = request.metadata().contains_key("kompress-test-channel");
         let channel = request.into_inner().channel.unwrap_or_default();
-        Ok(Response::new(
-            service::put_channel(&self.db_pool, channel).await?,
-        ))
+        let new_key = channel.credentials.iter().any(|(name, value)| {
+            matches!(name.trim(), "api_key" | "client_secret") && !value.trim().is_empty()
+        });
+        if connect || new_key {
+            let (saved, test) = service::connect_channel(&self.db_pool, channel).await?;
+            // PutChannel returns the masked channel. Carry the typed test result alongside it
+            // so the desktop never has to repeat a provider call after the commit.
+            let mut response = Response::new(saved);
+            let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
+            report.set_sensitive(true);
+            response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
+            return Ok(response);
+        }
+        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
     }
 
     async fn list_channels(

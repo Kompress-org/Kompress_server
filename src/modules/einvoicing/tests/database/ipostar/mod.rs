@@ -99,6 +99,86 @@ async fn synthetic_party(
 }
 
 #[sqlx::test(migrations = false)]
+async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx::PgPool) {
+    fn refuse(_: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
+    }
+
+    let (db, _) = profile(&pool).await;
+    let reject = async || {
+        let (_, before) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let mut draft = before.to_proto(PROFILE);
+        draft.protocol = api::Protocol::Ipostar.into();
+        draft.credentials.insert("api_key".into(), "refused".into());
+        draft.disabled = true;
+        let error = digital_postman::IPOSTAR_TRANSPORT.scope(refuse, service::connect_channel(&db, draft))
+            .await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
+        let (_, after) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        assert!(after == before);
+    };
+    reject().await;
+    assert!(service::list_channels(&db, PROFILE).await.unwrap()[0].credentials.is_empty());
+    configure(&db, "0245:1234567890", "working").await;
+    reject().await;
+    let mut off = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+    off.disabled = true;
+    service::put_channel(&db, off).await.unwrap();
+    reject().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
+    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        match path {
+            "/api/v1/account" => (reqwest::StatusCode::OK, r#"{"dic":"1234567890","sandbox":true}"#.into()),
+            "/api/v1/inbox" => (reqwest::StatusCode::UNAUTHORIZED, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        }
+    }
+
+    let (db, _) = profile(&pool).await;
+    let before = service::list_channels(&db, PROFILE).await.unwrap();
+    let mut draft = before[0].clone();
+    draft.name = "New channel".into();
+    draft.protocol = api::Protocol::Ipostar.into();
+    draft.credentials.insert("api_key".into(), "refused".into());
+    draft.disabled = true;
+    let error = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
+        .await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
+    assert_eq!(service::list_channels(&db, PROFILE).await.unwrap(), before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn verified_connection_saves_the_discovered_id_and_masks_the_key(pool: sqlx::PgPool) {
+    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","name":"Example","sandbox":true}"#,
+            "/api/v1/inbox" => r#"{"documents":[],"hasMore":false}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, body.into())
+    }
+
+    let (db, _) = profile(&pool).await;
+    let mut draft = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+    draft.protocol = api::Protocol::Ipostar.into();
+    draft.credentials.insert("api_key".into(), "working".into());
+    draft.disabled = true;
+    let (saved, test) = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
+        .await.unwrap();
+    assert!(test.inbox_readable);
+    assert_eq!(test.company_name, "Example");
+    assert_eq!(test.environment(), api::ProviderEnvironment::Sandbox);
+    assert_eq!(saved.participant_id, "0245:1234567890");
+    assert_eq!(saved.credentials["api_key"], "");
+    let (_, stored) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    assert_eq!(stored.participant_id, saved.participant_id);
+    assert_eq!(stored.credentials["api_key"], "working");
+}
+
+#[sqlx::test(migrations = false)]
 async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
     use reqwest::StatusCode;
 

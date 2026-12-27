@@ -155,7 +155,11 @@ impl<'a> Ipostar<'a> {
             };
             respond(url.path(), xml)
         }) {
-            return Ok(Response { status, body, replayed: false, retry_after: None });
+            let result = Response { status, body, replayed: false, retry_after: None };
+            if !matches!(action, Request::Submit { .. }) && status != StatusCode::OK {
+                return Err(result.failure());
+            }
+            return Ok(result);
         }
         let deadline = match action {
             Request::Submit { deadline, .. } if Instant::now() >= deadline => {
@@ -300,6 +304,7 @@ impl<'a> Ipostar<'a> {
         let profile: Account = object(&self.get(&["account"]).await?)?;
         let participant_id = profile
             .peppol_id
+            .filter(|id| !id.is_empty())
             .or_else(|| {
                 profile
                     .dic
@@ -307,9 +312,10 @@ impl<'a> Ipostar<'a> {
                     .filter(|dic| dic.len() == 10 && dic.bytes().all(|b| b.is_ascii_digit()))
                     .map(|dic| format!("0245:{dic}"))
             })
-            .ok_or_else(Failure::account_mismatch)?;
+            .unwrap_or_default();
+        // Only discovery can report an absent ID. An entered ID still needs independent confirmation.
         if expected.is_some_and(|id| !participant_id.eq_ignore_ascii_case(id))
-            || !sync::valid_participant(&participant_id)
+            || (!participant_id.is_empty() && !sync::valid_participant(&participant_id))
         {
             return Err(Failure::account_mismatch());
         }
