@@ -26,6 +26,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
             table_name: "documents".to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -43,6 +44,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -106,6 +108,7 @@ async fn create_money_script_table(pool: &DatabaseContext) {
             profile_name: "money_script_profile".to_string(),
             table_name: "invoices".to_string(),
             columns: vec![ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
