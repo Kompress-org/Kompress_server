@@ -383,6 +383,8 @@ pub(crate) struct EnabledTemplateContract {
     template_source_sha256: String,
     root_table: String,
     input_table_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    existing_tables: Option<common::proto::kompress::document_data::TextTemplateAttachment>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -676,8 +678,7 @@ fn validate_contract(
                 )
             })?;
         if !root.create
-            || root.root_table.is_some()
-            || root.lifecycle_policy.owner_link_column.is_some()
+            || (enabled.existing_tables.is_none() && (root.root_table.is_some() || root.lifecycle_policy.owner_link_column.is_some()))
             || common::alias::canonical_table_name(&root.name)
                 != common::alias::canonical_table_name(&enabled.input_table_name)
         {
@@ -695,6 +696,14 @@ fn validate_contract(
             ));
         }
         let root_name = common::alias::canonical_table_name(&root.name);
+        if let Some(attachment) = &enabled.existing_tables {
+            if format != DocumentFormat::PlainText || attachment.root_table != root.name {
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
+            }
+            // These links need not be lifecycle owners. Enable resolves every
+            // field against the new catalogue, then Verify compares the result.
+            continue;
+        }
         let mut family = HashSet::from([root_name.clone()]);
         for table in tables.iter().filter(|table| !table.global && table.create) {
             if table.root_table.as_ref().is_some_and(|name| {
@@ -782,7 +791,8 @@ async fn load_template_contracts(
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let query = r#"SELECT template.template_name, template.input_table_name, version.source_code,
-                  version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name
+                  version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name,
+                  enabled.existing_tables
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
@@ -811,6 +821,7 @@ async fn load_template_contracts(
             template_source_sha256: template.source_sha256.clone(),
             root_table: row.get("table_name"),
             input_table_name: template.input_table_name.clone(),
+            existing_tables: row.get::<Option<sqlx::types::Json<_>>, _>("existing_tables").map(|tables| tables.0),
         });
         if !templates.iter().any(|existing: &TemplateContract| {
             existing.name == template.name && existing.source_sha256 == template.source_sha256
@@ -1008,6 +1019,11 @@ async fn plan_document_configuration(
         }
     }
     for binding in &blueprint.invoice_bindings {
+        if blueprint.enabled_templates.iter().any(|enabled| enabled.existing_tables.is_some()
+            && enabled.template_name == binding.template_name && enabled.template_source_sha256 == binding.template_source_sha256)
+        {
+            continue;
+        }
         if existing_bindings.contains(binding) {
             operations.push(BlueprintStep::Reuse {
                 resource: format!(
@@ -1122,15 +1138,19 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        sqlx::query!(
-            "UPDATE table_definitions SET table_kind = 'system_editable'
+        if let Some(tables) = &enabled.existing_tables {
+            super::table_definition::restore_attachment(tx, schema_id, version_id, tables).await?;
+        } else {
+            sqlx::query!(
+                "UPDATE table_definitions SET table_kind = 'system_editable'
              WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
-            schema_id,
-            root_id,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(internal("Failed to mark enabled template table as system editable"))?;
+                schema_id,
+                root_id,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(internal("Failed to mark enabled template table as system editable"))?;
+        }
         repo::ensure_enabled_template(
             tx,
             schema_id,
@@ -1139,6 +1159,7 @@ async fn apply_enabled_templates(
             &enabled.template_name,
             &enabled.input_table_name,
             root_id,
+            enabled.existing_tables.as_ref(),
         )
         .await?;
     }
@@ -1427,6 +1448,7 @@ mod operation_tests {
                 template_source_sha256: sha256_hex(source.as_bytes()),
                 root_table: "Invoices".into(),
                 input_table_name: "Invoices".into(),
+                existing_tables: None,
             }],
             invoice_bindings: serde_json::from_value(serde_json::json!([{
                 "template_name": "Invoice", "template_source_sha256": sha256_hex(source.as_bytes()),

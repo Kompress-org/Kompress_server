@@ -1,0 +1,91 @@
+ ____________________________________________________________________________
+
+                      FAKTURA c.: {{ Zakazka."C.Faktury":12 }}  VS :2027{{ Zakazka."C.Zakazky" }}
+
+_____________________________________________________________________________
+
+Predavajuci:     ICO:  xxx        Danova povinnost :{{ Zakazka.Datum_dodania }}   KS 0008
+
+DIC:2120000773,IcDPH:SK2120000773 Datum vyhotovenia:{{ Zakazka.Datum_vystavenia }}
+
+                                  Splatna           {{ Zakazka.Datum_splatnosti }}
+
+sidlo: WWW.KOMPRESS.SK, s.r.o., Moyzesova 3, 811 05 Bratislava
+
+Obchodny register OS Bratislava, oddiel:Sro, vlozka c.111111/B
+
+banka: CSOB a.s.,c.uctu-IBAN: SK05 0000 0000 0000 0000 0000, BIC: BIC_KOD
+
+tel.kontakt: +421944 111 111
+
+_____________________________________________________________________________
+
+Kupujuci  :          ICO:    {{ Zakazka.Odberatel.ICO:11 }}|    Postova adresa kupujuceho: :
+
+DIC:{{ Zakazka.Odberatel.DIC:10 }},    IcDPH:{{ Zakazka.Odberatel.IC DPH:15 }}|
+
+                                        |
+
+{{ Zakazka.Odberatel.Nazov:40 }}|    {{ Zakazka.Odberatel.Nazov }}
+
+{{ Zakazka.Odberatel.Ulica:40 }}|    {{ Zakazka.Odberatel.Ulica }}
+
+{{ Zakazka.Odberatel.PSC:7 }} {{ Zakazka.Odberatel.Mesto:32 }}|    {{ Zakazka.Odberatel.PSC:7 }} {{ Zakazka.Odberatel.Mesto }}
+
+-----------------------------------------------------------------------------
+
+Adresa skladu kupujuceho: {{ Zakazka.Dodacia_adresa.Nazov }}
+
+{{ Zakazka.Dodanie Ulica:25 }} {{ Zakazka.Dodanie PSC:8 }} {{ Zakazka.Dodanie Mesto:26 }} {{ Zakazka.Dodanie Stat }}
+
+Objednavka: {{ Zakazka.ObjObj }}/{{ Zakazka.Obj }}
+
+_____________________________________________________________________________
+
+    DPH Tovar          Sarza     EXP         KOD      MJ    JCzaMJ    Pocet
+
+                                                            bezDPH
+
+{{ #items }}    {{ Tovar.DPH %:2 }}% {{ Tovar."C.Karty".Tovar }}
+
+                       {{ Tovar.Sarza:9 }} {{ Tovar.Expiracia:11 }} {{ Tovar."C.Karty"."C.Karty":8 }} {{ Tovar.Ks v Kart:5 }} {{ Tovar.JPC:9 }} {{ Tovar.PocetMJ }}
+
+{{ /items }}
+
+
+SPZ  : {{ Zakazka.SPZ }}
+
+Vodic: {{ Zakazka.Sofer }}
+
+Podpis vodica:
+
+
+
+Kupujuci potvrdzuje prevzatie tovaru dna {{ Zakazka.Datum_dodania }}
+
+Prevzal: {{ Zakazka.Sofer }}
+
+c.OP   : {{ Zakazka."c.OP" }}
+
+Podpis :                                          Zaklad          DPH
+
+{{ #rates }}                                        {{ DPH_zakazky.Sadzba:2 }}%       {{ DPH_zakazky.Zaklad:15 }} {{ DPH_zakazky.DPH }}
+
+{{ /rates }}                                      Spolu       {{ Zakazka.Spolu bez DPH:15 }} {{ Zakazka.Spolu DPH }}
+
+                                  ___________________________________
+
+                                 |                                   |
+
+                                 | K uhrade {{ Zakazka.Spolu s DPH:12 }} EUR         |
+
+Vyhotovil: xxx                   |___________________________________|
+
+_____________________________________________________________________________
+
+Tento doklad sluzi tiez ako dodaci list.  Peciatka a podpis predavajuceho:
+
+
+Ak bola k tejto zakazke odoslana eFaktura,
+
+fakturou je eFaktura a toto je jej citatelna kopia.

@@ -8,7 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
+use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord, TextTemplateAttachment};
 use common::typst_contract::RenderInput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
@@ -161,13 +161,30 @@ pub(super) enum SnapshotSelection {
 
 pub(super) async fn record_document(
     db: &PgPool,
+    role: &str,
+    actor: Option<Uuid>,
     request: PrepareDocumentRequest,
+) -> Result<Option<DocumentDataSnapshotRow>, Status> {
+    if request.record_id <= 0 {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf"));
+    }
+    write_transaction::retry(|| async {
+        record_document_attempt(db, role, actor, &request).await.map_err(status)
+    }).await
+}
+
+async fn record_document_attempt(
+    db: &PgPool,
+    role: &str,
+    actor: Option<Uuid>,
+    request: &PrepareDocumentRequest,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
-    let mut tx = db.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
+    let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &request.profile_name).await?;
     let template = request.expected_template_version_id;
     let root = enabled_root(&mut tx, &context, &request.template_name, template).await?;
+    crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
+    let attached = attachment(&mut tx, context.schema_id, template).await?.is_some();
     let selected = sqlx::query_as::<_, (i64, i32)>(
         "SELECT cycle.document_run_id, cycle.last_revision
          FROM doc_draft_cycles cycle
@@ -183,9 +200,21 @@ pub(super) async fn record_document(
     .bind(context.schema_id).bind(template).bind(root).bind(request.record_id)
     .fetch_optional(&mut *tx).await?;
     let snapshot = match selected {
-        Some((run, revision)) => snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(revision)).await?,
+        Some((run, revision)) => {
+            if attached {
+                lock_run(&mut tx, &context, run).await?;
+            }
+            snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(revision)).await?
+        }
         None => None,
     };
+    if attached && !snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Finalized) {
+        let opened = super::autogenerate::open_attachment(
+            &mut tx, &context, role, actor, request, root, snapshot,
+        ).await?;
+        write_transaction::commit(tx, actor).await?;
+        return Ok(Some(opened));
+    }
     tx.commit().await?;
     Ok(snapshot)
 }
@@ -844,6 +873,13 @@ pub(super) struct SourceColumn {
     pub column: i64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PathStart {
+    ExplicitMapping,
+    BoundColumn,
+    LinkedColumn,
+}
+
 // A binding identifies the first source column by ID. Only a qualified field
 // on that source continues through its named links. Other paths are document
 // structure chosen by the author of an explicit mapping.
@@ -852,6 +888,7 @@ pub(super) async fn linked_path(
     schema: i64,
     path: &str,
     first: SourceColumn,
+    origin: PathStart,
 ) -> Result<Vec<SourceColumn>, Status> {
     use common::alias::{canonical_alias, canonical_table_name};
 
@@ -860,10 +897,13 @@ pub(super) async fn linked_path(
     let start = segments.iter().rposition(|part| part.ends_with("[]")).map_or(0, |i| i + 1);
     let mut route = vec![first];
     let relative = &segments[start..];
-    if relative.len() < 3 {
+    // On an existing table the path starts with the bound table and link.
+    // The first stored source column is one segment further along.
+    let offset = if origin == PathStart::LinkedColumn { 2 } else { 1 };
+    if relative.len() <= offset + 1 {
         return Ok(route);
     }
-    let qualified = sqlx::query_scalar::<_, bool>(
+    let qualified = origin != PathStart::ExplicitMapping || sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_definitions t
          JOIN table_definition_columns c ON c.table_definition_id = t.id
          WHERE t.id = $1 AND c.id = $2 AND t.canonical_table_name = $3 AND c.canonical_display_name = $4)",
@@ -875,7 +915,7 @@ pub(super) async fn linked_path(
         return Ok(route);
     }
     let mut current = first;
-    for pair in relative[1..].windows(2) {
+    for pair in relative[offset..].windows(2) {
         let name = &pair[1];
         let target = sqlx::query_as::<_, (i64, String, Option<i64>)>(
             "SELECT target.id, target.table_name, c.id
@@ -883,10 +923,12 @@ pub(super) async fn linked_path(
              JOIN table_definitions target ON target.id = link.linked_table_id
              LEFT JOIN table_definition_columns c ON c.table_definition_id = target.id
                AND c.child_link_column_id IS NULL AND c.canonical_display_name = $3
+               AND ($5::text IS NULL OR c.display_name = $5)
              WHERE link.source_table_id = $1 AND link.column_id = $2 AND target.deleted = FALSE
                AND (target.schema_id = $4 OR target.is_global = TRUE)",
         )
         .bind(current.table).bind(current.column).bind(canonical_alias(name)).bind(schema)
+        .bind((origin == PathStart::BoundColumn).then_some(name))
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let (table, target_name, column) = target.ok_or_else(|| crate::i18n::status_args(
             tonic::Code::InvalidArgument, "server-template-c84faf41eb59",
@@ -902,6 +944,18 @@ pub(super) async fn linked_path(
     Ok(route)
 }
 
+pub(super) async fn attachment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    version: i64,
+) -> Result<Option<TextTemplateAttachment>, Status> {
+    sqlx::query_scalar::<_, sqlx::types::Json<TextTemplateAttachment>>(
+        "SELECT a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
+         WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
+    ).bind(schema).bind(version).fetch_optional(connection).await
+        .map(|value| value.map(|tables| tables.0)).map_err(crate::error::database)
+}
+
 pub(crate) async fn store_template_binding(
     tx: &mut Transaction<'_, Postgres>,
     binding: ResolvedTemplateBinding<'_>,
@@ -915,8 +969,17 @@ pub(crate) async fn store_template_binding(
     if let (Some(table), Some(column)) = (binding.source_table_id, binding.source_column_id) {
         // Each frozen edge captures its own ledger position. Live edges
         // are reviewed with the rest of the draft at issuance.
-        linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }).await?;
+        linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }, PathStart::ExplicitMapping).await?;
     }
+    persist_binding(tx, &binding).await?;
+    sqlx::query!("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2", binding.column_id, binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
+pub(super) async fn persist_binding(
+    tx: &mut Transaction<'_, Postgres>,
+    binding: &ResolvedTemplateBinding<'_>,
+) -> Result<(), Status> {
     // Explicit source paths participate in preview validation and issuance.
     // A projected scalar has no separate source record and still needs COPIED.
     crate::table_definition::operations::link_column_projection::require_copied_input(
@@ -963,7 +1026,6 @@ pub(crate) async fn store_template_binding(
             binding.module_role as _,
         ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    sqlx::query!("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2", binding.column_id, binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -975,6 +1037,7 @@ pub(crate) async fn ensure_enabled_template(
     template_name: &str,
     input_table_name: &str,
     root_table_id: i64,
+    existing_tables: Option<&TextTemplateAttachment>,
 ) -> Result<(), Status> {
     let existing = sqlx::query!(
         "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
@@ -986,6 +1049,7 @@ pub(crate) async fn ensure_enabled_template(
             || existing.applied_template_version_id != version_id
             || existing.input_table_name != input_table_name
             || existing.root_table_definition_id != root_table_id
+            || attachment(tx, schema_id, version_id).await?.as_ref() != existing_tables
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -995,12 +1059,12 @@ pub(crate) async fn ensure_enabled_template(
         }
         return Ok(());
     }
-    sqlx::query!(
-        r#"INSERT INTO active_templates
-           (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
-           VALUES ($1, $2, $3, $4, $5, $6)"#,
-        template_id, version_id, template_name, input_table_name, root_table_id, schema_id,
-    )
+    sqlx::query(
+        "INSERT INTO active_templates
+           (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id, existing_tables)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name)
+        .bind(root_table_id).bind(schema_id).bind(existing_tables.map(sqlx::types::Json))
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

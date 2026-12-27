@@ -106,6 +106,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 .await
                 .map_err(repo::status)?;
         let mut visible = Vec::new();
+        let schema_id = crate::catalog::shared::table_resolution::require_data_scope(&self.db_pool, &request.profile_name).await?;
         for version in versions {
             if !rbac::may_read_table(
                 &self.db_pool,
@@ -134,10 +135,30 @@ impl DocumentDataService for DocumentDataServiceImpl {
                     break;
                 }
             }
+            let attachment = repo::attachment(
+                &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.id,
+            ).await?;
+            if let Some(tables) = &attachment {
+                for list in &tables.lists {
+                    if !rbac::may_read_table(&self.db_pool, &role, &request.profile_name, &list.table_name).await? {
+                        readable = false;
+                        break;
+                    }
+                }
+            }
             if !readable {
+                if attachment.is_some() {
+                    // Keep the record button so opening it can explain the denial.
+                    visible.push(DocumentTemplateVersion {
+                        id: version.id, template_name: version.template_name,
+                        input_table_name: version.input_table_name, format: DocumentFormat::PlainText.into(),
+                        ..Default::default()
+                    });
+                }
                 continue;
             }
             let mut version = template_version_to_proto(version)?;
+            version.existing_tables = attachment;
             version.field_bindings = bindings
                 .into_iter()
                 .map(|binding| DocumentTemplateFieldBinding {
@@ -172,10 +193,15 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<PrepareDocumentRequest>,
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
         let request = request.into_inner();
         let profile = request.profile_name.clone();
-        let snapshot = repo::record_document(&self.db_pool, request).await.map_err(repo::status)?;
+        let snapshot = repo::record_document(&self.db_pool, &role, actor, request).await?;
+        let found = snapshot.is_some();
         let document = self.visible_document(&role, &profile, snapshot).await?;
+        if found && document.is_none() {
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
+        }
         Ok(Response::new(GetDocumentResponse { document }))
     }
 
@@ -187,7 +213,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let actor = actor(&request);
         let RefreshDocumentDraftRequest { revision, apply_template_version_id } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        let snapshot = self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        if let Some(version) = apply_template_version_id {
+            self.require_attachment_sources(&role, &snapshot, version).await?;
+        }
         let profile = request.profile_name.clone();
         let draft = repo::refresh_document_draft(&self.db_pool, request.into(), apply_template_version_id, actor)
             .await.map_err(repo::status)?;
@@ -267,13 +296,33 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .await
         .map_err(repo::status)?;
         let mut visible = Vec::new();
+        let mut readable_drafts = HashMap::new();
         for snapshot in snapshots {
             if request.schema_id.is_some_and(|id| id != snapshot.schema_id) {
                 continue;
             }
-            if may_read_sources(&self.db_pool, &role, &snapshot.source_records).await? {
-                visible.push(snapshot);
+            if !may_read_sources(&self.db_pool, &role, &snapshot.source_records).await? {
+                continue;
             }
+            if snapshot.state == repo::DocumentState::Draft {
+                let version = snapshot.template_version_id;
+                let readable = match readable_drafts.get(&version) {
+                    Some(&readable) => readable,
+                    None => {
+                        let readable = match self.require_attachment_sources(&role, &snapshot, version).await {
+                            Ok(()) => true,
+                            Err(error) if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition) => false,
+                            Err(error) => return Err(error),
+                        };
+                        readable_drafts.insert(version, readable);
+                        readable
+                    }
+                };
+                if !readable {
+                    continue;
+                }
+            }
+            visible.push(snapshot);
         }
         let archived = self
             .archive_status(&role, &request.profile_name, &visible)
@@ -348,6 +397,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
             if snapshot.template_version_id == request.template_version_id
                 && may_read_sources(&self.db_pool, &role, &snapshot.source_records).await?
             {
+                if snapshot.state == repo::DocumentState::Draft {
+                    self.require_attachment_sources(&role, &snapshot, snapshot.template_version_id).await?;
+                }
                 version = templates::get_document_template_version(
                     &self.db_pool,
                     &request.profile_name,
@@ -376,11 +428,27 @@ impl From<DocumentRevisionRequest> for repo::FinalizeDocumentInput {
 }
 
 impl DocumentDataServiceImpl {
-    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<(), Status> {
+    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
         let snapshot = self.require_document(role, profile, run, revision).await?;
+        if snapshot.state == repo::DocumentState::Finalized {
+            self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
+        }
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await
+        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await?;
+        Ok(snapshot)
+    }
+
+    async fn require_attachment_sources(
+        &self, role: &str, snapshot: &repo::DocumentDataSnapshotRow, version: i64,
+    ) -> Result<(), Status> {
+        let root = snapshot.source_records.first()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
+        super::autogenerate::authorize_attachment(
+            &mut tx, role, snapshot.schema_id, version, root.table_def_id,
+        ).await.map_err(repo::status)?;
+        tx.commit().await.map_err(crate::error::database)
     }
 
     pub(crate) async fn require_document(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
@@ -393,6 +461,9 @@ impl DocumentDataServiceImpl {
                 tonic::Code::PermissionDenied,
                 "server-1888a4035671",
             ));
+        }
+        if snapshot.state == repo::DocumentState::Draft {
+            self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
         }
         Ok(snapshot)
     }
@@ -407,6 +478,9 @@ impl DocumentDataServiceImpl {
             Some(snapshot)
                 if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? =>
             {
+                if snapshot.state == repo::DocumentState::Draft {
+                    self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
+                }
                 let archived = self
                     .archive_status(role, profile, std::slice::from_ref(&snapshot))
                     .await?
@@ -492,6 +566,7 @@ pub(crate) fn template_version_to_proto(
 ) -> Result<DocumentTemplateVersion, Status> {
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
+        existing_tables: None,
         id: version.id,
         template_id: version.template_id,
         template_name: version.template_name,

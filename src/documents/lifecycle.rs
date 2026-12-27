@@ -54,11 +54,11 @@ pub(crate) async fn before_table_delete(
     if phase != DefinitionPhase::BeforeDelete {
         return Ok(());
     }
-    let used: bool = sqlx::query_scalar!(
-        r#"SELECT (EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
-             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)) AS "used!""#,
-        table_id,
-    )
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)",
+    ).bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -145,6 +145,7 @@ pub(crate) async fn copy(
             continue;
         };
         let version: i64 = row.applied_template_version_id;
+        let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
         super::repo::ensure_enabled_template(
             tx,
             context.target_schema_id,
@@ -153,9 +154,14 @@ pub(crate) async fn copy(
             &row.template_name,
             &row.input_table_name,
             *target_root,
+            attachment.as_ref(),
         )
         .await?;
-        super::blueprint::copy_bindings(tx, context, version).await?;
+        if let Some(tables) = attachment {
+            super::table_definition::restore_attachment(tx, context.target_schema_id, version, &tables).await?;
+        } else {
+            super::blueprint::copy_bindings(tx, context, version).await?;
+        }
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;
     Ok(())

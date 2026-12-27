@@ -293,6 +293,11 @@ pub async fn list_document_template_field_bindings(
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
     let mut bindings = Vec::with_capacity(rows.len());
+    let origin = if super::repo::attachment(&mut tx, context.schema_id, version).await?.is_some() {
+        super::repo::PathStart::LinkedColumn
+    } else {
+        super::repo::PathStart::ExplicitMapping
+    };
     for row in rows {
         let field_path: String = row.field_path;
         let collection_path = common::typst_contract::collection_paths(&field_path)?
@@ -301,7 +306,7 @@ pub async fn list_document_template_field_bindings(
         let mut source_tables = Vec::new();
         if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
             let first = super::repo::SourceColumn { table, column };
-            let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first).await?;
+            let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first, origin).await?;
             source_tables.extend(route.iter().map(|source| source.table));
         }
         bindings.push(DocumentTemplateFieldBindingRow {

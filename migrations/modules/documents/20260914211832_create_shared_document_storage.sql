@@ -6,6 +6,8 @@ CREATE TABLE active_templates (
     template_name TEXT NOT NULL,
     input_table_name TEXT NOT NULL,
     root_table_definition_id BIGINT NOT NULL,
+    -- For existing tables, keep the chosen parent link per list with the template.
+    existing_tables JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
     FOREIGN KEY (root_table_definition_id, schema_id)
@@ -29,6 +31,9 @@ DECLARE
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        IF OLD.existing_tables IS NOT NULL THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
     END IF;
     SELECT template_name, input_table_name
@@ -58,6 +63,7 @@ BEGIN
         NEW.template_name,
         NEW.input_table_name,
         NEW.root_table_definition_id,
+        NEW.existing_tables IS NULL,
         NEW.deleted,
         NEW.created_at
     ) IS DISTINCT FROM ROW(
@@ -67,6 +73,7 @@ BEGIN
         OLD.template_name,
         OLD.input_table_name,
         OLD.root_table_definition_id,
+        OLD.existing_tables IS NULL,
         OLD.deleted,
         OLD.created_at
     ) THEN

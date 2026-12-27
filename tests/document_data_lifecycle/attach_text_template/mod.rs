@@ -1,0 +1,759 @@
+use super::*;
+use common::field_type::FieldType::{self, Date, Link, Money, Numeric, Text};
+use common::proto::kompress::document_data::{
+    Document, PrepareDocumentRequest, TextTemplateAttachment, TextTemplateList,
+    document_data_service_server::DocumentDataService,
+};
+use server::auth::{jwt::Claims, rbac};
+use server::db::DatabaseContext;
+use server::documents::grpc::DocumentDataServiceImpl;
+use tonic::{Code, Request, Status};
+
+struct Fixture {
+    db: DatabaseContext,
+    profile: String,
+    writer: uuid::Uuid,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let db = setup_isolated_db().await;
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+        let writer = test_support::data_writer(&db, &profile).await;
+        Self {
+            db,
+            profile,
+            writer,
+        }
+    }
+
+    async fn table(&self, name: &str, columns: &[(&str, FieldType)]) {
+        let definition = PostTableDefinitionRequest {
+            profile_name: self.profile.clone(),
+            table_name: name.into(),
+            row_display_columns: vec![columns[0].0.into()],
+            columns: columns
+                .iter()
+                .map(|(name, kind)| ColumnDefinition {
+                    name: (*name).into(),
+                    field_type: kind.to_string(),
+                    currency: if kind.is_money() {
+                        "EUR".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        post_table_definition(&self.db, definition).await.unwrap();
+    }
+
+    async fn insert(&self, name: &str, values: &[(&str, Kind)]) -> i64 {
+        insert_source_row(&self.db, &self.profile, name, values)
+            .await
+            .record_id
+    }
+
+    async fn template(
+        &self,
+        name: &str,
+        source: &str,
+        lists: Vec<TextTemplateList>,
+    ) -> ApplyInvoiceTemplateTableRequest {
+        let template = register_document_template_version(
+            &self.db,
+            DocumentTemplateVersionInput {
+                template_name: name.into(),
+                input_table_name: "Zakazka".into(),
+                format: DocumentFormat::PlainText,
+                source_code: source.into(),
+                renderer_version: common::text_template::VERSION.into(),
+                pdf_layout: None,
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: self.profile.clone(),
+            template_name: template.template_name,
+            template_version_id: template.id,
+            existing_tables: Some(TextTemplateAttachment {
+                root_table: "Zakazka".into(),
+                lists,
+            }),
+            ..Default::default()
+        }
+    }
+
+    async fn open(
+        &self,
+        template: &ApplyInvoiceTemplateTableRequest,
+        record_id: i64,
+    ) -> Result<Document, Status> {
+        let request = self.request(PrepareDocumentRequest {
+            profile_name: self.profile.clone(),
+            template_name: template.template_name.clone(),
+            expected_template_version_id: template.template_version_id,
+            record_id,
+        });
+        let service = DocumentDataServiceImpl {
+            db_pool: self.db.pool().clone(),
+        };
+        Ok(service
+            .get_record_document(request)
+            .await?
+            .into_inner()
+            .document
+            .unwrap())
+    }
+
+    fn request<T>(&self, message: T) -> Request<T> {
+        let mut request = Request::new(message);
+        request.extensions_mut().insert(Claims {
+            sub: self.writer,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        request
+    }
+
+    async fn issue(&self, draft: &Document) -> anyhow::Result<jiff::Timestamp> {
+        finalize_document(
+            &self.db,
+            FinalizeDocumentInput {
+                profile_name: self.profile.clone(),
+                document_run_id: draft.document_id,
+                expected_version_number: draft.version_number,
+            },
+        )
+        .await
+    }
+
+    async fn output(&self, draft: &Document) -> Vec<u8> {
+        server::documents::get_document_output(
+            &self.db,
+            &self.profile,
+            draft.document_id,
+            draft.version_number,
+        )
+        .await
+        .unwrap()
+        .content
+    }
+}
+
+fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
+    TextTemplateList {
+        collection_path: path.into(),
+        table_name: table.into(),
+        parent_link: link.into(),
+    }
+}
+
+fn link(id: i64) -> Kind {
+    Kind::Link(LinkValue { id, version: None })
+}
+
+fn text(value: &str) -> Kind {
+    Kind::Text(value.into())
+}
+
+fn eur(amount: &str) -> Kind {
+    Kind::Money(common::proto::kompress::common::Money {
+        amount: amount.into(),
+        currency: "EUR".into(),
+    })
+}
+
+// The order fields and totals are already saved. The document only reads them.
+async fn saved_orders(f: &Fixture) -> (i64, i64, i64) {
+    post_table_definition(
+        &f.db,
+        PostTableDefinitionRequest {
+            global: true,
+            table_name: "adresar".into(),
+            row_display_columns: vec!["Nazov".into()],
+            columns: [
+                "Nazov", "ICO", "DIC", "IC DPH", "Ulica", "PSC", "Mesto", "Stat",
+            ]
+            .map(|name| ColumnDefinition {
+                name: name.into(),
+                field_type: Text.to_string(),
+                ..Default::default()
+            })
+            .to_vec(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')",
+    )
+    .bind(rbac::table_object("global", "adresar"))
+    .execute(&f.db)
+    .await
+    .unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    f.table("Dodacia_adresa", &[("Nazov", Text)]).await;
+    f.table(
+        "Zakazka",
+        &[
+            ("C.Zakazky", Text),
+            ("C.Faktury", Text),
+            ("ObjObj", Text),
+            ("Obj", Text),
+            ("Datum_dodania", Date),
+            ("Datum_vystavenia", Date),
+            ("Datum_splatnosti", Date),
+            ("Odberatel", Link("adresar".into())),
+            ("Dodacia_adresa", Link("Dodacia_adresa".into())),
+            ("Dodanie Ulica", Text),
+            ("Dodanie PSC", Text),
+            ("Dodanie Mesto", Text),
+            ("Dodanie Stat", Text),
+            ("SPZ", Text),
+            ("Sofer", Text),
+            ("c.OP", Text),
+            ("Spolu bez DPH", Money),
+            ("Spolu DPH", Money),
+            ("Spolu s DPH", Money),
+        ],
+    )
+    .await;
+    f.table("Skladova_karta", &[("C.Karty", Text), ("Tovar", Text)])
+        .await;
+    f.table(
+        "Tovar",
+        &[
+            ("Sarza", Text),
+            ("C.Zakazky", Link("Zakazka".into())),
+            ("C.Karty", Link("Skladova_karta".into())),
+            ("DPH %", Numeric),
+            ("Expiracia", Date),
+            ("Ks v Kart", Text),
+            ("JPC", Money),
+            ("PocetMJ", Numeric),
+        ],
+    )
+    .await;
+    f.table(
+        "DPH_zakazky",
+        &[
+            ("Sadzba", Numeric),
+            ("Zakazka", Link("Zakazka".into())),
+            ("Zaklad", Money),
+            ("DPH", Money),
+        ],
+    )
+    .await;
+    let javor = insert_source_row(
+        &f.db,
+        "global",
+        "adresar",
+        &[
+            ("Nazov", text("Javor, s. r. o.")),
+            ("ICO", text("99875011")),
+            ("DIC", text("2029770021")),
+            ("IC DPH", text("SK2029770021")),
+            ("Ulica", text("Brezova 7")),
+            ("PSC", text("94901")),
+            ("Mesto", text("Nitra")),
+            ("Stat", text("SK")),
+        ],
+    )
+    .await;
+    let buk = insert_source_row(
+        &f.db,
+        "global",
+        "adresar",
+        &[
+            ("Nazov", text("Buk, s. r. o.")),
+            ("ICO", text("99875012")),
+            ("DIC", text("99875012")),
+            ("IC DPH", text("CZ99875012")),
+            ("Ulica", text("Lipova 12")),
+            ("PSC", text("60200")),
+            ("Mesto", text("Brno")),
+            ("Stat", text("CZ")),
+        ],
+    )
+    .await;
+    let place = f
+        .insert("Dodacia_adresa", &[("Nazov", text("Sklad Sever"))])
+        .await;
+    let domestic = f
+        .insert(
+            "Zakazka",
+            &[
+                ("C.Zakazky", text("2508")),
+                ("C.Faktury", text("1508")),
+                ("Odberatel", link(javor.record_id)),
+                ("ObjObj", text("OBJ")),
+                ("Obj", text("4708")),
+                ("Datum_dodania", Kind::Temporal("2027-01-20".into())),
+                ("Datum_vystavenia", Kind::Temporal("2027-01-22".into())),
+                ("Datum_splatnosti", Kind::Temporal("2027-02-05".into())),
+                ("Spolu bez DPH", eur("329.7")),
+                ("Spolu DPH", eur("70.49")),
+                ("Spolu s DPH", eur("400.19")),
+            ],
+        )
+        .await;
+    let eu = f
+        .insert(
+            "Zakazka",
+            &[
+                ("C.Zakazky", text("2509")),
+                ("C.Faktury", text("1509")),
+                ("Odberatel", link(buk.record_id)),
+                ("ObjObj", text("OBJ")),
+                ("Obj", text("4709")),
+                ("Datum_dodania", Kind::Temporal("2027-01-20".into())),
+                ("Datum_vystavenia", Kind::Temporal("2027-01-22".into())),
+                ("Datum_splatnosti", Kind::Temporal("2027-02-05".into())),
+                ("Spolu bez DPH", eur("551")),
+                ("Spolu DPH", eur("0")),
+                ("Spolu s DPH", eur("551")),
+                ("Dodacia_adresa", link(place)),
+                ("Dodanie Ulica", text("Skladni 5")),
+                ("Dodanie PSC", text("77900")),
+                ("Dodanie Mesto", text("Olomouc")),
+                ("Dodanie Stat", text("CZ")),
+                ("SPZ", text("BA123XY")),
+                ("Sofer", text("Jan Novy")),
+                ("c.OP", text("AB123456")),
+            ],
+        )
+        .await;
+    for (order, rate, base, tax) in [
+        (domestic, "23", "300", "69"),
+        (eu, "0", "551", "0"),
+        (domestic, "5", "29.7", "1.49"),
+    ] {
+        f.insert(
+            "DPH_zakazky",
+            &[
+                ("Zakazka", link(order)),
+                ("Sadzba", Kind::Decimal(rate.into())),
+                ("Zaklad", eur(base)),
+                ("DPH", eur(tax)),
+            ],
+        )
+        .await;
+    }
+    let card = async |code: &str, product: &str| {
+        f.insert(
+            "Skladova_karta",
+            &[("C.Karty", text(code)), ("Tovar", text(product))],
+        )
+        .await
+    };
+    let chair = card(
+        "501",
+        "Jedalenska stolicka z masivneho duboveho dreva s calunenym sedadlom",
+    )
+    .await;
+    let book = card("502", "Kniha o dreve").await;
+    let desk = card("503", "Dubovy stol").await;
+    for (order, product, rate, batch, expiry, pack, price) in [
+        (domestic, chair, "23", "A15", "2029-03-31", "4", "150"),
+        (eu, desk, "0", "C37", "2028-07-15", "2", "275.5"),
+    ] {
+        f.insert(
+            "Tovar",
+            &[
+                ("C.Zakazky", link(order)),
+                ("C.Karty", link(product)),
+                ("DPH %", Kind::Decimal(rate.into())),
+                ("Sarza", text(batch)),
+                ("Expiracia", Kind::Temporal(expiry.into())),
+                ("Ks v Kart", text(pack)),
+                ("JPC", eur(price)),
+                ("PocetMJ", Kind::Decimal("2".into())),
+            ],
+        )
+        .await;
+    }
+
+    (domestic, eu, book)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn both_invoice_files_print_existing_orders_2508_and_2509_exactly() {
+    let f = Fixture::new().await;
+    let (domestic, eu, book) = saved_orders(&f).await;
+
+    // Attaching must not change the table family, column ownership or schema revision.
+    let catalog = async || {
+        sqlx::query_as::<_, (i64, i64, Option<i64>, bool)>(
+            "SELECT t.id, t.row_revision, t.root_table_definition_id, c.invoice_template_managed
+             FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id
+             JOIN schemas s ON s.id = t.schema_id
+             WHERE s.name = $1 OR t.is_global ORDER BY t.id, c.id",
+        ).bind(&f.profile).fetch_all(&f.db).await.unwrap()
+    };
+    let before = catalog().await;
+    let lists = vec![
+        list("items[]", "Tovar", "C.Zakazky"),
+        list("rates[]", "DPH_zakazky", "Zakazka"),
+    ];
+    let invoice = f
+        .template("faktura", include_str!("faktura.txt"), lists.clone())
+        .await;
+    let invoice_eu = f
+        .template("faktura_eu", include_str!("faktura_eu.txt"), lists)
+        .await;
+    for request in [&invoice, &invoice_eu] {
+        let result = apply_invoice_template_table(&f.db, request.clone())
+            .await
+            .unwrap();
+        assert!(result.tables.is_empty());
+    }
+    assert_eq!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_eq!(catalog().await, before);
+    let first = f.open(&invoice, domestic).await.unwrap();
+
+    // A second line arrived while the first preview was open.
+    f.insert(
+        "Tovar",
+        &[
+            ("C.Zakazky", link(domestic)),
+            ("C.Karty", link(book)),
+            ("DPH %", Kind::Decimal("5".into())),
+            ("Sarza", text("B26")),
+            ("Ks v Kart", text("12")),
+            ("JPC", eur("9.9")),
+            ("PocetMJ", Kind::Decimal("3".into())),
+        ],
+    )
+    .await;
+    let stale = f.issue(&first).await.unwrap_err();
+    assert_eq!(
+        stale.downcast_ref::<Status>().unwrap().code(),
+        Code::Aborted
+    );
+    let revised = f.open(&invoice, domestic).await.unwrap();
+    assert_eq!(revised.document_id, first.document_id);
+    assert!(revised.version_number > first.version_number);
+    f.issue(&revised).await.unwrap();
+    let european = f.open(&invoice_eu, eu).await.unwrap();
+    f.issue(&european).await.unwrap();
+    assert_eq!(
+        f.output(&revised).await,
+        include_bytes!("printed_faktura_2508.txt")
+    );
+    assert_eq!(
+        f.output(&european).await,
+        include_bytes!("printed_faktura_eu_2509.txt")
+    );
+
+    edit_source(&f.db, &revised.source_records[0], "Obj", "changed").await;
+    apply_invoice_template_table(
+        &f.db,
+        ApplyInvoiceTemplateTableRequest {
+            existing_tables: None,
+            detach: true,
+            ..invoice
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.output(&revised).await,
+        include_bytes!("printed_faktura_2508.txt")
+    );
+}
+
+const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items }}";
+
+#[tokio::test]
+#[serial_test::serial]
+async fn attached_field_follows_each_link_from_the_bound_table() {
+    let f = Fixture::new().await;
+    f.table("Countries", &[("C.Name", Text)]).await;
+    f.table(
+        "Buyer",
+        &[("Name", Text), ("Country", Link("Countries".into()))],
+    )
+    .await;
+    f.table(
+        "Zakazka",
+        &[("Number", Text), ("Customer", Link("Buyer".into()))],
+    )
+    .await;
+    let country = f
+        .insert("Countries", &[("C.Name", text("Slovensko"))])
+        .await;
+    let buyer = f
+        .insert(
+            "Buyer",
+            &[("Name", text("ABC")), ("Country", link(country))],
+        )
+        .await;
+    let order = f
+        .insert(
+            "Zakazka",
+            &[("Number", text("15")), ("Customer", link(buyer))],
+        )
+        .await;
+    let bad = f
+        .template("invoice", "{{ Zakazka.Customer.Country.Missing }}", vec![])
+        .await;
+    assert_eq!(
+        apply_invoice_template_table(&f.db, bad)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    let invoice = f
+        .template(
+            "invoice",
+            r#"{{ Zakazka.Customer.Country."C.Name" }}"#,
+            vec![],
+        )
+        .await;
+    apply_invoice_template_table(&f.db, invoice.clone())
+        .await
+        .unwrap();
+    let draft = f.open(&invoice, order).await.unwrap();
+    let data: serde_json::Value = serde_json::from_str(&draft.data_json).unwrap();
+    assert_eq!(
+        data["Zakazka"]["Customer"]["Country"]["C.Name"],
+        "Slovensko"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn list_without_a_link_cannot_be_attached() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Text)]).await;
+    let request = f
+        .template("invoice", LINES, vec![list("items[]", "Tovar", "Order")])
+        .await;
+    let error = apply_invoice_template_table(&f.db, request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(
+        error.metadata().get("kompress-message-key").unwrap(),
+        "server-document-list-link"
+    );
+    for invalid in [
+        "{{ Zakazka.Number }} {{ Tovar.Name }}",
+        "{{ Zakazka.Missing }}",
+        "{{ Zakazka.Number.Name }}",
+        "{{ Zakazka.Number }} {{ #items }}hello{{ /items }}",
+    ] {
+        let request = f.template("invoice", invalid, vec![]).await;
+        assert_eq!(
+            apply_invoice_template_table(&f.db, request)
+                .await
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+    }
+    assert!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn two_links_require_a_choice_and_keep_it_after_a_layout_change() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table(
+        "Tovar",
+        &[
+            ("Name", Text),
+            ("First", Link("Zakazka".into())),
+            ("Second", Link("Zakazka".into())),
+        ],
+    )
+    .await;
+    let a = f.insert("Zakazka", &[("Number", text("A"))]).await;
+    let b = f.insert("Zakazka", &[("Number", text("B"))]).await;
+    f.insert(
+        "Tovar",
+        &[
+            ("Name", text("Book")),
+            ("First", link(a)),
+            ("Second", link(b)),
+        ],
+    )
+    .await;
+    let mut request = f
+        .template("invoice", LINES, vec![list("items[]", "Tovar", "")])
+        .await;
+    assert!(
+        apply_invoice_template_table(&f.db, request.clone())
+            .await
+            .is_err()
+    );
+    request.existing_tables.as_mut().unwrap().lists[0].parent_link = "Second".into();
+    apply_invoice_template_table(&f.db, request.clone())
+        .await
+        .unwrap();
+    let data = async |template: &ApplyInvoiceTemplateTableRequest, id| {
+        let doc = f.open(template, id).await.unwrap();
+        serde_json::from_str::<serde_json::Value>(&doc.data_json).unwrap()
+    };
+    assert_eq!(data(&request, a).await["items"], json!([]));
+    let mut revision = f
+        .template("invoice", &format!("Invoice {LINES}"), vec![])
+        .await;
+    revision.existing_tables = None;
+    apply_invoice_template_table(&f.db, revision.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        data(&revision, b).await["items"],
+        json!([{"Tovar": {"Name": "Book"}}])
+    );
+    let updated = f
+        .template(
+            "invoice",
+            &[LINES, "{{ #other }}{{ Tovar.Name }}{{ /other }}"].join(" "),
+            vec![
+                list("items[]", "Tovar", "Second"),
+                list("other[]", "Tovar", "First"),
+            ],
+        )
+        .await;
+    apply_invoice_template_table(&f.db, updated.clone())
+        .await
+        .unwrap();
+    let c = f.insert("Zakazka", &[("Number", text("C"))]).await;
+    f.insert("Tovar", &[("Name", text("Chair")), ("First", link(c))])
+        .await;
+    let changed = data(&updated, c).await;
+    assert_eq!(changed["items"], json!([]));
+    assert_eq!(changed["other"], json!([{"Tovar": {"Name": "Chair"}}]));
+    apply_invoice_template_table(
+        &f.db,
+        ApplyInvoiceTemplateTableRequest {
+            existing_tables: None,
+            detach: true,
+            ..updated
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let saved = server::tables_data::get_table_data(
+        &f.db,
+        common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(),
+            table_name: "Zakazka".into(),
+            id: b,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.data["Number"], "B");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_list() {
+    let f = Fixture::new().await;
+    f.table("Buyer", &[("Name", Text)]).await;
+    f.table(
+        "Zakazka",
+        &[
+            ("Number", Text),
+            ("Customer", Link("Buyer".into())),
+            ("Issued", Date),
+        ],
+    )
+    .await;
+    f.table(
+        "Tovar",
+        &[("Name", Text), ("Order", Link("Zakazka".into()))],
+    )
+    .await;
+    let source = [LINES, "{{ Zakazka.Customer.Name }} {{ Zakazka.Issued }}"].join(" ");
+    let invoice = f
+        .template("invoice", &source, vec![list("items[]", "Tovar", "Order")])
+        .await;
+    apply_invoice_template_table(&f.db, invoice.clone())
+        .await
+        .unwrap();
+    let order = f
+        .insert("Zakazka", &[("Number", Kind::Empty(Default::default()))])
+        .await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Tovar")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    assert_eq!(
+        f.open(&invoice, order).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+    let docs = server::documents::list_documents(&f.db, &f.profile, None, None, None, None, 10)
+        .await
+        .unwrap();
+    assert!(docs.is_empty());
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action = 'deny_read'")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let preview = f.open(&invoice, order).await.unwrap();
+    let data: serde_json::Value = serde_json::from_str(&preview.data_json).unwrap();
+    assert_eq!(
+        data,
+        json!({"Zakazka": {"Number": "", "Customer": {"Name": ""}, "Issued": ""}, "items": []})
+    );
+    // The empty customer has no entry in source_records. A saved draft still
+    // requires the right to read its table, including on direct and list reads.
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Buyer")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    use common::proto::kompress::document_data::{GetDocumentRequest, GetDocumentsRequest};
+    let service = DocumentDataServiceImpl {
+        db_pool: f.db.pool().clone(),
+    };
+    let denied = service
+        .get_document(f.request(GetDocumentRequest {
+            profile_name: f.profile.clone(),
+            document_id: preview.document_id,
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    let docs = service
+        .get_documents(f.request(GetDocumentsRequest {
+            profile_name: f.profile.clone(),
+            ..Default::default()
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(docs.documents.is_empty());
+}
