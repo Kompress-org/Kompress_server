@@ -7,6 +7,8 @@ use tonic::Status;
 
 use super::CurrencyCode;
 
+pub(crate) const RATES_REQUESTED: &str = "exchange_rates_requested";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProfileRateConfiguration {
@@ -295,7 +297,7 @@ pub(super) async fn select_currency_default(
     Ok(())
 }
 
-pub(super) async fn ensure_coverage_requested(
+pub(in crate::modules::exchange_rates) async fn ensure_coverage_requested(
     connection: &mut PgConnection,
     source_id: &str,
     accounting_currency: &str,
@@ -309,10 +311,21 @@ pub(super) async fn ensure_coverage_requested(
         accounting_currency,
         foreign_currency,
     )
-    .execute(connection)
+    .execute(&mut *connection)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to schedule rate coverage: {error}"))
     })?;
+    request_rates(connection).await
+}
+
+/// Wakes the rate importers. PostgreSQL sends the notice only when the caller's
+/// transaction commits, so an importer always sees what was asked for.
+pub(super) async fn request_rates(connection: &mut PgConnection) -> Result<(), Status> {
+    sqlx::query("SELECT pg_notify($1, '')")
+        .bind(RATES_REQUESTED)
+        .execute(connection)
+        .await
+        .map_err(crate::error::internal)?;
     Ok(())
 }

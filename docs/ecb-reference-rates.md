@@ -81,7 +81,9 @@ constraint exists inside `exchange_rates/ecb`, not in the generic core or SQL
 migrations.
 
 ECB startup synchronization loads recent history and refreshes an overlap so
-corrections can be detected. Manual commands remain available:
+corrections can be detected. The importer also runs daily at 17:00 Bratislava
+time, and right after a currency is added or the module is switched on. Manual
+commands remain available:
 
 ```bash
 cargo run -- sync-ecb
