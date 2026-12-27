@@ -600,7 +600,7 @@ async fn links_to_the_same_table_keep_their_names(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("adresar", vec![column("Name", "text"), column("ICO", "text")]).await;
     f.define("Orders", vec![
-        column("Dodavatel", "link(adresar)"), column("Odberatel", "link(adresar)"),
+        column("Odberatel", "link(adresar)"), column("Dodavatel", "link(adresar)"),
         linked_value("Vendor", "Dodavatel", "ICO"), linked_value("Buyer", "Odberatel", "ICO"),
         column("Review", "text"),
     ]).await;
@@ -610,7 +610,7 @@ async fn links_to_the_same_table_keep_their_names(pool: sqlx::PgPool) {
     let b = f.insert("adresar", vec![("Name", text("B"))]).await;
     let row = import_row([("Dodavatel", link(a)), ("Odberatel", link(b))]);
     let error = f.import(vec![("Orders", vec![row])]).await.unwrap_err();
-    assert_eq!(error.message(), "Review in Orders is not one of the allowed options.\nNot filled in on Dodavatel → adresar: ICO.\nNot filled in on Odberatel → adresar: ICO.");
+    assert_eq!(error.message(), "Review in Orders is not one of the allowed options.\nNot filled in on Odberatel → adresar: ICO.\nNot filled in on Dodavatel → adresar: ICO.");
 }
 
 #[sqlx::test(migrations = false)]
@@ -767,4 +767,33 @@ async fn empty_linked_calculation_points_to_its_input(pool: sqlx::PgPool) {
     let row = import_row([("Buyer", link(contact))]);
     let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
     assert_eq!(error.message(), "Review in notes is not one of the allowed options.\nNot filled in on Buyer → contacts: Name.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn empty_lookup_through_a_linked_formula_names_the_editable_source(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("contacts", vec![column("Label", "text"), column("Name", "text")]).await;
+    f.define("orders", vec![
+        column("Buyer", "link(contacts)"), linked_value("Shown", "Buyer", "Name"), column("Display", "text"),
+    ]).await;
+    f.formula("orders", "Display", r#"(steel_get_column "Shown")"#).await;
+    f.define("notes", vec![
+        column("Order", "link(orders)"), linked_value("Customer", "Order", "Display"), column("Review", "text"),
+    ]).await;
+    review(&f, "notes", r#"(if (has-var? "Customer") "ok" "bad")"#, "Doplňte meno").await;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
+        .bind(f.ids("notes").await.1).execute(f.pool.pool()).await.unwrap();
+    let contact = f.insert("contacts", vec![("Label", text("A"))]).await;
+    let order = f.insert("orders", vec![("Buyer", link(contact))]).await;
+    let rows = || vec![("notes", vec![import_row([("Order", link(order))])])];
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
+        .bind(rbac::table_object(PROFILE, "orders")).execute(f.pool.pool()).await.unwrap();
+    reader(&f, rbac::table_object(PROFILE, "notes")).await;
+    let error = f.import(rows()).await.unwrap_err();
+    assert_eq!(error.message(), "A calculated value in notes is not one of the allowed options.");
+
+    reader(&f, rbac::table_object(PROFILE, "contacts")).await;
+    let error = f.import(rows()).await.unwrap_err();
+    assert_eq!(error.message(), "Doplňte meno.\nNot filled in on Order → orders → Buyer → contacts: Name.");
 }

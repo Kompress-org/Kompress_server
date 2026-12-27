@@ -168,7 +168,9 @@ async fn sources(
 
 #[derive(sqlx::FromRow)]
 struct Label {
+    id: i64,
     owner: i64,
+    linked_table: Option<i64>,
     table_name: String,
     physical: String,
     display: String,
@@ -179,6 +181,17 @@ struct Label {
     live_projection: bool,
     fixed_projection: bool,
     calculated: bool,
+}
+
+// Keep each link distinct, including two paths to the same source record.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Hop<'a> {
+    ordinal: i32,
+    link: &'a str,
+    table: &'a str,
+    link_id: i64,
+    target: i64,
+    row: i64,
 }
 
 pub(crate) async fn reject<T>(
@@ -222,12 +235,14 @@ pub(crate) async fn reject<T>(
         readable.insert(table);
     }
     let labels: Vec<Label> = sqlx::query_as(
-        "SELECT t.id AS owner, t.table_name, c.physical_name AS physical, c.display_name AS display, c.ordinal,
+        "SELECT c.id, t.id AS owner, l.linked_table_id AS linked_table, t.table_name,
+                c.physical_name AS physical, c.display_name AS display, c.ordinal,
                 c.field_type, c.hidden_from_forms, (p.mode = $3 AND NOT p.overridable) IS TRUE AS live_projection,
                 p.overridable IS FALSE AS fixed_projection,
                 EXISTS (SELECT 1 FROM table_scripts s WHERE s.table_definitions_id = t.id AND s.target_column = c.physical_name) AS calculated
          FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
          LEFT JOIN table_definition_link_projections p ON p.output_column_id = c.id
+         LEFT JOIN table_definition_links l ON l.column_id = c.id
          WHERE t.id = ANY($1) AND c.physical_name = ANY($2) AND c.child_link_column_id IS NULL
          ORDER BY t.id",
     )
@@ -251,11 +266,9 @@ pub(crate) async fn reject<T>(
         }
     }
     let label = |owner, name: &str| visible.get(&(owner, name)).copied();
-    let reads_own_link = !can_read_record && model.columns.iter().any(|c| {
-        label(table, &c.output).is_some() && c.inputs.iter().any(|input| {
-            matches!(input, Input::LinkedRow { link_column, .. }
-                if model.linked_table(table, link_column).is_ok_and(|(_, target)| target == table))
-        })
+    let reads_own_link = !can_read_record && inputs.iter().any(|(id, name)| {
+        let (Some(id), Some(name)) = (id, name) else { return false };
+        label(*id, name).is_some_and(|link| link.linked_table == Some(table))
     });
     let disclose = !reads_own_link && inputs.iter().all(|(id, name)| {
         let Some(id) = *id else { return false };
@@ -289,73 +302,71 @@ pub(crate) async fn reject<T>(
     let mut can_fill = false;
     let mut pending = Vec::new();
     if matches!(reason, Reason::Allowed | Reason::Empty | Reason::Required | Reason::MissingInput) {
-        pending.extend(check.inputs.iter().cloned());
+        pending.extend(check.inputs.iter().cloned().map(|input| (Vec::<Hop>::new(), input)));
     }
     let mut seen = BTreeSet::new();
-    while let Some(input) = pending.pop() {
-        if !seen.insert(input.clone()) { continue; }
-        let (source, field) = match &input {
-            Input::SameRow(key) | Input::Presence(key) => {
-                // Inherited requirements run before any stale intermediate
-                // values are replaced. Follow those formulas to editable inputs.
-                let filled = row.get(key).is_some_and(|value| !value.is_empty());
-                if (!filled || matches!(reason, Reason::MissingInput)) && let Some(parent) = model.script(key) {
-                    pending.extend(parent.inputs.iter().cloned());
-                    continue;
-                }
-                if filled { continue; }
-                let Some(field) = label(table, key) else { continue };
-                if field.live_projection {
-                    let projection = model.columns.iter().find(|c| c.output == *key)
-                        .ok_or_else(|| internal("Missing projection source"))?;
-                    pending.extend(projection.inputs.iter().filter(|i| matches!(i, Input::LinkedRow { .. })).cloned());
-                    continue;
-                }
-                (None, field)
-            }
-            Input::LinkedRow { link_column, column } => {
-                let Some(link) = label(table, link_column) else { continue };
-                if row.get(link_column).and_then(Cell::link_id).is_none() {
-                    (None, link)
-                } else {
-                    let (_, target) = model.linked_table(table, link_column)?;
-                    if target == table && !can_read_record { continue; }
-                    let Some(field) = label(target, column) else { continue };
-                    if model.input_present(tx, table, &input, row, linked).await? { continue; }
-                    if field.calculated {
-                        // Read the inputs through the same link so a copy stays
-                        // at the version which supplied the failed calculation.
-                        let source = DerivedModel::load(tx, target).await?;
-                        if let Some(parent) = source.script(column) {
-                            for name in source.own_row_inputs(&parent.output) {
-                                pending.push(Input::LinkedRow { link_column: link_column.clone(), column: name.to_owned() });
-                            }
-                            continue;
-                        }
-                    }
-                    (Some((link.ordinal, &link.display, &field.table_name)), field)
-                }
-            }
+    let mut nested = LinkedInputs::default();
+    let stored = PhysicalRow::from_storage(Default::default());
+    while let Some((mut path, input)) = pending.pop() {
+        if !seen.insert((path.clone(), input.clone())) { continue; }
+        let (key, next) = match &input {
+            Input::SameRow(key) | Input::Presence(key) => (key, None),
+            Input::LinkedRow { link_column, column } => (link_column, Some(column)),
         };
+        let owner = path.last().map_or(table, |hop| hop.target);
+        let Some(field) = label(owner, key) else { continue };
+        // Use the effective row for the first link and the stored parent's
+        // position for each subsequent link. A copy can have a pinned value.
+        let value = match path.as_slice() {
+            [] => row.get(key).cloned().unwrap_or(Cell::Empty),
+            [hop] => linked.get(tx, owner, key, hop.row, hop.link_id, row, None).await?,
+            [.., parent, hop] => nested.get(tx, owner, key, hop.row, hop.link_id, &stored, Some(parent.row)).await?,
+        };
+        if let Some(column) = next && let Some(id) = value.link_id() {
+            let Some(target) = field.linked_table else { continue };
+            if target == table && !can_read_record { continue; }
+            let Some(source) = label(target, column) else { continue };
+            if path.iter().any(|hop| hop.link_id == field.id && hop.row == id) { continue; }
+            path.push(Hop {
+                ordinal: field.ordinal, link: &field.display, table: &source.table_name,
+                link_id: field.id, target, row: id,
+            });
+            pending.push((path, Input::SameRow(column.clone())));
+            continue;
+        }
+        // An inherited requirement can fail before the intermediate results
+        // on this row have been replaced.
+        let stale = path.is_empty() && field.calculated && matches!(reason, Reason::MissingInput);
+        if !value.is_empty() && !stale { continue; }
+        if field.calculated || field.live_projection {
+            let source;
+            let model = if owner == table { model } else {
+                source = DerivedModel::load(tx, owner).await?;
+                &source
+            };
+            let parent = model.columns.iter().find(|c| c.output == *key)
+                .ok_or_else(|| internal("Missing derived input source"))?;
+            pending.extend(parent.inputs.iter().cloned().map(|input| (path.clone(), input)));
+            continue;
+        }
         let entry = (field.ordinal, field.display.as_str());
         if field.hidden_from_forms { hidden.insert(entry); }
-        can_fill |= !field.hidden_from_forms && !field.fixed_projection && !field.calculated;
-        empty.entry(source).or_insert_with(BTreeSet::new).insert(entry);
+        can_fill |= !field.hidden_from_forms && !field.fixed_projection;
+        empty.entry(path).or_insert_with(BTreeSet::new).insert(entry);
     }
     let mut details = Vec::new();
     let mut highlight = Vec::new();
-    for (source, fields) in empty {
+    for (path, fields) in empty {
         let fields = fields.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
         let columns = fields.join(", ");
-        let line = match source {
-            None => {
-                if site == CheckSite::Current { highlight = fields; }
-                text_args("server-calculated-local", &[("columns", columns)])
-            }
-            Some((_, link, table)) => {
-                let source = if link == table { table.clone() } else { format!("{link} → {table}") };
-                text_args("server-calculated-linked", &[("source", source), ("columns", columns)])
-            }
+        let line = if path.is_empty() {
+            if site == CheckSite::Current { highlight = fields; }
+            text_args("server-calculated-local", &[("columns", columns)])
+        } else {
+            let source = path.iter().map(|hop| {
+                if hop.link == hop.table { hop.link.to_owned() } else { format!("{} → {}", hop.link, hop.table) }
+            }).collect::<Vec<_>>().join(" → ");
+            text_args("server-calculated-linked", &[("source", source), ("columns", columns)])
         };
         details.push(line);
     }

@@ -467,7 +467,7 @@ impl DerivedModel {
     }
 
     /// The link column's id and the table it links to.
-    pub(crate) fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
+    fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
         let column = self
             .metadata
             .iter()
@@ -480,7 +480,7 @@ impl DerivedModel {
             .ok_or_else(|| crate::error::internal("Derived link metadata is missing"))
     }
 
-    pub(crate) async fn input_present(
+    async fn input_present(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
