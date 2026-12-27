@@ -1,4 +1,4 @@
-use super::rules;
+use super::{HistoryRead, rules};
 use digital_postman::{Approval, answers::*};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -52,15 +52,14 @@ impl Entry {
     }
 
     fn matches_new(&self, item: &HistoryItem) -> bool {
-        self.receipt.id.is_none()
+        self.attempt.is_some()
+            && self.receipt.id.is_none()
             && (self.pending() || self.communicated())
             && self.answer == item.answer
-            && self.created_at.duration_since(item.created_at) < jiff::SignedDuration::from_secs(1)
-            && self
-                .receipt
-                .message_id
-                .as_ref()
-                .is_none_or(|id| Some(id) == item.receipt.message_id.as_ref())
+            && match &self.receipt.message_id {
+                Some(id) => Some(id) == item.receipt.message_id.as_ref(),
+                None => item.within_request(self.created_at),
+            }
     }
 }
 
@@ -77,10 +76,20 @@ impl Journal {
         })
     }
 
+    fn open_attempt(&self) -> Option<&Entry> {
+        self.entries.iter().rev().find(|entry| {
+            entry.attempt.is_some() && entry.receipt.delivery == AnswerDelivery::Unknown
+        })
+    }
+
     pub fn unresolved(&self) -> Option<Uuid> {
-        self.entries.iter().rev().find(|entry| entry.attempt.is_some())
-            .filter(|entry| entry.receipt.delivery == AnswerDelivery::Unknown)
-            .and_then(|entry| entry.attempt)
+        self.open_attempt().and_then(|entry| entry.attempt)
+    }
+
+    pub fn latest(&self) -> Option<&Entry> {
+        // The outstanding send is the one the person needs to check, even
+        // when a portal answer sorts later on the provider's clock.
+        self.open_attempt().or_else(|| self.entries.last())
     }
 
     pub fn resolve(&mut self, resolution: Resolution) -> Result<(), tonic::Status> {
@@ -138,53 +147,47 @@ impl Journal {
         true
     }
 
-    // Merge, never replace. The portal may have sent other answers, omitted
-    // old ones or returned a queue entry before our POST returned.
-    pub fn reconcile(&mut self, rows: Vec<HistoryItem>) -> Result<(), ()> {
+    // Keep independent observations even when another row conflicts. Only
+    // match an id-less POST if the match is unique in both directions.
+    pub fn reconcile(&mut self, rows: Vec<HistoryItem>, mut missing: bool) -> HistoryRead {
+        let mut incomplete = missing;
         let mut fresh = Vec::new();
         for row in rows {
             if !rules::valid(&row.answer)
                 || row.receipt.id.is_none()
                 || (row.receipt.delivery == AnswerDelivery::Sandbox && self.sandbox != Some(true))
             {
-                return Err(());
+                missing = true;
+                incomplete = true;
+                continue;
             }
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|e| e.receipt.id == row.receipt.id)
-            {
-                merge(entry, row, self.sandbox)?;
+            if let Some(entry) = self.entries.iter_mut().find(|e| e.receipt.id == row.receipt.id) {
+                if merge(entry, row, self.sandbox).is_err() {
+                    incomplete = true;
+                }
             } else {
                 fresh.push(row);
             }
         }
-        // A lost response or a 202 without an id has no replay key. Only
-        // correlate a unique new match, in both directions. An empty list
-        // or an ambiguous match leaves a pending attempt on hold.
-        let mut matched = Vec::new();
+
+        // A missing row on an incomplete page could be another candidate
+        // for our lost POST. An unrelated conflict between recognizable rows
+        // does not prevent matching the other answers.
+        let mut candidates = Vec::new();
+        let mut counts = vec![0_usize; self.entries.len()];
         for row in &fresh {
-            let candidates: Vec<_> = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.matches_new(row))
-                .collect();
-            match candidates.as_slice() {
-                [] => matched.push(None),
-                [(index, entry)]
-                    if fresh.iter().filter(|item| entry.matches_new(item)).count() == 1 =>
-                {
-                    matched.push(Some(*index))
+            let mut possible = Vec::new();
+            for (index, entry) in self.entries.iter().enumerate() {
+                if entry.matches_new(row) {
+                    possible.push(index);
+                    counts[index] += 1;
                 }
-                _ => return Err(()),
             }
+            candidates.push(possible);
         }
-        for (row, index) in fresh.into_iter().zip(matched) {
-            if let Some(index) = index {
-                merge(&mut self.entries[index], row, self.sandbox)?;
-            } else {
-                self.entries.push(Entry {
+        for (row, possible) in fresh.into_iter().zip(candidates) {
+            match possible.as_slice() {
+                [] => self.entries.push(Entry {
                     attempt: None,
                     actor: None,
                     created_at: row.created_at,
@@ -192,11 +195,21 @@ impl Journal {
                     receipt: normalize(row.receipt, self.sandbox),
                     saved_decision: None,
                     resolution: None,
-                });
+                }),
+                &[index] if counts[index] == 1 => {
+                    let entry = &mut self.entries[index];
+                    if missing && entry.receipt.delivery == AnswerDelivery::Unknown {
+                        continue;
+                    }
+                    if merge(entry, row, self.sandbox).is_err() {
+                        incomplete = true;
+                    }
+                }
+                _ => incomplete = true,
             }
         }
         self.entries.sort_by_key(|e| e.created_at);
-        Ok(())
+        if incomplete { HistoryRead::Incomplete } else { HistoryRead::Complete }
     }
 
     pub fn rejected(&self) -> bool {
@@ -229,13 +242,20 @@ fn merge(entry: &mut Entry, row: HistoryItem, sandbox: Option<bool>) -> Result<(
     {
         return Err(());
     }
-    if !entry.pending() && receipt.delivery != entry.receipt.delivery {
+    // A person's finding remains in the audit trail. The first matching
+    // provider receipt supplies the actual queue or failure state.
+    let manual = entry.resolution.is_some() && entry.receipt.id.is_none();
+    if !manual && !entry.pending() && receipt.delivery != entry.receipt.delivery {
         return Err(());
     }
     receipt.message_id = receipt
         .message_id
         .or_else(|| entry.receipt.message_id.clone());
     entry.receipt = receipt;
-    entry.created_at = row.created_at;
+    // Local creation time orders our own attempts and must never be replaced
+    // with the postman's clock.
+    if entry.attempt.is_none() {
+        entry.created_at = row.created_at;
+    }
     Ok(())
 }

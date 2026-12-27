@@ -90,32 +90,34 @@ impl Invoice {
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
         self.history_read = match provider.invoice_answers(&self.remote).await {
-            Ok(mut history) => {
-                let count = history.items.len();
-                history.items.retain(|row| rules::valid(&row.answer));
-                let partial = history.incomplete || history.items.len() != count;
-                // A missing row could be a second match for our lost POST.
-                if partial && let Some(id) = next.unresolved()
-                    && let Some(held) = next.entries.iter().find(|entry| entry.attempt == Some(id))
-                {
-                    history.items.retain(|row| row.answer != held.answer || row.receipt.id == held.receipt.id);
-                }
-                let mut merged = next.clone();
-                let inconsistent = merged.reconcile(history.items).is_err();
-                if !inconsistent {
-                    next = merged;
-                }
-                if partial || inconsistent {
+            Ok(history) => {
+                let read = next.reconcile(history.items, history.incomplete);
+                if read == HistoryRead::Incomplete {
                     tracing::warn!(fields = ?history.fields, "Unrecognized invoice answer history");
                 }
-                if partial || inconsistent { HistoryRead::Incomplete } else { HistoryRead::Complete }
+                read
             }
             Err(error) if error.http_status == 403 => HistoryRead::Forbidden,
-            Err(_) => HistoryRead::Incomplete,
+            // Treat a missing route as such only if the invoice itself exists.
+            Err(error) if matches!(error.http_status, 404 | 405) => HistoryRead::NotOffered,
+            Err(error) => {
+                // Transport failures, throttling and upstream outages can hide
+                // a newer portal decision. Never proceed to the POST.
+                let state = match error.http_status {
+                    401 => State::Unauthorized,
+                    429 => State::RateLimited,
+                    _ => State::Offline,
+                };
+                self.history_read = HistoryRead::TemporaryFailure;
+                return Ok(state);
+            }
         };
         next.decision = match provider.invoice_decision(&self.remote).await {
             Ok(decision) => decision,
             Err(error) => {
+                if self.history_read == HistoryRead::NotOffered {
+                    self.history_read = HistoryRead::Unspecified;
+                }
                 // A failed decision lookup disables writes, but cannot erase
                 // responses that were just read from the portal.
                 if next != self.journal {
@@ -125,7 +127,11 @@ impl Invoice {
             }
         };
         self.replace(db, profile, next).await?;
-        Ok(State::Current)
+        Ok(if self.history_read == HistoryRead::Complete {
+            State::Current
+        } else {
+            State::LimitedHistory
+        })
     }
 }
 
@@ -171,7 +177,7 @@ pub(super) async fn open(
     let Some(confirmation) = confirmed else {
         return invoice.view(state, may_answer);
     };
-    if state != State::Current || !may_answer {
+    if !matches!(state, State::Current | State::LimitedHistory) || !may_answer {
         return invoice.view(state, may_answer);
     }
     if invoice.revision != Some(confirmation.revision) {
@@ -209,7 +215,7 @@ pub(super) async fn open(
         let previous = invoice.revision;
         let state = invoice.refresh(db, profile, provider, sandbox).await?;
         return invoice.view(
-            if state == State::Current && (conflict || invoice.revision != previous) {
+            if matches!(state, State::Current | State::LimitedHistory) && (conflict || invoice.revision != previous) {
                 State::Changed
             } else {
                 state
@@ -217,7 +223,7 @@ pub(super) async fn open(
             true,
         );
     }
-    invoice.view(State::Current, true)
+    invoice.view(state, true)
 }
 
 pub(super) async fn resolve(
@@ -235,7 +241,9 @@ pub(super) async fn resolve(
     // A portal result published since the form was opened takes precedence.
     let mut latest = open(db, document, true, None).await?;
     if latest.revision != input.revision || !latest.can_resolve {
-        latest.state = State::Changed.into();
+        if matches!(latest.state(), State::Current | State::LimitedHistory) {
+            latest.state = State::Changed.into();
+        }
         return Ok(latest);
     }
     let mut invoice = Invoice::load(db, document).await?;

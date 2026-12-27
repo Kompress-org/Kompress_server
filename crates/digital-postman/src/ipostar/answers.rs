@@ -147,6 +147,16 @@ pub struct HistoryItem {
     pub receipt: Receipt,
 }
 
+impl HistoryItem {
+    // Without an identifier we can only associate an answer created during
+    // the POST. Allow for provider timestamps truncated to whole seconds.
+    pub fn within_request(&self, started: Timestamp) -> bool {
+        let elapsed = self.created_at.duration_since(started);
+        elapsed > jiff::SignedDuration::from_secs(-1)
+            && elapsed <= jiff::SignedDuration::from_secs(super::REQUEST_TIMEOUT.as_secs() as i64)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Route {
     Approve,

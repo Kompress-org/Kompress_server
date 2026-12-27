@@ -168,7 +168,7 @@ impl Entry {
 impl Journal {
     pub fn summary(&self, received: Timestamp) -> Result<api::InvoiceAnswerSummary, Status> {
         Ok(api::InvoiceAnswerSummary {
-            latest: self.entries.last().map(Entry::to_proto),
+            latest: self.latest().map(Entry::to_proto),
             answer_by: if self.entries.iter().any(Entry::communicated) {
                 String::new()
             } else {
@@ -187,7 +187,7 @@ impl Journal {
     ) -> Result<api::InvoiceAnswers, Status> {
         let fresh = matches!(
             state,
-            api::AnswerViewState::Current | api::AnswerViewState::Changed
+            api::AnswerViewState::Current | api::AnswerViewState::Changed | api::AnswerViewState::LimitedHistory
         );
         let allowed = rules::ALL
             .into_iter()
