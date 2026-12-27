@@ -366,6 +366,13 @@ impl Einvoicing for EinvoicingService {
         Ok(response)
     }
 
+    async fn lookup_participant(
+        &self, request: Request<LookupParticipantRequest>,
+    ) -> Result<Response<Participant>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(postman::current::lookup(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
     async fn get_invoice_pdf(
         &self, request: Request<GetInvoicePdfRequest>,
     ) -> Result<Response<InvoicePdf>, Status> {
