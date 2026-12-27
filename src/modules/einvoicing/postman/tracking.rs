@@ -50,7 +50,14 @@ impl Summary {
             Sending => self.transfer != Queued,
             Sent | Failed | Issued => self.transfer == previous.transfer,
         };
+        // A detail response can lag behind a refusal from the change feed.
+        // Do not undo it unless the provider identifies a later observation.
+        let keeps_refusal = previous.mls != Some(MlsStatus::Rejected)
+            || self.mls == previous.mls
+            || self.provider_updated_at > previous.provider_updated_at
+            || self.mls_at > previous.mls_at;
         valid_transfer
+            && keeps_refusal
             && self.provider_updated_at >= previous.provider_updated_at
             && (self.mls_at >= previous.mls_at
                 || (self.mls_at.is_none() && self.provider_updated_at > previous.provider_updated_at
@@ -797,6 +804,10 @@ mod tests {
         updated.mls = Some(MlsStatus::Rejected);
         assert!(updated.follows(&sent));
         assert!(!sent.follows(&updated));
+        sent.mls = Some(MlsStatus::Accepted);
+        assert!(!sent.follows(&updated));
+        sent.provider_updated_at = Some(Timestamp::now());
+        assert!(sent.follows(&updated));
         let view = updated.to_proto();
         assert_eq!(view.transfer(), api::TransferStatus::Sent);
         assert_eq!(view.mls(), api::MlsStatus::Rejected);
