@@ -48,16 +48,21 @@ fn self_billing_matches_the_buyers_outbound_and_sellers_inbound_accounts() {
                 .document_type_id
                 .ends_with(&format!("##{SELF_BILLING}::2.1"))
         );
-        assert!(routing::Metadata::for_sender(&doc, Timestamp::UNIX_EPOCH, SELLER).is_err());
+        let Err(mismatch) = routing::Metadata::for_sender(&doc, Timestamp::UNIX_EPOCH, SELLER) else { panic!() };
+        assert_eq!(mismatch, crate::i18n::text_args("server-postman-route-sender", &[
+            ("sender", BUYER.into()), ("account", SELLER.into()),
+        ]));
         assert!(belongs(&received).is_ok());
         received.xml = received.xml.replace(SELF_BILLING, &format!("{SELF_BILLING}#extend#urn:test"));
         received.xml_sha256 = crate::digest::sha256_hex(received.xml.as_bytes());
         assert!(belongs(&received).is_ok());
         received.receiver = BUYER.into();
-        assert!(belongs(&received).is_err());
+        assert_eq!(belongs(&received).unwrap_err(), crate::i18n::text_args("server-postman-route-recipient", &[
+            ("recipient", SELLER.into()), ("account", BUYER.into()),
+        ]));
         received.receiver = SELLER.into();
         received.metadata["senderParticipantId"] = SELLER.into();
-        assert!(belongs(&received).is_err());
+        assert_eq!(belongs(&received).unwrap_err(), crate::i18n::text("server-postman-route-from"));
     }
 }
 

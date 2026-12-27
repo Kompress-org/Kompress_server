@@ -14,7 +14,7 @@ use super::postman::routing;
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
-use super::{invalid_channel, postman, review, transport};
+use super::{postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
@@ -301,7 +301,7 @@ pub(super) async fn select_layout(
     };
     let (_, template) = xml::service::mapping_on(connection, schema, &layout.mapping).await?;
     if template.scopes[0].table_id != channel.table_id || storage::type_column(&template)? != column {
-        return Err(invalid_channel("The selected layout no longer uses the channel's header and type column."));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-source"));
     }
     Ok((storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() }, template))
 }
@@ -611,7 +611,7 @@ pub(crate) async fn send_document(
     let created = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
     let metadata = routing::Metadata::for_sender(
         &xml::parse(&prepared.xml)?, created, &channel.participant_id,
-    ).map_err(xml::invalid_document)?;
+    ).map_err(Status::invalid_argument)?;
     // Do not hold a database connection across a remote
     // check. Re-read under lock before reserving this exact submission.
     tx.rollback().await.map_err(crate::error::internal)?;
@@ -669,7 +669,7 @@ pub(crate) async fn send_document(
         status: DeliveryStatus::Failed,
         http_status: 0,
         provider_document_id: String::new(),
-        response: "Submission timed out".into(),
+        response: crate::i18n::text("server-postman-timeout"),
         tracking: None,
     });
     // An authentication or validation error on a retry cannot disprove
@@ -879,9 +879,7 @@ pub(crate) async fn receive_documents(
         storage::require_current(&mut connection, &channel).await?;
     }
     if channel.participant_id.is_empty() {
-        return Err(invalid_channel(
-            "receiving needs the channel's participant id",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-id"));
     }
     postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Page).await
 }

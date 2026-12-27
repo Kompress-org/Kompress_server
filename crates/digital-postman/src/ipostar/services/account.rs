@@ -331,7 +331,7 @@ pub(crate) fn submission_billing(body: &str, replayed: bool) -> Option<Submissio
     let input = serde_json::to_string(&fields).ok()?;
     let entry = decode(AccountSection::Credit, &input).entries.pop()?;
     let price = entry.price;
-    if plan.is_none() && price.is_none() && entry.balance.is_none()
+    if !replayed && plan.is_none() && price.is_none() && entry.balance.is_none()
         && entry.used.is_none() && entry.remaining.is_none()
     {
         return None;

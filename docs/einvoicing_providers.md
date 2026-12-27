@@ -353,7 +353,7 @@ identity, review integration, inbox checkpoints and delivery tracking.
 `ListProviders` reports supported capabilities and credential names.
 `PutChannel` takes `PROTOCOL_IPOSTAR` with `credentials["api_key"]` or
 `PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Send a `ChannelSelection`
-with the change, target ID, expected active account IDs and waiting policy.
+with the change, target ID, up to 64 expected active account IDs and waiting policy.
 Start with `WAITING_POLICY_FETCH`. Only choose `WAITING_POLICY_SWITCH_ANYWAY`
 after the person confirms an `inbox_pending` result. If the result is
 `participant_required`, ask for the Peppol ID. A `rejected` result explains
@@ -361,12 +361,17 @@ why the selection stayed unchanged. A `saved` result includes the masked
 channel and, except for a rename, the connection test.
 
 `ListChannels` pairs each channel with its account ID and environment.
-Administrators can request previous account totals with `include_history`.
+Anyone who can list the postmen can request previous account totals with
+`include_history`. The current account reports whether the caller can read
+the account panels and look up a participant. Both operations check these
+permissions again when used.
 An empty channel filter lists history across all postmen. Start
 `ListDeliveries` with `before_id` zero, then pass each nonzero
 `next_before_id` as `before_id`. `GetDeliveryXml` checks source permissions
 and returns the original submission, including a sandbox submission.
-`GetReceivedDocument` reads an inbox document.
+`GetReceivedDocument` reads the saved XML and transfer evidence.
+`GetReceivedEnvelope` fetches the original Standard Business Document
+from `/inbox/{id}/sbd` using the saved postman, even after switching.
 `TestChannel` returns the participant, environment and inbox access.
 `GetDeliveryEvidence`
 reads stored data without contacting the provider.

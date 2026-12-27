@@ -226,7 +226,7 @@ impl Response {
         let mut outcome = Outcome::new(
             DeliveryStatus::Unconfirmed,
             status,
-            "Unconfirmed iPoštár submission".into(),
+            String::new(),
         );
         outcome.replayed = self.replayed;
         let Ok(answer) = object::<Answer>(&self.body) else {
@@ -250,11 +250,9 @@ impl Response {
         {
             outcome.status = DeliveryStatus::Accepted;
             outcome.billing = super::services::submission_billing(&self.body, self.replayed);
-            outcome.response = if self.replayed {
-                format!("QUEUED (Idempotent-Replayed){details}")
-            } else {
-                format!("QUEUED{details}")
-            };
+            // TransferStatus and replayed carry the state. Only the provider's
+            // actual warnings belong in the message displayed beside them.
+            outcome.response = details.trim_start_matches('\n').to_owned();
         }
         outcome
     }

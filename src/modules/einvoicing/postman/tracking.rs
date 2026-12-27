@@ -247,11 +247,18 @@ pub(in crate::modules::einvoicing) fn initial(
         }),
         _ => None,
     };
+    let response = if tracking.is_none() && status == DeliveryStatus::Unconfirmed
+        && sandbox.is_some() && outcome.response.is_empty()
+    {
+        crate::i18n::text("server-postman-unconfirmed")
+    } else {
+        outcome.response
+    };
     transport::Outcome {
         status: if tracking.is_some() { DeliveryStatus::Submitted } else { status },
         tracking,
         http_status: outcome.http_status,
-        response: super::super::retry_message(outcome.response, outcome.retry_after_seconds),
+        response: super::super::retry_message(response, outcome.retry_after_seconds),
         provider_document_id: outcome.provider_document_id,
     }
 }
@@ -344,7 +351,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     }
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
-            .map_err(xml::invalid_document)?;
+            .map_err(Status::invalid_argument)?;
     let (provider, sandbox) = super::authenticate(db, profile, schema, channel).await?;
     let sandbox = sandbox.ok_or_else(wrong_account)?;
     if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {

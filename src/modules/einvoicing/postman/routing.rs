@@ -28,7 +28,7 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
     element
         .map(|element| element.text.trim().to_string())
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| format!("the document has no {path}"))
+        .ok_or_else(|| crate::i18n::text_args("server-postman-route-missing", &[("field", path.to_string())]))
 }
 
 /// `scheme:value` of a party's electronic address.
@@ -40,13 +40,13 @@ pub(in crate::modules::einvoicing) fn participant(
     let endpoint = Node(document).one(CAC, party)
         .and_then(|party| party.one(CAC, "Party"))
         .and_then(|party| party.one(CBC, "EndpointID"))
-        .map_err(|_| format!("the document must have exactly one {path}"))?;
-    let value = endpoint.text().map_err(|_| format!("the document has no {path}"))?;
+        .map_err(|_| crate::i18n::text_args("server-postman-route-single", &[("field", path.clone())]))?;
+    let value = endpoint.text().map_err(|_| crate::i18n::text_args("server-postman-route-missing", &[("field", path.to_string())]))?;
     let scheme = endpoint.0.attributes.iter()
         .find(|(name, _)| name.namespace.is_none() && name.local == "schemeID")
         .map(|(_, scheme)| scheme.trim())
         .filter(|scheme| !scheme.is_empty())
-        .ok_or_else(|| format!("the document has no {path}/@schemeID"))?;
+        .ok_or_else(|| crate::i18n::text_args("server-postman-route-missing", &[("field", format!("{path}/@schemeID"))]))?;
     Ok(format!("{scheme}:{value}"))
 }
 
@@ -63,7 +63,7 @@ pub(super) fn participants(document: &XmlElement) -> Result<(String, String), St
             || !matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
                 | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
         {
-            return Err("The Self-Billing format, process and document type must match.".into());
+            return Err(crate::i18n::text("server-postman-route-billing"));
         }
         Ok((buyer, seller))
     } else {
@@ -83,10 +83,9 @@ impl Metadata {
                 .sender_participant_id
                 .eq_ignore_ascii_case(participant_id)
         {
-            return Err(format!(
-                "the document is sent by {}, but the channel sends for {}",
-                metadata.sender_participant_id, participant_id
-            ));
+            return Err(crate::i18n::text_args("server-postman-route-sender", &[
+                ("sender", metadata.sender_participant_id.clone()), ("account", participant_id.to_string()),
+            ]));
         }
         Ok(metadata)
     }
@@ -97,7 +96,7 @@ impl Metadata {
             .name
             .namespace
             .as_deref()
-            .ok_or("the document's root element has no namespace")?;
+            .ok_or_else(|| crate::i18n::text("server-postman-route-namespace"))?;
         let customization = text(
             child(document, CBC, "CustomizationID"),
             "cbc:CustomizationID",

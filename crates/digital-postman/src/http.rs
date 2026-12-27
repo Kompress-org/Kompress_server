@@ -131,7 +131,7 @@ impl Failure {
             http_status: i32::from(status.as_u16()),
             message: match code {
                 Some(code) => format!("HTTP {}: {code}", status.as_u16()),
-                None => format!("HTTP {status}"),
+                None => format!("HTTP {}", status.as_u16()),
             },
             retryable: retryable.unwrap_or(
                 status.is_server_error()

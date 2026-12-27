@@ -13,7 +13,7 @@ use crate::tables_data::operations::{row_batch::TransactionScope, row_lifecycle}
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
-use super::{channel_not_found, format_not_found, invalid_channel};
+use super::{channel_not_found, format_not_found};
 
 pub(crate) async fn save_format(
     connection: &mut PgConnection,
@@ -190,9 +190,9 @@ fn validate_endpoint(endpoint: &str) -> Result<(), Status> {
         return Ok(());
     }
     let url = reqwest::Url::parse(endpoint)
-        .map_err(|error| invalid_channel(format!("endpoint '{endpoint}': {error}")))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-url"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(invalid_channel("the endpoint must be an http or https URL"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-url"));
     }
     Ok(())
 }
@@ -241,7 +241,7 @@ fn validate_participant(participant: &str) -> Result<(), Status> {
 pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>) -> Result<Channel, Status> {
     let name = channel.name.trim();
     if name.is_empty() {
-        return Err(invalid_channel("the channel has no name"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-name-required"));
     }
     let protocol = Protocol::from_proto(channel.protocol)?;
     let endpoint = super::postman::endpoint(protocol, channel)?;
@@ -254,12 +254,12 @@ pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>)
     for (header, value) in &channel.headers {
         let header = header.trim().to_ascii_lowercase();
         reqwest::header::HeaderName::from_bytes(header.as_bytes())
-            .map_err(|_| invalid_channel(format!("'{header}' is not a valid header name")))?;
+            .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-postman-header-name", &[("name", header.to_string())]))?;
         let value = if value.is_empty() {
             retained.and_then(|old| old.headers.get(&header)).cloned().unwrap_or_default()
         } else {
             reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-                invalid_channel(format!("the value of header '{header}' is not valid"))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-postman-header-value", &[("name", header.to_string())])
             })?;
             value.clone()
         };
@@ -270,10 +270,7 @@ pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>)
         .keys()
         .find(|name| !protocol.credentials().contains(&name.trim()))
     {
-        return Err(invalid_channel(format!(
-            "the {} protocol has no credential '{unknown}'",
-            protocol.as_str()
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-postman-credential", &[("name", unknown.clone())]));
     }
     let credentials = protocol
         .credentials()
@@ -366,7 +363,7 @@ pub(super) async fn save_channel_if_current(
     });
     if changed && let Some(old) = &stored {
         if has_receipts(connection, old.id).await? {
-            return Err(invalid_channel("create a new channel for this receiver or endpoint to keep the original inbox"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-route"));
         }
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
@@ -417,11 +414,11 @@ pub(super) async fn save_channel_if_current(
             if layout.type_codes.is_empty() || layout.type_codes.iter().any(|code| {
                 code.is_empty() || code.trim() != code || !codes.insert(code)
             }) {
-                return Err(invalid_channel("Each alternative layout needs distinct document type codes."));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-types"));
             }
             let (_, template) = crate::modules::xml::service::mapping_on(connection, schema_id, &layout.mapping).await?;
             if base.scopes[0].table_id != template.scopes[0].table_id || type_column(&template)? != source {
-                return Err(invalid_channel("All layouts must read the same header table and type column."));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-source"));
             }
             let mapping = find_mapping_id(connection, schema_id, &layout.mapping).await?;
             let (format, _) = load_format(connection, &layout.format).await?;
@@ -442,7 +439,7 @@ pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> 
     });
     match field.and_then(|field| field.text.export.as_ref()) {
         Some(Value::Column { physical, .. }) => Ok(physical),
-        _ => Err(invalid_channel("The document type must come from a header column.")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-header")),
     }
 }
 
@@ -600,10 +597,10 @@ pub(crate) async fn delete_channel(
     )
     .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if used {
-        return Err(invalid_channel("this channel has invoice deliveries"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-has-documents"));
     }
     if has_receipts(connection, id).await? {
-        return Err(invalid_channel("this channel has received documents"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-has-documents"));
     }
     let deleted = sqlx::query!(
         "DELETE FROM einvoicing_channels WHERE schema_id = $1 AND lower(name) = lower($2)",

@@ -327,6 +327,8 @@ async fn verifies_company_and_sends_exact_bytes_with_stable_key() {
         assert_eq!(response.transfer, Some(TransferStatus::Queued));
         assert_eq!(response.replayed, replay);
         assert!(response.response.contains("RECEIVER_NOT_IN_PEPPOL"));
+        assert!(!response.response.contains("QUEUED"));
+        assert!(!response.response.contains("Idempotent-Replayed"));
     }
     let requests = requests.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/account "));

@@ -427,7 +427,7 @@ impl Inbox<'_> {
                 match self.progress(id).await.map_err(message)? {
                     Progress::Kept(kept) => kept,
                     Progress::Settled => return Ok(Taken::Settled),
-                    Progress::New => return Err("the received document was not kept".into()),
+                    Progress::New => return Err(crate::i18n::text("server-postman-not-kept")),
                 }
             }
         };
@@ -611,13 +611,18 @@ fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
     let (sender, recipient) = routing::participants(&doc)?;
     let receiver = &claimed.receiver;
     if !recipient.eq_ignore_ascii_case(receiver) {
-        return Err(format!("The document is addressed to {recipient}, but the channel receives for {receiver}."));
+        return Err(crate::i18n::text_args("server-postman-route-recipient", &[
+            ("recipient", recipient), ("account", receiver.to_string()),
+        ]));
     }
-    for (field, participant) in [("senderParticipantId", sender), ("receiverParticipantId", recipient)] {
+    for (field, participant, message) in [
+        ("senderParticipantId", sender, "server-postman-route-from"),
+        ("receiverParticipantId", recipient, "server-postman-route-to"),
+    ] {
         if let Some(value) = claimed.metadata.get(field)
             && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&participant))
         {
-            return Err(format!("The provider's {field} does not match the invoice."));
+            return Err(crate::i18n::text(message));
         }
     }
     Ok(())
