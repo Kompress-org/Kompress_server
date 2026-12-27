@@ -604,3 +604,47 @@ async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) 
         assert_eq!(again.history, view.history);
     }).await;
 }
+
+async fn installed_versions(pool: &PgPool) {
+    let events: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM public._sqlx_migrations_einvoicing
+         WHERE success AND version IN (20261227195812, 20261227202751) ORDER BY installed_on, version",
+    ).fetch_all(pool).await.unwrap();
+    assert_eq!(events, [20261227195812, 20261227202751]);
+    let ready: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM public._sqlx_migrations_xml WHERE success AND version = 20261227202743)
+            AND to_regclass('xml_imports_table_record_idx') IS NOT NULL
+            AND to_regclass('einvoicing_invoice_answers') IS NOT NULL
+            AND to_regclass('einvoicing_received_import_idx') IS NOT NULL
+            AND to_regclass('einvoicing_deliveries_reported_balance_idx') IS NOT NULL",
+    ).fetch_one(pool).await.unwrap();
+    assert!(ready);
+}
+
+#[sqlx::test(migrations = false)]
+async fn fresh_start_installs_the_answer_journal_and_indexes(pool: PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    installed_versions(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn startup_adds_the_answer_journal_and_indexes_to_existing_modules(pool: PgPool) {
+    crate::db::MIGRATOR.run(&pool).await.unwrap();
+    for (name, mut migrator) in crate::capabilities::registry().migrations() {
+        let version = match name {
+            "xml" => 20261017213457,
+            "einvoicing" => 20261017213456,
+            _ => continue,
+        };
+        migrator.dangerous_set_table_name(format!("public._sqlx_migrations_{name}"));
+        migrator.run_to(version, &pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO einvoicing_formats (name, root_element) VALUES ('Existing format', 'Invoice')")
+        .execute(&pool).await.unwrap();
+    crate::db::migrate(&pool).await.unwrap();
+    crate::db::migrate(&pool).await.unwrap();
+    installed_versions(&pool).await;
+    let retained: String = sqlx::query_scalar("SELECT root_element FROM einvoicing_formats WHERE name = 'Existing format'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(retained, "Invoice");
+}
