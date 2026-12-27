@@ -357,6 +357,10 @@ pub(super) async fn save_channel_if_current(
     }
     let Channel { protocol, endpoint, headers, credentials, participant_id, .. } =
         proposed_channel(channel, stored.as_ref())?;
+    // A replacement key for the same company can see older documents.
+    // Revisit those ids without losing the account pin or outgoing progress.
+    let key_changed = protocol == Protocol::Ipostar
+        && stored.as_ref().is_some_and(|old| old.credentials != credentials);
     let changed = stored.as_ref().is_some_and(|old| {
         old.protocol != protocol || old.endpoint != endpoint
             || !old.participant_id.eq_ignore_ascii_case(&participant_id)
@@ -389,7 +393,7 @@ pub(super) async fn save_channel_if_current(
              credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,
              disabled = EXCLUDED.disabled,
              sandbox = CASE WHEN NOT $11 THEN einvoicing_channels.sandbox END,
-             inbox_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.inbox_cursor END,
+             inbox_cursor = CASE WHEN NOT $12 THEN einvoicing_channels.inbox_cursor END,
              outgoing_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.outgoing_cursor END,
              updated_at = CURRENT_TIMESTAMP RETURNING id",
     )
@@ -397,7 +401,7 @@ pub(super) async fn save_channel_if_current(
     .bind(serde_json::to_value(&headers).map_err(crate::error::internal)?)
     .bind(protocol.as_str())
     .bind(serde_json::to_value(&credentials).map_err(crate::error::internal)?)
-    .bind(participant_id).bind(channel.disabled).bind(changed)
+    .bind(participant_id).bind(channel.disabled).bind(changed).bind(changed || key_changed)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -1626,6 +1630,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
     let metadata: serde_json::Value = row.get("metadata");
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
+    let receipt = super::received::receipt_time(&metadata);
     let provider_updated_at: Option<jiff_sqlx::Timestamp> = row.get("provider_updated_at");
     Ok(api::ReceivedDocument {
         supplier_name: row.get::<Option<String>, _>("supplier_name").unwrap_or_default(),
@@ -1645,8 +1650,8 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         xml_sha256: row.get("xml_sha256"),
         xml_bytes: row.get::<Option<i64>, _>("xml_bytes").unwrap_or_default(),
         archive_id: row.get("archive_id"),
-        received_at: received_at.to_jiff().to_string(),
-        answer_summary: super::answers::summary(row, received_at.to_jiff())?,
+        received_at: receipt.unwrap_or_else(|| received_at.to_jiff()).to_string(),
+        answer_summary: super::answers::summary(row, receipt)?,
         settled: row.get("settled"),
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),

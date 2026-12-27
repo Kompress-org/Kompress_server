@@ -81,11 +81,24 @@ async fn readable(connection: &mut PgConnection, role: &str, table: i64) -> Resu
     }
 }
 
+/// The provider's receipt is day zero. For older imports the network
+/// evidence may be the only original timestamp still available.
+pub(super) fn receipt_time(metadata: &serde_json::Value) -> Option<jiff::Timestamp> {
+    [&metadata["receivedAt"], &metadata["evidence"]["transmission"]["received_at"]]
+        .into_iter().find_map(|value| value.as_str()?.parse().ok())
+}
+
 pub(super) fn provider_warnings(metadata: &serde_json::Value) -> Vec<RecordWarning> {
     use common::proto::kompress::common::{ProviderWarning, provider_warning::Code};
     use digital_postman::{InvoiceWarning, WarningCode};
-    metadata["invoiceWarnings"].as_array().into_iter().flatten()
-        .filter_map(|row| serde_json::from_value::<InvoiceWarning>(row.clone()).ok())
+    let mut warnings: Vec<_> = metadata["invoiceWarnings"].as_array().into_iter().flatten()
+        .filter_map(|row| serde_json::from_value::<InvoiceWarning>(row.clone()).ok()).collect();
+    if metadata["senderMismatch"].as_bool() == Some(true)
+        && !warnings.iter().any(|warning| warning.code == WarningCode::SenderMismatch)
+    {
+        warnings.push(InvoiceWarning { code: WarningCode::SenderMismatch, message: String::new() });
+    }
+    warnings.into_iter()
         .map(|warning| {
             let (code, unknown_code) = match warning.code {
                 WarningCode::IbanChanged => (Code::IbanChanged, String::new()),

@@ -1,4 +1,4 @@
-use super::{belongs, routing, storage};
+use super::{Kind, Sender, belongs, routing, storage};
 use crate::modules::einvoicing::presets::{SELF_BILLING, SELF_BILLING_PROCESS};
 use crate::modules::einvoicing::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::parse;
@@ -52,17 +52,17 @@ fn self_billing_matches_the_buyers_outbound_and_sellers_inbound_accounts() {
         assert_eq!(mismatch, crate::i18n::text_args("server-postman-route-sender", &[
             ("sender", BUYER.into()), ("account", SELLER.into()),
         ]));
-        assert!(belongs(&received).is_ok());
+        assert!(belongs(&received, Kind::SapiSk).is_ok());
         received.xml = received.xml.replace(SELF_BILLING, &format!("{SELF_BILLING}#extend#urn:test"));
         received.xml_sha256 = crate::digest::sha256_hex(received.xml.as_bytes());
-        assert!(belongs(&received).is_ok());
+        assert!(belongs(&received, Kind::SapiSk).is_ok());
         received.receiver = BUYER.into();
-        assert_eq!(belongs(&received).unwrap_err(), crate::i18n::text_args("server-postman-route-recipient", &[
+        assert_eq!(belongs(&received, Kind::SapiSk).unwrap_err(), crate::i18n::text_args("server-postman-route-recipient", &[
             ("recipient", SELLER.into()), ("account", BUYER.into()),
         ]));
         received.receiver = SELLER.into();
         received.metadata["senderParticipantId"] = SELLER.into();
-        assert_eq!(belongs(&received).unwrap_err(), crate::i18n::text("server-postman-route-from"));
+        assert_eq!(belongs(&received, Kind::SapiSk).unwrap_err(), crate::i18n::text("server-postman-route-from"));
     }
 }
 
@@ -81,10 +81,22 @@ fn a_type_code_cannot_reverse_billing_or_override_a_mismatched_contract() {
         assert!(routing::participants(&doc).is_err());
     }
     received.xml = received.xml.replace("poacc:selfbilling:", "poacc:billing:");
-    assert!(belongs(&received).is_err());
+    assert!(belongs(&received, Kind::SapiSk).is_err());
     let doc = parse(&received.xml).unwrap();
     assert_eq!(
         routing::participants(&doc).unwrap(),
         (SELLER.into(), BUYER.into())
     );
+}
+
+#[test]
+fn ipostar_accepts_a_different_sender_but_never_a_different_recipient() {
+    let mut received = claim("389");
+    received.metadata["senderParticipantId"] = "0245:3000000000".into();
+    assert_eq!(belongs(&received, Kind::Ipostar).unwrap(), Sender::Different);
+    received.metadata["receiverParticipantId"] = BUYER.into();
+    assert!(belongs(&received, Kind::Ipostar).is_err());
+    received.metadata["receiverParticipantId"] = SELLER.into();
+    received.receiver = BUYER.into();
+    assert!(belongs(&received, Kind::Ipostar).is_err());
 }

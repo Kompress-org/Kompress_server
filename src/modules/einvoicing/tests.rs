@@ -1624,6 +1624,7 @@ pub(super) mod database {
                 warnings: Some(vec![digital_postman::InvoiceWarning {
                     code: digital_postman::WarningCode::IbanChanged, message: "Verify …5671".into(),
                 }]),
+                received_at: Some("2026-11-27T18:00:00Z".parse().unwrap()),
                 id: "73".into(), approval: Some(Approval::Approved), updated_at: Some(jiff::Timestamp::now()),
             }],
             next_cursor: Some("first".into()), has_more: false,
@@ -1640,12 +1641,15 @@ pub(super) mod database {
         page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
         page.items[0].approval = Some(Approval::Pending);
         page.items[0].warnings = Some(vec![]);
+        page.items[0].received_at = None;
         checkpoint(&db, schema, &channel, Some("first"), &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
         }).await.unwrap();
         assert_eq!(received.documents.len(), 1);
         let document = &received.documents[0];
+        assert_eq!(document.received_at, "2026-11-27T18:00:00Z");
+        assert_eq!(document.answer_summary.as_ref().unwrap().answer_by, "2026-12-02");
         assert_eq!(document.provider_approval(), api::ProviderApproval::Approved);
         use common::proto::kompress::common::{record_warning::Kind, provider_warning::Code};
         let Some(Kind::ProviderWarning(warning)) = &document.warnings[0].kind else { panic!() };

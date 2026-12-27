@@ -106,6 +106,7 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
             warnings: None,
             id: "4".into(),
             approval: Some(Approval::Pending),
+            received_at: None,
             updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
         }],
         has_more: false,
@@ -163,7 +164,7 @@ pub(in crate::modules::einvoicing) async fn receive(
             let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
             // Receive the whole page before an optional detail can use up the request budget.
             for item in &page.items {
-                inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
+                inbox.process(&item.id, Some(item), &mut response).await;
             }
             if provider.capabilities().invoice_warnings {
                 for item in page.items.iter_mut().filter(|item| item.warnings.is_none()) {
@@ -285,6 +286,9 @@ async fn checkpoint_attempt<'a>(
     for item in items {
         let at = item.updated_at.ok_or_else(changed)?;
         let mut extra = serde_json::json!({});
+        if let Some(at) = item.received_at {
+            extra["receivedAt"] = serde_json::json!(at);
+        }
         if let Some(warnings) = &item.warnings {
             extra["invoiceWarnings"] = serde_json::json!(warnings);
         }
@@ -297,7 +301,9 @@ async fn checkpoint_attempt<'a>(
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
-             RETURNING provider_approval, provider_updated_at, jsonb_build_object('invoiceWarnings', metadata->'invoiceWarnings')",
+             RETURNING provider_approval, provider_updated_at, jsonb_build_object(
+                 'invoiceWarnings', metadata->'invoiceWarnings', 'senderMismatch', metadata->'senderMismatch'
+             )",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(approval(item.approval) as i32).bind(at.to_sqlx())
@@ -360,12 +366,12 @@ impl Inbox<'_> {
         tx.rollback().await.map_err(crate::error::internal)
     }
 
-    async fn process(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>, response: &mut api::ReceiveDocumentsResponse) {
+    async fn process(&self, id: &str, item: Option<&InboxItem>, response: &mut api::ReceiveDocumentsResponse) {
         let failed = |error| api::ReceiveFailure {
             provider_document_id: id.into(),
             error,
         };
-        match self.take_up(id, warnings).await {
+        match self.take_up(id, item).await {
             Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => {
@@ -403,7 +409,7 @@ impl Inbox<'_> {
 
     /// Keeps a document unless it is kept, then finishes it unless it is
     /// finished.
-    async fn take_up(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>) -> Result<Taken, String> {
+    async fn take_up(&self, id: &str, item: Option<&InboxItem>) -> Result<Taken, String> {
         let message = |status: Status| status.message().to_string();
         let kept = match self.progress(id).await.map_err(message)? {
             Progress::Settled => return Ok(Taken::Settled),
@@ -415,7 +421,10 @@ impl Inbox<'_> {
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(|error| routing::receive_error(self.provider.kind(), error))?;
-                if let Some(warnings) = warnings {
+                if let Some(at) = item.and_then(|item| item.received_at) {
+                    metadata["receivedAt"] = serde_json::json!(at);
+                }
+                if let Some(warnings) = item.and_then(|item| item.warnings.as_deref()) {
                     metadata["invoiceWarnings"] = serde_json::json!(warnings);
                 } else if let Some(fields) = metadata.as_object_mut() {
                     fields.remove("invoiceWarnings");
@@ -497,6 +506,27 @@ impl Settlement<'_> {
         Box::pin(import(self.db, tx, self.indexer, self.writer, self.profile, self.schema_id, claimed))
     }
 
+    // Keep an observed difference separately. A later provider page may omit
+    // warnings or replace its own list entirely. Never rewrite the evidence.
+    async fn route(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        claimed: &storage::Claimed,
+    ) -> Result<Result<(), String>, Status> {
+        match belongs(claimed, self.channel.protocol.postman()) {
+            Ok(Sender::Matches) => Ok(Ok(())),
+            Ok(Sender::Different) => {
+                sqlx::query("UPDATE e_inbox SET metadata = metadata || jsonb_build_object('senderMismatch', TRUE)
+                             WHERE schema_id = $1 AND channel_id = $2 AND id = $3")
+                    .bind(self.schema_id).bind(self.channel.id).bind(id)
+                    .execute(&mut **tx).await.map_err(crate::error::database)?;
+                Ok(Ok(()))
+            }
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
     /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
@@ -527,7 +557,7 @@ impl Settlement<'_> {
             return Ok(None);
         };
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
-        let (import_id, import_error, pending) = match belongs(&claimed) {
+        let (import_id, import_error, pending) = match self.route(&mut tx, id, &claimed).await? {
             Ok(()) => {
                 let imported = self.import(&mut tx, &claimed).await?;
                 (Some(imported.import_id), imported.error, imported.pending)
@@ -590,7 +620,7 @@ pub(in crate::modules::einvoicing) async fn import_again(
         if !claimed.receiver.eq_ignore_ascii_case(&channel.participant_id) {
             return Err(changed());
         }
-        belongs(&claimed).map_err(Status::failed_precondition)?;
+        settlement.route(&mut tx, request.id, &claimed).await?.map_err(Status::failed_precondition)?;
         let imported = settlement.import(&mut tx, &claimed).await?;
         storage::replace_import(&mut tx, request.id, imported.import_id, &imported.error).await?;
         let document = storage::received_summary(&mut tx, &channel, request.id).await?;
@@ -603,10 +633,16 @@ pub(in crate::modules::einvoicing) async fn import_again(
     Ok(document)
 }
 
-fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
+#[derive(Debug, PartialEq, Eq)]
+enum Sender {
+    Matches,
+    Different,
+}
+
+fn belongs(claimed: &storage::Claimed, provider: Kind) -> Result<Sender, String> {
     let Ok(doc) = xml::parse(&claimed.xml) else {
         // Let the XML import record the parse error.
-        return Ok(());
+        return Ok(Sender::Matches);
     };
     let (sender, recipient) = routing::participants(&doc)?;
     let receiver = &claimed.receiver;
@@ -615,17 +651,20 @@ fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
             ("recipient", recipient), ("account", receiver.to_string()),
         ]));
     }
-    for (field, participant, message) in [
-        ("senderParticipantId", sender, "server-postman-route-from"),
-        ("receiverParticipantId", recipient, "server-postman-route-to"),
-    ] {
-        if let Some(value) = claimed.metadata.get(field)
-            && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&participant))
-        {
-            return Err(crate::i18n::text(message));
-        }
+    if let Some(value) = claimed.metadata.get("receiverParticipantId")
+        && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&recipient))
+    {
+        return Err(crate::i18n::text("server-postman-route-to"));
     }
-    Ok(())
+    if let Some(value) = claimed.metadata.get("senderParticipantId")
+        && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&sender))
+    {
+        if provider == Kind::Ipostar && value.as_str().is_some_and(|id| !id.is_empty()) {
+            return Ok(Sender::Different);
+        }
+        return Err(crate::i18n::text("server-postman-route-from"));
+    }
+    Ok(Sender::Matches)
 }
 
 #[cfg(test)]

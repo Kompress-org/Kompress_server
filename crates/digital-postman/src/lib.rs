@@ -182,6 +182,8 @@ pub struct InboxItem {
     pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
     pub approval: Option<Approval>,
+    /// When the receiving postman took custody, independent of later changes.
+    pub received_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
 }
 

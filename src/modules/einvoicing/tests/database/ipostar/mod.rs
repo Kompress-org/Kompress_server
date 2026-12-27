@@ -143,6 +143,38 @@ async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx:
 }
 
 #[sqlx::test(migrations = false)]
+async fn replacement_key_restarts_only_the_inbox_and_keeps_known_documents(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (schema, original) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    storage::keep_received(&mut conn, storage::NewReceived {
+        schema_id: schema, channel_id: original.id, actor, receiver: &original.participant_id,
+        provider_document_id: "73", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+    }).await.unwrap();
+    drop(conn);
+    sqlx::query("UPDATE einvoicing_channels SET inbox_cursor = 'in', outgoing_cursor = 'out', sandbox = TRUE WHERE id = $1")
+        .bind(original.id).execute(&pool).await.unwrap();
+    for (key, expected) in [("working", Some("in")), ("replacement", None)] {
+        let mut draft = original.to_proto(PROFILE);
+        draft.credentials.insert("api_key".into(), key.into());
+        let change = selection(Change::ChangeKey, original.id, &[original.id]);
+        digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+            service::connect_channel(&db, draft, change, no_import()),
+        ).await.unwrap();
+        let (incoming, outgoing, sandbox, xml) = sqlx::query_as::<_, (Option<String>, String, bool, String)>(
+            "SELECT c.inbox_cursor, c.outgoing_cursor, c.sandbox, i.xml
+             FROM einvoicing_channels c JOIN e_inbox i ON i.channel_id = c.id
+             WHERE c.id = $1 AND i.provider_document_id = '73'",
+        ).bind(original.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(incoming.as_deref(), expected);
+        assert_eq!(outgoing, "out");
+        assert!(sandbox);
+        assert_eq!(xml, "<Invoice/>");
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
     fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
         match path {
@@ -1150,7 +1182,7 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
             "/api/v1/inbox" => r#"{"documents":[{"id":73,"updated_at":"2026-12-01T10:00:00Z","warnings":[
                 {"code":"iban_changed","message":"…5671"},{"code":"future","message":"Keep me"}
             ]}],"hasMore":false,"nextCursor":"first"}"#,
-            "/api/v1/inbox/73/evidence" => r#"{"id":73,"direction":"inbound","sender_id":"0245:2020123456",
+            "/api/v1/inbox/73/evidence" => r#"{"id":73,"direction":"inbound","sender_id":"0245:2020999999",
                 "receiver_id":"0245:2020654321","simulated":true}"#,
             "/api/v1/inbox/73/xml" => super::FULL_INVOICE,
             _ => panic!("Unexpected request {path}"),
@@ -1166,7 +1198,9 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     storage::report_links(&db, rbac::SUPERADMIN, &mut result.documents).await.unwrap();
     let document = &result.documents[0];
     assert!(document.settled && document.import_error.is_empty());
-    assert_eq!(document.warnings.len(), 2);
+    assert_eq!(document.warnings.len(), 3);
+    let Some(Kind::ProviderWarning(sender)) = &document.warnings[2].kind else { panic!() };
+    assert_eq!(sender.code(), Code::SenderMismatch);
     let Some(Kind::ProviderWarning(first)) = &document.warnings[0].kind else { panic!() };
     assert_eq!(first.code(), Code::IbanChanged);
     let Some(Kind::ProviderWarning(next)) = &document.warnings[1].kind else { panic!() };
@@ -1213,6 +1247,8 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     }, async {
         let view = answers::open(&db, &input, true, None).await.unwrap();
         let confirmation = answers::Confirmation::read(&api::SendInvoiceAnswerRequest {
+            notify_supplier: true,
+            approval_note: String::new(),
             document: Some(input.clone()),
             revision: view.revision,
             answer: Some(api::InvoiceAnswer {

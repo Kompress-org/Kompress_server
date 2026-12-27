@@ -124,6 +124,7 @@ impl Ipostar<'_> {
             id: NonZeroU64,
             #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
             approval: Option<Approval>,
+            received_at: Option<Timestamp>,
             updated_at: Timestamp,
             warnings: Option<Value>,
             read: Option<Value>,
@@ -149,6 +150,7 @@ impl Ipostar<'_> {
                     downloaded: document.downloaded.and_then(|v| v.as_bool()),
                 },
                 warnings: super::services::warnings(document.warnings.as_ref()),
+                received_at: document.received_at,
                 updated_at: Some(document.updated_at),
             })
             .collect();
