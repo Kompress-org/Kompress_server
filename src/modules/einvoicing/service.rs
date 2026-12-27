@@ -97,15 +97,15 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    pub(super) fn read(input: api::ChannelSelection) -> Result<Self, Status> {
+    pub(super) fn read(input: &api::ChannelSelection) -> Result<Self, Status> {
         let change = ChannelChange::try_from(input.change).map_err(|_| postman::changed())?;
         let waiting = WaitingPolicy::try_from(input.waiting).map_err(|_| postman::changed())?;
         let target = input.target_id;
-        let mut expected = input.expected_active_ids;
         // A single account is normal. Allow a small set of older active accounts.
-        if expected.len() > 64 {
+        if input.expected_active_ids.len() > 64 {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-selection-limit"));
         }
+        let mut expected = input.expected_active_ids.clone();
         expected.sort_unstable();
         if change == ChannelChange::Unspecified || waiting == WaitingPolicy::Unspecified
             || target < 0 || (change == ChannelChange::Connect) != (target == 0)

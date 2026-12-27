@@ -186,7 +186,7 @@ impl Einvoicing for EinvoicingService {
         use put_channel_response::Outcome;
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let input = request.get_ref();
-        let selection = service::Selection::read(input.selection.clone().ok_or_else(postman::changed)?)?;
+        let selection = service::Selection::read(input.selection.as_ref().ok_or_else(postman::changed)?)?;
         let channel = input.channel.as_ref().ok_or_else(postman::changed)?;
         let result = if selection.change == ChannelChange::Rename {
             service::rename(&self.db_pool, channel, &selection).await
