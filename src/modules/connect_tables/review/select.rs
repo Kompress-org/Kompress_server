@@ -70,12 +70,21 @@ impl Eval<'_, '_> {
         Ok(Memory { keys, old, retired, inputs: HashMap::new() })
     }
 
+    pub(super) async fn use_linked(&mut self, group: &api::Group, main: Record) -> Result<()> {
+        self.rows.insert(group.main.clone(), link(main.id));
+        let pick = Selection { row: Some(main), ..Default::default() };
+        let mut picks = HashMap::from([(group.main.clone(), pick)]);
+        self.follow(group, &mut picks, true).await
+    }
+
     // Follow reached_by backwards from a picked receipt, then its card.
     // Repeating the walk for each delivery keeps the two cards distinct.
+    // A row that is already taken may lead to a retired one, which is then left empty.
     async fn follow(
         &mut self,
         group: &api::Group,
         picks: &mut HashMap<String, Selection>,
+        taken: bool,
     ) -> Result<()> {
         for (i, target) in group.targets.iter().enumerate().rev() {
             let Some(via) = &target.reached_by else {
@@ -94,10 +103,11 @@ impl Eval<'_, '_> {
             let Some(parent) = picks.get(&later.key).and_then(|p| p.row.as_ref()) else {
                 continue;
             };
-            let row = if let Some(id) = parent.read(via)?.link_id() {
-                Some(self.store.get(need(&target.table)?.id, id).await?)
-            } else {
-                None
+            let table = need(&target.table)?.id;
+            let row = match parent.read(via)?.link_id() {
+                Some(id) if taken => self.store.get_by_id(table, id, false).await?,
+                Some(id) => Some(self.store.get(table, id).await?),
+                None => None,
             };
             let pick = picks.entry(target.key.clone()).or_default();
             pick.needs_choice = row.is_none();
@@ -145,7 +155,7 @@ impl Eval<'_, '_> {
                 );
             }
         }
-        self.follow(group, &mut picks).await?;
+        self.follow(group, &mut picks, false).await?;
         let mut leave_out = choice == Choice::LeaveOut;
         for t in &group.targets {
             let table = need(&t.table)?.id;
@@ -232,7 +242,7 @@ impl Eval<'_, '_> {
                 targets: picks,
             });
         }
-        self.follow(group, &mut picks).await?;
+        self.follow(group, &mut picks, false).await?;
         let main = picks.get_mut(&group.main).ok_or_else(invalid)?;
         let mut effective = if let Some(row) = &main.row {
             if let Some(back) = &group.link_back

@@ -258,8 +258,17 @@ impl Plan {
                         eval.show_parts(need(&pair.value)?).await?;
                     }
                 }
-                if group.each.is_none() && state == api::RowState::Waiting {
-                    earlier = eval.rows;
+                if group.each.is_none() {
+                    if state == api::RowState::Waiting && row.choice() != api::Choice::LeaveOut {
+                        earlier = eval.rows;
+                    } else if state == api::RowState::Linked
+                        && let Some(main) = doc.linked_main(eval.store, group).await?
+                    {
+                        // Only the stored links decide which rows an already taken group supplies.
+                        eval.answer = &empty;
+                        eval.use_linked(group, main).await?;
+                        earlier = eval.rows;
+                    }
                 }
                 row.source.extend(eval.parts);
                 row.questions = eval.questions;
