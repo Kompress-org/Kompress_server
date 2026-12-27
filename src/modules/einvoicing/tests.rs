@@ -3101,6 +3101,94 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    #[serial_test::serial]
+    async fn distinct_deliveries_warn_on_both_live_records_and_leave_ambiguous_originals_empty(pool: sqlx::PgPool) {
+        use common::proto::kompress::common::record_warning::Kind;
+        use crate::auth::rbac;
+        use serde_json::json;
+
+        let (db, writer) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        if rbac::init_rbac(&pool).await.is_err() {
+            rbac::reload(&pool).await.unwrap();
+        }
+        let (endpoint, seen) = sapi_stub(Box::new(|request, before| {
+            let payload = match request.path.as_str() {
+                "/sapi/document/receive" => return (200, json!({"documents": [
+                    listed("a"), listed("b"), listed("other"), listed("credit"), listed("credit2"), listed("correction")
+                ]}).to_string()),
+                "/sapi/document/receive/a" | "/sapi/document/receive/b" => FULL_INVOICE.to_owned(),
+                "/sapi/document/receive/other" => FULL_INVOICE.replace("2020123456", "2020111111"),
+                "/sapi/document/receive/credit" => FULL_CREDIT_NOTE.to_owned(),
+                "/sapi/document/receive/credit2" => FULL_CREDIT_NOTE.replace("CN-7", " cn-7 ").replace("2027-01-20", "2027-02-01"),
+                "/sapi/document/receive/correction" => FULL_INVOICE.replace("INV-7", "FIX-7").replace("INV-5", "INV-7")
+                    .replace("<cbc:InvoiceTypeCode>380", "<cbc:InvoiceTypeCode>384"),
+                _ => return access_point(request, before),
+            };
+            let id = request.path.rsplit('/').next().unwrap();
+            let mut metadata = listed(id);
+            if id == "other" {
+                metadata["senderParticipantId"] = "0245:2020111111".into();
+            }
+            (200, json!({"metadata": metadata, "payload": payload, "payloadFormat": "XML"}).to_string())
+        })).await;
+        service::put_channel(&db, api::Channel {
+            participant_id: "0245:2020654321".into(), ..outgoing_sapi_channel(endpoint)
+        }).await.unwrap();
+        let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+        let first = receive_documents(&db, writer.actor, &request).await.unwrap();
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert_eq!(first.documents.len(), 6);
+        let again = receive_documents(&db, writer.actor, &request).await.unwrap();
+        assert!(again.documents.is_empty() && again.failures.is_empty());
+        assert_eq!(seen.lock().unwrap().iter().filter(|r| r.path.ends_with("/acknowledge")).count(), 12);
+        let page = async |size| {
+            let mut result = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+                profile_name: PROFILE.into(), channel: CHANNEL.into(), page_size: size, ..Default::default()
+            }).await.unwrap();
+            storage::report_links(&db, rbac::SUPERADMIN, &mut result.documents).await.unwrap();
+            result.documents.reverse();
+            result.documents
+        };
+        let docs = page(0).await;
+        assert_eq!(docs.len(), 6);
+        for doc in &docs {
+            assert!(doc.settled && doc.import_error.is_empty(), "{doc:?}");
+            assert!(doc.record_id.is_some() && doc.archive_id.is_some());
+        }
+        assert_eq!(docs[0].xml_sha256, docs[1].xml_sha256);
+        assert_ne!(docs[3].xml_sha256, docs[4].xml_sha256);
+        for (a, b) in [(0, 1), (1, 0), (3, 4), (4, 3)] {
+            let (doc, other) = (&docs[a], &docs[b]);
+            assert_ne!(doc.record_id, other.record_id);
+            assert_ne!(doc.archive_id, other.archive_id);
+            assert_eq!(doc.warnings.len(), 1);
+            let Kind::SimilarDocument(warning) = doc.warnings[0].kind.as_ref().unwrap();
+            assert_eq!(Some(warning.record_id), other.record_id);
+            assert_eq!(warning.table_name, RECEIVED);
+            assert_eq!(warning.received_at.as_ref(), Some(&other.received_at));
+            let total = warning.total.as_ref().unwrap();
+            assert_eq!(total.currency, "EUR");
+            assert_eq!(total.amount, if a < 2 { "135.30" } else { "12.30" });
+        }
+        assert!(docs[2].warnings.is_empty() && docs[5].warnings.is_empty());
+        // The other credit note is outside the visible page.
+        assert_eq!(page(2).await[0].warnings, docs[4].warnings);
+        for doc in &docs[3..] {
+            let miss = doc.unfilled_links.iter().find(|link| {
+                link.link_column == "Original" && link.reason() == xml_api::XmlLinkMiss::Several
+            }).unwrap();
+            assert_eq!(values(&db, PROFILE, "received_references", miss.row_id, &["Original"]).await, [""]);
+        }
+        sqlx::query("UPDATE xml_profile.received_invoices SET deleted = TRUE WHERE id = $1")
+            .bind(docs[1].record_id.unwrap()).execute(&pool).await.unwrap();
+        let after = page(0).await;
+        assert!(after[0].warnings.is_empty());
+        assert!(after[1].record_id.is_none() && after[1].warnings.is_empty());
+        assert_eq!(after[3].warnings, docs[3].warnings);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn retry_uses_one_archive_and_matches_only_existing_parties(pool: sqlx::PgPool) {
         use crate::modules::einvoicing::postman::inbox::import_again;
         let (db, writer) = setup(&pool, &[]).await;
@@ -3147,10 +3235,29 @@ pub(super) mod database {
         let refs = matching_ids(&db, "received_references", "Invoice", &credit.to_string()).await;
         assert_eq!(refs.len(), 1);
         assert_eq!(values(&db, "global", "received_references", refs[0], &["Original"]).await, [id.to_string()]);
-        let (duplicate, _) = receipt("duplicate", FULL_INVOICE).await;
-        let result = import_again(&db, &indexer, &writer, &duplicate).await.unwrap();
-        assert_eq!(result.import_error, crate::i18n::text("server-27d1d4b6dceb"));
-        assert!(result.record_id.is_none());
+        // Reproduce the old preset, then remove its group through table settings.
+        let table = crate::catalog::repo::tables::id_in_schema(&pool, schema, RECEIVED).await.unwrap().unwrap();
+        let set_groups = async |unique_groups: Vec<td::UniqueGroup>| {
+            crate::table_definition::set_table_unique_groups(&db, td::SetTableUniqueGroupsRequest {
+                profile_name: "global".into(), table_name: RECEIVED.into(), unique_groups,
+                expected_row_version: crate::catalog::repo::tables::row_revision_by_id(&pool, table).await.unwrap().unwrap(),
+            }).await.unwrap();
+        };
+        set_groups(vec![td::UniqueGroup {
+            columns: ["Seller electronic address scheme", "Seller electronic address", "Number", "Issue date"]
+                .into_iter().map(str::to_owned).collect(),
+        }]).await;
+        let (refused, original) = receipt("second", FULL_INVOICE).await;
+        let blocked = import_again(&db, &indexer, &writer, &refused).await.unwrap();
+        assert!(blocked.record_id.is_none() && !blocked.import_error.is_empty());
+        set_groups(vec![]).await;
+        let result = import_again(&db, &indexer, &writer, &refused).await.unwrap();
+        assert!(result.import_error.is_empty());
+        assert_ne!(result.record_id.unwrap(), id);
+        assert_eq!(result.archive_id, Some(original));
+        let error = import_again(&db, &indexer, &writer, &refused).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::AlreadyExists);
+        assert_eq!(error.message(), crate::i18n::text("server-receipt-imported"));
         let (wrong, _) = receipt("wrong", &FULL_INVOICE.replace("2020654321", "1111111111")).await;
         assert!(import_again(&db, &indexer, &writer, &wrong).await.is_err());
     }
@@ -3263,12 +3370,12 @@ pub(super) mod database {
             ids["received_lines"][0].to_string()
         );
 
-        // The same invoice again is refused and kept for review.
+        // A file import is an ordinary insert even when the XML is identical.
         let again = import(RECEIVED_INVOICE, FULL_INVOICE.into()).await;
         let kept = again.import.as_ref().unwrap();
-        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Rejected);
-        assert!(!kept.error.is_empty());
-        assert!(again.record.is_none());
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact);
+        assert!(kept.error.is_empty());
+        assert_ne!(again.record.unwrap().record_id, ids[RECEIVED][0]);
 
         let credit_note = import(RECEIVED_CREDIT_NOTE, FULL_CREDIT_NOTE.into()).await;
         let kept = credit_note.import.as_ref().unwrap();

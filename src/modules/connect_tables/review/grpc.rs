@@ -41,7 +41,13 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let mut store = Store::new(&mut tx, &role);
         store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
         let scope = Scope::review(&mut store, &input.profile, &input.connection).await?;
-        let plan = Plan::compute(&mut store, &scope, &input, Purpose::Preview).await?;
+        let mut plan = Plan::compute(&mut store, &scope, &input, Purpose::Preview).await?;
+        // Ask the source profile, which can differ from the year being reviewed.
+        // A change to a warning must never invalidate the approval digest.
+        let table = need(&scope.definition.source)?.id;
+        let modules = crate::capabilities::for_table_on(store.db, table).await?;
+        plan.review.warnings = modules.record_warnings(store.db, &role, table, &[input.source]).await?
+            .remove(&input.source).unwrap_or_default();
         Ok(Response::new(plan.review))
     }
 
