@@ -94,6 +94,11 @@ pub(super) fn provider_warnings(metadata: &serde_json::Value) -> Vec<RecordWarni
                 WarningCode::Unknown(value) => (Code::Unknown, value),
             };
             RecordWarning { kind: Some(record_warning::Kind::ProviderWarning(ProviderWarning {
+                severity: match code {
+                    Code::IbanChanged | Code::SenderMismatch | Code::NewSupplier =>
+                        common::proto::kompress::common::provider_warning::Severity::Warning,
+                    Code::Unknown => common::proto::kompress::common::provider_warning::Severity::Information,
+                }.into(),
                 code: code.into(), message: warning.message, unknown_code,
             })) }
         }).collect()
@@ -331,4 +336,20 @@ async fn received_list_uses_snapshots_and_readable_earlier_imports(pool: sqlx::P
         assert_eq!((total.amount.as_str(), total.currency.as_str()), ("135.30", "EUR"));
     }
     assert!(page[1].supplier_name.is_empty() && page[1].total.is_none());
+}
+
+#[test]
+fn the_three_provider_warnings_are_marked_for_attention() {
+    use common::proto::kompress::common::provider_warning::Severity;
+    let warnings = provider_warnings(&serde_json::json!({"invoiceWarnings": [
+        {"code":"iban_changed","message":"1"},
+        {"code":"new_supplier","message":"2"},
+        {"code":"sender_mismatch","message":"3"},
+        {"code":"future","message":"4"}
+    ]}));
+    let levels: Vec<_> = warnings.iter().map(|item| {
+        let Some(record_warning::Kind::ProviderWarning(warning)) = &item.kind else { panic!() };
+        warning.severity()
+    }).collect();
+    assert_eq!(levels, [Severity::Warning, Severity::Warning, Severity::Warning, Severity::Information]);
 }
