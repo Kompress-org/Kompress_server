@@ -2,7 +2,7 @@ use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
-    sources::{Document, Scope, ancestor},
+    sources::{Document, Scope, SourcePath, ancestor},
     *,
 };
 use crate::{
@@ -41,7 +41,7 @@ pub(super) struct Line {
 
 impl Line {
     // A manually selected address belongs to the draft until its match keys change.
-    pub fn read(group: &api::Group, root: &Record, row: &Record) -> Result<Self> {
+    pub fn read(group: &api::Group, path: &SourcePath<'_>, row: &Record) -> Result<Self> {
         let mut line = Self {
             group: group.key.clone(),
             source: row.id,
@@ -50,12 +50,7 @@ impl Line {
         for target in &group.targets {
             for pair in target.find.iter().flat_map(|m| &m.pairs) {
                 if let Kind::Source(c) = need(&need(&pair.value)?.kind)? {
-                    let source = if need(&c.table)?.id == root.table {
-                        root
-                    } else {
-                        row
-                    };
-                    let value = source.read(c)?;
+                    let value = path.read(row, c)?;
                     let key = value.link_id().map_or(value, link);
                     line.keys
                         .entry(target.key.clone())
@@ -749,25 +744,19 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
-                    let sources = if !target.can_create {
+                    let lookup = if !target.can_create {
                         document.load_path(&mut store, &root, row_path(group), true, None).await?;
-                        document.rows(&root, group)
+                        Some(document.source_path(&root, group))
                     } else {
-                        std::slice::from_ref(&root)
+                        None
                     };
                     for line in taken.rows.iter_mut().filter(|r| r.group == group.key) {
-                        let id = if target.can_create {
-                            let Some(&id) = line.targets.get(&target.key) else { continue };
-                            if write::revision(store.db, table.id, id).await?.is_none() {
-                                continue;
-                            }
-                            id
-                        } else {
-                            let source = sources.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
+                        let id = if let Some(path) = &lookup {
+                            let source = path.rows.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
                             let mut rows = earlier.clone();
                             rows.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                             let mut eval = Eval {
-                                store: &mut store, root: &root, source, sources, rows,
+                                store: &mut store, path, source, rows,
                                 answer: &api::Answer::default(), numbers: &mut Default::default(),
                                 parts: vec![], defaults: Default::default(), questions: vec![],
                                 missing_result: false, allow_fixed: true,
@@ -775,6 +764,12 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             let found = eval.find(table.id, &target.find, None, &[]).await?;
                             let id = found.agreed().ok_or_else(missing)?.id;
                             line.targets.insert(target.key.clone(), id);
+                            id
+                        } else {
+                            let Some(&id) = line.targets.get(&target.key) else { continue };
+                            if write::revision(store.db, table.id, id).await?.is_none() {
+                                continue;
+                            }
                             id
                         };
                         plan.edits.push(plan::Edit {

@@ -73,7 +73,7 @@ impl Eval<'_, '_> {
         let via = need(&spec.via)?;
         let children = self
             .store
-            .rows(need(&via.table)?.id, Filter::linked(via, self.root.id))
+            .rows(need(&via.table)?.id, Filter::linked(via, self.path.root.id))
             .await?;
         if children.is_empty() {
             return Ok(Cell::Money(base));
@@ -82,12 +82,11 @@ impl Eval<'_, '_> {
         // Match against the whole group, including lines that were left out
         // or already linked. Multiple alternatives can name the same child.
         let mut groups = vec![vec![]; children.len()];
-        for (index, source) in self.sources.iter().enumerate() {
+        for (index, source) in self.path.rows.iter().enumerate() {
             let mut line = Eval {
                 store: self.store,
-                root: self.root,
+                path: self.path,
                 source,
-                sources: self.sources,
                 parts: vec![],
                 answer: self.answer,
                 rows: self.rows.clone(),
@@ -120,7 +119,7 @@ impl Eval<'_, '_> {
         let zero = money::zero(base.currency().iso_alpha_code)?;
         let mut discounts = BTreeMap::new();
         for (child, rows) in children.iter().zip(groups) {
-            if rows.iter().any(|&i| self.sources[i].id == self.source.id)
+            if rows.iter().any(|&i| self.path.rows[i].id == self.source.id)
                 && let Cell::Money(value) = child.read(need(&spec.column)?)?
             {
                 let total = discounts.entry(rows).or_insert(zero);
@@ -132,7 +131,7 @@ impl Eval<'_, '_> {
             let mut previous = zero;
             let mut total = zero;
             for index in rows {
-                let row = &self.sources[index];
+                let row = &self.path.rows[index];
                 if let Cell::Money(value) = row.read(amount)? {
                     total = money::add(total, value)?;
                     if row.id < self.source.id {

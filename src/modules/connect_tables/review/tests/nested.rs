@@ -28,7 +28,7 @@ async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
         db,
         YEAR,
         "review_entries",
-        &[("Code", "text"), ("Type", "text")],
+        &[("Code", "text"), ("Type", "text"), ("Product", "text"), ("Attribute", "text")],
     )
     .await;
     let def = serde_json::from_value(json!({
@@ -86,12 +86,20 @@ async fn nested_review(pool: PgPool) {
 }
 
 async fn review(pool: PgPool) {
-    let (f, def) = fixture(pool).await;
+    let (f, mut def) = fixture(pool).await;
+    let pairs = &mut def.groups[0].targets[0].pairs;
+    for (field, table, column) in [("Product", "review_lines", "Code"), ("Attribute", "review_parts", "Name")] {
+        pairs.push(serde_json::from_value(json!({
+            "column": {"name": field},
+            "value": {"kind": {"Source": {"table": {"name": table, "global": true}, "name": column}}}
+        })).unwrap());
+    }
     let mut saved = save(&f, def).await.unwrap();
     assert!(saved.groups[0].through.iter().all(|c| c.id > 0));
     let unrelated = f.invoice("380", "A").await;
-    let mut doc = f.invoice("380", "B").await;
-    let (_, leaf) = detail(&f, doc.answers[0].source_row, "B1").await;
+    let mut doc = f.invoice("380", "Chair").await;
+    let (part, leaf) = detail(&f, doc.answers[0].source_row, "Blue").await;
+    edit(&f, "review_parts", part, "Name", text("Colour")).await;
     doc.connection = saved.name.clone();
     doc.answers = vec![api::Answer {
         group: "details".into(),
@@ -155,10 +163,11 @@ async fn review(pool: PgPool) {
         .insert(
             "global",
             "review_lines",
-            &[("Code", text("C")), ("Document", link(doc.source))],
+            &[("Code", text("Table")), ("Document", link(doc.source))],
         )
         .await;
-    let (_, second) = detail(&f, line, "C1").await;
+    let (other_part, second) = detail(&f, line, "Brown").await;
+    edit(&f, "review_parts", other_part, "Name", Cell::Empty).await;
     detail(&f, unrelated.answers[0].source_row, "A1").await;
     doc.answers.clear();
     let shown = f.preview(&doc).await.unwrap();
@@ -166,12 +175,20 @@ async fn review(pool: PgPool) {
         shown.rows.iter().map(|r| r.source_row).collect::<Vec<_>>(),
         [leaf, second]
     );
+    // The second part has no name. It must not borrow the first one's only nonempty value.
+    assert_eq!(shown.rows[1].targets[0].cells[3].after, Some(Cell::Empty.to_proto()));
     let allowed = f.allow(&doc, &shown).await.unwrap();
     assert_eq!(allowed.rows.len(), 2);
     let entry = preset::stored_row(&f, &allowed.rows[0]).await;
     assert_eq!(entry["Detail"], leaf.to_string());
-    assert_eq!(entry["Code"], "B1");
+    assert_eq!(entry["Code"], "Blue");
+    assert_eq!(entry["Product"], "Chair");
+    assert_eq!(entry["Attribute"], "Colour");
     assert_eq!(entry["Type"], "380");
+    let entry = preset::stored_row(&f, &allowed.rows[1]).await;
+    assert_eq!(entry["Detail"], second.to_string());
+    assert_eq!(entry["Code"], "Brown");
+    assert_eq!(entry["Product"], "Table");
     assert!(
         f.preview(&doc)
             .await
@@ -211,6 +228,14 @@ async fn nested_paths(pool: PgPool) {
 async fn paths(pool: PgPool) {
     let (f, mut def) = fixture(pool).await;
     let mut wrong = def.clone();
+    wrong.groups[0].targets[0].pairs[0].value = Some(serde_json::from_value(json!({
+        "kind": {"Source": {"table": {"name": "review_firms"}, "name": "Tax"}}
+    })).unwrap());
+    assert_eq!(
+        save(&f, wrong).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut wrong = def.clone();
     wrong.groups[0].through.swap(0, 1);
     assert_eq!(
         save(&f, wrong).await.unwrap_err().code(),
@@ -224,6 +249,30 @@ async fn paths(pool: PgPool) {
     );
     let mut wrong = def.clone();
     wrong.groups[0].through[0].name = "Name".into();
+    assert_eq!(
+        save(&f, wrong).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+
+    // Both links exist, but going back through the document's main line would
+    // give a source column on the same table two possible owners.
+    crate::table_definition::add_table_columns(&f.api.db, td::AddTableColumnsRequest {
+        profile_name: "global".into(),
+        table_name: "review_documents".into(),
+        columns: vec![td::ColumnDefinition {
+            name: "Main line".into(),
+            field_type: "link(review_lines)".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    let mut wrong = def.clone();
+    wrong.groups[0].through.push(api::Column {
+        table: def.source.clone(),
+        name: "Main line".into(),
+        ..Default::default()
+    });
+    wrong.groups[0].through.push(def.groups[0].through[1].clone());
     assert_eq!(
         save(&f, wrong).await.unwrap_err().code(),
         Code::InvalidArgument
@@ -339,6 +388,11 @@ async fn nested_follow(pool: PgPool) {
 
 async fn follow(pool: PgPool) {
     let (f, mut def) = fixture(pool).await;
+    let code = def.groups[0].targets[0].pairs[0].value.as_mut().unwrap();
+    code.only_when.push(serde_json::from_value(json!({
+        "column": {"table": {"name": "review_parts", "global": true}, "name": "Name"},
+        "values": ["part"]
+    })).unwrap());
     follow_header(&mut def);
     let saved = save(&f, def).await.unwrap();
     let entries = async || entries(&f, &saved.groups[1].targets[0]).await;
@@ -357,6 +411,8 @@ async fn follow(pool: PgPool) {
     assert_eq!(entries().await, [(text("original"), text("381"))]);
     edit(&f, "review_details", leaf, "Code", text("changed")).await;
     assert_eq!(entries().await, [(text("changed"), text("381"))]);
+    edit(&f, "review_parts", part, "Name", text("other")).await;
+    assert_eq!(entries().await, [(Cell::Empty, text("381"))]);
     edit(&f, "review_parts", part, "Line", Cell::Empty).await;
     assert!(entries().await.is_empty());
 }

@@ -26,6 +26,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         catalog,
         source: source.id,
         current: source,
+        through: &[],
         target: 0,
         rows: HashMap::new(),
         asks: HashMap::new(),
@@ -44,15 +45,20 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             return Err(invalid());
         }
         let mut parent = source.id;
+        let mut path = HashSet::from([source.id]);
         for link in super::super::row_path(group).rev() {
             let table = require(&link.table)?.id;
             let column = catalog.column(link, table)?;
+            // A source column identifies its row by table, so it must occur only once on this path.
+            if !path.insert(table) {
+                return Err(problem("server-connect-reference", &link.name));
+            }
             if column.field_type.link_target().is_none() || column.linked_table_id != Some(parent) {
                 return Err(problem("server-connect-type", &link.name));
             }
-            sources.insert(table);
             parent = table;
         }
+        sources.extend(path);
     }
     let mut groups = HashSet::new();
     let mut keys = HashSet::new();
@@ -66,6 +72,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             None => source,
         };
         scope.current = current;
+        scope.through = &group.through;
         scope.each = group.each.is_some();
         scope.asks.clear();
         let main = group

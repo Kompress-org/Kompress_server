@@ -127,6 +127,7 @@ pub(super) struct Scope<'a> {
     pub catalog: &'a Catalog,
     pub source: i64,
     pub current: &'a api::Table,
+    pub through: &'a [api::Column],
     pub target: i64,
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
@@ -137,7 +138,9 @@ pub(super) struct Scope<'a> {
 impl Scope<'_> {
     fn source_column(&self, column: &api::Column) -> Result<&StoredColumn, Status> {
         let table = require(&column.table)?.id;
-        if table != self.current.id && table != self.source {
+        if table != self.current.id && table != self.source
+            && !self.through.iter().any(|link| link.table.as_ref().is_some_and(|t| t.id == table))
+        {
             return Err(problem("server-connect-reference", &column.name));
         }
         self.catalog.column(column, table)

@@ -27,6 +27,32 @@ pub(super) struct Document {
     states: BTreeMap<(i64, i64), api::RowState>,
 }
 
+pub(super) struct SourcePath<'a> {
+    pub root: &'a Record,
+    pub rows: &'a [Record],
+    parents: Vec<(&'a api::Column, &'a [Record])>,
+}
+
+impl SourcePath<'_> {
+    pub fn read(&self, source: &Record, column: &api::Column) -> Result<Cell> {
+        let table = need(&column.table)?.id;
+        if table == self.root.table {
+            return self.root.read(column);
+        }
+        let mut row = source;
+        for &(link, parents) in &self.parents {
+            if row.table == table {
+                break;
+            }
+            let id = row.read(link)?.link_id().ok_or_else(missing)?;
+            // Store loads each level in row id order.
+            let index = parents.binary_search_by_key(&id, |parent| parent.id).map_err(|_| missing())?;
+            row = &parents[index];
+        }
+        row.read(column)
+    }
+}
+
 pub(super) async fn ancestor(
     store: &mut Store<'_>,
     mut id: i64,
@@ -80,8 +106,13 @@ impl Document {
         Ok(key)
     }
 
-    pub fn rows<'a>(&'a self, root: &'a Record, group: &api::Group) -> &'a [Record] {
-        self.path_rows(root, row_path(group))
+    pub fn source_path<'a>(&'a self, root: &'a Record, group: &'a api::Group) -> SourcePath<'a> {
+        let rows = self.path_rows(root, row_path(group));
+        // Each link leads to the rows loaded by the remaining path to the root.
+        let parents = row_path(group).take(group.through.len()).enumerate()
+            .map(|(i, link)| (link, self.path_rows(root, group.through[i..].iter())))
+            .collect();
+        SourcePath { root, rows, parents }
     }
 
     fn path_rows<'a, 'b>(&'a self, root: &'a Record, path: impl DoubleEndedIterator<Item = &'b api::Column>) -> &'a [Record] {
@@ -250,8 +281,6 @@ impl Scope {
         for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
             mapped.insert(doc.load_path(store, root, track.path.iter(), self.definition.follow, deleting).await?);
         }
-        // Intermediate rows alone do not count as linked or left out.
-        doc.children.retain(|key, _| mapped.contains(key));
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.
         for track in &self.tracks {
@@ -299,12 +328,9 @@ impl Scope {
                 doc.states.insert((table, id), api::RowState::Linked);
             }
         }
-        let mut tables = Vec::new();
-        let mut ids = Vec::new();
-        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
-            tables.push(row.table);
-            ids.push(row.id);
-        }
+        // Intermediate rows supply parent values but only mapped rows can be left out.
+        let rows = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten());
+        let (tables, ids): (Vec<_>, Vec<_>) = rows.clone().map(|row| (row.table, row.id)).unzip();
         let left_out: BTreeMap<(i64, i64), String> = sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT l.source_table_id, l.source_row_id, s.name
              FROM connect_tables_left_out l
@@ -320,7 +346,7 @@ impl Scope {
         .into_iter()
         .map(|(table, row, owner)| ((table, row), owner))
         .collect();
-        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
+        for row in rows {
             if let Some(owner) = left_out.get(&(row.table, row.id)) {
                 if *owner != self.definition.profile {
                     doc.summary.taken_by = owner.clone();
@@ -357,7 +383,7 @@ impl Scope {
             .iter()
             .filter(|g| !tracked || g.link_back.is_some() || g.can_leave_out)
         {
-            for row in doc.rows(root, group) {
+            for row in doc.path_rows(root, row_path(group)) {
                 states.insert((row.table, row.id), doc.state(group, row));
             }
         }
