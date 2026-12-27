@@ -1,6 +1,7 @@
 //! A buyer's answer belongs to one settled invoice and its original account.
 mod history;
 mod rules;
+mod sending;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -59,8 +60,9 @@ fn failure(error: Failure) -> State {
 
 impl Invoice {
     fn view(&self, state: State, may_answer: bool) -> Result<api::InvoiceAnswers, Status> {
-        self.journal
-            .view(self.received, self.revision, state, may_answer)
+        let mut view = self.journal.view(self.received, self.revision, state, may_answer)?;
+        view.history_unreadable = self.history_unreadable;
+        Ok(view)
     }
 
     async fn refresh(
@@ -73,15 +75,31 @@ impl Invoice {
         if self.journal.sandbox.is_some() && self.journal.sandbox != sandbox {
             return Ok(State::Incomplete);
         }
-        let rows = match provider.invoice_answers(&self.remote).await {
-            Ok(rows) => rows,
-            Err(error) => return Ok(failure(error)),
-        };
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
-        if next.reconcile(rows).is_err() {
-            return Ok(State::Incomplete);
-        }
+        self.history_unreadable = match provider.invoice_answers(&self.remote).await {
+            Ok(mut history) => {
+                let count = history.items.len();
+                history.items.retain(|row| rules::valid(&row.answer));
+                let partial = history.incomplete || history.items.len() != count;
+                // A missing row could be a second match for our lost POST.
+                if partial && let Some(id) = next.unresolved()
+                    && let Some(held) = next.entries.iter().find(|entry| entry.attempt == Some(id))
+                {
+                    history.items.retain(|row| row.answer != held.answer || row.receipt.id == held.receipt.id);
+                }
+                let mut merged = next.clone();
+                let inconsistent = merged.reconcile(history.items).is_err();
+                if !inconsistent {
+                    next = merged;
+                }
+                if partial || inconsistent {
+                    tracing::warn!(fields = ?history.fields, "Unrecognized invoice answer history");
+                }
+                partial || inconsistent
+            }
+            Err(_) => true,
+        };
         next.decision = match provider.invoice_decision(&self.remote).await {
             Ok(decision) => decision,
             Err(error) => return Ok(failure(error)),
@@ -126,7 +144,7 @@ pub(super) async fn open(
                     Code::Aborted => return Err(status),
                     _ => State::Offline,
                 };
-                return invoice.view(state, false);
+                return invoice.view(state, may_answer);
             }
         };
     let state = invoice.refresh(db, profile, provider, sandbox).await?;
@@ -134,7 +152,7 @@ pub(super) async fn open(
         return invoice.view(state, may_answer);
     };
     if state != State::Current || !may_answer {
-        return invoice.view(state, false);
+        return invoice.view(state, may_answer);
     }
     if invoice.revision != Some(confirmation.revision) {
         return invoice.view(State::Changed, true);
@@ -145,6 +163,7 @@ pub(super) async fn open(
 
     let mut next = invoice.journal.clone();
     let attempt = next.reserve(confirmation.actor, confirmation.answer.clone());
+    let _sending = sending::Guard::start(attempt);
     invoice.replace(db, profile, next).await?;
     let outcome = provider
         .answer_invoice(
@@ -167,6 +186,7 @@ pub(super) async fn open(
             AnswerDelivery::Conflict | AnswerDelivery::NotSupported
         );
     invoice.finish(db, attempt, outcome).await?;
+    drop(_sending);
     if conflict {
         let state = invoice.refresh(db, profile, provider, sandbox).await?;
         return invoice.view(
@@ -179,4 +199,35 @@ pub(super) async fn open(
         );
     }
     invoice.view(State::Current, true)
+}
+
+pub(super) async fn resolve(
+    db: &DatabaseContext,
+    input: &api::ResolveInvoiceAnswerRequest,
+    actor: Uuid,
+) -> Result<api::InvoiceAnswers, Status> {
+    let document = input.document.as_ref().ok_or_else(invalid)?;
+    let finding = match input.finding() {
+        api::InvoiceAnswerFinding::Sent => history::Finding::Sent,
+        api::InvoiceAnswerFinding::NotSent => history::Finding::NotSent,
+        api::InvoiceAnswerFinding::Unspecified => return Err(invalid()),
+    };
+    let revision: Uuid = input.revision.parse().map_err(|_| invalid())?;
+    // A portal result published since the form was opened takes precedence.
+    let mut latest = open(db, document, true, None).await?;
+    if latest.revision != input.revision || !latest.can_resolve {
+        latest.state = State::Changed.into();
+        return Ok(latest);
+    }
+    let mut invoice = Invoice::load(db, document).await?;
+    if invoice.revision != Some(revision) {
+        return Err(postman::changed());
+    }
+    let name = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = $1")
+        .bind(actor).fetch_one(db.pool()).await.map_err(crate::error::database)?;
+    let mut next = invoice.journal.clone();
+    next.resolve(history::Resolution { actor, name, recorded_at: Timestamp::now(), finding })?;
+    invoice.replace(db, &document.profile_name, next).await?;
+    invoice.history_unreadable = latest.history_unreadable;
+    invoice.view(latest.state(), true)
 }

@@ -124,7 +124,7 @@ fn first_answer_skips_weekends() {
 }
 
 #[test]
-fn unknown_and_queued_block_until_history_confirms_dispatch() {
+fn unknown_blocks_and_queued_reserves_a_step() {
     let mut journal = Journal::default();
     journal.reserve(Uuid::new_v4(), draft(Accepted));
     let now = Timestamp::now();
@@ -151,7 +151,8 @@ fn unknown_and_queued_block_until_history_confirms_dispatch() {
     journal
         .reconcile(vec![row(7, AnswerDelivery::Queued)])
         .unwrap();
-    assert!(!journal.allows(Paid));
+    assert!(journal.allows(Paid));
+    assert!(!journal.allows(Accepted));
     journal
         .reconcile(vec![row(7, AnswerDelivery::Sent)])
         .unwrap();
@@ -565,4 +566,41 @@ async fn a_portal_answer_supersedes_an_open_confirmation(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(page.documents[0].answer_summary, result.summary);
+}
+
+#[sqlx::test(migrations = false)]
+async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) {
+    fn unfamiliar(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path.ends_with("/responses") {
+            return (StatusCode::OK, r#"{"different":[{"status":"new"}]}"#.into());
+        }
+        if path.ends_with("/approve") {
+            return (StatusCode::BAD_GATEWAY, String::new());
+        }
+        reply(path, body)
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(unfamiliar, async {
+        let mut view = open(&db, &input, true, None).await.unwrap();
+        assert!(view.history_unreadable);
+        for finding in [api::InvoiceAnswerFinding::NotSent, api::InvoiceAnswerFinding::Sent] {
+            assert!(view.allowed.contains(&(api::AnswerStatus::Accepted as i32)));
+            let lost = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
+            assert!(lost.allowed.is_empty() && lost.can_resolve);
+            let request = api::ResolveInvoiceAnswerRequest {
+                document: Some(input.clone()), revision: lost.revision, finding: finding.into(),
+            };
+            view = resolve(&db, &request, actor).await.unwrap();
+            let saved = view.history.last().unwrap().resolution.as_ref().unwrap();
+            assert_eq!(saved.finding(), finding);
+            assert_eq!(saved.recorded_by, "xml-test");
+            assert!(saved.recorded_at.parse::<Timestamp>().is_ok());
+            assert!(!view.can_resolve);
+            assert_eq!(resolve(&db, &request, actor).await.unwrap().state(), State::Changed);
+        }
+        assert_eq!(view.allowed, [api::AnswerStatus::Paid as i32]);
+        let again = open(&db, &input, true, None).await.unwrap();
+        assert!(again.history_unreadable);
+        assert_eq!(again.history, view.history);
+    }).await;
 }

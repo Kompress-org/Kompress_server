@@ -496,6 +496,17 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(answers::open(&self.db_pool, document, true, Some(confirmed)).await?))
     }
 
+    async fn resolve_invoice_answer(
+        &self,
+        request: Request<ResolveInvoiceAnswerRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
+        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
+        Ok(Response::new(answers::resolve(&self.db_pool, input, actor).await?))
+    }
+
     async fn import_received_again(
         &self,
         request: Request<GetReceivedDocumentRequest>,

@@ -12,7 +12,7 @@ use crate::{
     http::{bounded_bytes, client, contains_nul},
 };
 
-mod account;
+pub(super) mod account;
 pub use account::*;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -126,7 +126,7 @@ pub struct DownloadHistory {
 pub const PDF_LIMIT: usize = 16 * 1024 * 1024;
 
 impl Provider<'_> {
-    async fn inbox_detail(&self, id: &str) -> Result<Value, Failure> {
+    pub(super) async fn inbox_detail(&self, id: &str) -> Result<Value, Failure> {
         let provider = self.native()?;
         let mut url = provider.url(&["inbox", sync::provider_id(id)?]);
         url.query_pairs_mut().append_pair("silentDownload", "true");

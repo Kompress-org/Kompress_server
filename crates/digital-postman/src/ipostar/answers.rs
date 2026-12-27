@@ -328,10 +328,15 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
     })
 }
 
-// The guide documents the history endpoint but gives no row example.
-// Require both business and transport codes, a stable id and a timestamp.
-// Never treat an unrecognized or partial listing as an empty history.
-fn history(body: &str) -> Result<Vec<HistoryItem>, Failure> {
+// Keep recognizable rows even when the provider adds a different row shape.
+#[derive(Debug, Default)]
+pub struct AnswerHistory {
+    pub items: Vec<HistoryItem>,
+    pub incomplete: bool,
+    pub fields: std::collections::BTreeSet<String>,
+}
+
+fn history(body: &str, key: &str) -> AnswerHistory {
     #[derive(Deserialize)]
     struct Row {
         #[serde(alias = "createdAt")]
@@ -348,31 +353,31 @@ fn history(body: &str) -> Result<Vec<HistoryItem>, Failure> {
         #[serde(flatten)]
         notification: Notification,
     }
-    #[derive(Deserialize)]
-    struct Listing {
-        #[serde(alias = "items")]
-        responses: Vec<JsonObject<Row>>,
-        #[serde(default, rename = "hasMore")]
-        has_more: bool,
-    }
-    let rows = if body.trim_start().starts_with('[') {
-        serde_json::from_str::<Vec<JsonObject<Row>>>(body)
-            .map_err(|_| Failure::invalid_response())?
-    } else {
-        let listing: Listing = object(body)?;
-        if listing.has_more {
-            return Err(Failure::invalid_response());
-        }
-        listing.responses
+    let mut result = AnswerHistory::default();
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        result.incomplete = true;
+        return result;
     };
+    super::services::account::shape(&value, &mut result.fields, 0);
+    result.fields.retain(|name| !name.contains(key));
+    let Some(rows) = value.as_array().or_else(|| value["responses"].as_array())
+        .or_else(|| value["items"].as_array()) else {
+        result.incomplete = true;
+        return result;
+    };
+    result.incomplete = value.get("hasMore").is_some_and(|more| more.as_bool() != Some(false));
     let mut ids = std::collections::BTreeSet::new();
-    let mut result = Vec::new();
-    for JsonObject(row) in rows {
+    for item in rows {
+        let Ok(JsonObject(row)) = serde_json::from_value::<JsonObject<Row>>(item.clone()) else {
+            result.incomplete = true;
+            continue;
+        };
         let receipt = row.notification.receipt();
-        if !ids.insert(receipt.id.ok_or_else(Failure::invalid_response)?) {
-            return Err(Failure::invalid_response());
+        if !receipt.id.is_some_and(|id| ids.insert(id)) || crate::http::contains_nul(item) {
+            result.incomplete = true;
+            continue;
         }
-        result.push(HistoryItem {
+        result.items.push(HistoryItem {
             created_at: row.created_at,
             answer: Answer {
                 status: row.response_code,
@@ -382,25 +387,21 @@ fn history(body: &str) -> Result<Vec<HistoryItem>, Failure> {
             receipt,
         });
     }
-    result.sort_by_key(|row| (row.created_at, row.receipt.id));
-    Ok(result)
+    result.items.sort_by_key(|row| (row.created_at, row.receipt.id));
+    result
 }
 
 impl Provider<'_> {
     pub async fn invoice_decision(&self, id: &str) -> Result<Decision, Failure> {
-        let provider = self.native()?;
-        let mut url = provider.url(&["inbox", provider_id(id)?]);
-        url.query_pairs_mut().append_pair("silentDownload", "true");
-        let body = provider.request(url, Request::Get).await?.body;
-        Ok(document(&body, id)?.decision)
+        serde_json::from_value(self.inbox_detail(id).await?).map_err(|_| Failure::invalid_response())
     }
 
-    pub async fn invoice_answers(&self, id: &str) -> Result<Vec<HistoryItem>, Failure> {
+    pub async fn invoice_answers(&self, id: &str) -> Result<AnswerHistory, Failure> {
         let provider = self.native()?;
         let body = provider
             .get(&["inbox", provider_id(id)?, "responses"])
             .await?;
-        history(&body)
+        Ok(history(&body, provider.api_key))
     }
 
     /// One POST. A transport or decoding error after dispatch is indeterminate.

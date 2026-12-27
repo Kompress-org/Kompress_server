@@ -19,6 +19,21 @@ pub(super) struct Entry {
     pub answer: Answer,
     pub receipt: Receipt,
     pub saved_decision: Option<Decision>,
+    pub resolution: Option<Resolution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct Resolution {
+    pub actor: Uuid,
+    pub name: String,
+    pub recorded_at: Timestamp,
+    pub finding: Finding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Finding {
+    Sent,
+    NotSent,
 }
 
 impl Entry {
@@ -52,8 +67,36 @@ impl Entry {
 impl Journal {
     pub fn allows(&self, next: AnswerStatus) -> bool {
         self.entries.iter().all(|entry| {
-            !entry.pending() && (!entry.communicated() || rules::may_follow(&entry.answer, next))
+            match entry.receipt.delivery {
+                AnswerDelivery::Unknown => entry.attempt.is_none(),
+                AnswerDelivery::Queued | AnswerDelivery::Sent | AnswerDelivery::Sandbox => {
+                    rules::may_follow(&entry.answer, next)
+                }
+                _ => true,
+            }
         })
+    }
+
+    pub fn unresolved(&self) -> Option<Uuid> {
+        self.entries.iter().rev().find(|entry| entry.attempt.is_some())
+            .filter(|entry| entry.receipt.delivery == AnswerDelivery::Unknown)
+            .and_then(|entry| entry.attempt)
+    }
+
+    pub fn resolve(&mut self, resolution: Resolution) -> Result<(), tonic::Status> {
+        let attempt = self.unresolved().ok_or_else(super::invalid)?;
+        if super::sending::active(attempt) {
+            return Err(super::invalid());
+        }
+        let entry = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt))
+            .ok_or_else(super::invalid)?;
+        entry.receipt.delivery = match (resolution.finding, self.sandbox) {
+            (Finding::NotSent, _) => AnswerDelivery::NotSent,
+            (Finding::Sent, Some(true)) => AnswerDelivery::Sandbox,
+            (Finding::Sent, _) => AnswerDelivery::Sent,
+        };
+        entry.resolution = Some(resolution);
+        Ok(())
     }
 
     pub fn can_send(&self, answer: &Answer) -> bool {
@@ -73,6 +116,7 @@ impl Journal {
             answer,
             receipt: Receipt::new(AnswerDelivery::Unknown),
             saved_decision: None,
+            resolution: None,
         });
         attempt
     }
@@ -147,6 +191,7 @@ impl Journal {
                     answer: row.answer,
                     receipt: normalize(row.receipt, self.sandbox),
                     saved_decision: None,
+                    resolution: None,
                 });
             }
         }

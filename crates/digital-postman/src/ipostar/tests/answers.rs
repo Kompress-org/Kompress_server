@@ -157,11 +157,23 @@ async fn silent_decision_and_complete_history_only() {
         Some(Approval::Pending)
     );
     let rows = provider.invoice_answers("7").await.unwrap();
-    assert_eq!(rows[0].answer.reason_code, Some(AnswerReason::Reference));
-    assert!(provider.invoice_answers("7").await.is_err());
-    assert!(provider.invoice_answers("7").await.is_err());
+    assert_eq!(rows.items[0].answer.reason_code, Some(AnswerReason::Reference));
+    assert!(provider.invoice_answers("7").await.unwrap().incomplete);
+    assert!(provider.invoice_answers("7").await.unwrap().incomplete);
     assert!(provider.invoice_decision("7").await.is_err());
     let requests = calls.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/inbox/7?silentDownload=true "));
     assert!(requests[1].starts_with("GET /api/v1/inbox/7/responses "));
+}
+
+#[tokio::test]
+async fn partial_history_keeps_known_rows_and_logs_only_shape() {
+    let (url, calls) = mock(vec![response(r#"{"responses":[{"id":88,"response_code":"AP","status":"SENT","created_at":"2026-11-30T09:15:00Z"},{"unknown":"private text","nested":{"amount":123456}}]}"#)]).await;
+    let history = test_provider(&url).invoice_answers("7").await.unwrap();
+    assert!(history.incomplete);
+    assert_eq!(history.items.len(), 1);
+    assert!(history.fields.contains("unknown: string"));
+    assert!(history.fields.contains("amount: number"));
+    assert!(!history.fields.iter().any(|field| field.contains("private") || field.contains("123456")));
+    calls.await.unwrap();
 }

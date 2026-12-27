@@ -148,6 +148,14 @@ impl Entry {
             message_id: self.receipt.message_id.clone().unwrap_or_default(),
             saved_decision: self.saved_decision.as_ref().map(decision),
             retry_after_seconds: self.receipt.retry_after,
+            resolution: self.resolution.as_ref().map(|record| api::InvoiceAnswerResolution {
+                finding: match record.finding {
+                    super::history::Finding::Sent => api::InvoiceAnswerFinding::Sent,
+                    super::history::Finding::NotSent => api::InvoiceAnswerFinding::NotSent,
+                }.into(),
+                recorded_by: record.name.clone(),
+                recorded_at: record.recorded_at.to_string(),
+            }),
         }
     }
 }
@@ -188,6 +196,8 @@ impl Journal {
             allowed,
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
+            history_unreadable: false,
+            can_resolve: may_answer && self.unresolved().is_some_and(|id| !super::sending::active(id)),
         })
     }
 }

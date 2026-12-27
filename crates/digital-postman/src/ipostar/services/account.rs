@@ -76,7 +76,7 @@ impl Provider<'_> {
     }
 }
 
-fn shape(value: &Value, fields: &mut BTreeSet<String>, depth: usize) {
+pub(in crate::ipostar) fn shape(value: &Value, fields: &mut BTreeSet<String>, depth: usize) {
     if depth > 4 || fields.len() >= 80 {
         return;
     }

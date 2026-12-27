@@ -22,6 +22,7 @@ pub(super) struct Invoice {
     pub received: Timestamp,
     pub revision: Option<Uuid>,
     pub journal: Journal,
+    pub history_unreadable: bool,
     approval: Option<i32>,
     updated: Option<Timestamp>,
 }
@@ -81,6 +82,7 @@ impl Invoice {
             received: row.get::<jiff_sqlx::Timestamp, _>("received_at").to_jiff(),
             revision: row.get("revision"),
             journal,
+            history_unreadable: false,
             approval,
             updated: row
                 .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
@@ -114,7 +116,14 @@ impl Invoice {
             || journal != self.journal
             || approval != Some(wire::approval(journal.decision.approval) as i32)
         {
-            self.persist(&mut tx, journal).await?;
+            let local_finding = self.journal.unresolved().is_some_and(|id| {
+                journal.entries.iter().any(|entry| entry.attempt == Some(id) && entry.resolution.is_some())
+            });
+            if local_finding {
+                self.save_history(&mut tx, journal).await?;
+            } else {
+                self.persist(&mut tx, journal).await?;
+            }
         }
         tx.commit().await.map_err(crate::error::database)
     }
