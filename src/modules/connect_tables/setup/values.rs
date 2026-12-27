@@ -69,6 +69,15 @@ impl Type {
         Ok(())
     }
 
+    fn money_pair(amount: &StoredColumn, by: &StoredColumn, name: &str) -> Result<Self, Status> {
+        if !amount.field_type.is_money() || !by.field_type.is_money() {
+            return Err(problem("server-connect-type", name));
+        }
+        let ty = Self::from(amount);
+        Self::from(by).fits(&ty, name)?;
+        Ok(ty)
+    }
+
     fn literal(value: &CellValue, expected: Option<&Self>, name: &str) -> Result<Self, Status> {
         let wrong = || problem("server-connect-type", name);
         let cell = if let Some(common::proto::kompress::common::cell_value::Kind::Money(money)) =
@@ -125,7 +134,7 @@ impl Type {
 
 pub(super) struct Scope<'a> {
     pub catalog: &'a Catalog,
-    pub source: i64,
+    pub source: &'a api::Table,
     pub current: &'a api::Table,
     pub through: &'a [api::Column],
     pub target: i64,
@@ -133,12 +142,13 @@ pub(super) struct Scope<'a> {
     pub asks: HashMap<String, (api::Ask, Type)>,
     pub in_initial: bool,
     pub each: bool,
+    pub each_of: bool,
 }
 
 impl Scope<'_> {
     fn source_column(&self, column: &api::Column) -> Result<&StoredColumn, Status> {
         let table = require(&column.table)?.id;
-        if table != self.current.id && table != self.source
+        if table != self.current.id && table != self.source.id
             && !self.through.iter().any(|link| link.table.as_ref().is_some_and(|t| t.id == table))
         {
             return Err(problem("server-connect-reference", &column.name));
@@ -149,7 +159,7 @@ impl Scope<'_> {
     pub fn conditions(&self, items: &[api::Condition]) -> Result<(), Status> {
         for item in items {
             let column = self.source_column(require(&item.column)?)?;
-            if item.values.is_empty() {
+            if item.filled != item.values.is_empty() {
                 return Err(invalid());
             }
             for value in &item.values {
@@ -197,7 +207,7 @@ impl Scope<'_> {
     pub fn child(&self, via: &api::Column) -> Result<i64, Status> {
         let table = require(&via.table)?;
         let c = self.catalog.column(via, table.id)?;
-        if c.linked_table_id != Some(self.source) {
+        if c.linked_table_id != Some(self.source.id) {
             return Err(problem("server-connect-type", &via.name));
         }
         Ok(table.id)
@@ -214,6 +224,7 @@ impl Scope<'_> {
         let ty = match kind {
             Kind::Today(_) => Type::plain(FieldType::Date),
             Kind::ThisRecord(_) => Type::link(self.current),
+            Kind::SourceRecord(_) => Type::link(self.source),
             Kind::Source(column) => Type::from(self.source_column(column)?),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {
@@ -229,6 +240,14 @@ impl Scope<'_> {
                 self.matches(&child.find, table)?;
                 Type::from(self.catalog.column(require(&child.column)?, table)?)
             }
+            Kind::Share(share) => {
+                if !self.each_of {
+                    return Err(invalid());
+                }
+                let amount = self.catalog.column(require(&share.amount)?, self.source.id)?;
+                let by = self.catalog.column(require(&share.by)?, self.current.id)?;
+                Type::money_pair(amount, by, name)?
+            }
             Kind::Reduced(reduced) => {
                 if !self.each {
                     return Err(invalid());
@@ -238,11 +257,7 @@ impl Scope<'_> {
                     .catalog
                     .column(require(&reduced.amount)?, self.current.id)?;
                 let part = self.catalog.column(require(&reduced.column)?, table)?;
-                if !amount.field_type.is_money() || !part.field_type.is_money() {
-                    return Err(problem("server-connect-type", name));
-                }
-                let ty = Type::from(amount);
-                Type::from(part).fits(&ty, name)?;
+                let ty = Type::money_pair(amount, part, name)?;
                 self.matches(&reduced.find, table)?;
                 ty
             }

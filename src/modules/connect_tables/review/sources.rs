@@ -9,6 +9,7 @@ pub(super) struct Scope {
     pub schema: i64,
     pub definition: api::Connection,
     conditions: Vec<(i64, Vec<Cell>)>,
+    filled: Vec<i64>,
     tracks: Vec<Track>,
     matching_profiles: BTreeMap<i64, String>,
 }
@@ -23,6 +24,7 @@ struct Track {
 pub(super) struct Document {
     pub summary: api::Source,
     waits_in_later_year: bool,
+    linked: Vec<Record>,
     children: BTreeMap<Vec<i64>, Vec<Record>>,
     states: BTreeMap<(i64, i64), api::RowState>,
 }
@@ -106,7 +108,23 @@ impl Document {
         Ok(key)
     }
 
+    pub async fn load_linked(&mut self, store: &mut Store<'_>, root: &Record, group: &api::Group) -> Result<()> {
+        let each = need(&group.each)?;
+        let table = need(&each.table)?;
+        self.linked = match root.read(need(&group.each_of)?)?.link_id() {
+            Some(id) => store.rows(table.id, Filter::linked(each, id)).await?,
+            None => Vec::new(),
+        };
+        if self.linked.is_empty() {
+            return Err(super::reduced::nothing_to_divide(table));
+        }
+        Ok(())
+    }
+
     pub fn source_path<'a>(&'a self, root: &'a Record, group: &'a api::Group) -> SourcePath<'a> {
+        if group.each_of.is_some() {
+            return SourcePath { root, rows: &self.linked, parents: vec![] };
+        }
         let rows = self.path_rows(root, row_path(group));
         // Each link leads to the rows loaded by the remaining path to the root.
         let parents = row_path(group).take(group.through.len()).enumerate()
@@ -188,7 +206,9 @@ impl Scope {
         let definition = super::super::setup::load(store.db, schema, name).await?;
         let source = need(&definition.source)?.id;
         store.relation(source).await?;
-        let conditions = conditions(store, &definition.conditions).await?;
+        let mut conditions = conditions(store, &definition.conditions).await?;
+        let filled = conditions.iter().filter(|(_, values)| values.is_empty()).map(|(id, _)| *id).collect();
+        conditions.retain(|(_, values)| !values.is_empty());
         // Even a connection awaiting a setup edit still has live links.
         // Their stored table and column ids are protected by the setup FKs.
         let others: Vec<(String, Option<i64>, sqlx::types::Json<api::Connection>)> = sqlx::query_as(
@@ -209,7 +229,7 @@ impl Scope {
                 && connection.conditions.len() == definition.conditions.len()
                 && connection.conditions.iter().zip(&definition.conditions).all(|(a, b)| {
                     a.column.as_ref().map(|c| c.id) == b.column.as_ref().map(|c| c.id)
-                        && a.values == b.values
+                        && a.filled == b.filled && a.values == b.values
                 })
             {
                 matching_profiles.insert(id, owner.clone());
@@ -228,12 +248,16 @@ impl Scope {
             schema,
             definition,
             conditions,
+            filled,
             tracks,
             matching_profiles,
         })
     }
 
     pub fn matches(&self, root: &Record) -> bool {
+        if self.filled.iter().any(|id| root.cells.get(id).is_none_or(Cell::is_empty)) {
+            return false;
+        }
         self.conditions.iter().all(|(id, values)| {
             let actual = root.cells.get(id).unwrap_or(&Cell::Empty);
             values.iter().any(|v| actual.same_value(v) || actual.is_empty() && *v == Cell::Boolean(false))
@@ -251,6 +275,7 @@ impl Scope {
                 Filter {
                     id: Some(id),
                     tests: self.conditions.clone(),
+                    filled: self.filled.clone(),
                     ..Default::default()
                 },
             )
@@ -275,7 +300,7 @@ impl Scope {
         }
         let groups = &self.definition.groups;
         let mut mapped = BTreeSet::new();
-        for group in groups {
+        for group in groups.iter().filter(|g| g.each_of.is_none()) {
             mapped.insert(doc.load_path(store, root, row_path(group), self.definition.follow, deleting).await?);
         }
         for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
@@ -329,8 +354,8 @@ impl Scope {
             }
         }
         // Intermediate rows supply parent values but only mapped rows can be left out.
-        let rows = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten());
-        let (tables, ids): (Vec<_>, Vec<_>) = rows.clone().map(|row| (row.table, row.id)).unzip();
+        let rows: Vec<&Record> = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten()).collect();
+        let (tables, ids): (Vec<_>, Vec<_>) = rows.iter().map(|row| (row.table, row.id)).unzip();
         let left_out: BTreeMap<(i64, i64), String> = sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT l.source_table_id, l.source_row_id, s.name
              FROM connect_tables_left_out l
@@ -381,7 +406,7 @@ impl Scope {
         let mut states = BTreeMap::new();
         for group in groups
             .iter()
-            .filter(|g| !tracked || g.link_back.is_some() || g.can_leave_out)
+            .filter(|g| g.each_of.is_none() && (!tracked || g.link_back.is_some() || g.can_leave_out))
         {
             for row in doc.path_rows(root, row_path(group)) {
                 states.insert((row.table, row.id), doc.state(group, row));
@@ -416,6 +441,7 @@ impl Scope {
                     need(&self.definition.source)?.id,
                     Filter {
                         tests: self.conditions.clone(),
+                        filled: self.filled.clone(),
                         page: Some((before, limit + 1)),
                         ..Default::default()
                     },

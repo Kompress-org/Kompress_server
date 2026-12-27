@@ -43,6 +43,7 @@ pub(crate) fn typed_linked_value(
         name: column.name.clone(),
         field_type: source.field_type,
         link_mode: column.link_mode,
+        link_conditions: Vec::new(),
         rounding: common::money::MoneyRounding::None.into(),
         quantity_ledger: false,
         currency: source.currency.unwrap_or_default(),
@@ -277,6 +278,9 @@ fn rename(
     linked: Option<&LinkedSource>,
 ) -> Result<(), Status> {
     for column in &mut recipe.columns {
+        for own in column.link_conditions.values_mut() {
+            replace(own, old, new);
+        }
         if let Some(rate) = &mut column.exchange_rate {
             replace(&mut rate.currency_column, old, new);
             replace(&mut rate.basis_date_column, old, new);
@@ -374,6 +378,12 @@ fn currency_named(column: &str, name: &str) -> bool {
 
 fn rename_source(recipe: &mut TableRecipe, link: &str, old: &str, new: &str) {
     for column in &mut recipe.columns {
+        if canonical_alias(&column.name) == canonical_alias(link)
+            && let Some(key) = column.link_conditions.keys().find(|key| canonical_alias(key) == canonical_alias(old)).cloned()
+            && let Some(own) = column.link_conditions.remove(&key)
+        {
+            column.link_conditions.insert(new.to_owned(), own);
+        }
         if let Some(linked) = &mut column.linked_value {
             if canonical_alias(&linked.link_column) == canonical_alias(link) {
                 replace(&mut linked.source_column, old, new);

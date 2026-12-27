@@ -341,6 +341,39 @@ pub(in crate::tables_data::operations) struct StoredRow<'a> {
     temporal: Vec<(String, Option<RawTemporal>)>,
 }
 
+pub(in crate::tables_data::operations) struct PendingFinish {
+    pub id: i64,
+    table_id: i64,
+    table_name: String,
+    read_sql: String,
+    has_overrides: bool,
+}
+
+impl PendingFinish {
+    pub async fn finish(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        profile: &str,
+    ) -> Result<CommittedRow, Status> {
+        let revision = StoredRow::read_revision(tx, &self.read_sql, self.id).await?;
+        let value_overrides = if self.has_overrides {
+            value_overrides::warnings(&mut **tx, self.table_id, self.id).await?
+        } else {
+            Vec::new()
+        };
+        enqueue_search_index_job(
+            tx, profile, &self.table_name, self.id, SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        Ok(CommittedRow {
+            id: self.id,
+            revision,
+            value_overrides,
+        })
+    }
+}
+
 /// The result to publish once the owning transaction commits. Batch,
 /// preview and restore callers retain ownership of their outer transaction.
 pub(in crate::tables_data::operations) struct CommittedRow {
@@ -622,25 +655,23 @@ impl StoredRow<'_> {
         Ok(())
     }
 
+    pub fn into_pending(self) -> PendingFinish {
+        let schema = self.row.schema;
+        PendingFinish {
+            id: self.id,
+            table_id: schema.id,
+            table_name: schema.table.table_name.clone(),
+            read_sql: schema.source.read_sql(),
+            has_overrides: !self.row.overrides.is_empty() || !self.row.stored_manual.is_empty(),
+        }
+    }
+
     pub async fn finish(
         self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
     ) -> Result<CommittedRow, Status> {
-        let schema = self.row.schema;
-        let revision = self.revision(tx).await?;
-        let value_overrides = if self.row.overrides.is_empty() && self.row.stored_manual.is_empty()
-        {
-            Vec::new()
-        } else {
-            value_overrides::warnings(&mut **tx, schema.id, self.id).await?
-        };
-        self.enqueue(tx, profile).await?;
-        Ok(CommittedRow {
-            id: self.id,
-            revision,
-            value_overrides,
-        })
+        self.into_pending().finish(tx, profile).await
     }
 }
 

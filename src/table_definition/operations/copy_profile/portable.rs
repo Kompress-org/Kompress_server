@@ -2738,6 +2738,7 @@ async fn apply_blueprint(
     create_tables(tx, target, target_schema_id, &created, &mut ids).await?;
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
+        super::super::link_conditions::restore(tx, id, &table.name, &table.columns).await?;
         recipe::save(
             tx,
             id,
@@ -3054,6 +3055,7 @@ async fn create_tables(
         request.columns = table.columns.iter().filter(|column| initial(table, column)).map(|column| {
             let mut definition = column.to_definition();
             definition.ledger_postings.clear();
+            definition.link_conditions.clear();
             definition
         }).collect();
         request.indexes = Vec::new();
@@ -3391,6 +3393,7 @@ async fn add_columns(
             columns: columns.iter().map(|column| {
                 let mut definition = column.to_definition();
                 definition.ledger_postings.clear();
+                definition.link_conditions.clear();
                 definition
             }).collect(),
             indexes: Vec::new(),

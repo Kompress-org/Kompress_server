@@ -52,7 +52,7 @@ async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
     (f, def)
 }
 
-async fn save(f: &Fixture, def: api::Connection) -> Result<api::Connection> {
+pub(super) async fn save(f: &Fixture, def: api::Connection) -> Result<api::Connection> {
     let mut tx = f.api.db.begin().await.unwrap();
     let saved = setup::put(&mut tx, def, "").await?;
     tx.commit().await.unwrap();
@@ -358,18 +358,7 @@ fn follow_header(def: &mut api::Connection) {
 }
 
 async fn entries(f: &Fixture, target: &api::Target) -> Vec<(Cell, Cell)> {
-    let mut tx = f.api.db.begin().await.unwrap();
-    let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
-    let rows = store
-        .rows(
-            target.table.as_ref().unwrap().id,
-            data::Filter {
-                page: Some((0, 10)),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    let rows = f.records(target.table.as_ref().unwrap().id, 10).await;
     rows.iter()
         .map(|row| {
             let read = |i: usize| row.read(target.pairs[i].column.as_ref().unwrap()).unwrap();

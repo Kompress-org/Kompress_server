@@ -7,7 +7,7 @@ use crate::catalog::shared::table_source::TableSource;
 use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataRequest, PutTableDataResponse};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use super::post_table_data::TransactionScope;
+use super::row_batch::TransactionScope;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -154,9 +154,9 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
 
 /// Updates inside a `RowBatch` transaction. The batch sets the isolation
 /// level, runs `rows_written` for the options, commits and notifies the indexer.
-pub(super) async fn update_row_in_transaction(
+pub(super) fn update_row_in_transaction(
     db_pool: &PgPool,
-    transaction: &mut Transaction<'_, Postgres>,
+    transaction: TransactionScope<'_, '_>,
     request: PutTableDataRequest,
     actor: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -166,13 +166,12 @@ pub(super) async fn update_row_in_transaction(
     affected_profiles: &[String],
     options: crate::capabilities::RowOptions,
     purpose: UpdatePurpose<'_>,
-) -> Result<PutTableDataResponse, Status> {
+) -> impl Future<Output = Result<PutTableDataResponse, Status>> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
         Some(transaction), purpose, None, None,
     ))
-    .await
 }
 
 /// A restore is a validated ordinary update with one extra guarantee. The
@@ -191,7 +190,7 @@ pub(super) async fn restore_row_in_transaction(
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), Some(tx),
+        Some(actor), Some(TransactionScope::Borrowed(tx)),
         UpdatePurpose::Restore { version: from_version, already_preserved, copies, owner_review }, None, None,
     )).await
 }
@@ -375,50 +374,54 @@ pub(super) enum UpdatePurpose<'a> {
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
-pub(super) async fn put_table_data_attempt_with_transaction(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
+enum PutStage {
+    Early(PutTableDataResponse),
+    Ready(Box<PreparedPut>),
+}
+
+struct PreparedPut {
+    table_id: i64,
+    table_name: String,
+    current_row_data: PhysicalRow<Cell>,
+    pending: super::write_pipeline::PendingFinish,
+    results: super::live_results::Results,
+    touched_ledger_targets: crate::ledgers::TouchedTargets,
+    capability_output: Vec<crate::capabilities::ModuleWriteOutput>,
+}
+
+// Kept separate from `put_table_data_attempt_with_transaction` so this phase
+// finishes and is off the stack before linked saves run through `record_event`.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_put(
+    mut tx: &mut Transaction<'_, Postgres>,
+    owns_transaction: bool,
+    profile_name: &str,
+    table_name: String,
+    record_id: i64,
+    expected_revision: i64,
+    request_data: HashMap<String, common::proto::kompress::common::CellWrite>,
     user_timezone: &str,
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: &[String],
-    capability_options: Option<crate::capabilities::RowOptions>,
+    capability_options: Option<&crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-    external_transaction: Option<&mut Transaction<'_, Postgres>>,
     purpose: UpdatePurpose<'_>,
     review: Option<OwnerMoveReview>,
     mut effects_review: Option<&mut super::ledger_review::Effects>,
-) -> Result<PutTableDataResponse, Status> {
+) -> Result<PutStage, Status> {
     let restore_from = match purpose {
         UpdatePurpose::Restore { version, .. } => Some(version),
         _ => None,
     };
-    let profile_name = request.profile_name;
-    let table_name = request.table_name;
-    let record_id = request.id;
-    let expected_revision = request.expected_revision;
-    if expected_revision < 1 {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-a5be743ab7ed",
-        ));
-    }
-
-    let owns_transaction = external_transaction.is_none();
-    let mut transaction = match external_transaction {
-        Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
-    };
-    let mut tx = transaction.as_mut();
 
     // Fetch schema and table metadata inside the transaction, after the table
     // definition is locked, so the row is checked against the definition it is
     // written under.
-    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
-        &profile_name,
+        profile_name,
         &table_name,
     )
     .await?;
@@ -434,17 +437,17 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut parsed = match purpose {
         UpdatePurpose::Mapped(data, _) => table_def.mapped_changes(data.clone())?,
-        _ => table_def.parse(super::value_overrides::write_cells(request.data, &table_def.names)?)?,
+        _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
         super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
     parsed.normalize(tx, false, phone_country).await?;
     let source = &table_def.source;
     let qualified_table = source.read_sql();
-    let capability_values = capability_options.as_ref().map(|options| options.values());
+    let capability_values = capability_options.map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
-        profile_name: &profile_name,
+        profile_name,
         table_definition_id: table_def.id,
         table_name: &table_name,
         qualified_table: &qualified_table,
@@ -760,7 +763,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         ).await?
     };
     if empty && stored.changes().is_empty() && touched_ledger_targets.rows.is_empty() {
-        return Ok(PutTableDataResponse {
+        return Ok(PutStage::Early(PutTableDataResponse {
             success: true,
             message: crate::i18n::text("server-final-e5b951565823").into(),
             updated_id: record_id,
@@ -772,7 +775,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 record_id,
             )
             .await?,
-        });
+        }));
     }
 
     #[cfg(feature = "custom_eshop")]
@@ -852,6 +855,83 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
+    let pending = stored.into_pending();
+    let table_id = table_def.id;
+    Ok(PutStage::Ready(Box::new(PreparedPut {
+        table_id,
+        table_name,
+        current_row_data,
+        pending,
+        results,
+        touched_ledger_targets,
+        capability_output,
+    })))
+}
+
+pub(super) async fn put_table_data_attempt_with_transaction(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    expected_affected_profiles: &[String],
+    capability_options: Option<crate::capabilities::RowOptions>,
+    selected_by_user_id: Option<Uuid>,
+    external_transaction: Option<TransactionScope<'_, '_>>,
+    purpose: UpdatePurpose<'_>,
+    review: Option<OwnerMoveReview>,
+    effects_review: Option<&mut super::ledger_review::Effects>,
+) -> Result<PutTableDataResponse, Status> {
+    let profile_name = request.profile_name;
+    let table_name = request.table_name;
+    let record_id = request.id;
+    let expected_revision = request.expected_revision;
+    if expected_revision < 1 {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a5be743ab7ed",
+        ));
+    }
+
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => transaction,
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
+    };
+    let prepared = match Box::pin(prepare_put(
+        transaction.as_mut(),
+        owns_transaction,
+        &profile_name,
+        table_name,
+        record_id,
+        expected_revision,
+        request.data,
+        user_timezone,
+        phone_country,
+        confirmed,
+        expected_affected_profiles,
+        capability_options.as_ref(),
+        selected_by_user_id,
+        purpose,
+        review,
+        effects_review,
+    ))
+    .await?
+    {
+        PutStage::Early(response) => return Ok(response),
+        PutStage::Ready(prepared) => prepared,
+    };
+    let PreparedPut {
+        table_id,
+        table_name,
+        current_row_data,
+        pending,
+        results,
+        touched_ledger_targets,
+        capability_output,
+    } = *prepared;
+    let updated_id = pending.id;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Update,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
@@ -860,11 +940,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         actor: selected_by_user_id,
         indexer: indexer_tx,
     };
-    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, updated_id, event)).await?;
+    crate::capabilities::registry().record_event(&mut transaction, table_id, updated_id, event).await?;
     results.events(
-        tx, touched_ledger_targets, (table_def.id, updated_id), db_pool, selected_by_user_id, indexer_tx,
+        &mut transaction, touched_ledger_targets, (table_id, updated_id), db_pool, selected_by_user_id, indexer_tx,
     ).await?;
-    let committed = stored.finish(tx, &profile_name).await?;
+    let tx = transaction.as_mut();
+    let committed = pending.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit(tx, selected_by_user_id).await?;
     }

@@ -2,7 +2,7 @@ use super::data::Store;
 use super::evaluate::{Eval, Values, fit, input};
 use super::select::{Memory, Selection};
 use super::sources::Scope;
-use super::taken::{Line, Taken};
+use super::taken::{Line, SharedRows, Taken};
 use super::*;
 use crate::{
     auth::rbac::{self, action},
@@ -29,6 +29,7 @@ pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
     pub removals: Vec<(api::Table, i64)>,
+    pub shared: SharedRows,
     pub taken: Option<Taken>,
     pub tracking_changed: bool,
     prior: Option<Line>,
@@ -132,7 +133,7 @@ impl Plan {
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
             if deleting == Some((table, root.id)) || !scope.matches(&root) {
-                plan.removals = previous.removals(&Taken::default(), &scope.definition)?;
+                plan.removals = previous.removals(&Taken::default(), &scope.definition, &mut plan.shared)?;
                 return Ok(plan);
             }
             plan.taken = Some(Taken { source: root.id, created: previous.created.clone(), ..Default::default() });
@@ -140,7 +141,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
+        let mut doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
@@ -166,6 +167,13 @@ impl Plan {
         let mut numbers = HashMap::new();
         let mut earlier = HashMap::new();
         for group in &scope.definition.groups {
+            if group.each_of.is_some() {
+                let taken = plan.taken.as_mut().ok_or_else(invalid)?;
+                if taken.keep_group(&previous, need(&scope.definition.source)?, &root, group)? {
+                    continue;
+                }
+                doc.load_linked(store, &root, group).await?;
+            }
             let path = doc.source_path(&root, group);
             if plan.taken.is_some() {
                 let mut per_target: Vec<(i64, Vec<i64>)> = group
@@ -272,8 +280,8 @@ impl Plan {
             }
         }
         if let Some(taken) = &plan.taken {
-            plan.tracking_changed = previous.rows != taken.rows;
-            plan.removals = previous.removals(taken, &scope.definition)?;
+            plan.tracking_changed = previous.rows != taken.rows || previous.inputs != taken.inputs;
+            plan.removals = previous.removals(taken, &scope.definition, &mut plan.shared)?;
             return Ok(plan);
         }
         if !answers.is_empty() {

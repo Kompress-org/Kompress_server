@@ -25,6 +25,24 @@ pub(crate) struct SetupService {
     pub db: DatabaseContext,
 }
 
+pub(super) fn group_inputs(source: &api::Table, group: &api::Group) -> Result<Vec<i64>, Status> {
+    let mut def = api::Connection {
+        source: Some(source.clone()),
+        groups: vec![group.clone()],
+        ..Default::default()
+    };
+    let mut inputs = Vec::new();
+    references::visit(&mut def, &mut |reference, role| {
+        if let references::Reference::Column(column) = reference
+            && role == references::Role::Input && require(&column.table)?.id == source.id
+        {
+            inputs.push(column.id);
+        }
+        Ok(())
+    })?;
+    Ok(inputs)
+}
+
 fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-connect-invalid")
 }

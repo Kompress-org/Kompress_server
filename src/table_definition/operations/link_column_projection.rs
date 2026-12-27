@@ -573,6 +573,7 @@ async fn resolve_source_column(
         column: ColumnDeclaration {
             name: projection.name.clone(),
             link_mode: projection.link_mode,
+            link_conditions: Vec::new(),
             field_type,
             // FROM is a value snapshot, not a currency conversion. MONEY
             // keeps the source column's denomination even when the owner
