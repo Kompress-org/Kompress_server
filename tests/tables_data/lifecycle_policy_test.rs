@@ -2110,3 +2110,85 @@ async fn newly_created_rows_are_editable_until_sealed() {
     );
     assert_eq!(fixture.read(&events, id, "title").await, "Reviewed");
 }
+
+#[tokio::test]
+async fn closed_period_date_protects_both_sides_of_each_write_until_reopened() {
+    use crate::common::{close_balance_only_fixture, provision_accounting};
+    use common::proto::kompress::accounting::{
+        AccountingPeriodType, CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest,
+        ConfigureClosingPeriodRequest, ReopenAccountingPeriodRequest,
+    };
+    use server::modules::accounting::{
+        configure_accounting_period, configure_closing_period, reopen_accounting_period,
+    };
+
+    let f = Fixture::new().await;
+    provision_accounting(&f.pool, &f.profile).await;
+    let table = "movement";
+    f.define(table, vec![column("Day", "date"), column("Units", "int")]).await;
+    let policy = |alias: &str| TableLifecyclePolicy {
+        closed_period_date_column: Some(alias.into()),
+        ..Default::default()
+    };
+    assert!(f.set_policy(table, policy("Missing")).await.is_err());
+    assert!(f.set_policy(table, policy("Units")).await.is_err());
+    f.set_policy(table, policy("DAY")).await.unwrap();
+
+    let day = |date: &str| Value { kind: Some(Kind::Temporal(date.into())) };
+    let january = day("2027-01-31");
+    let february = day("2027-02-01");
+    let blank = f.post(table, vec![("Units", integer(1))]).await.unwrap();
+    let first = f.post(table, vec![("Day", january.clone()), ("Units", integer(10))]).await.unwrap();
+    let actor: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ('closer', 'accountant', 'UTC', 'SK') RETURNING id",
+    ).fetch_one(&*f.pool).await.unwrap();
+    let year = configure_accounting_period(&f.pool, ConfigureAccountingPeriodRequest {
+        profile_name: f.profile.clone(),
+        period_start: "2027-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let month = configure_closing_period(&f.pool, ConfigureClosingPeriodRequest {
+        financial_year_id: year.id,
+        period_start: year.period_start.clone(),
+        period_type: AccountingPeriodType::Month.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let close = |period_id| close_balance_only_fixture(&f.pool, CloseAccountingPeriodRequest {
+        period_id, ..Default::default()
+    }, actor);
+    close(month.id).await.unwrap();
+
+    let err = f.post(table, vec![("Day", january.clone())]).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains("2027-01-01") && err.message().contains("2027-01-31"), "{err}");
+    assert_refused(f.put(table, first, vec![("Units", integer(12))]).await);
+    assert_refused(f.put(table, first, vec![("Day", february.clone())]).await);
+    assert_refused(f.delete(table, first).await);
+    assert_refused(server::tables_data::retire_row(
+        &f.pool, &f.profile, table, first, f.revision(table, first).await, None, "retire", &f.indexer,
+    ).await);
+    assert_refused(f.set_policy(table, Default::default()).await);
+    assert_refused(f.post(table, vec![("Units", integer(3))]).await);
+    assert_refused(f.put(table, blank, vec![("Day", february.clone())]).await);
+    assert_eq!(f.read(table, first, "Units").await, "10");
+
+    let second = f.post(table, vec![("Day", february.clone())]).await.unwrap();
+    assert_refused(f.put(table, second, vec![("Day", january.clone())]).await);
+    f.put(table, second, vec![("Units", integer(4))]).await.unwrap();
+    close(year.id).await.unwrap();
+    assert_refused(f.delete(table, second).await);
+    assert_refused(f.delete(table, blank).await);
+    for outside in ["2026-12-31", "2028-01-01"] {
+        let id = f.post(table, vec![("Day", day(outside))]).await.unwrap();
+        f.delete(table, id).await.unwrap();
+    }
+    reopen_accounting_period(&f.pool, ReopenAccountingPeriodRequest {
+        period_id: year.id, ..Default::default()
+    }, actor).await.unwrap();
+    f.put(table, first, vec![("Day", february)]).await.unwrap();
+    f.put(table, second, vec![("Day", january)]).await.unwrap();
+    f.delete(table, blank).await.unwrap();
+    f.delete(table, first).await.unwrap();
+}
