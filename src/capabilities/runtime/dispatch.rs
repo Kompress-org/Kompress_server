@@ -2751,6 +2751,37 @@ impl Module {
         }
     }
 
+    pub(crate) async fn record_warnings(
+        &self,
+        connection: &mut PgConnection,
+        role: &str,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<(i64, common::proto::kompress::common::RecordWarning)>, Status> {
+        match self {
+            Self::Accounting(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::ExchangeRates(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::DocumentsTypst(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::DocumentsText(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::FinancialReports(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::PostingTemplates(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::CarryManual(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::CarryAccounts(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::LegalArchive(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::ConnectTables(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Xml(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Einvoicing(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Eshop(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::BankReconciliation(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::SingleEntryAccounting(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Sales(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Companies(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::CompanyDirectory(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::InventoryValuation(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Pricing(module) => module.record_warnings(connection, role, table, ids).await,
+        }
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

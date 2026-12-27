@@ -48,6 +48,57 @@ pub(super) async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<S
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: PgPool) {
+    let (db, writer) = xml::tests::database::setup(&pool, &["connect_tables"]).await;
+    let year = xml::tests::database::PROFILE;
+    setup::tests::import(&db, "global", include_str!("../../../einvoicing/presets/sk_efaktura_peppol_bis3.json").into(), writer.actor).await;
+    fixture::table(&db, year, "receipts", &[("Number", "text")]).await;
+    let actor = fixture::reviewer(&db).await;
+    let source = serde_json::json!({"name": "received_invoices", "global": true});
+    let definition = serde_json::from_value(serde_json::json!({
+        "profile": year, "name": "receive", "source": source,
+        "groups": [{
+            "key": "document", "main": "receipt", "link_back": {"name": "Original"},
+            "targets": [{
+                "key": "receipt", "table": {"name": "receipts"}, "can_create": true,
+                "pairs": [{"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": source, "name": "Number"}}}}]
+            }]
+        }]
+    })).unwrap();
+    let mut tx = db.begin().await.unwrap();
+    setup::put(&mut tx, definition, "").await.unwrap();
+    tx.commit().await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let invoice = async |number: &str, scheme: &str| {
+        f.insert("global", "received_invoices", &[
+            ("Number", text(number)), ("Seller electronic address", text("2020123456")),
+            ("Seller electronic address scheme", text(scheme)), ("Currency code", text("EUR")),
+            ("Type code", text("380")), ("Tax inclusive total", outgoing::money("10.50")),
+        ]).await
+    };
+    let review = api::ReviewRequest {
+        profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "0245").await,
+        answers: vec![],
+    };
+    invoice("Ab-7", "0088").await;
+    let first = f.preview(&review).await.unwrap();
+    assert!(first.complete && first.warnings.is_empty());
+    let other = invoice("  aB-7  ", "0245").await;
+    let next = f.preview(&review).await.unwrap();
+    assert!(next.complete);
+    assert_eq!(next.digest, first.digest);
+    assert_eq!(next.warnings.len(), 1);
+    let common::proto::kompress::common::record_warning::Kind::SimilarDocument(doc) =
+        next.warnings[0].kind.as_ref().unwrap();
+    assert_eq!(doc.record_id, other);
+    assert!(doc.received_at.is_none());
+    assert_eq!(doc.total.as_ref().unwrap().amount, "10.50");
+    assert_eq!(f.allow(&review, &next).await.unwrap().rows.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
 #[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
 #[serial_test::serial]
 async fn receipt_connection_from_import_to_allow(pool: PgPool) {

@@ -55,6 +55,16 @@ impl Capability for EinvoicingCapability {
         Ok(())
     }
 
+    async fn record_warnings(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        role: &str,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<(i64, common::proto::kompress::common::RecordWarning)>, Status> {
+        super::received::warnings(connection, role, table, ids).await
+    }
+
     async fn row_input(
         &self,
         _connection: &mut sqlx::PgConnection,
