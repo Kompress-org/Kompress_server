@@ -1052,3 +1052,57 @@ async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool
         server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap();
     assert_eq!(result.into_inner().registered, Some(false));
 }
+
+#[sqlx::test(migrations = false)]
+async fn receive_finishes_the_page_before_limited_warning_details(pool: sqlx::PgPool) {
+    use reqwest::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static XML: AtomicUsize = AtomicUsize::new(0);
+
+    fn reply(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#.to_owned(),
+            "/api/v1/inbox" => r#"{"documents":[
+                {"id":73,"updated_at":"2026-12-01T10:00:00Z"},
+                {"id":74,"updated_at":"2026-12-01T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-01T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"first"}"#.to_owned(),
+            "/api/v1/inbox/73/evidence" | "/api/v1/inbox/74/evidence" | "/api/v1/inbox/75/evidence" =>
+                r#"{"direction":"inbound","sender_id":"0245:2020123456","receiver_id":"0245:2020654321","simulated":true}"#.to_owned(),
+            "/api/v1/inbox/73/xml" | "/api/v1/inbox/74/xml" | "/api/v1/inbox/75/xml" => {
+                let n = XML.fetch_add(1, Ordering::SeqCst);
+                super::FULL_INVOICE.replace("INV-7", &format!("INV-{n}"))
+            }
+            "/api/v1/inbox/73" => {
+                assert_eq!(XML.load(Ordering::SeqCst), 3);
+                r#"{"id":73,"warnings":[{"code":"new_supplier","message":"New"}]}"#.to_owned()
+            }
+            "/api/v1/inbox/74" => return (StatusCode::FORBIDDEN, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        };
+        (StatusCode::OK, body)
+    }
+    fn limited(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/account" => reply(path, None),
+            "/api/v1/inbox" => (StatusCode::OK, r#"{"documents":[
+                {"id":74,"updated_at":"2026-12-02T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-02T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"second"}"#.into()),
+            "/api/v1/inbox/74" => (StatusCode::TOO_MANY_REQUESTS, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        }
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:2020654321", "ipk_mock_only").await;
+    let input = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+    let receive = || receive_documents(&db, actor, &input);
+    let first = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive()).await.unwrap();
+    assert_eq!(first.documents.len(), 3);
+    assert_eq!(first.documents[0].warnings.len(), 1);
+    assert!(first.warning_notice.contains("403") && first.failures.is_empty() && !first.has_more);
+    let second = digital_postman::IPOSTAR_TRANSPORT.scope(limited, receive()).await.unwrap();
+    assert!(second.warning_notice.contains("429") && second.failures.is_empty() && !second.has_more);
+    assert!(second.documents.is_empty());
+}

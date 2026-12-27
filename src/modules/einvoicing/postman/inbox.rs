@@ -159,18 +159,30 @@ pub(in crate::modules::einvoicing) async fn receive(
                 return Err(service::waiting_failed());
             }
             let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(account_failed)?;
-            for item in &mut page.items {
-                if item.warnings.is_none() && provider.capabilities().invoice_warnings {
+            // Receive the whole page before an optional detail can use up the request budget.
+            for item in &page.items {
+                inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
+            }
+            if provider.capabilities().invoice_warnings {
+                for item in page.items.iter_mut().filter(|item| item.warnings.is_none()) {
+                    if response.failures.iter().any(|failure| failure.provider_document_id == item.id) {
+                        continue;
+                    }
+                    inbox.current().await?;
                     match provider.invoice_warnings(&item.id).await {
                         Ok(warnings) => item.warnings = warnings,
-                        Err(error) if response.warning_notice.is_empty() => {
-                            response.warning_notice = format!("Some invoice warnings could not be read. {}",
-                                account_failed(error).message());
+                        Err(error) => {
+                            let stop = matches!(error.http_status, 401 | 403 | 429) || error.retryable;
+                            if stop || response.warning_notice.is_empty() {
+                                response.warning_notice = format!("Some invoice warnings could not be read. {}",
+                                    account_failed(error).message());
+                            }
+                            if stop {
+                                break;
+                            }
                         }
-                        Err(_) => {}
                     }
                 }
-                inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
             }
             checkpoint(db, schema_id, channel, cursor.as_deref(), &page, writer.actor, &mut response).await?;
         } else {
@@ -220,7 +232,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
         checkpoint_attempt(db, schema, channel, current, next, &page.items, finished, actor)
     })
     .await?;
-    for (id, approval, updated) in decisions {
+    for (id, approval, updated, warnings) in decisions {
         if let Some(document) = response
             .documents
             .iter_mut()
@@ -228,6 +240,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
         {
             document.provider_approval = approval;
             document.provider_updated_at = updated.to_string();
+            document.warnings = received::provider_warnings(&warnings);
         }
     }
     response.has_more = !complete || page.has_more;
@@ -235,7 +248,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
 }
 
 /// The provider's latest decision on a settled document.
-type Decision<'a> = (&'a str, i32, jiff::Timestamp);
+type Decision<'a> = (&'a str, i32, jiff::Timestamp, serde_json::Value);
 
 /// Whether the whole page is settled, and what the provider decided on it.
 async fn checkpoint_attempt<'a>(
@@ -273,23 +286,23 @@ async fn checkpoint_attempt<'a>(
         if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
             extra["downloadState"] = serde_json::json!(item.download_state);
         }
-        let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
+        let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp, serde_json::Value)>(
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
-             RETURNING provider_approval, provider_updated_at",
+             RETURNING provider_approval, provider_updated_at, jsonb_build_object('invoiceWarnings', metadata->'invoiceWarnings')",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(approval(item.approval) as i32).bind(at.to_sqlx())
         .bind(extra)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
-        let Some((approval, updated)) = state else {
+        let Some((approval, updated, warnings)) = state else {
             complete = false;
             continue;
         };
-        decisions.push((item.id.as_str(), approval, updated.to_jiff()));
+        decisions.push((item.id.as_str(), approval, updated.to_jiff(), warnings));
     }
     if complete
         && let Some(next) = next
