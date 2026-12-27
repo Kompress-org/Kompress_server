@@ -140,7 +140,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let doc = scope.document(store, &root, plan.taken.is_none()).await?;
+        let doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
@@ -174,9 +174,6 @@ impl Plan {
                     .map(|t| Ok((need(&t.table)?.id, Vec::new())))
                     .collect::<Result<_>>()?;
                 for source in sources {
-                    if omitted == Some((source.table, source.id)) {
-                        continue;
-                    }
                     let Some(prior) = prior_map.get(&(group.key.as_str(), source.id)) else {
                         continue;
                     };
@@ -193,9 +190,6 @@ impl Plan {
                 }
             }
             for source in sources {
-                if omitted == Some((source.table, source.id)) {
-                    continue;
-                }
                 let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),

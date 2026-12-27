@@ -1,0 +1,357 @@
+use super::*;
+use crate::modules::connect_tables::setup;
+use common::proto::kompress::tables_data as rows;
+use serde_json::json;
+
+async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
+    let f = Fixture::new(pool).await;
+    let db = &f.api.db;
+    fixture::table(
+        db,
+        "global",
+        "review_parts",
+        &[
+            ("Name", "text"),
+            ("Line", "link(review_lines)"),
+            ("Alternative", "link(review_lines)"),
+        ],
+    )
+    .await;
+    fixture::table(
+        db,
+        "global",
+        "review_details",
+        &[("Code", "text"), ("Part", "link(review_parts)")],
+    )
+    .await;
+    fixture::table(
+        db,
+        YEAR,
+        "review_entries",
+        &[("Code", "text"), ("Type", "text")],
+    )
+    .await;
+    let def = serde_json::from_value(json!({
+        "name": "details", "profile": YEAR, "source": {"name": "review_documents", "global": true},
+        "groups": [{
+            "key": "details", "main": "entry", "can_leave_out": true, "link_back": {"name": "Detail"},
+            "each": {"table": {"name": "review_details", "global": true}, "name": "Part"},
+            "through": [
+                {"table": {"name": "review_parts", "global": true}, "name": "Line"},
+                {"table": {"name": "review_lines", "global": true}, "name": "Document"}
+            ],
+            "targets": [{
+                "key": "entry", "table": {"name": "review_entries"}, "can_create": true,
+                "pairs": [
+                    {"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": {"name": "review_details", "global": true}, "name": "Code"}}}},
+                    {"column": {"name": "Type"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Type"}}}}
+                ]
+            }]
+        }]
+    })).unwrap();
+    (f, def)
+}
+
+async fn save(f: &Fixture, def: api::Connection) -> Result<api::Connection> {
+    let mut tx = f.api.db.begin().await.unwrap();
+    let saved = setup::put(&mut tx, def, "").await?;
+    tx.commit().await.unwrap();
+    Ok(saved)
+}
+
+async fn detail(f: &Fixture, line: i64, code: &str) -> (i64, i64) {
+    let part = f
+        .insert(
+            "global",
+            "review_parts",
+            &[("Name", text("part")), ("Line", link(line))],
+        )
+        .await;
+    let detail = f
+        .insert(
+            "global",
+            "review_details",
+            &[("Code", text(code)), ("Part", link(part))],
+        )
+        .await;
+    (part, detail)
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_review(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), review(pool))
+        .await
+        .unwrap();
+}
+
+async fn review(pool: PgPool) {
+    let (f, def) = fixture(pool).await;
+    let mut saved = save(&f, def).await.unwrap();
+    assert!(saved.groups[0].through.iter().all(|c| c.id > 0));
+    let unrelated = f.invoice("380", "A").await;
+    let mut doc = f.invoice("380", "B").await;
+    let (_, leaf) = detail(&f, doc.answers[0].source_row, "B1").await;
+    doc.connection = saved.name.clone();
+    doc.answers = vec![api::Answer {
+        group: "details".into(),
+        source_row: leaf,
+        choice: api::Choice::LeaveOut.into(),
+        ..Default::default()
+    }];
+    let waiting = async || {
+        f.api
+            .list_sources(request(
+                f.actor,
+                api::SourcesRequest {
+                    profile: YEAR.into(),
+                    connection: "details".into(),
+                    waiting_only: true,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .sources
+    };
+    let other = api::ReviewRequest {
+        profile: OTHER.into(),
+        connection: "receive".into(),
+        source: doc.source,
+        ..Default::default()
+    };
+    let preview = f.preview(&doc).await.unwrap();
+    assert_eq!(preview.rows.len(), 1);
+    f.allow(&doc, &preview).await.unwrap();
+    assert_eq!(
+        f.preview(&doc).await.unwrap().rows[0].state(),
+        api::RowState::LeftOut
+    );
+    assert!(waiting().await.is_empty());
+    assert!(
+        f.preview(&other)
+            .await
+            .unwrap_err()
+            .message()
+            .contains(YEAR)
+    );
+    f.api
+        .reopen_row(request(
+            f.actor,
+            api::ReopenRowRequest {
+                profile: YEAR.into(),
+                connection: doc.connection.clone(),
+                group: "details".into(),
+                source_row: leaf,
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(f.preview(&other).await.is_ok());
+    assert_eq!(waiting().await[0].id, doc.source);
+
+    let line = f
+        .insert(
+            "global",
+            "review_lines",
+            &[("Code", text("C")), ("Document", link(doc.source))],
+        )
+        .await;
+    let (_, second) = detail(&f, line, "C1").await;
+    detail(&f, unrelated.answers[0].source_row, "A1").await;
+    doc.answers.clear();
+    let shown = f.preview(&doc).await.unwrap();
+    assert_eq!(
+        shown.rows.iter().map(|r| r.source_row).collect::<Vec<_>>(),
+        [leaf, second]
+    );
+    let allowed = f.allow(&doc, &shown).await.unwrap();
+    assert_eq!(allowed.rows.len(), 2);
+    let entry = preset::stored_row(&f, &allowed.rows[0]).await;
+    assert_eq!(entry["Detail"], leaf.to_string());
+    assert_eq!(entry["Code"], "B1");
+    assert_eq!(entry["Type"], "380");
+    assert!(
+        f.preview(&doc)
+            .await
+            .unwrap()
+            .rows
+            .iter()
+            .all(|r| r.state() == api::RowState::Linked)
+    );
+    assert!(f.allow(&doc, &shown).await.is_err());
+    assert_eq!(
+        waiting().await.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [unrelated.source]
+    );
+    assert!(
+        f.preview(&other)
+            .await
+            .unwrap_err()
+            .message()
+            .contains(YEAR)
+    );
+    saved.groups[0].through[0].id = 0;
+    saved.groups[0].through[0].name = "Alternative".into();
+    assert_eq!(
+        save(&f, saved).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_paths(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), paths(pool))
+        .await
+        .unwrap();
+}
+
+async fn paths(pool: PgPool) {
+    let (f, mut def) = fixture(pool).await;
+    let mut wrong = def.clone();
+    wrong.groups[0].through.swap(0, 1);
+    assert_eq!(
+        save(&f, wrong).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut wrong = def.clone();
+    wrong.groups[0].each = None;
+    assert_eq!(
+        save(&f, wrong).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut wrong = def.clone();
+    wrong.groups[0].through[0].name = "Name".into();
+    assert_eq!(
+        save(&f, wrong).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+
+    let mut alternate = def.groups[0].clone();
+    alternate.through[0].name = "Alternative".into();
+    alternate.key = "alternate".into();
+    alternate.main = "other".into();
+    alternate.targets[0].key = alternate.main.clone();
+    alternate.link_back = None;
+    def.groups.push(alternate);
+    save(&f, def).await.unwrap();
+    let mut doc = f.invoice("380", "A").await;
+    let line = doc.answers[0].source_row;
+    let (_, first) = detail(&f, line, "first").await;
+    let part = f
+        .insert(
+            "global",
+            "review_parts",
+            &[("Name", text("other")), ("Alternative", link(line))],
+        )
+        .await;
+    let second = f
+        .insert(
+            "global",
+            "review_details",
+            &[("Code", text("second")), ("Part", link(part))],
+        )
+        .await;
+    doc.connection = "details".into();
+    doc.answers.clear();
+    let shown = f.preview(&doc).await.unwrap();
+    assert_eq!(
+        shown
+            .rows
+            .iter()
+            .map(|r| (r.group.as_str(), r.source_row))
+            .collect::<Vec<_>>(),
+        [("details", first), ("alternate", second)]
+    );
+}
+
+async fn edit(f: &Fixture, table: &str, id: i64, column: &str, value: Cell) {
+    let old = tables_data::get_table_data(
+        &f.api.db,
+        rows::GetTableDataRequest {
+            profile_name: "global".into(),
+            table_name: table.into(),
+            id,
+        },
+    )
+    .await
+    .unwrap();
+    tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
+        &f.api.db,
+        rows::PutTableDataRequest {
+            profile_name: "global".into(),
+            table_name: table.into(),
+            id,
+            expected_revision: old.data["row_revision"].parse().unwrap(),
+            data: common::cell_input::value_writes([(column.into(), value.to_proto())]),
+        },
+        f.actor,
+        &f.api.indexer,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_follow(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), follow(pool))
+        .await
+        .unwrap();
+}
+
+async fn follow(pool: PgPool) {
+    let (f, mut def) = fixture(pool).await;
+    def.follow = true;
+    def.groups[0].can_leave_out = false;
+    def.groups[0].link_back = None;
+    def.groups.insert(0, serde_json::from_value(json!({
+        "key": "header", "main": "firm",
+        "targets": [{"key": "firm", "table": {"name": "review_firms"}, "can_create": true,
+            "pairs": [{"column": {"name": "Tax"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}}]
+        }]
+    })).unwrap());
+    let saved = save(&f, def).await.unwrap();
+    let target = &saved.groups[1].targets[0];
+    let entries = async || {
+        let mut tx = f.api.db.begin().await.unwrap();
+        let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
+        let rows = store
+            .rows(
+                target.table.as_ref().unwrap().id,
+                data::Filter {
+                    page: Some((0, 10)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        rows.iter()
+            .map(|row| {
+                let read = |i: usize| row.read(target.pairs[i].column.as_ref().unwrap()).unwrap();
+                (read(0), read(1))
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = f.invoice("380", "A").await;
+    let second = f.invoice("381", "B").await;
+    let (part, leaf) = detail(&f, first.answers[0].source_row, "original").await;
+    assert_eq!(entries().await, [(text("original"), text("380"))]);
+    edit(
+        &f,
+        "review_parts",
+        part,
+        "Line",
+        link(second.answers[0].source_row),
+    )
+    .await;
+    assert_eq!(entries().await, [(text("original"), text("381"))]);
+    edit(&f, "review_details", leaf, "Code", text("changed")).await;
+    assert_eq!(entries().await, [(text("changed"), text("381"))]);
+    edit(&f, "review_parts", part, "Line", Cell::Empty).await;
+    assert!(entries().await.is_empty());
+}

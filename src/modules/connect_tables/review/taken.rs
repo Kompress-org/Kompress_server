@@ -1,7 +1,8 @@
+use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
-    sources::Scope,
+    sources::{Document, Scope, ancestor},
     *,
 };
 use crate::{
@@ -171,12 +172,25 @@ impl Line {
 }
 
 impl Taken {
-    fn includes_source(&self, def: &api::Connection, (table, row): (i64, i64)) -> bool {
-        def.source.as_ref().is_some_and(|t| t.id == table && self.source == row)
-            || def.groups.iter().any(|group| {
-                group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
-                    && self.rows.iter().any(|line| line.group == group.key && line.source == row)
-            })
+    async fn includes_source(&self, store: &mut Store<'_>, def: &api::Connection, (table, row): (i64, i64)) -> Result<bool> {
+        if def.source.as_ref().is_some_and(|t| t.id == table && self.source == row) {
+            return Ok(true);
+        }
+        for group in &def.groups {
+            if group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
+                && self.rows.iter().any(|line| line.group == group.key && line.source == row)
+            {
+                return Ok(true);
+            }
+            for (i, column) in group.through.iter().enumerate() {
+                if need(&column.table)?.id == table
+                    && ancestor(store, row, &group.through[i..], true).await? == Some(self.source)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
@@ -502,21 +516,24 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 sources.insert(row);
             } else {
                 let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                for each in def
-                    .groups
-                    .iter()
-                    .filter_map(|g| g.each.as_ref())
-                    .filter(|c| c.table.as_ref().is_some_and(|t| t.id == table))
-                {
-                    if let Some(id) = store.get_by_id(table, row, true).await?.ok_or_else(missing)?.read(each)?.link_id() {
-                        sources.insert(id);
-                    }
-                    let relation = store.relation(table).await?;
-                    if let Some(id) = previous.and_then(|p| {
-                        p.get(&relation.column(each.id).ok()?.physical_name)?
-                            .link_id()
-                    }) {
-                        sources.insert(id);
+                store.set_cache_reads(true);
+                for group in &def.groups {
+                    for (i, column) in row_path(group).enumerate() {
+                        if need(&column.table)?.id != table {
+                            continue;
+                        }
+                        let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
+                        let relation = store.relation(table).await?;
+                        let name = &relation.column(column.id)?.physical_name;
+                        let before = previous.and_then(|p| p.get(name)).and_then(Cell::link_id);
+                        let after = current.read(column)?.link_id();
+                        // The first link may have changed. Both parents still lead
+                        // to their source through the remaining links.
+                        for parent in [before, after].into_iter().flatten() {
+                            if let Some(id) = ancestor(&mut store, parent, &group.through[i..], true).await? {
+                                sources.insert(id);
+                            }
+                        }
                     }
                 }
                 relations = store.into_relations();
@@ -569,7 +586,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 // External edits can refresh live inputs, but their postings still count.
                                 let postings_only = match *origin {
                                     SaveOrigin::Indirect { writer, ledger_columns }
-                                        if !saved.includes_source(&def, writer) => Some(ledger_columns),
+                                        if !saved.includes_source(&mut store, &def, writer).await? => Some(ledger_columns),
                                     _ => None,
                                 };
                                 if postings_only.is_some_and(BTreeSet::is_empty) {
@@ -723,6 +740,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             let root = store.get_by_id(need(&scope.definition.source)?.id, taken.source, true)
                 .await?.ok_or_else(missing)?;
             let mut earlier = std::collections::HashMap::new();
+            let mut document = Document::default();
             for group in &scope.definition.groups {
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
                     let table = need(&target.table)?;
@@ -731,11 +749,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
-                    let children;
-                    let sources = if !target.can_create && let Some(each) = &group.each {
-                        let filter = Filter { include_retired: true, ..Filter::linked(each, root.id) };
-                        children = store.rows(need(&each.table)?.id, filter).await?;
-                        children.as_slice()
+                    let sources = if !target.can_create {
+                        document.load_path(&mut store, &root, row_path(group), true, None).await?;
+                        document.rows(&root, group)
                     } else {
                         std::slice::from_ref(&root)
                     };

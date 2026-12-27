@@ -40,8 +40,18 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     }
     let mut sources = HashSet::from([source.id]);
     for group in &def.groups {
-        if let Some(each) = &group.each {
-            sources.insert(scope.child(each)?);
+        if group.each.is_none() && !group.through.is_empty() {
+            return Err(invalid());
+        }
+        let mut parent = source.id;
+        for link in super::super::row_path(group).rev() {
+            let table = require(&link.table)?.id;
+            let column = catalog.column(link, table)?;
+            if column.field_type.link_target().is_none() || column.linked_table_id != Some(parent) {
+                return Err(problem("server-connect-type", &link.name));
+            }
+            sources.insert(table);
+            parent = table;
         }
     }
     let mut groups = HashSet::new();
