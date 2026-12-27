@@ -126,6 +126,8 @@ impl Ipostar<'_> {
             approval: Option<Approval>,
             updated_at: Timestamp,
             warnings: Option<Value>,
+            read: Option<Value>,
+            downloaded: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -142,6 +144,10 @@ impl Ipostar<'_> {
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
                 approval: document.approval,
+                download_state: crate::DownloadState {
+                    read: document.read.and_then(|v| v.as_bool()),
+                    downloaded: document.downloaded.and_then(|v| v.as_bool()),
+                },
                 warnings: super::services::warnings(document.warnings.as_ref()),
                 updated_at: Some(document.updated_at),
             })

@@ -103,10 +103,30 @@ pub struct Pdf {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
+pub struct DownloadState {
+    pub read: Option<bool>,
+    pub downloaded: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct Download {
+    pub at: Option<Timestamp>,
+    pub source: Option<String>,
+    pub actor: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct DownloadHistory {
+    pub state: DownloadState,
+    pub downloads: Vec<Download>,
+    pub incomplete: bool,
+}
+
 pub const PDF_LIMIT: usize = 16 * 1024 * 1024;
 
 impl Provider<'_> {
-    pub async fn invoice_warnings(&self, id: &str) -> Result<Option<Vec<InvoiceWarning>>, Failure> {
+    async fn inbox_detail(&self, id: &str) -> Result<Value, Failure> {
         let provider = self.native()?;
         let mut url = provider.url(&["inbox", sync::provider_id(id)?]);
         url.query_pairs_mut().append_pair("silentDownload", "true");
@@ -114,7 +134,35 @@ impl Provider<'_> {
         if body["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id) {
             return Err(Failure::invalid_response());
         }
-        Ok(warnings(body.get("warnings")))
+        Ok(body)
+    }
+
+    pub async fn invoice_warnings(&self, id: &str) -> Result<Option<Vec<InvoiceWarning>>, Failure> {
+        Ok(warnings(self.inbox_detail(id).await?.get("warnings")))
+    }
+
+    pub async fn download_history(&self, id: &str) -> Result<DownloadHistory, Failure> {
+        let detail = self.inbox_detail(id).await?;
+        let state = DownloadState {
+            read: detail["read"].as_bool(),
+            downloaded: detail["downloaded"].as_bool(),
+        };
+        let mut incomplete = !detail["downloads"].is_array();
+        let mut downloads = Vec::new();
+        for row in detail["downloads"].as_array().into_iter().flatten() {
+            let text = |keys: &[&str]| keys.iter().find_map(|key| row[*key].as_str())
+                .filter(|s| !s.contains("ipk_") && !s.contains("agk_") && !s.contains('\0') && s.len() <= 256)
+                .map(str::to_owned);
+            let at = text(&["at", "downloaded_at", "downloadedAt"]).and_then(|s| s.parse().ok());
+            let source = text(&["source", "via"]);
+            let actor = text(&["actor", "user", "downloadedBy", "downloaded_by"]);
+            incomplete |= at.is_none() || (source.is_none() && actor.is_none());
+            if at.is_some() || source.is_some() || actor.is_some() {
+                downloads.push(Download { at, source, actor });
+            }
+        }
+        downloads.sort_by_key(|row| std::cmp::Reverse(row.at));
+        Ok(DownloadHistory { state, downloads, incomplete })
     }
 
     pub async fn participant(&self, id: &str) -> Result<Participant, Failure> {

@@ -1594,6 +1594,7 @@ pub(super) mod database {
         drop(connection);
         let mut page = Page {
             items: vec![InboxItem {
+                download_state: Default::default(),
                 warnings: Some(vec![digital_postman::InvoiceWarning {
                     code: digital_postman::WarningCode::IbanChanged, message: "Verify …5671".into(),
                 }]),

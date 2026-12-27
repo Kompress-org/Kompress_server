@@ -102,6 +102,7 @@ fn next_cursor<'a>(
 fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
     let mut page = Page {
         items: vec![InboxItem {
+            download_state: Default::default(),
             warnings: None,
             id: "4".into(),
             approval: Some(Approval::Pending),
@@ -265,18 +266,24 @@ async fn checkpoint_attempt<'a>(
     let mut decisions = Vec::new();
     for item in items {
         let at = item.updated_at.ok_or_else(changed)?;
+        let mut extra = serde_json::json!({});
+        if let Some(warnings) = &item.warnings {
+            extra["invoiceWarnings"] = serde_json::json!(warnings);
+        }
+        if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
+            extra["downloadState"] = serde_json::json!(item.download_state);
+        }
         let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
-                 metadata = CASE WHEN provider_updated_at > $5 OR $6::jsonb IS NULL THEN metadata
-                                 ELSE jsonb_set(metadata, '{invoiceWarnings}', $6) END
+                 metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
              RETURNING provider_approval, provider_updated_at",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(approval(item.approval) as i32).bind(at.to_sqlx())
-        .bind(item.warnings.as_ref().map(sqlx::types::Json))
+        .bind(extra)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let Some((approval, updated)) = state else {
             complete = false;

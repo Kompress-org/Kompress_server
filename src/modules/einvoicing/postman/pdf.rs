@@ -82,3 +82,29 @@ pub(in crate::modules::einvoicing) async fn get(
         pdf: file.bytes,
     })
 }
+
+pub(in crate::modules::einvoicing) async fn downloads(
+    db: &DatabaseContext,
+    input: &api::GetReceivedDocumentRequest,
+) -> Result<api::DownloadHistory, Status> {
+    let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
+    let (remote, saved) = sqlx::query_as::<_, (String, Option<serde_json::Value>)>(
+        "SELECT provider_document_id, metadata->'downloadState' FROM e_inbox
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
+    ).bind(schema).bind(channel.id).bind(input.id).fetch_optional(db.pool()).await
+        .map_err(crate::error::database)?.ok_or_else(changed)?;
+    let saved: digital_postman::DownloadState = saved.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
+    if !provider.capabilities().download_history {
+        return Err(Status::failed_precondition("This postman does not provide download history."));
+    }
+    let history = provider.download_history(&remote).await.map_err(provider_failed)?;
+    Ok(api::DownloadHistory {
+        read: history.state.read.or(saved.read),
+        downloaded: history.state.downloaded.or(saved.downloaded),
+        downloads: history.downloads.into_iter().map(|item| api::Download {
+            at: item.at.map(|at| at.to_string()), source: item.source, actor: item.actor,
+        }).collect(),
+        incomplete: history.incomplete,
+    })
+}

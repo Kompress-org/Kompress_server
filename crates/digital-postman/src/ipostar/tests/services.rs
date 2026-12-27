@@ -183,3 +183,18 @@ fn malformed_billing_cannot_change_acceptance_or_invent_a_price() {
         assert_eq!(facts.balance.unwrap().literal, "9700");
     }
 }
+
+#[tokio::test]
+async fn download_history_is_silent_and_never_relays_keys() {
+    let (url, server) = mock(vec![json(r#"{"id":7,"read":false,"downloaded":null,"downloads":[
+        {"at":"2026-12-01T10:00:00Z","source":"agent","actor":"Office"},
+        {"at":"2026-12-02T10:00:00Z","source":"api","actor":"ipk_redacted"},
+        null]}"#)]).await;
+    let history = test_provider(&url).download_history("7").await.unwrap();
+    assert!(history.incomplete);
+    assert_eq!(history.state.read, Some(false));
+    assert_eq!(history.state.downloaded, None);
+    assert_eq!(history.downloads[0].actor, None);
+    assert_eq!(history.downloads[1].actor.as_deref(), Some("Office"));
+    assert!(server.await.unwrap()[0].contains("/inbox/7?silentDownload=true"));
+}

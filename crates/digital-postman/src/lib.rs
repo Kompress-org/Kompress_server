@@ -42,6 +42,7 @@ pub struct Capabilities {
     pub evidence: bool,
     pub invoice_warnings: bool,
     pub pdf: bool,
+    pub download_history: bool,
     pub participant_lookup: bool,
     pub credit: bool,
     pub notifications: bool,
@@ -62,6 +63,7 @@ impl Kind {
                 evidence: false,
                 invoice_warnings: false,
                 pdf: false,
+                download_history: false,
                 participant_lookup: false,
                 credit: false,
                 notifications: false,
@@ -76,6 +78,7 @@ impl Kind {
                 evidence: true,
                 invoice_warnings: true,
                 pdf: true,
+                download_history: true,
                 participant_lookup: true,
                 credit: true,
                 notifications: true,
@@ -168,6 +171,7 @@ pub enum Approval {
 
 #[derive(Debug)]
 pub struct InboxItem {
+    pub download_state: DownloadState,
     pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
     pub approval: Option<Approval>,
