@@ -1,3 +1,5 @@
+use common::proto::kompress::connect_tables as api;
+
 mod capability;
 mod review;
 mod setup;
@@ -7,6 +9,10 @@ pub(crate) use review::grpc::ReviewService;
 pub(crate) use setup::SetupService;
 
 pub(crate) const ID: &str = "connect_tables";
+
+fn row_path(group: &api::Group) -> impl DoubleEndedIterator<Item = &api::Column> {
+    group.each.iter().chain(&group.through)
+}
 
 // Ownership survives retirement. Only read the link, even when its table
 // belongs to a profile the reviewer cannot open.

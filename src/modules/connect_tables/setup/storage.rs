@@ -42,6 +42,10 @@ pub(super) async fn revision(
     }
 }
 
+fn same_path(a: &api::Group, b: &api::Group) -> bool {
+    super::super::row_path(a).map(|c| c.id).eq(super::super::row_path(b).map(|c| c.id))
+}
+
 fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
     fn created(group: &api::Group) -> BTreeSet<(&str, Option<i64>, Option<i64>)> {
         group.targets.iter().filter(|t| t.can_create)
@@ -55,7 +59,7 @@ fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
         && saved.groups.len() == next.groups.len()
         && saved.groups.iter().all(|group| next.groups.iter().any(|g| {
             g.key == group.key && g.main == group.main
-                && g.each.as_ref().map(|c| c.id) == group.each.as_ref().map(|c| c.id)
+                && same_path(g, group)
                 && g.link_back.as_ref().map(|c| c.id) == group.link_back.as_ref().map(|c| c.id)
                 && created(g) == created(group)
         }))
@@ -86,7 +90,7 @@ pub(super) async fn protect_links(
         if let Some(next) = replacement
             && require(&next.source)?.id == require(&saved.source)?.id
             && next.groups.iter().any(|g| {
-                g.each.as_ref().map(|c| c.id) == group.each.as_ref().map(|c| c.id)
+                same_path(g, group)
                     && g.link_back.as_ref().is_some_and(|c| c.id == back.id)
             })
         {
