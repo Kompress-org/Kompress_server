@@ -1098,6 +1098,13 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         ).bind(name).bind(order).fetch_optional(&f.api.db).await.unwrap()
     };
     let (_, posting) = tracked("Stav podľa dátumov").await.unwrap();
+    let without_buyer = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("11")), ("C.Faktury", text("23")),
+        ("Datum_dodania", Cell::Temporal("2027-01-03".into())),
+        ("Datum_vystavenia", Cell::Temporal("2027-01-03".into())),
+        ("Datum_splatnosti", Cell::Temporal("2027-01-10".into())),
+    ]).await;
+    assert_eq!(get(&f, "Zakazka", without_buyer).await.data["Stav"], "k");
     let state = async |expected: &str| {
         assert_eq!(get(&f, "Zakazka", order).await.data["Stav"], expected);
         assert_eq!(tracked("Drafts").await.is_some(), matches!(expected, "k" | "fs"));
@@ -1147,13 +1154,33 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     all.push((flag, CellWrite::manual(Cell::Boolean(true).to_proto())));
     edit(&f, "Zakazka", order, &all).await.unwrap();
     state("k").await;
+    // The pending delivery owns a frozen destination until the provider answers.
+    let (table, draft) = tracked("Drafts").await.unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
+    use crate::tables_data::row_locks;
+    row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, draft, row_locks::RowLockSpec {
+        owner_module: einvoicing::ID.into(), owner_ref: "pending".into(),
+        lock_level: row_locks::RowLockLevel::Frozen, locked_columns: vec![], locked_by: Some(actor),
+        reason: "Sending".into(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    for field in &dates[1..] {
+        assert!(set(field, Cell::Empty).await.is_err());
+    }
+    assert!(choose("Zrušiť").await.is_err());
+    state("k").await;
+    let mut tx = f.api.db.begin().await.unwrap();
+    row_locks::release_row_lock(&mut tx, &source, source.schema_id, table, draft, einvoicing::ID, "pending", Some(actor)).await.unwrap();
+    tx.commit().await.unwrap();
     let (_, debt) = tracked("Debts").await.unwrap();
     f.insert(YEAR, "payments", &[("Debt", link(debt))]).await;
     assert!(set(dates[3], Cell::Empty).await.is_err());
     state("k").await;
     let (table, draft) = tracked("Drafts").await.unwrap();
     let mut tx = f.api.db.begin().await.unwrap();
-    record_event(&mut tx, table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
+    record_event(&mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
+        table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
         pool: f.api.db.pool(), at: jiff::Timestamp::now(),
     }).await.unwrap();
     tx.commit().await.unwrap();
