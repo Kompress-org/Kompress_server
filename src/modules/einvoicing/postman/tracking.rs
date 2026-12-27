@@ -15,6 +15,7 @@ use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::xml;
 
+mod changes;
 pub(super) mod poll;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -51,7 +52,9 @@ impl Summary {
         };
         valid_transfer
             && self.provider_updated_at >= previous.provider_updated_at
-            && self.mls_at >= previous.mls_at
+            && (self.mls_at >= previous.mls_at
+                || (self.mls_at.is_none() && self.provider_updated_at > previous.provider_updated_at
+                    && self.provider_updated_at > previous.mls_at))
             && (previous.mls.is_none() || self.mls.is_some())
     }
 
@@ -425,6 +428,7 @@ struct Target {
     document_sha256: String,
     provider_document_id: String,
     previous: Option<i64>,
+    pending_change: Option<Vec<u8>>,
 }
 
 pub(in crate::modules::einvoicing) async fn sync(
@@ -435,7 +439,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
-        "SELECT c.name AS channel, d.record_id, d.xml, d.document_sha256, d.provider_document_id,
+        "SELECT c.name AS channel, d.record_id, d.xml, d.document_sha256, d.provider_document_id, d.pending_change,
                 (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = d.id) AS previous
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
@@ -452,7 +456,7 @@ pub(in crate::modules::einvoicing) async fn sync(
         return Err(damaged());
     }
 
-    let report = verify_submission(
+    let mut report = verify_submission(
         db,
         profile,
         schema,
@@ -462,8 +466,16 @@ pub(in crate::modules::einvoicing) async fn sync(
     )
     .await?;
 
+    if let Some(bytes) = &target.pending_change {
+        changes::include(bytes, &mut report.summary)?;
+    }
     if let Some(status) = apply_report(db, profile, delivery, schema, &channel, target.previous, report).await? {
         storage::settle_submission(db, profile, None, delivery, status).await;
+    }
+    // A concurrent page may already have scheduled a different observation.
+    if let Some(bytes) = target.pending_change {
+        sqlx::query("UPDATE einvoicing_deliveries SET pending_change = NULL WHERE id = $1 AND pending_change = $2")
+            .bind(delivery).bind(bytes).execute(db.pool()).await.map_err(crate::error::database)?;
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
     storage::deliveries(&mut connection, &channel, Some(target.record_id))
@@ -516,6 +528,10 @@ async fn save_observation(
         Some((id, bytes)) => {
             let mut last = Summary::read(&bytes)?;
             // A final state in the submission response is still unverified.
+            // The detail endpoint need not supply the change feed's timestamp.
+            if report.summary.provider_updated_at.is_none() {
+                report.summary.provider_updated_at = last.provider_updated_at;
+            }
             let initial = status == DeliveryStatus::Submitted && last.status() != DeliveryStatus::Submitted;
             if last.sandbox != report.summary.sandbox || (!initial && !report.summary.follows(&last)) {
                 return Err(changed());

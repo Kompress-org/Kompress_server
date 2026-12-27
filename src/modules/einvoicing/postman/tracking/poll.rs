@@ -14,6 +14,7 @@ struct Candidate {
     status: String,
     created_at: jiff_sqlx::Timestamp,
     summary: Option<Vec<u8>>,
+    changed: bool,
 }
 
 impl Candidate {
@@ -24,6 +25,12 @@ impl Candidate {
         let age = now.duration_since(created);
         let last = failed.unwrap_or(created);
         let status = DeliveryStatus::parse(&self.status)?;
+        // A new cursor entry takes precedence over the age of the invoice,
+        // including a late refusal after an earlier positive MLS.
+        if self.changed {
+            return Ok(failed.is_none_or(|at| now.duration_since(at) >= SignedDuration::from_secs(60))
+                .then_some((true, last, self.id)));
+        }
         let mut interval = SignedDuration::from_secs(10).max(age / 4);
         if status == DeliveryStatus::Submitted {
             interval = interval.min(SignedDuration::from_hours(1));
@@ -95,9 +102,10 @@ pub(in crate::modules::einvoicing) async fn poll(
         for profile in &profiles {
             storage::retry_pending(db, profile).await;
         }
+        super::changes::collect(db, &profiles).await?;
     }
     let candidates = sqlx::query_as::<_, Candidate>(
-        "SELECT s.name AS profile, d.id, d.status, d.created_at,
+        "SELECT s.name AS profile, d.id, d.status, d.created_at, d.pending_change IS NOT NULL AS changed,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
          FROM einvoicing_deliveries d
          JOIN schemas s ON s.id = d.schema_id
@@ -105,7 +113,7 @@ pub(in crate::modules::einvoicing) async fn poll(
          WHERE s.name = ANY($1) AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
            AND NOT d.retried AND d.provider_document_id <> ''
            AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
-                AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))",
+                AND (d.pending_change IS NOT NULL OR d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours')))",
     ).bind(&profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
     for (profile, id) in due(candidates, failures, Timestamp::now()) {
         failures.remove(&id);
@@ -150,7 +158,7 @@ mod tests {
         let ago = |seconds| now - SignedDuration::from_secs(seconds);
         let candidate = |id, status: DeliveryStatus, age| Candidate {
             id, profile: format!("profile{}", id % 2), status: status.as_str().into(),
-            created_at: ago(age).to_sqlx(), summary: None,
+            created_at: ago(age).to_sqlx(), summary: None, changed: false,
         };
         let mut candidates: Vec<_> = (1..=15).map(|id| candidate(id, Accepted, 100 + id)).collect();
         candidates.extend([candidate(16, Submitted, 10), candidate(17, Submitted, 100),
@@ -166,6 +174,11 @@ mod tests {
             let item = candidate(1, status, 7 * 86400);
             assert_eq!(item.priority(now, None).unwrap().is_some(), status == Submitted);
         }
+        let mut late = candidate(20, Accepted, 90 * 86400);
+        late.changed = true;
+        assert!(late.priority(now, None).unwrap().is_some());
+        assert!(late.priority(now, Some(ago(59))).unwrap().is_none());
+        assert!(late.priority(now, Some(ago(60))).unwrap().is_some());
         let waiting = candidate(1, Submitted, 86400);
         assert!(waiting.priority(now, Some(ago(3599))).unwrap().is_none());
         assert!(waiting.priority(now, Some(ago(3600))).unwrap().is_some());

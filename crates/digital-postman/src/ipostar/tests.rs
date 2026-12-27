@@ -554,3 +554,23 @@ async fn failed_sandbox_transfer_has_no_receipt_sample() {
     }
     requests.await.unwrap();
 }
+
+#[tokio::test]
+async fn outgoing_pages_resume_the_saved_cursor_and_keep_repeat_ids() {
+    let (url, requests) = mock(vec![
+        json(r#"{"items":[{"id":812,"updated_at":"2026-12-01T10:00:02Z","status":"SENT"}],"nextCursor":"p+/=","hasMore":true}"#),
+        json(r#"{"items":[{"id":812,"updated_at":"2026-12-21T10:00:02Z","status":"SENT","mls_status":"REJECTED"}],"nextCursor":"last","hasMore":false}"#),
+    ]).await;
+    let provider = test_provider(&url);
+    let first = provider.outgoing(None).await.unwrap();
+    assert!(first.has_more);
+    let last = provider.outgoing(first.next_cursor.as_deref()).await.unwrap();
+    assert!(!last.has_more);
+    assert_eq!(last.next_cursor.as_deref(), Some("last"));
+    assert_eq!(first.items[0].id, last.items[0].id);
+    assert_eq!(last.items[0].mls_status, Some(MlsStatus::Rejected));
+    let requests = requests.await.unwrap();
+    assert!(requests[0].starts_with("GET /api/v1/invoices?updatedSince="));
+    assert!(requests[1].starts_with("GET /api/v1/invoices?cursor=p%2B%2F%3D"));
+    assert!(requests.iter().all(|request| request.contains("excludeDrafts=true")));
+}

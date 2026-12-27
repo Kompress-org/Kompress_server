@@ -612,15 +612,16 @@ async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) 
 async fn installed_versions(pool: &PgPool) {
     let events: Vec<i64> = sqlx::query_scalar(
         "SELECT version FROM public._sqlx_migrations_einvoicing
-         WHERE success AND version IN (20261227195812, 20261227202751) ORDER BY installed_on, version",
+         WHERE success AND version IN (20261227195812, 20261227202751, 20261227223139) ORDER BY installed_on, version",
     ).fetch_all(pool).await.unwrap();
-    assert_eq!(events, [20261227195812, 20261227202751]);
+    assert_eq!(events, [20261227195812, 20261227202751, 20261227223139]);
     let ready: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM public._sqlx_migrations_xml WHERE success AND version = 20261227202743)
             AND to_regclass('xml_imports_table_record_idx') IS NOT NULL
             AND to_regclass('einvoicing_invoice_answers') IS NOT NULL
             AND to_regclass('einvoicing_received_import_idx') IS NOT NULL
-            AND to_regclass('einvoicing_deliveries_reported_balance_idx') IS NOT NULL",
+            AND to_regclass('einvoicing_deliveries_reported_balance_idx') IS NOT NULL
+            AND to_regclass('einvoicing_outgoing_id_idx') IS NOT NULL",
     ).fetch_one(pool).await.unwrap();
     assert!(ready);
 }

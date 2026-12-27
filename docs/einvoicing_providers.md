@@ -243,7 +243,14 @@ at one hour, including after a failed check. Each round checks waiting invoices 
 all profiles first, then up to ten settled transfers, least recently checked
 first. Checks continue until settlement. For seven days from submission
 the server also checks for missing MLS responses, evidence and receipts.
-A failed transfer has no AS4 receipt. Tracking never resends XML.
+The [iPoštár change feed](https://ipostar.app/vyvojari) keeps tracking later
+changes without an age limit. About once a minute the server reads
+`GET /invoices` for each current or previous account with local deliveries,
+starting with `updatedSince` and continuing with the account's saved cursor.
+Each pass takes up to ten pages of 100 changes through the shared request
+limiter. The cursor and pending checks commit together. Only matching local
+deliveries are checked, and the original XML must match before an MLS refusal
+is applied. A failed transfer has no AS4 receipt. Tracking never resends XML.
 SAPI-SK has no status endpoint. Its acceptance still seals and archives the invoice.
 
 | Signal | Interpretation |

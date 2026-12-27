@@ -1293,3 +1293,62 @@ async fn receive_finishes_the_page_before_limited_warning_details(pool: sqlx::Pg
     assert!(second.warning_notice.contains("429") && second.failures.is_empty() && !second.has_more);
     assert!(second.documents.is_empty());
 }
+
+#[sqlx::test(migrations = false)]
+async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verified(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::RecordDelivery;
+    use digital_postman::IPOSTAR_TRANSPORT;
+    fn reply(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"2020123456","sandbox":false}"#,
+            "/api/v1/invoices" => r#"{"items":[
+                {"id":812,"updated_at":"2026-12-01T10:00:02Z","status":"SENT","mls_status":"ACCEPTED"},
+                {"id":999,"updated_at":"2026-12-15T10:00:02Z","status":"SENT"},
+                {"id":812,"updated_at":"2026-12-27T10:00:02Z","status":"SENT","mls_status":"REJECTED","mls_reason":"Wrong order"}
+            ],"nextCursor":"out-2","hasMore":false}"#,
+            "/api/v1/invoices/812/xml" => super::FULL_INVOICE,
+            "/api/v1/invoices/812" => r#"{"id":812,"invoice_ref":"INV-7","status":"SENT","sandbox":false}"#,
+            "/api/v1/invoices/812/evidence" => r#"{"id":812,"direction":"outbound","simulated":false,
+                "sender_id":"0245:2020123456","receiver_id":"0245:2020654321","receipt":{"received":true}}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:2020123456", "working").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
+            idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, created_at)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', $4, 'accepted', $5, '812', $6,
+                 CURRENT_TIMESTAMP - INTERVAL '30 days') RETURNING id",
+    ).bind(schema).bind(channel.id).bind(channel.table_id)
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint,
+            "participant_id":channel.participant_id, "mapping":MAPPING}))
+        .bind(sha256_hex(super::FULL_INVOICE.as_bytes())).bind(super::FULL_INVOICE)
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = FALSE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
+    let snapshot = async || sqlx::query_as::<_, (String, bool, i32)>(
+        "SELECT c.outgoing_cursor, d.pending_change IS NOT NULL, d.record_delivery
+         FROM einvoicing_channels c JOIN einvoicing_deliveries d ON d.channel_id = c.id WHERE d.id = $1",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+
+    // A provider ID alone cannot establish that this is our invoice.
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.ends_with("/xml") {
+            return (reqwest::StatusCode::OK, "<Other/>".into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut Default::default(), true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-2".into(), true, 0));
+    // A new worker recovers the outstanding check without replaying the page.
+    IPOSTAR_TRANSPORT.scope(reply, postman::poll(&db, &mut Default::default(), false)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-2".into(), false, RecordDelivery::ReceiverRefused as i32));
+    let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
+        profile_name: PROFILE.into(), delivery_id: id,
+    }).await.unwrap();
+    assert_eq!(evidence.history[0].mls(), api::MlsStatus::Rejected);
+    assert_eq!(evidence.history[0].mls_reason, "Wrong order");
+}

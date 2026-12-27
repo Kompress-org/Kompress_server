@@ -393,6 +393,7 @@ pub(super) async fn save_channel_if_current(
              disabled = EXCLUDED.disabled,
              sandbox = CASE WHEN NOT $11 THEN einvoicing_channels.sandbox END,
              inbox_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.inbox_cursor END,
+             outgoing_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.outgoing_cursor END,
              updated_at = CURRENT_TIMESTAMP RETURNING id",
     )
     .bind(schema_id).bind(name).bind(format_id).bind(mapping_id).bind(endpoint)
