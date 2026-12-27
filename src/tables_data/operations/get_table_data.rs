@@ -1145,6 +1145,7 @@ async fn load_table_data_payload_with_plan(
             let Some(actual) = data.get(&column.display_name) else { continue };
             let mut warning = entry.warning;
             warning.column = column.display_name.clone();
+            super::value_overrides::expose_option_aliases(&mut warning, &plan.option_aliases);
             warning.actual_value = actual.clone();
             if let Some((table, field)) = entry.copied_from {
                 // A manual clear stays manual even when access to the
@@ -1164,8 +1165,10 @@ async fn load_table_data_payload_with_plan(
         warnings
     } else {
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-        super::value_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
-            .await?
+        let entries = super::value_overrides::records(
+            &mut connection, plan.resolved.table_definition_id, &[record_id],
+        ).await?.remove(&record_id).unwrap_or_default();
+        super::value_overrides::public_warnings(entries, &plan.option_aliases)
     };
     value_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
 

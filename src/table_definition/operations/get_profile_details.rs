@@ -248,8 +248,9 @@ pub async fn get_profile_details(
         .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
 
     let projection_rows = sqlx::query!(
-        r#"SELECT output.table_definition_id, output.display_name,
+        r#"SELECT output.table_definition_id, output.display_name, output.id AS output_id,
                   link_column.display_name AS link_name,
+                  source_column.id AS source_id, source_column.table_definition_id AS source_table_id,
                   source_column.display_name AS source_name, projection.mode, projection.overridable
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
@@ -261,14 +262,6 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
-    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode, bool)>>::new();
-    for projection in projection_rows {
-        let mode = crate::table_definition::models::parse_link_mode(projection.mode)?;
-        projections_by_table
-            .entry(projection.table_definition_id)
-            .or_default()
-            .push((projection.display_name, projection.link_name, projection.source_name, mode, projection.overridable));
-    }
 
     let module_column_metadata = crate::capabilities::registry()
         .column_metadata_for_tables(db_pool, &visible_table_ids)
@@ -384,6 +377,34 @@ pub async fn get_profile_details(
             .or_default()
             .insert(row.canonical_value, row.display_alias);
     }
+    let visible = |table, name: &str| column_visibility_by_table.get(&table)
+        .is_none_or(|visibility| visibility.is_visible(name));
+    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode, bool)>>::new();
+    let mut linked_aliases_by_column = HashMap::new();
+    for projection in projection_rows {
+        let mode = crate::table_definition::models::parse_link_mode(projection.mode)?;
+        if visible(projection.source_table_id, &projection.source_name)
+            && visible(projection.table_definition_id, &projection.link_name)
+            && let (Some(source), Some(output)) = (
+                option_values_by_column.get(&projection.source_id),
+                option_values_by_column.get(&projection.output_id),
+            )
+        {
+            let aliases = crate::catalog::shared::option_aliases::linked_option_aliases(
+                source,
+                option_alias_overrides_by_column.get(&projection.source_id),
+                output,
+                option_alias_overrides_by_column.get(&projection.output_id),
+            );
+            if !aliases.is_empty() {
+                linked_aliases_by_column.insert(projection.output_id, aliases);
+            }
+        }
+        projections_by_table
+            .entry(projection.table_definition_id)
+            .or_default()
+            .push((projection.display_name, projection.link_name, projection.source_name, mode, projection.overridable));
+    }
     let mut module_semantics_by_table =
         HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
     for (identity, semantics) in module_column_metadata {
@@ -444,8 +465,6 @@ pub async fn get_profile_details(
          WHERE link.table_definition_id = ANY($1) AND linked.table_definition_id = ANY($1)
          ORDER BY linked.display_name", visible_table_ids.as_slice(),
     ).fetch_all(db_pool).await.map_err(crate::error::internal)? {
-        let visible = |table, name: &str| column_visibility_by_table.get(&table)
-            .is_none_or(|visibility| visibility.is_visible(name));
         if visible(row.target, &row.linked_column) && visible(row.table_definition_id, &row.own_column) {
             conditions.entry((row.table_definition_id, row.display_name)).or_default()
                 .push(common::proto::kompress::table_definition::LinkCondition {
@@ -582,6 +601,7 @@ pub async fn get_profile_details(
                             } else {
                                 Vec::new()
                             },
+                            linked_option_aliases: linked_aliases_by_column.remove(&column_id).unwrap_or_default(),
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {

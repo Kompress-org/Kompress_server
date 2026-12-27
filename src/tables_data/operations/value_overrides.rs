@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::link_paths::copied_column;
+use crate::catalog::shared::option_aliases::{OutputAliases, load_output_aliases};
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::error::internal;
@@ -249,13 +250,33 @@ pub(super) struct SavedOverride {
     pub warning: ValueOverride,
 }
 
+/// Keep snapshots in stored form so a later rename also applies to the reset value.
+pub(super) fn expose_option_aliases(warning: &mut ValueOverride, aliases: &OutputAliases) {
+    let Some(options) = aliases.get(&warning.column) else { return };
+    for value in [&mut warning.expected_value, &mut warning.actual_value] {
+        if let Some(alias) = options.get(value) {
+            value.clone_from(alias);
+        }
+    }
+}
+
+pub(super) fn public_warnings(entries: Vec<SavedOverride>, aliases: &OutputAliases) -> Vec<ValueOverride> {
+    entries.into_iter().map(|mut entry| {
+        expose_option_aliases(&mut entry.warning, aliases);
+        entry.warning
+    }).collect()
+}
+
 pub(crate) async fn warnings_for_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<ValueOverride>>, Status> {
-    Ok(records(connection, table_definition_id, row_ids).await?.into_iter()
-        .map(|(row, entries)| (row, entries.into_iter().map(|entry| entry.warning).collect()))
+    let records = records(connection, table_definition_id, row_ids).await?;
+    if records.is_empty() { return Ok(HashMap::new()) }
+    let aliases = load_output_aliases(connection, table_definition_id).await?;
+    Ok(records.into_iter()
+        .map(|(row, entries)| (row, public_warnings(entries, &aliases)))
         .collect())
 }
 
@@ -351,6 +372,24 @@ pub(super) async fn records(
 mod tests {
     use super::*;
     use common::proto::kompress::common::{CellValue, cell_value::Kind};
+
+    #[test]
+    fn override_reset_and_manual_value_use_the_destination_option_names() {
+        let aliases = HashMap::from([("col_17".into(), HashMap::from([
+            ("sk".into(), "Slovakia (RPO)".into()),
+            ("cz".into(), "Czechia (ARES)".into()),
+        ]))]);
+        let mut warning = ValueOverride {
+            column: "col_17".into(),
+            expected_value: "sk".into(),
+            actual_value: "cz".into(),
+            source: OverrideSource::CopiedLinkedValue.into(),
+            ..Default::default()
+        };
+        expose_option_aliases(&mut warning, &aliases);
+        assert_eq!(warning.expected_value, "Slovakia (RPO)");
+        assert_eq!(warning.actual_value, "Czechia (ARES)");
+    }
 
     #[test]
     fn omission_keeps_the_choice_and_only_manual_accepts_a_cell() {

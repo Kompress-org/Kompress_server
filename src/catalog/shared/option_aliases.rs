@@ -1,7 +1,7 @@
 use common::alias::canonical_alias;
 use common::proto::kompress::table_definition::OptionValueAlias;
 use common::proto::kompress::table_validation::FieldValidation;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use super::cell::Cell;
@@ -199,6 +199,29 @@ pub(crate) fn public_aliases(
         .collect()
 }
 
+/// Match options by stored value while both columns' identities are available.
+/// Only the public names on the two sides of the link cross the API boundary.
+pub(crate) fn linked_option_aliases(
+    source_values: &[String],
+    source_aliases: Option<&HashMap<String, String>>,
+    output_values: &[String],
+    output_aliases: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    if source_aliases.is_none() && output_aliases.is_none() {
+        return HashMap::new();
+    }
+    let output_values = output_values.iter().collect::<HashSet<_>>();
+    source_values
+        .iter()
+        .filter(|value| output_values.contains(*value))
+        .filter_map(|value| {
+            let source = source_aliases.and_then(|aliases| aliases.get(value)).unwrap_or(value);
+            let output = output_aliases.and_then(|aliases| aliases.get(value)).unwrap_or(value);
+            (source != output).then(|| (source.clone(), output.clone()))
+        })
+        .collect()
+}
+
 /// Resolves current public option aliases to stable stored values. A canonical
 /// value is valid public input only while its effective alias is unchanged.
 pub(crate) async fn resolve_option_alias_inputs(
@@ -284,8 +307,8 @@ pub(crate) async fn resolve_option_alias_inputs(
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_aliases, expose_json_output_aliases, expose_output_aliases, option_vocabulary,
-        public_aliases, resolve_public_output_alias,
+        effective_aliases, expose_json_output_aliases, expose_output_aliases, linked_option_aliases,
+        option_vocabulary, public_aliases, resolve_public_output_alias,
     };
     use std::collections::HashMap;
 
@@ -323,6 +346,28 @@ mod tests {
         assert_eq!(aliases[0].value, "Má dať");
         assert_eq!(aliases[0].alias, "Má dať");
         assert_eq!(aliases[1].value, "credit");
+    }
+
+    #[test]
+    fn linked_options_use_shared_values_and_only_public_labels() {
+        let aliases = linked_option_aliases(
+            &["sk".into(), "cz".into(), "same".into(), "source_only".into()],
+            Some(&HashMap::from([
+                ("cz".into(), "ARES".into()),
+                ("source_only".into(), "Other".into()),
+            ])),
+            &["cz".into(), "same".into(), "sk".into(), "output_only".into()],
+            Some(&HashMap::from([
+                ("sk".into(), "Slovakia (RPO)".into()),
+                ("cz".into(), "Czechia (ARES)".into()),
+                ("output_only".into(), "Other".into()),
+            ])),
+        );
+
+        assert_eq!(aliases, HashMap::from([
+            ("sk".into(), "Slovakia (RPO)".into()),
+            ("ARES".into(), "Czechia (ARES)".into()),
+        ]));
     }
 
     #[test]
