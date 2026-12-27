@@ -239,14 +239,12 @@ impl Einvoicing for EinvoicingService {
         if selection.change == Change::Rename {
             return Ok(Response::new(service::rename(&self.db_pool, &channel, &selection).await?));
         }
-        let writer = if selection.fetch_waiting() {
-            Some(self.authorize_import(&request, &channel.profile_name).await.map_err(|_| service::waiting_failed())?)
-        } else {
-            None
+        let profile = channel.profile_name.clone();
+        let authorize = async {
+            let writer = self.authorize_import(&request, &profile).await?;
+            Ok((&self.indexer_tx, writer))
         };
-        let (saved, test) = service::connect_channel(
-            &self.db_pool, channel, selection, writer.as_ref().map(|writer| (&self.indexer_tx, writer)),
-        ).await?;
+        let (saved, test) = service::connect_channel(&self.db_pool, channel, selection, authorize).await?;
         let mut response = Response::new(saved);
         let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
         report.set_sensitive(true);
@@ -262,12 +260,11 @@ impl Einvoicing for EinvoicingService {
         let profile = &request.get_ref().profile_name;
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut tx, profile).await?;
-        let channels = storage::list_channels(&mut tx, schema).await?;
-        let mut response = Response::new(ListChannelsResponse {
-            channels: channels.iter().map(|channel| channel.to_proto(profile)).collect(),
-        });
-        for channel in channels {
-            let account = storage::account(&mut tx, &channel, role == rbac::SUPERADMIN).await?;
+        let history = role == rbac::SUPERADMIN && request.metadata().contains_key("kompress-postman-history");
+        let accounts = storage::accounts(&mut tx, schema, history).await?;
+        let mut response = Response::new(ListChannelsResponse::default());
+        for (channel, account) in accounts {
+            response.get_mut().channels.push(channel.to_proto(profile));
             response.metadata_mut().append_bin("kompress-account-bin",
                 tonic::metadata::MetadataValue::from_bytes(&account.encode_to_vec()));
         }
@@ -331,19 +328,42 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<ListDeliveriesResponse>, Status> {
         let input = request.get_ref();
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let mut deliveries = service::list_deliveries(
-            &self.db_pool, &input.profile_name, &input.channel, input.record_id,
-        ).await?;
-        let ids = deliveries.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
-        let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
-        deliveries.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
-        for delivery in deliveries.iter_mut().filter(|delivery| delivery.can_reconcile) {
-            if let Some(Some(root)) = visible.get(&delivery.id) {
-                let object = rbac::table_object(&input.profile_name, root);
-                delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+        let mut before = request.metadata().get("kompress-before-delivery").map(|value| {
+            value.to_str().ok().and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-page"))
+        }).transpose()?;
+        const PAGE: usize = 50;
+        let mut deliveries = Vec::new();
+        // Page by visible deliveries. A row hidden by table permissions must
+        // neither end the list prematurely nor become the public cursor.
+        loop {
+            let mut rows = service::delivery_page(
+                &self.db_pool, &input.profile_name, &input.channel, input.record_id, before, (PAGE + 1) as i64,
+            ).await?;
+            let more = rows.len() > PAGE;
+            before = rows.last().map(|delivery| delivery.id);
+            let ids = rows.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
+            let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
+            rows.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
+            for delivery in rows.iter_mut().filter(|delivery| delivery.can_reconcile) {
+                if let Some(Some(root)) = visible.get(&delivery.id) {
+                    let object = rbac::table_object(&input.profile_name, root);
+                    delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+                }
+            }
+            deliveries.extend(rows);
+            if deliveries.len() > PAGE || !more {
+                break;
             }
         }
-        Ok(Response::new(ListDeliveriesResponse { deliveries }))
+        let mut response = Response::new(ListDeliveriesResponse::default());
+        if deliveries.len() > PAGE {
+            let cursor = deliveries[PAGE - 1].id.to_string().parse().map_err(crate::error::internal)?;
+            response.metadata_mut().insert("kompress-next-delivery", cursor);
+            deliveries.truncate(PAGE);
+        }
+        response.get_mut().deliveries = deliveries;
+        Ok(response)
     }
 
     async fn get_delivery_evidence(

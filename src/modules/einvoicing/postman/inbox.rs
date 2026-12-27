@@ -118,6 +118,12 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
     assert_eq!(next_cursor(&page, Some("next")).unwrap(), Some("next"));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::modules::einvoicing) enum Fetch {
+    Page,
+    BeforeSwitch,
+}
+
 pub(in crate::modules::einvoicing) async fn receive(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -125,6 +131,7 @@ pub(in crate::modules::einvoicing) async fn receive(
     profile: &str,
     schema_id: i64,
     channel: &Channel,
+    fetch: Fetch,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let (provider, sandbox) = super::connect(db, profile, schema_id, channel).await?;
     let inbox = Inbox {
@@ -137,47 +144,54 @@ pub(in crate::modules::einvoicing) async fn receive(
         provider,
         sandbox,
     };
-    let mut response = api::ReceiveDocumentsResponse::default();
-    if !provider.capabilities().durable_cursor {
-        let waiting = provider
-            .waiting(&channel.participant_id)
-            .await
-            .map_err(provider_failed)?;
-        for id in waiting {
-            inbox.process(&id, None, &mut response).await;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        inbox.current().await?;
+        let mut response = api::ReceiveDocumentsResponse::default();
+        if provider.capabilities().durable_cursor {
+            let cursor = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
+            )
+            .bind(schema_id).bind(channel.id)
+            .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
+            if !seen.insert(cursor.clone()) {
+                return Err(service::waiting_failed());
+            }
+            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
+            for item in &mut page.items {
+                if item.warnings.is_none() && provider.capabilities().invoice_warnings {
+                    item.warnings = provider.invoice_warnings(&item.id).await.ok().flatten();
+                }
+                inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
+            }
+            checkpoint(db, schema_id, channel, cursor.as_deref(), &page, writer.actor, &mut response).await?;
+        } else {
+            // Acknowledgements change the listing. Restart from its head for the
+            // next batch and refuse to switch if the provider makes no progress.
+            let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_failed)?;
+            response.has_more = waiting.has_more;
+            if fetch == Fetch::BeforeSwitch {
+                match waiting.items.first() {
+                    Some(id) if seen.insert(Some(id.clone())) => response.has_more = true,
+                    None if !waiting.has_more => {}
+                    _ => return Err(service::waiting_failed()),
+                }
+            }
+            for id in waiting.items {
+                inbox.process(&id, None, &mut response).await;
+            }
         }
-        return Ok(response);
-    }
-
-    let cursor = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
-    )
-    .bind(schema_id).bind(channel.id)
-    .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
-    inbox.current().await?;
-    // Bound a receive to one durable page. A failed or busy page is replayed
-    // from its original cursor, skipping all already-settled XML.
-    let mut page = provider
-        .inbox(&channel.participant_id, cursor.as_deref())
-        .await
-        .map_err(provider_failed)?;
-    for item in &mut page.items {
-        if item.warnings.is_none() && provider.capabilities().invoice_warnings {
-            item.warnings = provider.invoice_warnings(&item.id).await.ok().flatten();
+        if !response.failures.is_empty() {
+            // Individual failures are text in the response. A concurrent switch
+            // is a stale request, even if it happened while processing one item.
+            inbox.current().await?;
+            response.has_more = true;
+            return Ok(response);
         }
-        inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
+        if fetch == Fetch::Page || !response.has_more {
+            return Ok(response);
+        }
     }
-    checkpoint(
-        db,
-        schema_id,
-        channel,
-        cursor.as_deref(),
-        &page,
-        writer.actor,
-        &mut response,
-    )
-    .await?;
-    Ok(response)
 }
 
 /// Keep provider state separate from import and archive references.
@@ -435,6 +449,15 @@ struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
+    // Keep the XML row insertion future out of the switch, receive and retry futures.
+    fn import<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'static, Postgres>,
+        claimed: &'a storage::Claimed,
+    ) -> futures::future::BoxFuture<'a, Result<xml::service::KeptImport, Status>> {
+        Box::pin(import(self.db, tx, self.indexer, self.writer, self.profile, self.schema_id, claimed))
+    }
+
     /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
@@ -467,7 +490,7 @@ impl Settlement<'_> {
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
-                let imported = import(self.db, &mut tx, self.indexer, self.writer, self.profile, self.schema_id, &claimed).await?;
+                let imported = self.import(&mut tx, &claimed).await?;
                 (Some(imported.import_id), imported.error, imported.pending)
             }
             Err(error) => (None, error, None),
@@ -529,7 +552,7 @@ pub(in crate::modules::einvoicing) async fn import_again(
             return Err(changed());
         }
         belongs(&claimed).map_err(Status::failed_precondition)?;
-        let imported = import(db, &mut tx, indexer, writer, profile, schema, &claimed).await?;
+        let imported = settlement.import(&mut tx, &claimed).await?;
         storage::replace_import(&mut tx, request.id, imported.import_id, &imported.error).await?;
         let document = storage::received_summary(&mut tx, &channel, request.id).await?;
         write_transaction::commit(tx, Some(writer.actor)).await?;
