@@ -73,7 +73,8 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let invoice = async |number: &str, seller: &str, scheme: &str| {
         f.insert("global", "received_invoices", &[
-            ("Number", text(number)), ("Seller electronic address", text(seller)),
+            ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+            ("Number", text(number)), ("Seller name", text("Northwind")), ("Seller electronic address", text(seller)),
             ("Seller electronic address scheme", text(scheme)), ("Currency code", text("EUR")),
             ("Type code", text("380")), ("Tax inclusive total", outgoing::money("10.50")),
         ]).await
@@ -85,6 +86,22 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     invoice("Ab-7", "SK2020123456", "0088").await;
     let first = f.preview(&review).await.unwrap();
     assert!(first.complete && first.warnings.is_empty());
+    assert_eq!(first.display, "Ab-7 Northwind");
+    let table = service::template(&f.api.db, "global", "Peppol invoice (received)").await.unwrap().scopes[0].table_id;
+    sqlx::query("UPDATE table_definitions SET row_display_columns = ARRAY['Seller name'] WHERE id = $1")
+        .bind(table).execute(&pool).await.unwrap();
+    assert_eq!(f.preview(&review).await.unwrap().display, "Northwind");
+    // Simulate an existing profile without configured labels and a renamed supplier column.
+    sqlx::query("UPDATE table_definitions SET row_display_columns = '{}' WHERE id = $1")
+        .bind(table).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_definition_columns SET display_name = 'Company' WHERE table_definition_id = $1 AND display_name = 'Seller name'")
+        .bind(table).execute(&pool).await.unwrap();
+    let existing = f.preview(&review).await.unwrap();
+    assert_eq!(existing.display, first.display);
+    assert_eq!(existing.rows[0].source.iter().filter(|field| field.in_display)
+        .map(|field| field.name.as_str()).collect::<Vec<_>>(), ["Number", "Company"]);
+    sqlx::query("UPDATE table_definition_columns SET display_name = 'Seller name' WHERE table_definition_id = $1 AND display_name = 'Company'")
+        .bind(table).execute(&pool).await.unwrap();
     let other = invoice("  aB-7  ", " sk2020123456 ", " vat ").await;
     let next = f.preview(&review).await.unwrap();
     assert!(next.complete);
@@ -101,7 +118,6 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
         let blank = api::ReviewRequest { source, ..review.clone() };
         assert!(f.preview(&blank).await.unwrap().warnings.is_empty());
     }
-    let table = service::template(&f.api.db, "global", "Peppol invoice (received)").await.unwrap().scopes[0].table_id;
     sqlx::query(
         "WITH receipt AS (
              INSERT INTO xml_imports (schema_id, table_id, mapping_name, outcome, record_id, xml, imported_by)
@@ -601,6 +617,7 @@ async fn discounts(pool: PgPool) {
         assert!(shown.complete);
         if !rate.is_empty() {
             let part = api::Field {
+                in_display: false,
                 name: "Zľava z celej faktúry".into(),
                 value: Some(
                     Cell::Money(common::iso_money::money_from_strings("EUR", "-6.00").unwrap())
@@ -625,6 +642,7 @@ async fn discounts(pool: PgPool) {
             assert!(skipped.rows[1].source.contains(&part));
             assert!(
                 skipped.rows[2].source.contains(&api::Field {
+                    in_display: false,
                     name: part.name,
                     value: Some(
                         Cell::Money(common::iso_money::money_from_strings("EUR", "-4.00").unwrap())

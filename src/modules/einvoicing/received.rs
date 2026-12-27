@@ -83,6 +83,21 @@ pub(super) fn provider_warnings(metadata: &serde_json::Value) -> Vec<RecordWarni
         }).collect()
 }
 
+/// Older installations have no display columns. Follow the mapping's column
+/// identities even if the person has renamed the fields since importing it.
+pub(super) async fn display_columns(connection: &mut PgConnection, table: i64) -> Result<Vec<i64>, Status> {
+    let paths = ["cbc:ID", "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"];
+    sqlx::query_scalar(
+        "SELECT node.column_id
+         FROM xml_mappings mapping JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
+         WHERE mapping.table_id = $1 AND lower(mapping.name) = lower($2)
+           AND node.path = ANY($3) AND node.column_id IS NOT NULL AND node.via_column_id IS NULL
+         ORDER BY array_position($3::text[], node.path)",
+    )
+    .bind(table).bind(INVOICE_MAPPING).bind(&paths[..])
+    .fetch_all(connection).await.map_err(crate::error::database)
+}
+
 /// Both received mappings write to the same header table. Use the mapping's
 /// column identities so changing a column's display name does not change a match.
 pub(super) async fn warnings(

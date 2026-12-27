@@ -35,6 +35,7 @@ impl Record {
 pub(super) struct Relation {
     pub source: TableSource,
     pub columns: Vec<TableColumnMapping>,
+    display: Vec<String>,
     types: HashMap<String, FieldType>,
     fields: HashSet<String>,
     select: String,
@@ -49,16 +50,19 @@ impl Relation {
     }
 
     pub fn source_fields(&self, row: &Record) -> Vec<api::Field> {
-        self.columns
+        let mut fields: Vec<_> = self.columns
             .iter()
             .filter_map(|c| {
                 let value = row.cells.get(&c.id)?;
                 (!value.is_empty() && c.generated_role.is_none()).then(|| api::Field {
                     name: c.display_name.clone(),
                     value: Some(value.to_proto()),
+                    in_display: self.display.contains(&c.display_name),
                 })
             })
-            .collect()
+            .collect();
+        fields.sort_by_key(|field| self.display.iter().position(|name| name == &field.name).unwrap_or(usize::MAX));
+        fields
     }
 }
 
@@ -299,9 +303,8 @@ impl<'a> Store<'a> {
         for target in projections {
             rbac::authorize_catalogue_read_on(self.db, self.role, target).await?;
         }
-        let visible = crate::capabilities::for_table_on(self.db, table)
-            .await?
-            .column_visibility(&source.relation, &columns)?;
+        let modules = crate::capabilities::for_table_on(self.db, table).await?;
+        let visible = modules.column_visibility(&source.relation, &columns)?;
         let bindings = crate::capabilities::registry()
             .value_bindings(self.db, table)
             .await?;
@@ -313,7 +316,20 @@ impl<'a> Store<'a> {
             })
             .map(|c| (c.physical_name.clone(), c.field_type.clone()))
             .collect();
-        let fields = types.keys().cloned().collect();
+        let fields: HashSet<_> = types.keys().cloned().collect();
+        let mut display: Vec<String> = sqlx::query_scalar(
+            "SELECT row_display_columns FROM active_table_definitions WHERE id = $1",
+        ).bind(table).fetch_one(&mut *self.db).await.map_err(database)?;
+        if display.is_empty() {
+            // Only configured display columns can introduce links to another table.
+            for id in modules.review_display_columns(self.db, table).await? {
+                if let Some(column) = columns.iter().find(|c| c.id == id && c.field_type == FieldType::Text
+                    && fields.contains(&c.physical_name) && c.generated_role.is_none())
+                {
+                    display.push(column.display_name.clone());
+                }
+            }
+        }
         let select = stored_row_select(self.db, table, &fields, &types, &columns, "r.").await?;
         let mut active = "NOT r.deleted".to_owned();
         if source.has_retirement_columns() {
@@ -325,6 +341,7 @@ impl<'a> Store<'a> {
         }
         let r = Arc::new(Relation {
             source,
+            display,
             columns,
             types,
             fields,
@@ -513,12 +530,12 @@ impl<'a> Store<'a> {
                 pending = targets;
             }
         }
-        self.relation(table).await?;
+        let relation = self.relation(table).await?;
         let mut labels = link_paths::label_rows(
             self.db,
             table,
             &[(id, 0)],
-            None,
+            Some(&relation.display),
             link_paths::MAX_DEPTH,
             InstantText::Canonical,
         )

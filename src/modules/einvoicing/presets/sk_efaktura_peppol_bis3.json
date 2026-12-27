@@ -7227,6 +7227,7 @@
       ],
       "global": true,
       "name": "received_invoices",
+      "row_display_columns": ["Number", "Seller name"],
       "scripts": [
         {
           "column": "Counted amount",

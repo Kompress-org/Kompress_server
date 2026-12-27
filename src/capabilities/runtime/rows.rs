@@ -113,6 +113,20 @@ impl CapabilityRegistry {
         owner.column_lock_source(connection, lock).await
     }
 
+    pub(crate) async fn review_display_columns(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+    ) -> Result<Vec<i64>, Status> {
+        for entry in &self.entries {
+            let ids = entry.review_display_columns(connection, table).await?;
+            if !ids.is_empty() {
+                return Ok(ids);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     pub(crate) async fn record_warnings(
         &self,
         connection: &mut PgConnection,

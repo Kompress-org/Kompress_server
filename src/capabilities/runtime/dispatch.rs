@@ -2751,6 +2751,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn review_display_columns(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+    ) -> Result<Vec<i64>, Status> {
+        match self {
+            Self::Accounting(module) => module.review_display_columns(connection, table).await,
+            Self::ExchangeRates(module) => module.review_display_columns(connection, table).await,
+            Self::DocumentsTypst(module) => module.review_display_columns(connection, table).await,
+            Self::DocumentsText(module) => module.review_display_columns(connection, table).await,
+            Self::FinancialReports(module) => module.review_display_columns(connection, table).await,
+            Self::PostingTemplates(module) => module.review_display_columns(connection, table).await,
+            Self::CarryManual(module) => module.review_display_columns(connection, table).await,
+            Self::CarryAccounts(module) => module.review_display_columns(connection, table).await,
+            Self::LegalArchive(module) => module.review_display_columns(connection, table).await,
+            Self::ConnectTables(module) => module.review_display_columns(connection, table).await,
+            Self::Xml(module) => module.review_display_columns(connection, table).await,
+            Self::Einvoicing(module) => module.review_display_columns(connection, table).await,
+            Self::Eshop(module) => module.review_display_columns(connection, table).await,
+            Self::BankReconciliation(module) => module.review_display_columns(connection, table).await,
+            Self::SingleEntryAccounting(module) => module.review_display_columns(connection, table).await,
+            Self::Sales(module) => module.review_display_columns(connection, table).await,
+            Self::Companies(module) => module.review_display_columns(connection, table).await,
+            Self::CompanyDirectory(module) => module.review_display_columns(connection, table).await,
+            Self::InventoryValuation(module) => module.review_display_columns(connection, table).await,
+            Self::Pricing(module) => module.review_display_columns(connection, table).await,
+        }
+    }
+
     pub(crate) async fn record_warnings(
         &self,
         connection: &mut PgConnection,
