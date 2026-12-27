@@ -1084,6 +1084,141 @@ async fn assert_no_register_lists(pool: &PgPool, profile: &str, expected: i64) {
     assert_eq!((columns, lists), (expected, 0));
 }
 
+async fn seed_old_register_choices(pool: &PgPool) -> &'static str {
+    let legacy = "SK/CZ (RPO / ARES)";
+    for (value, label) in [("sk", legacy), ("international", "International (GLEIF)"), ("manual", "Manual entry")] {
+        sqlx::query(
+            "INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias)
+             SELECT c.id, $1, $2, $3 FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+             WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'",
+        ).bind(value).bind(label).bind(common::alias::canonical_alias(label)).execute(pool).await.unwrap();
+    }
+    let seeded = sqlx::query(
+        "UPDATE table_validation_rules v SET config = jsonb_set(config, '{allowed_values}', $1)
+         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'
+           AND v.table_def_id = t.id AND v.data_key = c.physical_name",
+    ).bind(serde_json::json!({"values": ["sk", "international", "manual"], "allow_empty": true, "case_insensitive": false}))
+        .execute(pool).await.unwrap();
+
+    assert_eq!(seeded.rows_affected(), 1);
+    legacy
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn year_blueprint_reuses_global_adresar_with_old_register_choices(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "global", &["company_directory"]).await.unwrap();
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "global".into(), global: true, table_name: "adresar".into(),
+        columns: vec![td::ColumnDefinition {
+            name: "Firma".into(), field_type: "link(company_directory)".into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    seed_old_register_choices(&pool).await;
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "Zakazka".into(),
+        columns: vec![
+            td::ColumnDefinition {
+                name: "Odberatel".into(), field_type: "link(adresar)".into(), ..Default::default()
+            },
+            td::ColumnDefinition {
+                name: "Firma".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Odberatel".into(), source_column: "Firma".into(),
+                    mode: td::LinkMode::Lookup.into(), overridable: false,
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let exported = server::table_definition::export_profile_blueprint(&db, td::ExportProfileBlueprintRequest {
+        profile_name: "first".into(), ..Default::default()
+    }).await.unwrap();
+    let blueprint_json = exported.blueprint_json;
+    assert!(!blueprint_json.contains("Firma source"));
+    let mut external: serde_json::Value = serde_json::from_str(&blueprint_json).unwrap();
+    let tables = external["tables"].as_array_mut().unwrap();
+    tables.retain(|table| table["name"] != "adresar");
+    let orders = tables.iter_mut().find(|table| table["name"] == "Zakazka").unwrap();
+    orders["option_aliases"] = serde_json::json!({
+        "Firma source": [{ "canonical_value": "sk", "display_alias": "Obsolete" }]
+    });
+    let error = server::table_definition::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: "next_year".into(), blueprint_json: external.to_string(), ..Default::default()
+    }).await.unwrap_err();
+    assert!(error.message().contains("Zakazka.Firma source"));
+
+    let plan = server::table_definition::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: "next_year".into(), blueprint_json: blueprint_json.clone(), ..Default::default()
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    server::table_definition::import_profile_blueprint(&db, td::ImportProfileBlueprintRequest {
+        target_profile_name: "next_year".into(), blueprint_json, expected_plan_sha256: plan.plan_sha256,
+        ..Default::default()
+    }, actor).await.unwrap();
+    assert_no_register_lists(&pool, "next_year", 1).await;
+    let details = server::table_definition::get_profile_details(&pool, request(actor, td::GetProfileDetailsRequest {
+        profile_name: "next_year".into(),
+    })).await.unwrap().into_inner();
+    for name in ["adresar", "Zakazka"] {
+        let table = details.tables.iter().find(|table| table.name == name).unwrap();
+        let options = &table.column_behaviors["Firma source"].company_source_options;
+        assert_eq!(options.len(), 4);
+        assert_eq!(options[0].value, "Slovakia (RPO)");
+        assert_eq!(options[1].value, "Czechia (ARES)");
+    }
+    let old_name: String = sqlx::query_scalar(
+        "SELECT a.display_alias FROM column_option_value_aliases a
+         JOIN table_definition_columns c ON c.id = a.column_id
+         JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE t.is_global AND t.table_name = 'adresar' AND c.display_name = 'Firma source' AND a.canonical_value = 'sk'",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(old_name, "SK/CZ (RPO / ARES)");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn register_validation_patch_uses_the_stored_requirement_outside_the_mask(pool: PgPool) {
+    use common::proto::kompress::table_validation::{
+        self as validation, table_validation_service_server::TableValidationService,
+    };
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "first", &["company_directory"]).await.unwrap();
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "adresar".into(),
+        columns: vec![td::ColumnDefinition {
+            name: "Firma".into(), field_type: "link(company_directory)".into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    sqlx::query(
+        "UPDATE table_validation_rules v SET config = jsonb_set(config, '{required}', 'true')
+         FROM table_definition_columns c WHERE c.display_name = 'Firma source'
+           AND v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name",
+    ).execute(&pool).await.unwrap();
+    let service = server::table_validation::grpc::TableValidationSvc { db };
+    let get = || request(actor, validation::GetTableValidationRequest {
+        profile_name: "first".into(), table_name: "adresar".into(),
+    });
+    let mut field = service.get_table_validation(get()).await.unwrap().into_inner().fields
+        .into_iter().find(|field| field.data_key == "Firma source").unwrap();
+    assert!(field.required);
+    assert!(!field.allowed_values.as_ref().unwrap().allow_empty);
+    field.required = false;
+    service.update_field_validation(request(actor, validation::UpdateFieldValidationRequest {
+        profile_name: "first".into(), table_name: "adresar".into(), data_key: "Firma source".into(),
+        validation: Some(field),
+        update_mask: Some(prost_types::FieldMask { paths: vec!["allowed_values".into()] }),
+    })).await.unwrap();
+    let saved = service.get_table_validation(get()).await.unwrap().into_inner();
+    assert!(saved.fields.iter().any(|field| field.data_key == "Firma source" && field.required));
+    assert_no_register_lists(&pool, "first", 1).await;
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_copy(pool: PgPool) {
@@ -1147,21 +1282,7 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
         ids.push(id);
     }
     let old = server::tables_data::post_table_data(&pool, insert(ids[0], "Slovakia (RPO)"), &indexer).await.unwrap();
-    let legacy = "SK/CZ (RPO / ARES)";
-    sqlx::query(
-        "INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias)
-         SELECT c.id, 'sk', $1, $2 FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
-         WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'",
-    ).bind(legacy).bind(common::alias::canonical_alias(legacy)).execute(&pool).await.unwrap();
-    let seeded = sqlx::query(
-        "UPDATE table_validation_rules v SET config = jsonb_set(config, '{allowed_values}', $1)
-         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
-         WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'
-           AND v.table_def_id = t.id AND v.data_key = c.physical_name",
-    ).bind(serde_json::json!({"values": ["sk", "international", "manual"], "allow_empty": true, "case_insensitive": false}))
-        .execute(&pool).await.unwrap();
-
-    assert_eq!(seeded.rows_affected(), 1);
+    let legacy = seed_old_register_choices(&pool).await;
     let details = server::table_definition::get_profile_details(&pool, request(actor, td::GetProfileDetailsRequest {
         profile_name: "first".into(),
     })).await.unwrap().into_inner();

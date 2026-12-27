@@ -572,10 +572,7 @@ impl Plan {
                     Storage::of(&mapping.field_type),
                     Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
                 );
-            let public = |cell: &Cell| {
-                crate::catalog::shared::option_aliases::public_program_cell(&mapping.field_type, cell).to_proto()
-            };
-            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| public(&after));
+            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| mapping.preview_value(&after));
             let ticked = eval
                 .answer
                 .accepted
@@ -594,7 +591,7 @@ impl Plan {
                 accepted: write && state == api::CellState::Different,
                 missing: empty && (eval.missing_result || required.contains(&column.id)),
                 unrounded,
-                before: before.as_ref().map(public),
+                before: before.as_ref().map(|value| mapping.preview_value(value)),
                 after: offered,
                 ..Default::default()
             };

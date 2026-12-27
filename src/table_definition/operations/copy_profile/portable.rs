@@ -572,25 +572,52 @@ fn validate_option_settings(table: &TableDeclaration, name: &str, field_type: &F
     Ok(())
 }
 
-// Check the companions already known during planning. A linked value may
-// depend on a table outside the file, so also check the actual catalog below.
-fn validate_declared_options(table: &TableDeclaration, tables: &[TableDeclaration]) -> Result<(), Status> {
-    if table.option_aliases.is_empty() && table.validations.is_empty() {
+fn has_option_settings(table: &TableDeclaration) -> bool {
+    !table.option_aliases.is_empty()
+        || table.validations.iter().any(|rule| rule.changes.contains_key("allowed_values"))
+}
+
+// A linked value may read a generated companion or another linked value.
+// Resolve the known types in dependency order, independent of file order.
+// Leave unresolved links and cycles to the normal link validation.
+fn validate_declared_options(
+    tables: &[TableDeclaration],
+    mut types: HashMap<TableKey, HashMap<String, FieldType>>,
+) -> Result<(), Status> {
+    if !tables.iter().any(has_option_settings) {
         return Ok(());
     }
-    for column in &table.columns {
-        let field_type = column.field_type.as_ref().or_else(|| {
-            let linked = column.linked_value.as_ref()?;
-            let link = table.columns.iter().find(|c| canonical_alias(&c.name) == canonical_alias(&linked.link_column))?;
-            let target = find_declaration(tables, table.global, link.field_type.as_ref()?.link_target()?)?;
-            let source = target.columns.iter().find(|c| canonical_alias(&c.name) == canonical_alias(&linked.source_column))?;
-            source.field_type.as_ref()
-        });
-        if let Some(field_type) = field_type {
-            for (name, kind, _) in models::companion_fields(field_type, &column.name) {
-                validate_option_settings(table, table.generated_name(&name), &kind)?;
+    let mut pending = tables.iter().flat_map(|table| {
+        table.columns.iter().map(move |column| (table, column))
+    }).collect::<Vec<_>>();
+    while !pending.is_empty() {
+        let count = pending.len();
+        let mut waiting = Vec::new();
+        for (table, column) in pending {
+            let key = table_key(table);
+            let field_type = column.field_type.clone().or_else(|| {
+                let linked = column.linked_value.as_ref()?;
+                let link = types.get(&key)?.get(&canonical_alias(&linked.link_column))?;
+                let name = link.link_target()?;
+                let target = find_declaration(tables, table.global, name)
+                    .map(table_key).unwrap_or_else(|| (true, canonical_table_name(name)));
+                types.get(&target)?.get(&canonical_alias(&linked.source_column)).cloned()
+            });
+            let Some(field_type) = field_type else {
+                waiting.push((table, column));
+                continue;
+            };
+            let known = types.entry(key).or_default();
+            validate_option_settings(table, &column.name, &field_type)?;
+            for (name, kind, _) in models::companion_fields(&field_type, &column.name) {
+                let alias = table.generated_name(&name);
+                validate_option_settings(table, alias, &kind)?;
+                known.insert(canonical_alias(alias), kind);
             }
+            known.insert(canonical_alias(&column.name), field_type);
         }
+        if waiting.len() == count { break }
+        pending = waiting;
     }
     Ok(())
 }
@@ -817,6 +844,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         crate::catalog::module_tables::processing::validate_customization(table)?;
     }
     selected.validate_profile_blueprint(&blueprint.profile.settings)?;
+    validate_declared_options(&blueprint.tables, HashMap::new())?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
         validate_table_identifier(
@@ -840,7 +868,6 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 },
             )?;
         }
-        validate_declared_options(table, &blueprint.tables)?;
         // A global table's modules are the global scope's, not this profile's.
         if !table.global
             && (table.has_column_type(&FieldType::CompanySource)
@@ -1890,7 +1917,7 @@ async fn plan_in_tx(
         });
         let mut kept = false;
         let operation = if let Some(id) = existing {
-            if !table.option_aliases.is_empty() || !table.validations.is_empty() {
+            if has_option_settings(table) {
                 for column in crate::catalog::repo::columns::by_table(&mut **tx, id).await? {
                     validate_option_settings(table, &column.display_name, &column.field_type)?;
                 }
@@ -2096,6 +2123,8 @@ async fn missing_link_targets(
     blueprint: &Blueprint,
 ) -> Result<Vec<ActionRecord>, Status> {
     let mut missing = Vec::new();
+    let mut external = HashMap::new();
+    let need_types = blueprint.tables.iter().any(has_option_settings);
     for table in blueprint.tables.iter().filter(|table| !table.global) {
         for target in table.link_targets() {
             let provided = find_declaration(&blueprint.tables, false, target).is_some()
@@ -2104,7 +2133,15 @@ async fn missing_link_targets(
                 })
                 || is_provisioned_profile_system_table(true, target)
                 || is_provisioned_profile_system_table(false, target);
-            if !provided && find_global_table(tx, target).await?.is_none() {
+            if provided { continue }
+            let key = (true, canonical_table_name(target));
+            if external.contains_key(&key) { continue }
+            if let Some(id) = find_global_table(tx, target).await? {
+                if !need_types { continue }
+                let columns = crate::catalog::repo::columns::by_table(&mut **tx, id).await?;
+                external.insert(key, columns.into_iter()
+                    .map(|column| (canonical_alias(&column.display_name), column.field_type)).collect());
+            } else {
                 missing.push(action(
                     BlueprintActionKind::Conflict,
                     format!("global/{target}"),
@@ -2115,6 +2152,9 @@ async fn missing_link_targets(
                 ));
             }
         }
+    }
+    if !external.is_empty() {
+        validate_declared_options(&blueprint.tables, external)?;
     }
     Ok(missing)
 }
@@ -4607,11 +4647,20 @@ mod tests {
             "columns": [
                 { "name": "Buyer", "field_type": "link(adresar)" },
                 { "name": "Firma", "linked_value": { "link_column": "Buyer", "source_column": "Firma" } },
+                { "name": "Direct", "linked_value": { "link_column": "Buyer", "source_column": "Origin" } },
             ],
         }));
-        let clean = blueprint(vec![directory, orders]);
+        let invoices = declaration(serde_json::json!({
+            "name": "Invoices",
+            "columns": [
+                { "name": "Order", "field_type": "link(Zakazka)" },
+                { "name": "Company", "linked_value": { "link_column": "Order", "source_column": "Firma" } },
+                { "name": "Twice", "linked_value": { "link_column": "Order", "source_column": "Direct" } },
+            ],
+        }));
+        let clean = blueprint(vec![invoices, orders, directory]);
         assert!(parse(&clean).is_ok());
-        for (index, column) in [(0, "Origin"), (1, "Firma source")] {
+        for (index, column) in [(2, "Origin"), (1, "Firma source"), (1, "Direct"), (0, "Company source"), (0, "Twice")] {
             let mut named = clean.clone();
             named.tables[index].option_aliases.insert(column.into(), vec![OptionAliasContract {
                 canonical_value: "sk".into(), display_alias: "Local".into(),

@@ -44,8 +44,7 @@ fn connections_compare_registers_by_value_and_review_them_by_name() {
     let value = evaluate::fit(text("Czechia (ARES)"), &source).unwrap();
     assert_eq!(value, text("cz"));
     assert_eq!(evaluate::fit(value.clone(), &source).unwrap(), value);
-    let public = crate::catalog::shared::option_aliases::public_program_cell(&source.field_type, &value);
-    assert_eq!(public.as_ref(), &text("Czechia (ARES)"));
+    assert_eq!(source.preview_value(&value), text("Czechia (ARES)").to_proto());
 }
 
 #[test]

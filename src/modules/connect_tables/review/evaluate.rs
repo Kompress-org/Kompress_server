@@ -284,7 +284,7 @@ impl Eval<'_, '_> {
                 .map_or(FieldType::Numeric, |c| c.field_type.clone())
                 .to_string(),
             value: Some(match &mapping {
-                Some(c) => crate::catalog::shared::option_aliases::public_program_cell(&c.field_type, &value).to_proto(),
+                Some(c) => c.preview_value(&value),
                 None => value.to_proto(),
             }),
             missing: value.is_empty(),

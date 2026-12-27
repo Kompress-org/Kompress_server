@@ -28,6 +28,10 @@ pub struct TableColumnMapping {
 }
 
 impl TableColumnMapping {
+    pub(crate) fn preview_value(&self, value: &super::cell::Cell) -> common::proto::kompress::common::CellValue {
+        super::option_aliases::public_program_cell(&self.field_type, value).to_proto()
+    }
+
     /// Ordinary user inputs, including editable companions such as a phone
     /// extension. Module-specific outputs need their own replay rules.
     pub(crate) fn accepts_record_input(&self) -> bool {

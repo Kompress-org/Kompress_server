@@ -157,18 +157,7 @@ impl TableValidationService for TableValidationSvc {
         repo::lock_table(&mut tx, table_def_id).await?;
         let (stored_data_key, field_type) = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
 
-        if let Some(mut validation) = req.validation {
-            validation.data_key = req.data_key.clone();
-            if update_mask.paths.iter().any(|path| matches!(path.as_str(), "allowed_values" | "allowedValues")) {
-                take_unchanged_options(&field_type, &req.table_name, &mut validation)?;
-            }
-            let option_aliases =
-                crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_def_id)
-                    .await?;
-            crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(
-                &mut validation,
-                &option_aliases,
-            )?;
+        if let Some(validation) = req.validation {
             if repo::is_field_validation_locked(&mut *tx, table_def_id, &stored_data_key)
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
@@ -181,7 +170,7 @@ impl TableValidationService for TableValidationSvc {
             }
 
             let required_selected = update_mask.paths.iter().any(|path| path == "required");
-            let validation = {
+            let mut validation = {
                 let current_config = sqlx::query_scalar!(
                     r#"SELECT validation.config
                        FROM table_validation_rules validation
@@ -203,6 +192,14 @@ impl TableValidationService for TableValidationSvc {
                 crate::table_validation::config::omit_program_options(&field_type, &mut current);
                 apply_field_validation_patch(current, validation, &update_mask.paths)?
             };
+            validation.data_key = req.data_key.clone();
+            if update_mask.paths.iter().any(|path| matches!(path.as_str(), "allowed_values" | "allowedValues")) {
+                take_unchanged_options(&field_type, &req.table_name, &mut validation)?;
+                if validation.allowed_values.is_some() {
+                    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_def_id).await?;
+                    crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(&mut validation, &aliases)?;
+                }
+            }
 
             let validation = validate_and_normalize_field_validation(
                 &mut *tx,

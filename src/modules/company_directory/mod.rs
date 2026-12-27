@@ -45,7 +45,7 @@ impl Capability for CompanyDirectoryCapability {
 
     fn column_types(&self) -> &'static [ColumnTypeSpec] {
         static TYPES: std::sync::LazyLock<[ColumnTypeSpec; 1]> = std::sync::LazyLock::new(|| {
-            let options = SOURCES.iter().map(|&(directory, label)| {
+            let options = sources().map(|(directory, label)| {
                 (directory.value().expect("A listed directory has a stored value"), label)
             }).collect();
             [ColumnTypeSpec::generated(FieldType::CompanySource)
@@ -201,19 +201,26 @@ pub(crate) fn is_company_link(field_type: &FieldType) -> bool {
         common::alias::canonical_table_name(target) == DIRECTORY_TABLE)
 }
 
-pub(crate) const SOURCES: &[(CompanyDirectory, &str)] = &[
-    (CompanyDirectory::Sk, "Slovakia (RPO)"),
-    (CompanyDirectory::Cz, "Czechia (ARES)"),
-    (CompanyDirectory::International, "International (GLEIF)"),
-    (CompanyDirectory::Manual, "Manual entry"),
-];
+pub(crate) fn sources() -> impl Iterator<Item = (CompanyDirectory, &'static str)> {
+    CompanyDirectory::VALUES.iter().map(|value| {
+        let directory = CompanyDirectory::from_value(value).expect("A listed directory has a stored value");
+        let label = match directory {
+            CompanyDirectory::Sk => "Slovakia (RPO)",
+            CompanyDirectory::Cz => "Czechia (ARES)",
+            CompanyDirectory::International => "International (GLEIF)",
+            CompanyDirectory::Manual => "Manual entry",
+            CompanyDirectory::Unspecified => unreachable!("An unspecified directory has no stored value"),
+        };
+        (directory, label)
+    })
+}
 
 fn source_error(key: &'static str) -> Status {
     crate::i18n::status(tonic::Code::InvalidArgument, key)
 }
 
 pub(crate) fn source_options() -> Vec<common::proto::kompress::table_definition::CompanySourceOption> {
-    SOURCES.iter().map(|&(directory, label)| {
+    sources().map(|(directory, label)| {
         common::proto::kompress::table_definition::CompanySourceOption {
             directory: directory.into(),
             value: label.into(),
@@ -442,7 +449,7 @@ mod source_tests {
 
     #[test]
     fn every_choice_requires_its_provider_even_without_a_link() {
-        for &(source, _) in SOURCES {
+        for (source, _) in sources() {
             let modules = if source == CompanyDirectory::Manual { vec![] } else { vec![DIRECTORY_MODULE.into()] };
             let disabled = crate::capabilities::registry().selected(&modules).unwrap();
             let error = resolve_source(Some(source), None, &disabled).unwrap_err();
