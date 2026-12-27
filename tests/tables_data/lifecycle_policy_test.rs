@@ -2186,8 +2186,11 @@ async fn closed_period_date_protects_both_sides_of_each_write_until_reopened() {
     assert_refused(f.put(table, second, vec![("Day", january.clone())]).await);
     f.put(table, second, vec![("Units", integer(4))]).await.unwrap();
     let later = f.post(table, vec![("Day", next_year.clone()), ("Units", integer(3))]).await.unwrap();
-    let earlier = f.post(table, vec![("Day", day("2016-12-31"))]).await.unwrap();
-    f.delete(table, earlier).await.unwrap();
+    let err = f.post(table, vec![("Day", day("2016-12-31"))]).await.unwrap_err();
+    assert_eq!(err.message(), server::i18n::text_args("server-period-row-closed", &[
+        ("start", "2017-01-01".into()), ("end", "2017-01-31".into()),
+    ]));
+    assert_refused(f.put(table, second, vec![("Day", day("2016-12-31"))]).await);
 
     close(year).await.unwrap();
     let err = f.post(table, vec![("Day", next_year.clone()), ("Units", integer(3))]).await.unwrap_err();

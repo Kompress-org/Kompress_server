@@ -1251,7 +1251,8 @@ async fn ensure_profile_date_mutable(
                 let message = if financial_year_id.is_none() {
                     // Closing the profile's year protects even movements dated outside it.
                     "server-period-row-year-closed"
-                } else if dates.contains(&None) || dates.range(Some(start)..=Some(end)).next().is_some() {
+                } else if dates.range(..=Some(end)).next().is_some() {
+                    // An empty date sorts first. A date before the closed periods would still change their balance.
                     "server-period-row-closed"
                 } else {
                     continue;
