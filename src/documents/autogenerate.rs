@@ -118,6 +118,11 @@ async fn generate(
         }
         let qualified = load(&mut **tx, root).await?.read_sql();
         for root_record in roots {
+            if crate::tables_data::operations::row_lifecycle::FINAL_POSTING
+                .try_with(|closing| closing.root == (root, root_record)).unwrap_or(false)
+            {
+                continue;
+            }
             // Lock the root so concurrent writes of one invoice create only one document.
             let deleted: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT deleted FROM {qualified} WHERE id = $1 FOR UPDATE"
@@ -262,6 +267,30 @@ pub(super) async fn refresh(
     update_draft(tx, profile, head, template, data, sources, actor).await
 }
 
+pub(super) fn lock_error(error: sqlx::Error) -> Status {
+    if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+        stale_review()
+    } else {
+        crate::error::database(error)
+    }
+}
+
+fn stale_review() -> Status {
+    crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"))
+}
+
+pub(super) async fn lock_reviewed_source(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &crate::catalog::shared::table_source::TableSource,
+    record: i64,
+) -> Result<(), Status> {
+    let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
+        source.physical_relation(), source.scope_predicate());
+    sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record)
+        .fetch_optional(&mut **tx).await.map_err(lock_error)?.ok_or_else(stale_review)?;
+    Ok(())
+}
+
 /// The run is locked. Avoid waiting on a writer that already holds an invoice
 /// or line and is about to refresh this same run. Never issue a stale preview.
 pub(super) async fn preserve_reviewed_sources(
@@ -273,7 +302,6 @@ pub(super) async fn preserve_reviewed_sources(
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
 
-    let stale = || crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"));
     let mut tables = BTreeMap::new();
     let mut locked = HashSet::new();
     for record in &draft.source_records {
@@ -281,7 +309,7 @@ pub(super) async fn preserve_reviewed_sources(
         if !tables.contains_key(&table) {
             let target = resolve_visible_table(&mut **tx, &profile.profile_name, &record.table_name).await?;
             if target.table_definition_id != table || target.schema_name != record.profile_name {
-                return Err(stale().into());
+                return Err(stale_review().into());
             }
             tables.insert(table, (target, load(&mut **tx, table).await?));
         }
@@ -289,16 +317,7 @@ pub(super) async fn preserve_reviewed_sources(
         if record.row_version.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
-        let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
-            source.physical_relation(), source.scope_predicate());
-        let result = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record.record_id)
-            .fetch_optional(&mut **tx).await;
-        match result {
-            Err(error) if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") => {
-                return Err(stale().into());
-            }
-            result => { result?.ok_or_else(stale)?; }
-        }
+        lock_reviewed_source(tx, source, record.record_id).await?;
     }
     let (data, sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
     if !matches_input(draft, draft.template_version_id, &data, &sources) {

@@ -421,9 +421,10 @@ pub async fn finalize_document(
     input: FinalizeDocumentInput,
     actor: Uuid,
     pdf: Option<RenderedDocumentPdf>,
+    expected_closure: Option<common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Timestamp> {
     let finalized = write_transaction::retry(|| async {
-        finalize_attempt(db, &input, actor, pdf.as_ref()).await.map_err(status)
+        finalize_attempt(db, &input, actor, pdf.as_ref(), expected_closure.as_ref()).await.map_err(status)
     }).await?;
     // The replacement draft is committed. A fresh review belongs to the caller.
     finalized.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
@@ -434,18 +435,26 @@ async fn finalize_attempt(
     input: &FinalizeDocumentInput,
     actor: Uuid,
     pdf: Option<&RenderedDocumentPdf>,
+    expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
+    let closure = super::issue::action(&mut tx, &draft, true).await?;
     require_draft(&draft)?;
+    if closure.as_ref().map(|action| &action.rule) != expected_closure {
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-rule-changed").into());
+    }
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
         write_transaction::commit(tx, Some(actor)).await?;
         return Ok(None);
     };
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output).await?;
+    if let Some(closure) = closure {
+        closure.apply(&mut tx, db, &context, actor, run, finalized_at).await?;
+    }
     write_transaction::commit(tx, Some(actor)).await?;
     Ok(Some(finalized_at))
 }

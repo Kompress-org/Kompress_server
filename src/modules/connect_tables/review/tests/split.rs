@@ -363,10 +363,7 @@ async fn follow(pool: PgPool) {
         [money("10.50"), money("12.30"), money("5.00")]
     );
     let refusal = delete(&f, "review_weights", a).await.unwrap_err();
-    assert_eq!(
-        refusal.message(),
-        crate::i18n::text("server-row-has-lookup-references")
-    );
+    assert!(refusal.message().contains("review_shares"), "{refusal}");
     edit(
         &f,
         "review_weights",
@@ -408,7 +405,7 @@ async fn follow(pool: PgPool) {
     assert_eq!(parts(second).await, unchanged);
     let mut tx = f.api.db.begin().await.unwrap();
     record_event(
-        &mut tx,
+        &mut crate::tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
         table,
         unchanged[0].0,
         &mut crate::capabilities::contracts::RecordEvent::Sealed {

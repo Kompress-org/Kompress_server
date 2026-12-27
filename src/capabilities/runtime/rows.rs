@@ -102,6 +102,18 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    pub(crate) async fn reserved_postings(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+    ) -> Result<BTreeSet<(i64, String)>, Status> {
+        let mut reserved = BTreeSet::new();
+        for entry in &self.entries {
+            reserved.extend(entry.reserved_postings(connection, schema).await?);
+        }
+        Ok(reserved)
+    }
+
     pub(crate) async fn column_lock_source(
         &self,
         connection: &mut PgConnection,

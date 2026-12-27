@@ -3464,17 +3464,17 @@ async fn restore_declared_settings(
         )
         .await?;
     }
-    for (name, aliases) in &table.option_aliases {
-        let (_, physical) = physical_column(tx, table_id, name).await?;
-        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
-            tx, table_id, &physical, aliases,
-        )
-        .await?;
-    }
     for validation in &table.validations {
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
             tx, table_id, &physical, validation,
+        )
+        .await?;
+    }
+    for (name, aliases) in &table.option_aliases {
+        let (_, physical) = physical_column(tx, table_id, name).await?;
+        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
+            tx, table_id, &physical, aliases,
         )
         .await?;
     }

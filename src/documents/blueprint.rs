@@ -379,6 +379,8 @@ pub(crate) struct TemplateContract {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnabledTemplateContract {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue_closure: Option<common::proto::kompress::document_data::IssueClosure>,
     template_name: String,
     template_source_sha256: String,
     root_table: String,
@@ -688,6 +690,27 @@ fn validate_contract(
                 &[("v0", format!("{}", enabled.template_name))],
             ));
         }
+        if let Some(rule) = &enabled.issue_closure {
+            let writer = tables.iter().find(|table| !table.global && table.name == rule.posting_table)
+                .ok_or_else(super::issue::invalid)?;
+            let state = created.column(root, &rule.state_column)
+                .and_then(|column| column.field_type.enum_ledger_options())
+                .ok_or_else(super::issue::invalid)?;
+            let link = writer.columns.iter().find(|column| column.name == rule.link_column && column.unique)
+                .and_then(|column| column.field_type.as_ref()?.link_target())
+                .ok_or_else(super::issue::invalid)?;
+            let source = writer.columns.iter().find(|column| column.name == rule.posting_column)
+                .ok_or_else(super::issue::invalid)?;
+            if !link.eq_ignore_ascii_case(&root.name)
+                || state.position(&rule.when_state).is_none() || state.is_final(&rule.when_state)
+                || !state.is_final(&rule.final_state)
+                || !matches!(source.ledger_postings.as_slice(), [posting]
+                    if posting.target_column == rule.state_column && posting.link_column == rule.link_column
+                        && posting.date_column.is_some())
+            {
+                return Err(super::issue::invalid());
+            }
+        }
         if !enabled_names.insert(key.clone()) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -790,7 +813,7 @@ async fn load_template_contracts(
     if !has_enabled_table {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let query = r#"SELECT template.template_name, template.input_table_name, version.source_code,
+    let query = r#"SELECT enabled.template_id, template.template_name, template.input_table_name, version.source_code,
                   version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name,
                   enabled.existing_tables
            FROM active_templates enabled
@@ -817,6 +840,7 @@ async fn load_template_contracts(
             pdf_layout: row.get::<Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>, _>("pdf_layout").map(|value| value.0),
         };
         enabled.push(EnabledTemplateContract {
+            issue_closure: super::issue::read(tx, schema_id, row.get("template_id")).await?,
             template_name: template.name.clone(),
             template_source_sha256: template.source_sha256.clone(),
             root_table: row.get("table_name"),
@@ -976,7 +1000,7 @@ async fn plan_document_configuration(
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
             sqlx::query!(
-                r#"SELECT root.table_name, enabled.input_table_name, version.source_sha256,
+                r#"SELECT enabled.template_id, root.table_name, enabled.input_table_name, version.source_sha256,
                         version.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>" FROM active_templates enabled
                  JOIN table_definitions root ON root.id = enabled.root_table_definition_id
                  JOIN doc_versions version ON version.id = enabled.applied_template_version_id
@@ -994,7 +1018,8 @@ async fn plan_document_configuration(
         if let Some(row) = existing {
             let expected = template(&enabled.template_name, &enabled.template_source_sha256)?;
             operations.push(
-                if row.table_name == enabled.root_table
+                if super::issue::read(tx, schema_id.expect("existing profile"), row.template_id).await? == enabled.issue_closure
+                    && row.table_name == enabled.root_table
                     && row.input_table_name == enabled.input_table_name
                     && row.source_sha256 == enabled.template_source_sha256
                     && row.pdf_layout.as_ref().map(|value| &value.0) == expected.pdf_layout.as_ref()
@@ -1006,7 +1031,7 @@ async fn plan_document_configuration(
                 } else {
                     BlueprintStep::Conflict {
                         resource,
-                        detail: "enabled template version or table family differs".into(),
+                        detail: "enabled template version, table family or closing rule differs".into(),
                     }
                 },
             );
@@ -1162,6 +1187,9 @@ async fn apply_enabled_templates(
             enabled.existing_tables.as_ref(),
         )
         .await?;
+        if let Some(rule) = &enabled.issue_closure {
+            super::issue::set(tx, schema_id, template_id, Some(rule)).await?;
+        }
     }
     Ok(())
 }
@@ -1444,6 +1472,7 @@ mod operation_tests {
                 pdf_layout: None,
             }],
             enabled_templates: vec![EnabledTemplateContract {
+                issue_closure: None,
                 template_name: "Invoice".into(),
                 template_source_sha256: sha256_hex(source.as_bytes()),
                 root_table: "Invoices".into(),

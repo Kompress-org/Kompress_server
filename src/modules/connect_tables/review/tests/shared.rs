@@ -150,10 +150,7 @@ async fn outside_link_still_protects_the_main_row(pool: PgPool) {
     )
     .await;
     let error = delete(&f, "review_items", a).await.unwrap_err();
-    assert_eq!(
-        error.message(),
-        crate::i18n::text("server-row-has-lookup-references")
-    );
+    assert!(error.message().contains("review_receipts"), "{error}");
     assert_eq!(review(&f, a).await.created, saved.created);
     assert_eq!(
         lock_sources(&f, table, saved.rows[0].targets["firm"]).await,

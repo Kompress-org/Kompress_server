@@ -391,6 +391,15 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Stored posting values that only this module may set.
+    async fn reserved_postings(
+        &self,
+        _connection: &mut PgConnection,
+        _schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
+    }
+
     /// The table where a user can change the value held by this module's lock.
     async fn column_lock_source(
         &self,

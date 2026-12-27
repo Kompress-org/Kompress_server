@@ -227,10 +227,9 @@ async fn delete_table_data_attempt_with_transaction(
         if matches!(purpose, DeletePurpose::IfUnused) {
             return Ok(DeleteTableDataResponse { success: false });
         }
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-row-has-lookup-references",
-        ));
+        return Err(super::row_versioning::lookup_refusal(
+            &mut tx, db_pool, &resolved, request.record_id, actor_id,
+        ).await?);
     }
     if super::row_versioning::row_version_has_references(
         &mut tx,

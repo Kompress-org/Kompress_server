@@ -496,3 +496,38 @@ async fn row_state(
         retired_at: retired_at.map(|value| value.to_jiff()),
     })
 }
+
+/// A final option is reserved to the operation which actually issues the document.
+/// The permission exists only while polling that one posting in its transaction.
+#[derive(PartialEq, Eq)]
+pub(crate) struct FinalPosting {
+    pub root: (i64, i64),
+    pub writer: (i64, i64),
+    pub column: i64,
+    pub value: String,
+}
+
+tokio::task_local! {
+    pub(crate) static FINAL_POSTING: FinalPosting;
+    pub(crate) static ACCEPTED_POSTINGS: Vec<FinalPosting>;
+}
+
+pub(crate) async fn seal_after_posting(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    row: i64,
+    owner: &str,
+    reference: String,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    row_locks::acquire_row_lock(tx, &source, source.schema_id, table, row, RowLockSpec {
+        owner_module: owner.to_owned(),
+        owner_ref: reference,
+        lock_level: RowLockLevel::Sealed,
+        locked_columns: Vec::new(),
+        locked_by: (!actor.is_nil()).then_some(actor),
+        reason: crate::i18n::text("server-record-closed"),
+    }).await?;
+    record_seal(tx, &source, table, row).await
+}

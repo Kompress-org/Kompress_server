@@ -67,6 +67,31 @@ impl Capability for ConnectTablesCapability {
         Ok(())
     }
 
+    async fn reserved_postings(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        use common::proto::kompress::{common::cell_value, connect_tables::{Connection, value}};
+        use sqlx::types::Json;
+
+        let definitions = sqlx::query_scalar::<_, Json<Connection>>(
+            "SELECT definition FROM table_connections WHERE schema_id = $1",
+        ).bind(schema).fetch_all(connection).await.map_err(internal)?;
+        let mut reserved = Vec::new();
+        for Json(def) in definitions {
+            for pair in def.groups.iter().flat_map(|g| &g.targets).flat_map(|t| &t.on_seal) {
+                if let Some(column) = &pair.column
+                    && let Some(value::Kind::Fixed(cell)) = pair.value.as_ref().and_then(|v| v.kind.as_ref())
+                    && let Some(cell_value::Kind::Text(text)) = &cell.kind
+                {
+                    reserved.push((column.id, text.clone()));
+                }
+            }
+        }
+        Ok(reserved)
+    }
+
     async fn column_lock_source(
         &self,
         db: &mut PgConnection,

@@ -159,6 +159,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
             }
             let mut version = template_version_to_proto(version)?;
             version.existing_tables = attachment;
+            version.issue_closure = super::issue::read(
+                &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.template_id,
+            ).await?;
             version.field_bindings = bindings
                 .into_iter()
                 .map(|binding| DocumentTemplateFieldBinding {
@@ -262,12 +265,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf } = request.into_inner();
+        let FinalizeDocumentRequest { revision, pdf, expected_closure } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
         let finalized_at = repo::finalize_document(
-            &self.db_pool, request.into(), actor, pdf,
+            &self.db_pool, request.into(), actor, pdf, expected_closure,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
@@ -486,7 +489,19 @@ impl DocumentDataServiceImpl {
                     .await?
                     .get(&snapshot.id)
                     .copied();
-                Ok(Some(snapshot_to_document(snapshot, archived)))
+                let closure = if snapshot.state == repo::DocumentState::Draft {
+                    // The preview is advisory. Issue always rechecks the rule in its own transaction.
+                    match self.db_pool.begin().await {
+                        Ok(mut tx) => super::issue::action(&mut tx, &snapshot, false)
+                            .await.ok().flatten().map(|action| action.rule),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+                let mut document = snapshot_to_document(snapshot, archived);
+                document.issue_closure = closure;
+                Ok(Some(document))
             }
             _ => Ok(None),
         }
@@ -532,6 +547,7 @@ fn snapshot_to_document(
     archived: Option<(i64, jiff::Timestamp)>,
 ) -> Document {
     Document {
+        issue_closure: None,
         snapshot_id: snapshot.id,
         document_id: snapshot.document_run_id,
         schema_id: snapshot.schema_id,
@@ -578,6 +594,7 @@ pub(crate) fn template_version_to_proto(
         created_at: version.created_at.to_string(),
         input_table_name: version.input_table_name,
         field_paths,
+        issue_closure: None,
         field_bindings: Vec::new(),
         format: DocumentFormat::from(version.format).into(),
     })

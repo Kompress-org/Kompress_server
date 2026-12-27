@@ -91,6 +91,13 @@ impl Capability for TypstCapability {
     ) -> Result<(), Status> {
         lifecycle::copy(tx, phase, context, DocumentFormat::Typst).await
     }
+    async fn reserved_postings(
+        &self,
+        db: &mut sqlx::PgConnection,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        crate::documents::issue::reserved_postings(db, schema).await
+    }
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -98,6 +105,7 @@ impl Capability for TypstCapability {
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
         if phase == RowPhase::AfterWrite && context.record_id.is_some() {
+            crate::documents::issue::guard_posting(tx, context).await?;
             crate::documents::autogenerate::row_written(tx, context).await?;
         }
         Ok(None)
