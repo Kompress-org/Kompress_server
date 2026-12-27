@@ -222,9 +222,6 @@ async fn execute_copy_profile(
         };
         let new_id =
             crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
-        if let Some(recipe) = crate::table_definition::recipe::load(tx, table.id).await? {
-            crate::table_definition::recipe::save(tx, new_id, &recipe).await?;
-        }
         if table.deleted {
             sqlx::query!("UPDATE table_definitions SET deleted = TRUE WHERE id = $1", new_id)
                 .execute(&mut **tx)
@@ -351,6 +348,13 @@ async fn execute_copy_profile(
     }
 
     copy_link_projections(tx, &table_id_map).await?;
+    for table in &source_tables {
+        if let Some(recipe) = crate::table_definition::recipe::load(tx, table.id).await? {
+            let id = table_id_map[&table.id];
+            super::link_conditions::restore(tx, id, &table.table_name, &recipe.columns).await?;
+            crate::table_definition::recipe::save(tx, id, &recipe).await?;
+        }
+    }
     copy_carry_rules(tx, target_profile_name, &source_tables, &table_id_map).await?;
     for (source_table_id, target_table_id) in &table_id_map {
         crate::table_interaction::repo::copy_for_table(&mut **tx, *source_table_id, *target_table_id)

@@ -62,6 +62,7 @@ async fn setup_quantity_tables(
             table_name: PRODUCT_TABLE.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -79,6 +80,7 @@ async fn setup_quantity_tables(
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -109,6 +111,7 @@ async fn setup_quantity_tables(
             table_name: DELIVERY_TABLE.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -126,6 +129,7 @@ async fn setup_quantity_tables(
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
@@ -143,6 +147,7 @@ async fn setup_quantity_tables(
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,

@@ -3,6 +3,7 @@
 //! the transaction and validated together once the row is complete.
 mod evaluation;
 mod exchange_rate;
+mod link_conditions;
 mod storage;
 
 pub(super) use exchange_rate::RateInput;
@@ -79,6 +80,7 @@ pub(super) struct WriteSchema {
     scripts: Vec<Script>,
     derived: DerivedModel,
     copies: Vec<OverridableValue>,
+    conditions: Vec<link_conditions::Condition>,
 }
 
 impl WriteSchema {
@@ -205,6 +207,7 @@ impl WriteSchema {
             scripts,
             derived,
             copies,
+            conditions: link_conditions::load(&mut **tx, id).await?,
         })
     }
 
@@ -750,6 +753,7 @@ impl RowWrite<'_> {
         let row = self;
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
+        link_conditions::validate(tx, schema, &row.effective, previous).await?;
         if row.existing.is_none() {
             let validation_types = schema
                 .storage

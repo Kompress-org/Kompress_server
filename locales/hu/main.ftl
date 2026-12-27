@@ -3493,3 +3493,6 @@ server-connect-sent = A(z) { $table } táblában lévő bizonylatot már elküld
 server-connect-final-letter = A betűjel végleges. { server-connect-sent }
 server-connect-cycle = Módosítsa a(z) { $name } kapcsolatot. A bejegyzései újra elindítják ugyanezt a kapcsolatot.
 server-connect-seal-target = Válasszon olyan táblát, amely nem része a bizonylatnak. A lezáráskor a(z) { $name } tábla érintett sorai már zárolva vannak.
+server-link-condition-mismatch = A(z) „{ $v0 }” mezőben kiválasztott sor nem tartozik a(z) „{ $v1 }” mezőben kiválasztott sorhoz. Válasszon másik sort, vagy módosítsa a(z) „{ $v1 }” mezőt.
+server-link-condition-definition = Érvénytelen feltétel a(z) „{ $v0 }.{ $v1 }” mezőben a(z) „{ $v2 }” és „{ $v3 }” oszlopokra. Használjon azonos táblára mutató tárolt hivatkozásokat. Válasszon másik helyi hivatkozást, és a kapcsolt tábla minden oszlopát csak egyszer adja meg.
+server-link-condition-used = A(z) „{ $v0 }” oszlop nem törölhető. A(z) „{ $v1 }.{ $v2 }” hivatkozás feltétele használja.

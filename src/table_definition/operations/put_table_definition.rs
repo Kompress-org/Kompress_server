@@ -594,6 +594,7 @@ async fn remove_columns(
         }
     }
 
+    super::link_conditions::remove(tx, remove_column_ids).await?;
     let projections = sqlx::query_as!(
         Projection,
         r#"SELECT output_column_id, link_column_id, source_column_id
