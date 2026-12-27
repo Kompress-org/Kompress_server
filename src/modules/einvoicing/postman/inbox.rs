@@ -166,10 +166,12 @@ pub(in crate::modules::einvoicing) async fn receive(
             // next batch and refuse to switch if the provider makes no progress.
             let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_failed)?;
             response.has_more = waiting.has_more;
-            if fetch == Fetch::BeforeSwitch && waiting.has_more
-                && (waiting.items.is_empty() || !seen.insert(waiting.items.first().cloned()))
-            {
-                return Err(service::waiting_failed());
+            if fetch == Fetch::BeforeSwitch {
+                match waiting.items.first() {
+                    Some(id) if seen.insert(Some(id.clone())) => response.has_more = true,
+                    None if !waiting.has_more => {}
+                    _ => return Err(service::waiting_failed()),
+                }
             }
             for id in waiting.items {
                 inbox.process(&id, &mut response).await;
