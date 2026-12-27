@@ -84,6 +84,7 @@ impl<'a> ResolvedRow<'a> {
                     schema.id,
                     &schema.validations,
                     actor,
+                    schema.check_site,
                     &self.row.effective,
                     &mut linked,
                 )

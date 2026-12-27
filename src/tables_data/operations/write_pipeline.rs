@@ -44,6 +44,7 @@ use crate::table_definition::lifecycle_policy::{
 };
 use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
+use crate::table_validation::calculated::CheckSite;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
@@ -81,6 +82,7 @@ pub(super) struct WriteSchema {
     validations: HashMap<String, FieldValidation>,
     scripts: Vec<Script>,
     derived: DerivedModel,
+    check_site: CheckSite,
     copies: Vec<OverridableValue>,
     conditions: Vec<link_conditions::Condition>,
 }
@@ -91,6 +93,7 @@ impl WriteSchema {
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
         let mut schema = Self::load_for_refresh(tx, table).await?;
+        schema.check_site = CheckSite::Current;
         let order = schema.derived.ordered_outputs(schema.id)?;
         schema.scripts.sort_by_key(|script| {
             order.iter().position(|output| output == &script.target_column)
@@ -208,6 +211,7 @@ impl WriteSchema {
             validations,
             scripts,
             derived,
+            check_site: CheckSite::Dependent,
             copies,
             conditions: link_conditions::load(&mut **tx, id).await?,
         })
@@ -223,7 +227,7 @@ impl WriteSchema {
     ) -> Result<EvaluatedRow<'a>, Status> {
         evaluation::check_extensions(self, &effective)?;
         self.derived.check_presence(
-            tx, self.id, &self.validations, actor, &effective, &mut Default::default(),
+            tx, self.id, &self.validations, actor, self.check_site, &effective, &mut Default::default(),
         ).await?;
         Ok(EvaluatedRow {
             row: RowWrite {
@@ -800,7 +804,8 @@ impl RowWrite<'_> {
                 && !row.manually_entered(tx, failure.column).await?
             {
                 return crate::table_validation::calculated::reject(
-                    tx, actor, schema.id, &schema.derived, check, &row.effective, &mut Default::default(),
+                    tx, actor, schema.id, schema.check_site, &schema.derived, check,
+                    &row.effective, &mut Default::default(),
                 ).await;
             }
             return Err(failure.status);

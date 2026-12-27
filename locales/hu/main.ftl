@@ -2743,7 +2743,7 @@ server-table-deletion-document = egy aktív dokumentumsablon használja a tábl�
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 
 server-calculated-check =
-    { $summary ->
+    { $context }{ $summary ->
         [description] { $text }
         [named] A(z) „{ $text }” számított ellenőrzés sikertelen.
        *[private] Egy számított ellenőrzés sikertelen.

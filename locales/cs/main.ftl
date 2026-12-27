@@ -2743,7 +2743,7 @@ server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 
 server-calculated-check =
-    { $summary ->
+    { $context }{ $summary ->
         [description] { $text }
         [named] Kontrola výpočtu „{ $text }“ neprošla.
        *[private] Kontrola výpočtu neprošla.

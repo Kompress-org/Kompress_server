@@ -458,7 +458,7 @@ impl DerivedModel {
         self.columns.iter().find(|column| column.output == output)
     }
 
-    pub(crate) fn display(&self, table_id: i64, column: &str) -> Result<&str, Status> {
+    fn display(&self, table_id: i64, column: &str) -> Result<&str, Status> {
         self.metadata
             .iter()
             .find(|meta| meta.table_definition_id == table_id && meta.physical_name == column)
@@ -534,6 +534,7 @@ impl DerivedModel {
         table_id: i64,
         validations: &HashMap<String, FieldValidation>,
         actor: Option<uuid::Uuid>,
+        site: crate::table_validation::calculated::CheckSite,
         row: &PhysicalRow<Cell>,
         linked: &mut LinkedInputs,
     ) -> Result<(), Status> {
@@ -562,8 +563,26 @@ impl DerivedModel {
                     .filter(|name| validations.get(*name).is_some_and(|rule| rule.required))
                     .find_map(|name| self.script(name))
             {
+                // Before evaluation, intermediate results may be stale. Follow
+                // their formulas to the inputs, stopping at linked values.
+                let mut leaves = BTreeSet::new();
+                let mut pending = vec![check];
+                let mut seen = BTreeSet::new();
+                while let Some(column) = pending.pop() {
+                    if !seen.insert(&column.output) { continue; }
+                    for input in &column.inputs {
+                        if let Input::SameRow(name) | Input::Presence(name) = input
+                            && let Some(parent) = self.script(name)
+                        {
+                            pending.push(parent);
+                        } else {
+                            leaves.insert(input.clone());
+                        }
+                    }
+                }
+                let check = DerivedColumn { output: check.output.clone(), inputs: leaves.into_iter().collect() };
                 return crate::table_validation::calculated::reject(
-                    tx, actor, table_id, self, check, row, linked,
+                    tx, actor, table_id, site, self, &check, row, linked,
                 ).await;
             }
             let (label, key, args) = match &input {
