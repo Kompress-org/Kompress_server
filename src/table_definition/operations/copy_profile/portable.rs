@@ -814,6 +814,16 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         {
             selected.require_modules(&[common::company_registry::DIRECTORY_MODULE])?;
         }
+        if let Some(alias) = &table.lifecycle_policy.closed_period_date_column {
+            selected.period_guard()?;
+            if table.global || !table.columns.iter().any(|column| {
+                canonical_alias(&column.name) == canonical_alias(alias)
+                    && column.field_type.as_ref() == Some(&FieldType::Date)
+                    && column.linked_value.is_none()
+            }) {
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-period-date-column"));
+            }
+        }
         if table.columns.iter().any(|column| column.exchange_rate.is_some()) {
             selected.require_modules(&["exchange_rates"])?;
         }
@@ -1419,6 +1429,12 @@ fn declare_from_recipe(
     if let Some(physical) = &mut lifecycle_policy.owner_link_column {
         let column = by_physical.get(physical.as_str()).ok_or_else(|| {
             export_error(&contract.name, format!("unknown lifecycle link column {physical}"))
+        })?;
+        *physical = column.display_name.clone();
+    }
+    if let Some(physical) = &mut lifecycle_policy.closed_period_date_column {
+        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+            export_error(&contract.name, format!("unknown period date column {physical}"))
         })?;
         *physical = column.display_name.clone();
     }

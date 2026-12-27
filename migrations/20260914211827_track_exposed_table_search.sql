@@ -11,7 +11,8 @@ $$;
 CREATE FUNCTION public.has_live_readers(definition_id BIGINT)
 RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 BEGIN
-    RETURN EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition_id)
+    RETURN EXISTS (SELECT 1 FROM table_definitions WHERE id = definition_id AND lifecycle_policy ? 'closed_period_date_column')
+        OR EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition_id)
         OR EXISTS (
             SELECT 1 FROM script_dependencies dependency
             JOIN table_definition_links link ON link.column_id = dependency.link_column_id
@@ -61,7 +62,8 @@ $$;
 -- scan one another's changes. Arm one deferred check per transaction.
 CREATE FUNCTION public.note_live_change(
     definition_id BIGINT, record_id BIGINT, columns_changed TEXT[], previous_row JSONB,
-    refresh_all BOOLEAN DEFAULT FALSE, held_values JSONB DEFAULT NULL
+    refresh_all BOOLEAN DEFAULT FALSE, held_values JSONB DEFAULT NULL,
+    date_schema BIGINT DEFAULT NULL, row_dates DATE[] DEFAULT NULL
 ) RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
     old_links JSONB;
@@ -69,7 +71,7 @@ DECLARE
 BEGIN
     IF first_change AND to_regclass('pg_temp.live_changes') IS NULL THEN
         CREATE TEMP TABLE live_changes (
-            table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB
+            table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB, date_schema BIGINT, row_dates DATE[]
         ) ON COMMIT DELETE ROWS;
         CREATE CONSTRAINT TRIGGER live_results_settled AFTER INSERT ON pg_temp.live_changes
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
@@ -83,7 +85,8 @@ BEGIN
         JOIN table_definition_columns col ON col.id = link.column_id
         WHERE link.source_table_id = definition_id AND previous_row ->> col.physical_name IS NOT NULL;
     END IF;
-    INSERT INTO pg_temp.live_changes VALUES (definition_id, record_id, columns_changed, old_links, refresh_all, held_values);
+    INSERT INTO pg_temp.live_changes
+    VALUES (definition_id, record_id, columns_changed, old_links, refresh_all, held_values, date_schema, row_dates);
     IF first_change THEN
         PERFORM set_config('kompress.live_changes', 'on', TRUE);
     END IF;
@@ -91,7 +94,7 @@ END;
 $$;
 
 CREATE FUNCTION public.take_live_changes()
-RETURNS TABLE(table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB)
+RETURNS TABLE(table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB, date_schema BIGINT, row_dates DATE[])
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF current_setting('kompress.live_changes', TRUE) = 'on' THEN
@@ -107,7 +110,12 @@ CREATE FUNCTION public.note_live_row(
 ) RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
     changed TEXT[];
+    date_column TEXT;
+    date_schema BIGINT;
+    row_dates DATE[];
 BEGIN
+    SELECT schema_id, lifecycle_policy->>'closed_period_date_column' INTO date_schema, date_column
+    FROM table_definitions WHERE id = definition_id AND lifecycle_policy ? 'closed_period_date_column';
     -- NULL columns mean membership changed, including a soft delete or restore.
     IF previous_row IS NOT NULL AND current_row IS NOT NULL
        AND previous_row -> 'deleted' IS NOT DISTINCT FROM current_row -> 'deleted' THEN
@@ -117,9 +125,26 @@ BEGIN
         WHERE col.table_definition_id = definition_id
           AND (previous_row -> col.physical_name IS DISTINCT FROM current_row -> col.physical_name
                OR previous_row -> link.version_column_name IS DISTINCT FROM current_row -> link.version_column_name);
-        IF changed IS NULL THEN RETURN; END IF;
+        IF changed IS NULL THEN
+            IF date_column IS NULL OR previous_row -> 'retired_at' IS NOT DISTINCT FROM current_row -> 'retired_at' THEN
+                RETURN;
+            END IF;
+            changed := ARRAY[]::TEXT[];
+        END IF;
     END IF;
-    PERFORM public.note_live_change(definition_id, record_id, changed, previous_row, changed IS NULL);
+    -- Keep both sides of each write, even if a later write changes the date again.
+    -- A missing row contributes no date. An undated row contributes a NULL.
+    IF date_column IS NOT NULL THEN
+        row_dates := ARRAY[]::DATE[];
+        IF previous_row IS NOT NULL THEN
+            row_dates := array_append(row_dates, (previous_row ->> date_column)::DATE);
+        END IF;
+        IF current_row IS NOT NULL THEN
+            row_dates := array_append(row_dates, (current_row ->> date_column)::DATE);
+        END IF;
+    END IF;
+    PERFORM public.note_live_change(definition_id, record_id, changed, previous_row, changed IS NULL,
+                                    NULL, date_schema, row_dates);
 END;
 $$;
 

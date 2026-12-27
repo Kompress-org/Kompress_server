@@ -203,6 +203,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
         nonnegative_ledger_columns: vec!["Paid".into()],
+        closed_period_date_column: None,
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),

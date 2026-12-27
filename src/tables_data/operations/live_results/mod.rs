@@ -280,7 +280,10 @@ async fn calculate(
 async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status> {
     type Previous = sqlx::types::Json<BTreeMap<String, i64>>;
     type Held = sqlx::types::Json<BTreeMap<String, serde_json::Value>>;
-    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool, Option<Held>)>(
+    type Dates = Vec<Option<jiff_sqlx::Date>>;
+    let rows = sqlx::query_as::<_, (
+        i64, i64, Option<Vec<String>>, Option<Previous>, bool, Option<Held>, Option<i64>, Option<Dates>,
+    )>(
         "SELECT * FROM public.take_live_changes()",
     )
     .fetch_all(&mut **tx)
@@ -288,7 +291,11 @@ async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status>
     .map_err(crate::error::internal)?;
     let mut released = BTreeMap::<_, Vec<_>>::new();
     let mut changes = Vec::with_capacity(rows.len());
-    for (table, row, columns, previous, all, held) in rows {
+    let mut guarded = BTreeMap::<_, BTreeSet<_>>::new();
+    for (table, row, columns, previous, all, held, schema, dates) in rows {
+        if let (Some(schema), Some(dates)) = (schema, dates) {
+            guarded.entry(schema).or_default().extend(dates.into_iter().map(|date| date.map(|d| d.to_jiff())));
+        }
         if let Some(held) = held && !held.is_empty() {
             released.entry(table).or_default().push((row, changes.len(), held.0));
         }
@@ -301,6 +308,10 @@ async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status>
             lookup_only: false,
             local: if all { Local::All } else { Local::Inputs(BTreeSet::new()) },
         });
+    }
+    for (schema, dates) in guarded {
+        crate::capabilities::for_schema_on(&mut **tx, schema).await?.period_guard()?
+            .ensure_dates_mutable(tx, schema, &dates).await?;
     }
     for (table, rows) in released {
         let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();

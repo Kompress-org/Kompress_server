@@ -1168,7 +1168,20 @@ pub(crate) async fn ensure_accounting_date_mutable(
     schema_id: i64,
     accounting_date: Date,
 ) -> Result<(), Status> {
-    ensure_profile_date_mutable(tx, schema_id, accounting_date).await
+    ensure_profile_date_mutable(tx, schema_id, DateChange::Posting(accounting_date)).await
+}
+
+enum DateChange<'a> {
+    Posting(Date),
+    Table(&'a std::collections::BTreeSet<Option<Date>>),
+}
+
+pub(crate) async fn ensure_table_dates_mutable(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    dates: &std::collections::BTreeSet<Option<Date>>,
+) -> Result<(), Status> {
+    ensure_profile_date_mutable(tx, schema_id, DateChange::Table(dates)).await
 }
 
 fn validate_profile_date(
@@ -1200,36 +1213,50 @@ fn validate_profile_date(
 async fn ensure_profile_date_mutable(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-    date: Date,
+    change: DateChange<'_>,
 ) -> Result<(), Status> {
     lock_schema_periods_shared(tx, schema_id).await?;
-    ensure_profile_unapproved(tx, schema_id, "changed").await?;
-    let periods = sqlx::query!(
-        r#"SELECT period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date", status AS "status: PeriodStatus" FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL"#,
-        schema_id,
-    )
-    .fetch_all(&mut **tx).await.map_err(period_row_error)?;
-    let [period] = periods.as_slice() else {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, if periods.is_empty() {
-            "server-0ee60c137bb4"
-        } else {
-            "server-f1a8507f7996"
-        }));
-    };
-    validate_profile_date(date, period.period_start.to_jiff(), period.period_end.to_jiff(), period.status)?;
-    let closed = sqlx::query_scalar!(
-        "SELECT id FROM periods
-         WHERE schema_id = $1 AND financial_year_id IS NOT NULL AND status = 'closed' AND $2 <= period_end
-         ORDER BY period_end DESC LIMIT 1",
-        schema_id, date.to_sqlx() as _,
-    )
-    .fetch_optional(&mut **tx).await.map_err(period_row_error)?;
-    if let Some(id) = closed {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-043da8d44a28",
-            &[("v0", format!("{}", date)), ("v1", format!("{}", id))],
-        ));
+    if matches!(change, DateChange::Posting(_)) {
+        ensure_profile_unapproved(tx, schema_id, "changed").await?;
+    }
+    // The annual range comes first. Internal periods close consecutively.
+    let periods = sqlx::query_as::<_, (i64, Option<i64>, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus)>(
+        "SELECT id, financial_year_id, period_start, period_end, status FROM periods
+         WHERE schema_id = $1 AND (financial_year_id IS NULL OR status = 'closed')
+         ORDER BY financial_year_id NULLS FIRST, period_end DESC",
+    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(period_row_error)?;
+    match change {
+        DateChange::Posting(date) => {
+            let Some((_, None, start, end, status)) = periods.first() else {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0ee60c137bb4"));
+            };
+            if periods.get(1).is_some_and(|period| period.1.is_none()) {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f1a8507f7996"));
+            }
+            validate_profile_date(date, start.to_jiff(), end.to_jiff(), *status)?;
+            if let Some((id, _, _, end, _)) = periods.get(1) && date <= end.to_jiff() {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-043da8d44a28",
+                    &[("v0", date.to_string()), ("v1", id.to_string())],
+                ));
+            }
+        }
+        DateChange::Table(dates) => {
+            for (_, _, start, end, status) in periods {
+                if status != PeriodStatus::Closed {
+                    continue;
+                }
+                let (start, end) = (start.to_jiff(), end.to_jiff());
+                if dates.contains(&None) || dates.range(Some(start)..=Some(end)).next().is_some() {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-period-row-closed",
+                        &[("start", start.to_string()), ("end", end.to_string())],
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
