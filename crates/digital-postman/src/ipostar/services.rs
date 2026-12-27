@@ -221,18 +221,7 @@ impl Provider<'_> {
     ) -> Result<Pdf, Failure> {
         let provider = self.native()?;
         sync::provider_id(id)?;
-        // Auto has no documented source header. Probe embedded first to label
-        // the actual file, and fall back only when that file is absent.
-        if source == PdfSource::Auto {
-            match provider.pdf(direction, id, PdfSource::Embedded).await {
-                Err(error) if error.http_status == 404 => {
-                    provider.pdf(direction, id, PdfSource::Generated).await
-                }
-                result => result,
-            }
-        } else {
-            provider.pdf(direction, id, source).await
-        }
+        provider.pdf(direction, id, source).await
     }
 }
 
@@ -251,7 +240,7 @@ impl Ipostar<'_> {
             match source {
                 PdfSource::Embedded => "embedded",
                 PdfSource::Generated => "generated",
-                PdfSource::Auto => unreachable!(),
+                PdfSource::Auto => "auto",
             },
         );
         #[cfg(feature = "test-transport")]

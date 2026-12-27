@@ -68,7 +68,7 @@ pub(in crate::modules::einvoicing) async fn get(
         source: match file.source {
             PdfSource::Embedded => api::PdfSource::Embedded,
             PdfSource::Generated => api::PdfSource::Generated,
-            PdfSource::Auto => return Err(changed()),
+            PdfSource::Auto => api::PdfSource::Auto,
         }
         .into(),
         pdf: file.bytes,

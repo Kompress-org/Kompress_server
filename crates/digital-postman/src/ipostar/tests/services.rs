@@ -21,46 +21,28 @@ async fn warnings_from_list_and_silent_detail_keep_unknown_codes() {
 }
 
 #[tokio::test]
-async fn pdf_is_silent_and_only_missing_embedded_falls_back() {
+async fn pdf_auto_asks_once_per_document_and_keeps_incoming_download_silent() {
     let (url, server) = mock(vec![
-        Reply(404, "", "{}"),
         json("%PDF-1.7"),
         json("%PDF-1.4"),
-        Reply(403, "", "{}"),
+        Reply(404, "", "{}"),
         json("wrong"),
-    ])
-    .await;
+    ]).await;
     let p = test_provider(&url);
+    for (direction, id) in [(Direction::Incoming, "7"), (Direction::Outgoing, "8")] {
+        assert_eq!(p.pdf(direction, id, PdfSource::Auto).await.unwrap().source, PdfSource::Auto);
+    }
     assert_eq!(
-        p.pdf(Direction::Incoming, "7", PdfSource::Auto)
-            .await
-            .unwrap()
-            .source,
-        PdfSource::Generated
+        p.pdf(Direction::Incoming, "7", PdfSource::Auto).await.unwrap_err().http_status,
+        404
     );
-    assert_eq!(
-        p.pdf(Direction::Outgoing, "8", PdfSource::Auto)
-            .await
-            .unwrap()
-            .source,
-        PdfSource::Embedded
-    );
-    assert_eq!(
-        p.pdf(Direction::Incoming, "7", PdfSource::Auto)
-            .await
-            .unwrap_err()
-            .http_status,
-        403
-    );
-    assert!(
-        p.pdf(Direction::Outgoing, "8", PdfSource::Generated)
-            .await
-            .is_err()
-    );
+    assert!(p.pdf(Direction::Outgoing, "8", PdfSource::Generated).await.is_err());
     let requests = server.await.unwrap();
-    assert!(requests[0].contains("/inbox/7/pdf?silentDownload=true&source=embedded"));
-    assert!(requests[1].contains("/inbox/7/pdf?silentDownload=true&source=generated"));
-    assert!(requests[2].contains("/invoices/8/pdf?source=embedded"));
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].contains("/inbox/7/pdf?silentDownload=true&source=auto"));
+    assert!(requests[1].contains("/invoices/8/pdf?source=auto"));
+    assert!(requests[2].contains("/inbox/7/pdf?silentDownload=true&source=auto"));
+    assert!(requests[3].contains("/invoices/8/pdf?source=generated"));
 }
 
 #[tokio::test]
