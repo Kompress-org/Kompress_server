@@ -7560,6 +7560,13 @@
           "name": "VAT total"
         },
         {
+          "linked_value": {
+            "link_column": "VAT total",
+            "source_column": "Invoice"
+          },
+          "name": "Invoice"
+        },
+        {
           "field_type": "money",
           "name": "Taxable amount",
           "row_currency": {

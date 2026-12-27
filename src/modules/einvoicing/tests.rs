@@ -3196,6 +3196,7 @@ pub(super) mod database {
         let exempt = row("received_vat", ids["received_vat"][1]).await;
         assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
         assert_eq!(exempt["VAT total"], tax_totals[0].to_string());
+        assert_eq!(exempt["Invoice"], ids[RECEIVED][0].to_string());
         let property = row(
             "received_line_properties",
             ids["received_line_properties"][0],
