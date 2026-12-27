@@ -280,7 +280,8 @@ pub(crate) async fn save_channel(
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
                             WHERE schema_id = $1 AND channel_id = $2 AND NOT retried
-                              AND ($3 OR status IN ('pending', 'failed', 'unconfirmed')))",
+                              AND ($3 OR status IN ('pending', 'failed', 'unconfirmed')))
+                 OR EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND sandbox IS NOT NULL)",
         )
         .bind(schema_id).bind(old.id).bind(old.protocol == Protocol::Ipostar)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)? {
@@ -291,8 +292,7 @@ pub(crate) async fn save_channel(
         .filter(|old| old.participant_id.eq_ignore_ascii_case(participant_id))
         .map(|old| old.participant_id.clone()).unwrap_or_else(|| participant_id.to_string());
     let (stored_headers, stored_credentials) = stored
-        .filter(|old| old.protocol == protocol && old.endpoint == endpoint
-            && (protocol != Protocol::Ipostar || !changed || (old.disabled && old.participant_id.is_empty())))
+        .filter(|old| old.protocol == protocol && old.endpoint == endpoint)
         .map(|channel| (channel.headers, channel.credentials))
         .unwrap_or_default();
     let mut headers = BTreeMap::new();

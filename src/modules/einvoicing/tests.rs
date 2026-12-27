@@ -1437,6 +1437,46 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn saved_key_follows_the_provider_until_the_route_is_used(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+        channel.protocol = api::Protocol::Ipostar.into();
+        channel.disabled = true;
+        channel.credentials.insert("api_key".into(), "ipk_test_fixture".into());
+        channel = service::put_channel(&db, channel).await.unwrap();
+        for (id, disabled) in [("0245:1111111111", true), ("0245:2222222222", true),
+            ("0245:2222222222", false), ("0245:2222222222", true)] {
+            channel.participant_id = id.into();
+            channel.disabled = disabled;
+            service::put_channel(&db, channel).await.unwrap();
+            channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+            assert_eq!(channel.credentials["api_key"], "");
+            let (_, stored) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+            assert_eq!(stored.credentials["api_key"], "ipk_test_fixture");
+        }
+        channel.protocol = api::Protocol::SapiSk.into();
+        channel.credentials.clear();
+        channel = service::put_channel(&db, channel).await.unwrap();
+        assert!(channel.credentials.is_empty());
+        channel.credentials.insert("client_secret".into(), "fixture".into());
+        channel = service::put_channel(&db, channel).await.unwrap();
+        channel.endpoint = "https://other.invalid".into();
+        channel = service::put_channel(&db, channel).await.unwrap();
+        assert!(channel.credentials.is_empty());
+
+        channel.protocol = api::Protocol::Ipostar.into();
+        channel.endpoint.clear();
+        service::put_channel(&db, channel.clone()).await.unwrap();
+        let (schema, stored) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        assert!(stored.credentials["api_key"].is_empty());
+        sqlx::query("UPDATE einvoicing_channels SET sandbox = TRUE WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(stored.id).execute(&pool).await.unwrap();
+        channel.participant_id = "0245:3333333333".into();
+        assert!(service::put_channel(&db, channel).await.is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn native_setup_keeps_secrets_local_and_preserves_history_when_disabled(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
