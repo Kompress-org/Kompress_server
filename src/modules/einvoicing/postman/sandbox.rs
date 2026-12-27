@@ -60,12 +60,20 @@ pub(in crate::modules::einvoicing) async fn add(
             .ok_or_else(sandbox_only)?
             .bytes,
     )?;
-    let result=provider.inject(&current.channel.participant_id,xml).await.map_err(|error|match error.http_status{
-        400|413=>Status::invalid_argument("Choose a UBL invoice or credit note up to 5 MB. Check the supplier’s electronic address."),
-        429=>Status::resource_exhausted("Try again later. A sandbox accepts up to 500 test documents per day."),
-        _ if error.kind==digital_postman::FailureKind::Configuration=>sandbox_only(),
-        _ if error.kind==digital_postman::FailureKind::Unavailable || error.kind==digital_postman::FailureKind::InvalidResponse=>Status::failed_precondition("The postman did not confirm the test. Choose Receive now before trying again."),
-        _=>provider_failed(error),
+    let result = provider.inject(&current.channel.participant_id, xml).await.map_err(|error| {
+        use digital_postman::FailureKind;
+        match error.http_status {
+            400 | 413 => Status::invalid_argument(
+                "Choose a UBL invoice or credit note up to 5 MB. Check the supplier’s electronic address.",
+            ),
+            429 => Status::resource_exhausted(
+                "Try again later. A sandbox accepts up to 500 test documents per day.",
+            ),
+            _ if error.kind == FailureKind::Configuration => sandbox_only(),
+            _ if matches!(error.kind, FailureKind::Unavailable | FailureKind::InvalidResponse) =>
+                Status::failed_precondition("The postman did not confirm the test. Choose Receive now before trying again."),
+            _ => provider_failed(error),
+        }
     })?;
     Ok(api::SandboxReceipt {
         provider_document_id: result.id.to_string(),

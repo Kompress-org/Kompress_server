@@ -119,6 +119,7 @@ fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
         404 => Some("The postman could not find this document. Check the selected file and account permissions."),
         429 => Some("The provider’s limit was reached. Wait before trying again."),
         500..=599 => Some("The postman is unavailable. Try again later."),
+        _ if failure.kind == digital_postman::FailureKind::InvalidResponse => Some("The postman returned an unreadable answer. Try again later."),
         _ if failure.kind == digital_postman::FailureKind::Unavailable => Some("The postman did not answer. Check the connection and try again."),
         _ => None,
     };

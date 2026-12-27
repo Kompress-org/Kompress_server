@@ -160,7 +160,14 @@ pub(in crate::modules::einvoicing) async fn receive(
             let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
             for item in &mut page.items {
                 if item.warnings.is_none() && provider.capabilities().invoice_warnings {
-                    item.warnings = provider.invoice_warnings(&item.id).await.ok().flatten();
+                    match provider.invoice_warnings(&item.id).await {
+                        Ok(warnings) => item.warnings = warnings,
+                        Err(error) if response.warning_notice.is_empty() => {
+                            response.warning_notice = format!("Some invoice warnings could not be read. {}",
+                                provider_failed(error).message());
+                        }
+                        Err(_) => {}
+                    }
                 }
                 inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
             }
@@ -380,6 +387,8 @@ impl Inbox<'_> {
                     .map_err(routing::receive_error)?;
                 if let Some(warnings) = warnings {
                     metadata["invoiceWarnings"] = serde_json::json!(warnings);
+                } else if let Some(fields) = metadata.as_object_mut() {
+                    fields.remove("invoiceWarnings");
                 }
                 write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml))
                     .await

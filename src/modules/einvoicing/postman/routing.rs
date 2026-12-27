@@ -136,7 +136,7 @@ pub(in crate::modules::einvoicing) async fn validate(
         .validate(participant, xml)
         .await
         .map_err(|failure| {
-            if failure.retry_after_seconds.is_some() {
+            if failure.retry_after_seconds.is_some() || matches!(failure.http_status, 401..=403) {
                 return super::super::provider_failed(failure);
             }
             let key = match failure.kind {
@@ -173,6 +173,7 @@ pub(in crate::modules::einvoicing) fn receive_error(failure: Failure) -> String 
         FailureKind::TooLarge => crate::i18n::text("server-receipt-too-large"),
         FailureKind::InvalidEnvelope => crate::i18n::text("server-receipt-envelope"),
         FailureKind::Checksum => crate::i18n::text("server-receipt-checksum"),
+        FailureKind::Http | FailureKind::Unavailable => super::super::provider_failed(failure).message().into(),
         _ => failure.message,
     }
 }

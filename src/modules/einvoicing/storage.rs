@@ -1264,6 +1264,12 @@ struct DeliveryRow {
 }
 
 fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
+    if protocol == Protocol::Ipostar && http == 402 {
+        return "Credit has run out. Top up the account before sending.".into();
+    }
+    if protocol == Protocol::Ipostar && http == 403 {
+        return "The provider denied sending. Check the key’s permissions, sender, plan and credit.".into();
+    }
     if status == DeliveryStatus::Rejected && protocol == Protocol::Ipostar && http == 409 && !provider_id.is_empty() {
         crate::i18n::text("server-postman-number-taken")
     } else {
