@@ -1,6 +1,6 @@
 use super::*;
 use crate::modules::connect_tables::setup;
-use common::proto::kompress::tables_data as rows;
+use common::proto::kompress::{table_definition as td, tables_data as rows};
 use serde_json::json;
 
 async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
@@ -296,6 +296,39 @@ async fn edit(f: &Fixture, table: &str, id: i64, column: &str, value: Cell) {
     .unwrap();
 }
 
+fn follow_header(def: &mut api::Connection) {
+    def.follow = true;
+    def.groups[0].can_leave_out = false;
+    def.groups[0].link_back = None;
+    def.groups.insert(0, serde_json::from_value(json!({
+        "key": "header", "main": "firm",
+        "targets": [{"key": "firm", "table": {"name": "review_firms"}, "can_create": true,
+            "pairs": [{"column": {"name": "Tax"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}}]
+        }]
+    })).unwrap());
+}
+
+async fn entries(f: &Fixture, target: &api::Target) -> Vec<(Cell, Cell)> {
+    let mut tx = f.api.db.begin().await.unwrap();
+    let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
+    let rows = store
+        .rows(
+            target.table.as_ref().unwrap().id,
+            data::Filter {
+                page: Some((0, 10)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    rows.iter()
+        .map(|row| {
+            let read = |i: usize| row.read(target.pairs[i].column.as_ref().unwrap()).unwrap();
+            (read(0), read(1))
+        })
+        .collect()
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn nested_follow(pool: PgPool) {
@@ -306,37 +339,9 @@ async fn nested_follow(pool: PgPool) {
 
 async fn follow(pool: PgPool) {
     let (f, mut def) = fixture(pool).await;
-    def.follow = true;
-    def.groups[0].can_leave_out = false;
-    def.groups[0].link_back = None;
-    def.groups.insert(0, serde_json::from_value(json!({
-        "key": "header", "main": "firm",
-        "targets": [{"key": "firm", "table": {"name": "review_firms"}, "can_create": true,
-            "pairs": [{"column": {"name": "Tax"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}}]
-        }]
-    })).unwrap());
+    follow_header(&mut def);
     let saved = save(&f, def).await.unwrap();
-    let target = &saved.groups[1].targets[0];
-    let entries = async || {
-        let mut tx = f.api.db.begin().await.unwrap();
-        let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
-        let rows = store
-            .rows(
-                target.table.as_ref().unwrap().id,
-                data::Filter {
-                    page: Some((0, 10)),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        rows.iter()
-            .map(|row| {
-                let read = |i: usize| row.read(target.pairs[i].column.as_ref().unwrap()).unwrap();
-                (read(0), read(1))
-            })
-            .collect::<Vec<_>>()
-    };
+    let entries = async || entries(&f, &saved.groups[1].targets[0]).await;
     let first = f.invoice("380", "A").await;
     let second = f.invoice("381", "B").await;
     let (part, leaf) = detail(&f, first.answers[0].source_row, "original").await;
@@ -354,4 +359,72 @@ async fn follow(pool: PgPool) {
     assert_eq!(entries().await, [(text("changed"), text("381"))]);
     edit(&f, "review_parts", part, "Line", Cell::Empty).await;
     assert!(entries().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_lookup(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), lookup(pool))
+        .await
+        .unwrap();
+}
+
+// The link in the row between is itself read from another table.
+async fn lookup(pool: PgPool) {
+    let (f, mut def) = fixture(pool).await;
+    let db = &f.api.db;
+    fixture::table(db, "global", "review_batches", &[("Name", "text"), ("Line", "link(review_lines)")]).await;
+    let column = |name: &str, field_type: &str| td::ColumnDefinition {
+        name: name.into(),
+        field_type: field_type.into(),
+        ..Default::default()
+    };
+    crate::table_definition::post_table_definition(
+        db,
+        td::PostTableDefinitionRequest {
+            profile_name: "global".into(),
+            global: true,
+            table_name: "review_pieces".into(),
+            columns: vec![
+                column("Name", "text"),
+                column("Batch", "link(review_batches)"),
+                td::ColumnDefinition {
+                    name: "Line".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Batch".into(),
+                        source_column: "Line".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            row_display_columns: vec!["Name".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fixture::table(db, "global", "review_marks", &[("Code", "text"), ("Piece", "link(review_pieces)")]).await;
+    follow_header(&mut def);
+    let group = &mut def.groups[1];
+    let each = group.each.as_mut().unwrap();
+    each.table.as_mut().unwrap().name = "review_marks".into();
+    each.name = "Piece".into();
+    group.through[0].table.as_mut().unwrap().name = "review_pieces".into();
+    let Some(api::value::Kind::Source(code)) = &mut group.targets[0].pairs[0].value.as_mut().unwrap().kind else {
+        unreachable!()
+    };
+    code.table.as_mut().unwrap().name = "review_marks".into();
+    let saved = save(&f, def).await.unwrap();
+    let target = &saved.groups[1].targets[0];
+    let first = f.invoice("380", "A").await;
+    let second = f.invoice("381", "B").await;
+    let batch = f
+        .insert("global", "review_batches", &[("Name", text("batch")), ("Line", link(first.answers[0].source_row))])
+        .await;
+    let piece = f.insert("global", "review_pieces", &[("Name", text("piece")), ("Batch", link(batch))]).await;
+    f.insert("global", "review_marks", &[("Code", text("mark")), ("Piece", link(piece))]).await;
+    assert_eq!(entries(&f, target).await, [(text("mark"), text("380"))]);
+    edit(&f, "review_batches", batch, "Line", link(second.answers[0].source_row)).await;
+    assert_eq!(entries(&f, target).await, [(text("mark"), text("381"))]);
 }
