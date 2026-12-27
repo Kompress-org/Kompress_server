@@ -233,20 +233,12 @@ fn validate_participant(participant: &str) -> Result<(), Status> {
         {
             Ok(())
         }
-        _ => Err(invalid_channel(format!(
-            "participant id '{participant}' is not scheme:value, e.g. 0245:2020123456"
-        ))),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-id")),
     }
 }
 
-/// Creates or replaces a channel. A header or credential sent with an empty
-/// value keeps its stored value, so clients never need to read secrets back.
-/// A channel always has every credential its protocol needs, set or not.
-pub(crate) async fn save_channel(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    channel: &api::Channel,
-) -> Result<(), Status> {
+/// Resolve placeholders with the same rules for a proposed connection and a final save.
+pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>) -> Result<Channel, Status> {
     let name = channel.name.trim();
     if name.is_empty() {
         return Err(invalid_channel("the channel has no name"));
@@ -256,52 +248,15 @@ pub(crate) async fn save_channel(
     validate_endpoint(endpoint)?;
     let participant_id = channel.participant_id.trim();
     validate_participant(participant_id)?;
-    let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
-    let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    // Serialize even concurrent initial upserts. Receipt persistence takes a
-    // shared lock on the same row after the HTTP response has arrived.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
-        .bind(name).bind(schema_id)
-        .execute(&mut *connection).await.map_err(crate::error::internal)?;
-    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2) FOR UPDATE OF channel"
-    )))
-    .bind(schema_id).bind(name)
-    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-    .map(self::channel).transpose()?;
-    let changed = stored.as_ref().is_some_and(|old| {
-        old.protocol != protocol || old.endpoint != endpoint
-            || !old.participant_id.eq_ignore_ascii_case(participant_id)
-    });
-    if changed && let Some(old) = &stored {
-        if has_receipts(connection, old.id).await? {
-            return Err(invalid_channel("create a new channel for this receiver or endpoint to keep the original inbox"));
-        }
-        if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
-                            WHERE schema_id = $1 AND channel_id = $2 AND NOT retried
-                              AND ($3 OR status IN ('pending', 'failed', 'unconfirmed')))
-                 OR EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND sandbox IS NOT NULL)",
-        )
-        .bind(schema_id).bind(old.id).bind(old.protocol == Protocol::Ipostar)
-        .fetch_one(&mut *connection).await.map_err(crate::error::internal)? {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-route"));
-        }
-    }
-    let participant_id = stored.as_ref()
-        .filter(|old| old.participant_id.eq_ignore_ascii_case(participant_id))
-        .map(|old| old.participant_id.clone()).unwrap_or_else(|| participant_id.to_string());
-    let (stored_headers, stored_credentials) = stored
-        .filter(|old| old.protocol == protocol && old.endpoint == endpoint)
-        .map(|channel| (channel.headers, channel.credentials))
-        .unwrap_or_default();
+    let retained = stored
+        .filter(|old| old.protocol == protocol && old.endpoint == endpoint);
     let mut headers = BTreeMap::new();
     for (header, value) in &channel.headers {
         let header = header.trim().to_ascii_lowercase();
         reqwest::header::HeaderName::from_bytes(header.as_bytes())
             .map_err(|_| invalid_channel(format!("'{header}' is not a valid header name")))?;
         let value = if value.is_empty() {
-            stored_headers.get(&header).cloned().unwrap_or_default()
+            retained.and_then(|old| old.headers.get(&header)).cloned().unwrap_or_default()
         } else {
             reqwest::header::HeaderValue::from_str(value).map_err(|_| {
                 invalid_channel(format!("the value of header '{header}' is not valid"))
@@ -331,7 +286,7 @@ pub(crate) async fn save_channel(
                 .map(|(_, value)| value.trim())
                 .unwrap_or_default();
             let value = if given.is_empty() {
-                stored_credentials.get(*name).cloned().unwrap_or_default()
+                retained.and_then(|old| old.credentials.get(*name)).cloned().unwrap_or_default()
             } else {
                 given.to_string()
             };
@@ -341,6 +296,90 @@ pub(crate) async fn save_channel(
     if protocol == Protocol::Ipostar && !credentials["api_key"].is_empty() {
         digital_postman::Provider::ipostar(&credentials["api_key"]).map_err(|_| super::postman::invalid_key())?;
     }
+    Ok(Channel {
+        id: stored.map_or(0, |old| old.id),
+        table_id: stored.map_or(0, |old| old.table_id),
+        name: name.into(),
+        protocol,
+        endpoint: endpoint.into(),
+        headers,
+        credentials,
+        participant_id: participant_id.into(),
+        disabled: channel.disabled,
+        format: channel.format.clone(),
+        mapping: channel.mapping.clone(),
+        layouts: channel.layouts.clone(),
+    })
+}
+
+pub(super) struct VerifiedChannel<'a> {
+    pub previous: Option<&'a Channel>,
+    pub environment: api::ProviderEnvironment,
+}
+
+/// Creates or replaces a channel. A header or credential sent with an empty
+/// value keeps its stored value, so clients never need to read secrets back.
+/// A channel always has every credential its protocol needs, set or not.
+pub(crate) async fn save_channel(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    channel: &api::Channel,
+) -> Result<(), Status> {
+    save_channel_if_current(connection, schema_id, channel, None).await
+}
+
+pub(super) async fn save_channel_if_current(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    channel: &api::Channel,
+    verified: Option<VerifiedChannel<'_>>,
+) -> Result<(), Status> {
+    let name = channel.name.trim();
+    let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
+    let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
+    // Serialize even concurrent initial upserts. Receipt persistence takes a
+    // shared lock on the same row after the HTTP response has arrived.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
+        .bind(name).bind(schema_id)
+        .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2) FOR UPDATE OF channel"
+    )))
+    .bind(schema_id).bind(name)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    .map(self::channel).transpose()?;
+    if let Some(verified) = verified {
+        if stored.as_ref() != verified.previous {
+            return Err(super::postman::changed());
+        }
+        if let Some(old) = &stored && old.protocol == Protocol::Ipostar {
+            super::postman::check_environment(connection, schema_id, old.id, verified.environment).await?;
+        }
+    }
+    let Channel { protocol, endpoint, headers, credentials, participant_id, .. } =
+        proposed_channel(channel, stored.as_ref())?;
+    let changed = stored.as_ref().is_some_and(|old| {
+        old.protocol != protocol || old.endpoint != endpoint
+            || !old.participant_id.eq_ignore_ascii_case(&participant_id)
+    });
+    if changed && let Some(old) = &stored {
+        if has_receipts(connection, old.id).await? {
+            return Err(invalid_channel("create a new channel for this receiver or endpoint to keep the original inbox"));
+        }
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                            WHERE schema_id = $1 AND channel_id = $2 AND NOT retried
+                              AND ($3 OR status IN ('pending', 'failed', 'unconfirmed')))
+                 OR EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND sandbox IS NOT NULL)",
+        )
+        .bind(schema_id).bind(old.id).bind(old.protocol == Protocol::Ipostar)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)? {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-route"));
+        }
+    }
+    let participant_id = stored.as_ref()
+        .filter(|old| old.participant_id.eq_ignore_ascii_case(&participant_id))
+        .map(|old| old.participant_id.clone()).unwrap_or(participant_id);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO einvoicing_channels
              (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, disabled)

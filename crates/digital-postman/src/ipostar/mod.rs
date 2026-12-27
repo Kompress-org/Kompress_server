@@ -155,7 +155,11 @@ impl<'a> Ipostar<'a> {
             };
             respond(url.path(), xml)
         }) {
-            return Ok(Response { status, body, replayed: false, retry_after: None });
+            let result = Response { status, body, replayed: false, retry_after: None };
+            if !matches!(action, Request::Submit { .. }) && status != StatusCode::OK {
+                return Err(result.failure());
+            }
+            return Ok(result);
         }
         let deadline = match action {
             Request::Submit { deadline, .. } if Instant::now() >= deadline => {

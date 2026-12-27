@@ -51,17 +51,19 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
 ## Set up iPoštár
 
 1. Open **E-invoicing → Digital Postman** with permission to manage shared
-   tables. Apply the SK eFaktúra setup if it is missing. The **eFaktúra**
+   tables. Apply the **Slovak eFaktúra** setup if it is missing. The **eFaktúra**
    channel uses iPoštár by default and selects the format and XML mapping
    by document type. Use **Advanced → Add channel** for a separate account.
 2. In the iPoštár customer zone under **Prepojenie s ERP**, generate a
    company REST key (`ipk_…`). Paste it into **API key** and choose **Connect**.
    An Agent API key (`agk_…`) uses a different protocol.
-3. Kompress saves the key, checks the account, saves the Peppol ID and
-   checks inbox access. If no ID is available, enter the ID from the
-   account overview and try again. iPoštár must confirm the same ID before
-   exchange. A restricted key may lack inbox access. The test sends no
-   invoice and does not establish that the account can send.
+3. Kompress checks the proposed key with iPoštár and checks inbox access
+   with the returned Peppol ID before saving the connection. A failed
+   check leaves the previous settings untouched. If no ID is available,
+   enter the full ID from the account overview. If iPoštár cannot confirm
+   it, ask the provider to register it. A restricted key may lack inbox
+   access. The test sends no invoice and does not establish that the
+   account can send.
 4. Verify the company, Peppol ID and **Sandbox** or **Production** badge.
    Choose **Turn on**. Production requires confirmation because invoices
    sent there are real. Use **Received → Receive now** for
@@ -165,9 +167,11 @@ the sandbox account.
 
 ### Change or rotate credentials
 
-Disable the channel, replace its API key, then test the saved settings
-before enabling it again. A blank key retains the stored key for the same
-route. The server returns credential names with empty values. It sends the
+Choose **Change key** in the channel menu, paste the replacement and
+choose **Connect**. Kompress checks the key before replacing it. A refusal
+leaves the key and the on or off state unchanged. A blank key retains the
+stored key for the same provider and endpoint.
+The server returns credential names with empty values. It sends the
 key only in the `X-API-Key` header. Exported blueprints omit secrets and
 a copied profile starts with its iPoštár channels disabled and without keys.
 
@@ -343,6 +347,11 @@ identity, review integration, inbox checkpoints and delivery tracking.
 `PutChannel` takes `PROTOCOL_IPOSTAR` with `credentials["api_key"]` or
 `PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Pass
 `disabled = true` explicitly when saving a channel for discovery.
+`PutChannel` verifies a new key or client secret before writing. The desktop
+also requests verification with the `kompress-test-channel` metadata flag
+when connecting with retained credentials. The masked channel response
+carries the protobuf `TestChannelResponse` in `kompress-channel-test-bin`
+so the desktop need not call the provider again after saving.
 `TestChannel` returns the participant, environment and inbox access.
 `GetDeliveryEvidence`
 reads stored data without contacting the provider.
