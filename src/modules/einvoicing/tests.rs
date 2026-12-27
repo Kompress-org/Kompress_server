@@ -3225,7 +3225,9 @@ pub(super) mod database {
     #[serial_test::serial]
     async fn distinct_deliveries_warn_on_both_live_records_and_leave_ambiguous_originals_empty(pool: sqlx::PgPool) {
         use common::proto::kompress::common::record_warning::Kind;
+        use common::proto::kompress::tables_data::DeleteTableDataRequest;
         use crate::auth::rbac;
+        use crate::tables_data::{operations::row_batch::RowBatch, read_source_record, row_locks};
         use serde_json::json;
 
         let (db, writer) = setup(&pool, &[]).await;
@@ -3301,8 +3303,29 @@ pub(super) mod database {
             }).unwrap();
             assert_eq!(values(&db, PROFILE, "received_references", miss.row_id, &["Original"]).await, [""]);
         }
-        sqlx::query("UPDATE xml_profile.received_invoices SET deleted = TRUE WHERE id = $1")
-            .bind(docs[1].record_id.unwrap()).execute(&pool).await.unwrap();
+        // The invoice owns its details. Delete descendants before their owners.
+        let (indexer, _receiver) = mpsc::channel(64);
+        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+        let mut batch = RowBatch::begin(&pool, &indexer, options).await.unwrap();
+        let invoice = crate::catalog::shared::table_resolution::resolve_visible_table(
+            batch.connection(), PROFILE, RECEIVED,
+        ).await.unwrap();
+        let mut pending = vec![(invoice.table_definition_id, vec![docs[1].record_id.unwrap()])];
+        let mut groups = Vec::new();
+        while let Some((table, ids)) = pending.pop() {
+            pending.extend(row_locks::lock_owned_children(batch.connection(), invoice.schema_id, table, &ids).await.unwrap());
+            groups.push((table, ids));
+        }
+        for (table, ids) in groups.into_iter().rev() {
+            let name = crate::catalog::repo::tables::name_by_id(batch.connection(), table).await.unwrap().unwrap();
+            for record_id in ids {
+                let row = read_source_record(batch.connection(), table, record_id, &[]).await.unwrap();
+                batch.delete(DeleteTableDataRequest {
+                    profile_name: PROFILE.into(), table_name: name.clone(), record_id, expected_revision: row.revision,
+                }, writer.actor).await.unwrap();
+            }
+        }
+        batch.commit().await.unwrap();
         let after = page(0).await;
         assert!(after[0].warnings.is_empty());
         assert!(after[1].record_id.is_none() && after[1].warnings.is_empty());
@@ -3507,7 +3530,9 @@ pub(super) mod database {
             kept.problems
         );
         let ids = inserted(&credit_note);
-        assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
+        let header = row(RECEIVED, ids[RECEIVED][0]).await;
+        assert_eq!(header["Type code"], "381");
+        assert_eq!(header["Due date"], "2027-02-20");
         let line = row("received_lines", ids["received_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
         let payment = row(
@@ -3515,7 +3540,7 @@ pub(super) mod database {
             ids["received_accounts"][0],
         )
         .await;
-        assert!(!payment["Due date"].is_empty());
+        assert_eq!(payment["IBAN"], "SK3112000000198742637541");
 
         // Peppol wants every amount in the document currency.
         let mixed = FULL_INVOICE
