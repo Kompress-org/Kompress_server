@@ -53,23 +53,35 @@ pub(super) fn share(spec: &api::Share, root: &Record, rows: &[Record], source: &
         return Ok(Cell::Money(amount));
     }
     let by = need(&spec.by)?;
+    let Some(part) = portion(amount, by, rows, source.id)? else {
+        return Err(nothing_to_divide(need(&by.table)?));
+    };
+    Ok(Cell::Money(part))
+}
+
+pub(super) fn portion<'a>(
+    amount: IsoMoney,
+    by: &api::Column,
+    rows: impl IntoIterator<Item = &'a Record>,
+    source: i64,
+) -> Result<Option<IsoMoney>> {
     let zero = money::zero(amount.currency().iso_alpha_code)?;
     let (mut previous, mut current, mut total) = (zero, zero, zero);
     for row in rows {
         if let Cell::Money(weight) = row.read(by)? {
             total = money::add(total, weight)?;
         }
-        if row.id < source.id {
+        if row.id < source {
             previous = total;
         }
-        if row.id == source.id {
+        if row.id == source {
             current = total;
         }
     }
     if total.amount().is_zero() {
-        return Err(nothing_to_divide(need(&by.table)?));
+        return Ok(None);
     }
-    Ok(Cell::Money(money::subtract(
+    Ok(Some(money::subtract(
         cumulative(amount, current, total)?, cumulative(amount, previous, total)?,
     )?))
 }
@@ -163,21 +175,9 @@ impl Eval<'_, '_> {
         }
         let mut part = zero;
         for (rows, discount) in discounts {
-            let mut previous = zero;
-            let mut total = zero;
-            for index in rows {
-                let row = &self.path.rows[index];
-                if let Cell::Money(value) = row.read(amount)? {
-                    total = money::add(total, value)?;
-                    if row.id < self.source.id {
-                        previous = money::add(previous, value)?;
-                    }
-                }
-            }
-            if !total.amount().is_zero() {
-                let current = cumulative(discount, money::add(previous, base)?, total)?;
-                let prior = cumulative(discount, previous, total)?;
-                part = money::add(part, money::subtract(current, prior)?)?;
+            let matching = rows.into_iter().map(|index| &self.path.rows[index]);
+            if let Some(value) = portion(discount, amount, matching, self.source.id)? {
+                part = money::add(part, value)?;
             }
         }
         if !part.amount().is_zero() {

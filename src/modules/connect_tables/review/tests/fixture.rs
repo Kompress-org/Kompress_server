@@ -152,6 +152,10 @@ impl Fixture {
     }
 
     pub(super) async fn insert(&self, profile: &str, name: &str, cells: &[(&str, Cell)]) -> i64 {
+        self.try_insert(profile, name, cells).await.unwrap()
+    }
+
+    pub(super) async fn try_insert(&self, profile: &str, name: &str, cells: &[(&str, Cell)]) -> Result<i64> {
         tables_data::operations::post_table_data::post_table_data_idempotent_for_timezone(
             &self.api.db,
             rows::PostTableDataRequest {
@@ -168,8 +172,22 @@ impl Fixture {
             None,
         )
         .await
-        .unwrap()
-        .inserted_id
+        .map(|row| row.inserted_id)
+    }
+
+    pub(super) async fn records(&self, table: i64, limit: usize) -> Vec<data::Record> {
+        let mut tx = self.api.db.begin().await.unwrap();
+        let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
+        store
+            .rows(
+                table,
+                data::Filter {
+                    page: Some((0, limit)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
     }
 
     pub(super) async fn invoice(&self, kind: &str, code: &str) -> api::ReviewRequest {

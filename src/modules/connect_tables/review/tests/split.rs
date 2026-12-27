@@ -3,7 +3,6 @@ use super::{
     nested::save,
     outgoing::{delete, edit, money},
 };
-use common::proto::kompress::tables_data as rows;
 use serde_json::json;
 
 #[test]
@@ -72,6 +71,39 @@ fn shares_round_the_running_total() {
     assert!(divide(money("1.00"), &["0.00"]).is_err());
     assert_eq!(divide(money("0.00"), &["0.00"]).unwrap(), [money("0.00")]);
     assert_eq!(divide(Cell::Empty, &[""]).unwrap(), [Cell::Empty]);
+}
+
+#[test]
+fn reduced_keeps_the_same_cents_for_matching_rows() {
+    let by = api::Column {
+        id: 1,
+        table: Some(api::Table {
+            id: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let Cell::Money(discount) = money("10.00") else {
+        unreachable!()
+    };
+    let rows = [1, 2, 3, 4].map(|id| data::Record {
+        table: 1,
+        id,
+        cells: [(1, money("10.00"))].into(),
+    });
+    let matching = || rows.iter().filter(|row| row.id != 2);
+    for (row, expected) in matching().zip(["6.67", "6.66", "6.67"]) {
+        let part = reduced::portion(discount, &by, matching(), row.id)
+            .unwrap()
+            .unwrap();
+        let Cell::Money(base) = row.read(&by).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            Cell::Money(crate::column_types::money::subtract(base, part).unwrap()),
+            money(expected)
+        );
+    }
 }
 
 async fn tables(pool: PgPool) -> (Fixture, serde_json::Value) {
@@ -216,18 +248,7 @@ async fn rejects_invalid_groups(pool: PgPool) {
 }
 
 async fn records(f: &Fixture, table: i64) -> Vec<data::Record> {
-    let mut tx = f.api.db.begin().await.unwrap();
-    let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
-    let mut rows = store
-        .rows(
-            table,
-            data::Filter {
-                page: Some((0, 20)),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    let mut rows = f.records(table, 20).await;
     rows.reverse();
     rows
 }
@@ -268,24 +289,12 @@ async fn follow(pool: PgPool) {
         .insert(YEAR, "review_items", &[("Label", text("B"))])
         .await;
     let insert = async |amount: &str| {
-        tables_data::operations::post_table_data::post_table_data_idempotent_for_timezone(
-            &f.api.db,
-            rows::PostTableDataRequest {
-                profile_name: YEAR.into(),
-                table_name: "review_inputs".into(),
-                data: common::cell_input::value_writes([
-                    ("Owner".into(), link(owner).to_proto()),
-                    ("Amount".into(), money(amount).to_proto()),
-                ]),
-            },
-            f.actor,
-            uuid::Uuid::new_v4(),
-            &f.api.indexer,
-            "UTC",
-            None,
+        f.try_insert(
+            YEAR,
+            "review_inputs",
+            &[("Owner", link(owner)), ("Amount", money(amount))],
         )
         .await
-        .map(|row| row.inserted_id)
     };
     let weight = async |parent, code: &str, amount: &str| {
         f.insert(

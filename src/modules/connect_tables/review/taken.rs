@@ -383,13 +383,19 @@ pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Op
 }
 
 // A main row can be entirely hand-editable and have no column lock.
-async fn review_source(db: &mut PgConnection, connection: i64, table: i64, row: i64) -> Result<Option<i64>> {
-    sqlx::query_scalar(
+async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connection, table: i64, row: i64) -> Result<()> {
+    let owner: Option<i64> = sqlx::query_scalar(
         "SELECT source_id FROM table_connection_reviews
          WHERE connection_id = $1 AND target_table = $2 AND target_id = $3",
     )
     .bind(connection).bind(table).bind(row)
-    .fetch_optional(db).await.map_err(database)
+    .fetch_optional(db).await.map_err(database)?;
+    if let Some(owner) = owner
+        && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
+    {
+        return Err(change_source(need(&def.source)?));
+    }
+    Ok(())
 }
 
 // A new line, or a line moved from another document, has no lock of its own yet.
@@ -464,11 +470,7 @@ async fn guard_added(
                 .find(|t| t.key == root.main)
                 .ok_or_else(invalid)?;
             let id = need(&main.table)?.id;
-            if let Some(owner) = review_source(db, connection, id, parent).await?
-                && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
-            {
-                return Err(change_source(need(&def.source)?));
-            }
+            guard_review(db, connection, def, id, parent).await?;
         }
     }
     Ok(())
@@ -551,11 +553,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             }
             if sources.is_empty() {
                 if deleting.is_some() {
-                    if let Some(owner) = review_source(tx, connection, table, row).await?
-                        && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
-                    {
-                        return Err(change_source(need(&def.source)?));
-                    }
+                    guard_review(tx, connection, &def, table, row).await?;
                 } else if matches!(origin, SaveOrigin::Direct) {
                     guard_added(tx, connection, &def, table, row, *previous).await?;
                 }

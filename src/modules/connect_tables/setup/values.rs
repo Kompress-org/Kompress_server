@@ -69,6 +69,15 @@ impl Type {
         Ok(())
     }
 
+    fn money_pair(amount: &StoredColumn, by: &StoredColumn, name: &str) -> Result<Self, Status> {
+        if !amount.field_type.is_money() || !by.field_type.is_money() {
+            return Err(problem("server-connect-type", name));
+        }
+        let ty = Self::from(amount);
+        Self::from(by).fits(&ty, name)?;
+        Ok(ty)
+    }
+
     fn literal(value: &CellValue, expected: Option<&Self>, name: &str) -> Result<Self, Status> {
         let wrong = || problem("server-connect-type", name);
         let cell = if let Some(common::proto::kompress::common::cell_value::Kind::Money(money)) =
@@ -237,12 +246,7 @@ impl Scope<'_> {
                 }
                 let amount = self.catalog.column(require(&share.amount)?, self.source.id)?;
                 let by = self.catalog.column(require(&share.by)?, self.current.id)?;
-                if !amount.field_type.is_money() || !by.field_type.is_money() {
-                    return Err(problem("server-connect-type", name));
-                }
-                let ty = Type::from(amount);
-                Type::from(by).fits(&ty, name)?;
-                ty
+                Type::money_pair(amount, by, name)?
             }
             Kind::Reduced(reduced) => {
                 if !self.each {
@@ -253,11 +257,7 @@ impl Scope<'_> {
                     .catalog
                     .column(require(&reduced.amount)?, self.current.id)?;
                 let part = self.catalog.column(require(&reduced.column)?, table)?;
-                if !amount.field_type.is_money() || !part.field_type.is_money() {
-                    return Err(problem("server-connect-type", name));
-                }
-                let ty = Type::from(amount);
-                Type::from(part).fits(&ty, name)?;
+                let ty = Type::money_pair(amount, part, name)?;
                 self.matches(&reduced.find, table)?;
                 ty
             }
