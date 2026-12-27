@@ -540,7 +540,7 @@ async fn prepare_post(
             }));
         }
     }
-    let evaluated = resolved_row.evaluate(tx).await?;
+    let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
     let timings = evaluated.timings;
     if table_def.deferred.is_empty() {
         if let Some(review) = duplicate_review.take()

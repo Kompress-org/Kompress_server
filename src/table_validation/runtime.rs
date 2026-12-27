@@ -58,29 +58,35 @@ pub async fn load_runtime_validations(
     Ok(validations)
 }
 
-pub fn validate_post_input(
-    validations: &HashMap<String, FieldValidation>,
+pub(crate) struct FieldFailure<'a> {
+    pub column: &'a str,
+    pub status: Status,
+}
+
+pub(crate) fn validate_post_input<'a>(
+    validations: &'a HashMap<String, FieldValidation>,
     column_types: &HashMap<String, Storage>,
     request_data: &HashMap<String, Cell>,
-) -> Result<(), Status> {
+) -> Result<(), FieldFailure<'a>> {
     for (field_name, validation) in validations {
+        let failure = |status| FieldFailure { column: field_name, status };
         let storage = *column_types.get(field_name).ok_or_else(|| {
-            crate::error::internal(format!(
+            failure(crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
-            ))
+            )))
         })?;
 
         if validation.required && !request_data.contains_key(field_name) {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(failure(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-63eac22b0b25",
                 &[("v0", format!("{}", validation.data_key))],
-            ), "server-import-value-required", &validation.data_key, None, String::new()));
+            ), "server-import-value-required", &validation.data_key, None, String::new())));
         }
 
         if let Some(value) = request_data.get(field_name) {
-            validate_field_value(&validation.data_key, storage, value, validation)?;
+            validate_field_value(&validation.data_key, storage, value, validation).map_err(failure)?;
         }
     }
 

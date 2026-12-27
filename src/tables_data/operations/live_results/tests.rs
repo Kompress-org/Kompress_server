@@ -1065,6 +1065,7 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
     assert_eq!(f.read("spoke", spoke, "start").await, "0.00");
 }
 
+mod calculated_checks;
 mod holds;
 mod history;
 mod invoices;

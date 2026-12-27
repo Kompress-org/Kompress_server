@@ -217,12 +217,13 @@ impl WriteSchema {
         &'a self,
         tx: &mut Transaction<'_, Postgres>,
         original: ExistingRow<'a>,
+        actor: Option<Uuid>,
         effective: PhysicalRow<Cell>,
         changes: PhysicalRow<Cell>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         evaluation::check_extensions(self, &effective)?;
         self.derived.check_presence(
-            tx, self.id, &self.validations, &effective, &mut Default::default(),
+            tx, self.id, &self.validations, actor, &effective, &mut Default::default(),
         ).await?;
         Ok(EvaluatedRow {
             row: RowWrite {
@@ -745,6 +746,25 @@ impl RowWrite<'_> {
         Ok(())
     }
 
+    async fn manually_entered(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        column: &str,
+    ) -> Result<bool, Status> {
+        if self.schema.target(column) != Some(OverrideSource::Script) {
+            return Ok(false);
+        }
+        if let Some((_, value)) = self.overrides.iter().find(|(name, _)| name == column) {
+            return Ok(value.is_some());
+        }
+        // An import or a refresh can validate a reloaded row after its overrides were saved.
+        if let Some(Cell::Integer(id)) = self.effective.get("id") {
+            return Ok(value_overrides::overridden_columns(&mut **tx, self.schema.id, *id)
+                .await?.iter().any(|name| name == column));
+        }
+        Ok(self.stored_manual.contains(column))
+    }
+
     async fn validate_rules(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -756,8 +776,9 @@ impl RowWrite<'_> {
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
         link_conditions::validate(tx, schema, &row.effective, previous).await?;
-        if row.existing.is_none() {
-            let validation_types = schema
+        let insert_types;
+        let validation_types = if row.existing.is_none() {
+            insert_types = schema
                 .storage
                 .iter()
                 .map(|(name, storage)| {
@@ -769,11 +790,24 @@ impl RowWrite<'_> {
                     (name.clone(), kind)
                 })
                 .collect();
-            validate_post_input(&schema.validations, &validation_types, &row.effective)?;
+            &insert_types
+        } else {
+            &schema.storage
+        };
+        if let Err(failure) = validate_post_input(&schema.validations, validation_types, &row.effective) {
+            if failure.status.code() == tonic::Code::InvalidArgument
+                && let Some(check) = schema.derived.script(failure.column)
+                && !row.manually_entered(tx, failure.column).await?
+            {
+                return crate::table_validation::calculated::reject(
+                    tx, actor, schema.id, &schema.derived, check, &row.effective, &mut Default::default(),
+                ).await;
+            }
+            return Err(failure.status);
+        }
+        if row.existing.is_none() {
             row_currency::hold_locked_sources(tx, schema.id, &schema.mappings, &row.changes, None)
                 .await?;
-        } else {
-            validate_post_input(&schema.validations, &schema.storage, &row.effective)?;
         }
 
         crate::modules::company_directory::check_company_sources(

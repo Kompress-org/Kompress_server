@@ -2742,6 +2742,16 @@ server-table-deletion-carried = tabulka { $table } je z ní přenesena
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 
+server-calculated-check =
+    { $summary ->
+        [description] { $text }
+        [named] Kontrola výpočtu „{ $text }“ neprošla.
+       *[private] Kontrola výpočtu neprošla.
+    }{ $location ->
+        [here] { " " }Aktuálně prázdná pole: { $columns }.
+        [linked] { " " }Aktuálně prázdná pole v tabulce { $table }: { $columns }.
+       *[none] { "" }
+    }
 server-derived-input-required = {$input} je povinné, protože ho potřebuje {$output}
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, které potřebuje {$output}
 

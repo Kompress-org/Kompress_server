@@ -58,7 +58,9 @@ fn allowed<T>(result: Result<T, Status>) -> Result<Option<T>, Status> {
 /// The change fails as a whole when a result breaks a rule of its row. Say
 /// which row, because it is not the one the user is saving.
 fn refused(schema: &WriteSchema, row: i64, status: Status) -> Status {
-    if !matches!(status.code(), Code::InvalidArgument | Code::FailedPrecondition) {
+    if crate::table_validation::calculated::is_failure(&status)
+        || !matches!(status.code(), Code::InvalidArgument | Code::FailedPrecondition)
+    {
         return status;
     }
     crate::i18n::status_args(
@@ -248,7 +250,7 @@ impl Row {
         let changes = PhysicalRow::from_storage(self.changed.iter()
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
-        let evaluated = schema.settled(tx, original, effective, changes).await
+        let evaluated = schema.settled(tx, original, actor, effective, changes).await
             .map_err(|status| refused(schema, id, status))?;
         let (validated, _) = evaluated.validate(tx, context, actor, None).await
             .map_err(|status| refused(schema, id, status))?;

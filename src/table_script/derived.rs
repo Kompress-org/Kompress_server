@@ -451,7 +451,14 @@ impl DerivedModel {
             .unwrap_or_default()
     }
 
-    fn display(&self, table_id: i64, column: &str) -> Result<&str, Status> {
+    pub(crate) fn script(&self, output: &str) -> Option<&DerivedColumn> {
+        if self.projection_outputs.contains(output) {
+            return None;
+        }
+        self.columns.iter().find(|column| column.output == output)
+    }
+
+    pub(crate) fn display(&self, table_id: i64, column: &str) -> Result<&str, Status> {
         self.metadata
             .iter()
             .find(|meta| meta.table_definition_id == table_id && meta.physical_name == column)
@@ -460,7 +467,7 @@ impl DerivedModel {
     }
 
     /// The link column's id and the table it links to.
-    fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
+    pub(crate) fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
         let column = self
             .metadata
             .iter()
@@ -473,7 +480,7 @@ impl DerivedModel {
             .ok_or_else(|| crate::error::internal("Derived link metadata is missing"))
     }
 
-    async fn input_present(
+    pub(crate) async fn input_present(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
@@ -526,6 +533,7 @@ impl DerivedModel {
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
         validations: &HashMap<String, FieldValidation>,
+        actor: Option<uuid::Uuid>,
         row: &PhysicalRow<Cell>,
         linked: &mut LinkedInputs,
     ) -> Result<(), Status> {
@@ -548,6 +556,15 @@ impl DerivedModel {
             }
             if self.input_present(tx, table_id, &input, row, linked).await? {
                 continue;
+            }
+            if actor.is_some()
+                && let Some(check) = outputs.iter()
+                    .filter(|name| validations.get(*name).is_some_and(|rule| rule.required))
+                    .find_map(|name| self.script(name))
+            {
+                return crate::table_validation::calculated::reject(
+                    tx, actor, table_id, self, check, row, linked,
+                ).await;
             }
             let (label, key, args) = match &input {
                 Input::Presence(_) => continue,

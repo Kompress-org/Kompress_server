@@ -27,6 +27,7 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
+        actor: Option<Uuid>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         for name in &schema.deferred {
@@ -40,7 +41,7 @@ impl<'a> ResolvedRow<'a> {
                 self.row.overrides.push((name.clone(), entry));
             }
         }
-        self.evaluate_selected(tx, Evaluation::Save).await
+        self.evaluate_selected(tx, Evaluation::Save, actor).await
     }
 
     pub async fn evaluate_output(
@@ -48,13 +49,14 @@ impl<'a> ResolvedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         name: &str,
     ) -> Result<EvaluatedRow<'a>, Status> {
-        self.evaluate_selected(tx, Evaluation::Output(name)).await
+        self.evaluate_selected(tx, Evaluation::Output(name), None).await
     }
 
     async fn evaluate_selected(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
         evaluation: Evaluation<'_>,
+        actor: Option<Uuid>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         if self.row.existing.is_some() && evaluation == Evaluation::Save && schema.deferred.is_empty() {
@@ -81,6 +83,7 @@ impl<'a> ResolvedRow<'a> {
                     tx,
                     schema.id,
                     &schema.validations,
+                    actor,
                     &self.row.effective,
                     &mut linked,
                 )

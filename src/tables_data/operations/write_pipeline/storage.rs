@@ -508,7 +508,7 @@ impl RowWrite<'_> {
             self.check_assertions()?;
             evaluation::check_extensions(schema, &self.effective)?;
             schema.derived.check_presence(
-                tx, schema.id, &schema.validations, &self.effective, &mut Default::default(),
+                tx, schema.id, &schema.validations, actor, &self.effective, &mut Default::default(),
             ).await?;
             self.validate_rules(tx, table, actor, options).await?;
         }

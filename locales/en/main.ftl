@@ -2742,6 +2742,16 @@ server-table-deletion-carried = table { $table } is carried from it
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
+server-calculated-check =
+    { $summary ->
+        [description] { $text }
+        [named] The calculated check “{ $text }” did not pass.
+       *[private] A calculated check did not pass.
+    }{ $location ->
+        [here] { " " }Empty now: { $columns }.
+        [linked] { " " }Empty now in { $table }: { $columns }.
+       *[none] { "" }
+    }
 server-derived-input-required = {$input} is required because {$output} needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 

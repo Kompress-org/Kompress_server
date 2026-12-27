@@ -588,7 +588,7 @@ async fn prepare_put(
         id: record_id, revision: current_revision, data: &current_row_data,
     });
     let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms).await?;
-    let evaluated = resolved_row.evaluate(tx).await?;
+    let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
     // Only the exchange can construct Received. Its binding is verified on
     // this transaction before commit, including for partial conflict imports.
     // The owner check below is independent and still applies to every writer.

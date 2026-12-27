@@ -2742,6 +2742,16 @@ server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 
+server-calculated-check =
+    { $summary ->
+        [description] { $text }
+        [named] A(z) „{ $text }” számított ellenőrzés sikertelen.
+       *[private] Egy számított ellenőrzés sikertelen.
+    }{ $location ->
+        [here] { " " }Jelenleg üres mezők: { $columns }.
+        [linked] { " " }Jelenleg üres mezők a(z) { $table } táblában: { $columns }.
+       *[none] { "" }
+    }
 server-derived-input-required = {$input} kötelező, mert {$output} igényli
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
 
