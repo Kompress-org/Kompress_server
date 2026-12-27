@@ -140,7 +140,12 @@ impl Opening {
             ..Default::default()
         };
         store.relation(card.id).await?;
-        store.relation(receipt.id).await?;
+        let receipts = store.relation(receipt.id).await?;
+        let currency = receipts
+            .column(need(&o.receipt_cost)?.id)?
+            .currency
+            .as_deref()
+            .ok_or_else(invalid)?;
         let (source, columns) =
             setup::previous_columns(store.db, previous, store.role, card, o).await?;
         let key = need(&o.number)?.id;
@@ -157,12 +162,14 @@ impl Opening {
         .map_err(database)?;
         review.corrections = !saved.is_empty();
         let mut prior = BTreeMap::new();
+        let mut opened_sources = HashSet::new();
         let ids = saved.iter().map(|row| row.5).collect::<Vec<_>>();
         store.prefetch_ids(receipt.id, &ids, true).await?;
         for (number, source_table, source_row, card_id, receipt_table, id) in saved {
             if source_table != source || receipt_table != receipt.id {
                 return Err(missing());
             }
+            opened_sources.insert(source_row);
             let card = current
                 .remove(&number)
                 .filter(|r| r.id == card_id)
@@ -193,7 +200,8 @@ impl Opening {
             .chain(prior.keys())
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        let mut total = Decimal::ZERO;
+        let mut total = common::iso_money::money_from_decimal(Decimal::ZERO, currency)
+            .map_err(crate::error::internal)?;
         for number in numbers {
             let prior = prior.remove(&number);
             let row = old.remove(&number);
@@ -265,6 +273,9 @@ impl Opening {
             } else {
                 let row = row.as_ref().ok_or_else(missing)?;
                 source_row = row.id;
+                if opened_sources.contains(&source_row) {
+                    return Err(problem("server-connect-opening-occupied", &number));
+                }
                 cost = price(&read(&o.cost)?, &number)?;
                 let mut fields = Values::from([
                     (key, Cell::Text(number.clone())),
@@ -296,23 +307,21 @@ impl Opening {
             values.insert(need(&o.receipt_quantity)?.id, Cell::Decimal(after));
             values.insert(need(&o.receipt_cost)?.id, Cell::Money(cost));
             plan.push(receipt, id, values);
-            total = cost
+            if cost.currency() != total.currency() {
+                return Err(invalid());
+            }
+            let amount = cost
                 .amount()
                 .checked_mul(after)
-                .and_then(|v| total.checked_add(v))
+                .and_then(|v| total.amount().checked_add(v))
                 .ok_or_else(invalid)?;
+            total = IsoMoney::from_decimal(amount, total.currency());
             hash.update(source_row.to_be_bytes());
             hash.update(plan.digest(&definition));
             review.lines.push(line);
             changes.push(Change { source_row, plan });
         }
-        if let Some(line) = review.lines.first() {
-            let currency = &need(&line.cost)?.currency;
-            review.total = Some(money_to_proto(
-                &common::iso_money::money_from_decimal(total, currency)
-                    .map_err(crate::error::internal)?,
-            ));
-        }
+        review.total = Some(money_to_proto(&total));
         hash.update(review.encode_length_delimited_to_vec());
         review.digest = format!("{:x}", hash.finalize());
         Ok(Self {
