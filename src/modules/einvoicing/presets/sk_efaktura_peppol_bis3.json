@@ -5464,7 +5464,8 @@
         },
         {
           "field_type": "link(einvoice_vat)",
-          "name": "VAT row"
+          "name": "VAT row",
+          "where": { "Invoice": "Invoice" }
         },
         {
           "field_type": "boolean",
@@ -5598,7 +5599,8 @@
         },
         {
           "field_type": "link(einvoice_lines)",
-          "name": "Line"
+          "name": "Line",
+          "where": { "Invoice": "Invoice" }
         },
         {
           "field_type": "boolean",
@@ -5752,7 +5754,8 @@
         },
         {
           "field_type": "link(einvoice_vat)",
-          "name": "VAT row"
+          "name": "VAT row",
+          "where": { "Invoice": "Invoice" }
         },
         {
           "field_type": "text",

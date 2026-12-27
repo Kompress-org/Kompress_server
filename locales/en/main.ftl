@@ -3493,3 +3493,6 @@ server-connect-sent = The document in { $table } has already been sent. Record a
 server-connect-final-letter = The letter is final. { server-connect-sent }
 server-connect-cycle = Change connection { $name }. Its writes trigger the same connection again.
 server-connect-seal-target = Choose a table outside the document. Records in { $name } are already locked when the seal is applied.
+server-link-condition-mismatch = The row chosen in "{ $v0 }" does not belong to the one in "{ $v1 }". Choose another row or change "{ $v1 }".
+server-link-condition-definition = Invalid condition on "{ $v0 }.{ $v1 }" for "{ $v2 }" and "{ $v3 }". Use stored links to the same table. Choose a different local link and specify each linked column once.
+server-link-condition-used = Cannot remove "{ $v0 }". The link "{ $v1 }.{ $v2 }" uses it in a condition.

@@ -3493,3 +3493,6 @@ server-connect-sent = Doklad z tabulky { $table } již byl odeslán. Opravu zaev
 server-connect-final-letter = Písmeno je konečné. { server-connect-sent }
 server-connect-cycle = Upravte propojení { $name }. Jeho zápisy znovu spouštějí stejné propojení.
 server-connect-seal-target = Vyberte tabulku mimo doklad. Při zapečetění jsou záznamy v tabulce { $name } již uzamčené.
+server-link-condition-mismatch = Řádek vybraný v poli „{ $v0 }“ nepatří k řádku v poli „{ $v1 }“. Vyberte jiný řádek nebo změňte pole „{ $v1 }“.
+server-link-condition-definition = Neplatná podmínka v poli „{ $v0 }.{ $v1 }“ pro „{ $v2 }“ a „{ $v3 }“. Použijte uložené odkazy na stejnou tabulku. Vyberte jiný místní odkaz a každý sloupec propojené tabulky uveďte jen jednou.
+server-link-condition-used = Sloupec „{ $v0 }“ nelze odstranit. Odkaz „{ $v1 }.{ $v2 }“ jej používá v podmínce.

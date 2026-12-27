@@ -121,6 +121,8 @@ pub struct ColumnDeclaration {
     pub field_type: FieldType,
     #[serde(with = "link_mode_serde")]
     pub link_mode: LinkMode,
+    #[serde(skip)]
+    pub link_conditions: Vec<common::proto::kompress::table_definition::LinkCondition>,
     pub rounding: i32,
     pub quantity_ledger: bool,
     pub currency: String,
@@ -159,6 +161,7 @@ impl ColumnDeclaration {
             name: name.into(),
             field_type: field_type.into(),
             link_mode: LinkMode::Lookup,
+            link_conditions: Vec::new(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
@@ -197,6 +200,7 @@ impl ColumnDeclaration {
         Ok(Self {
             field_type,
             link_mode,
+            link_conditions: column.link_conditions,
             name: column.name,
             rounding: column.rounding,
             quantity_ledger: column.quantity_ledger,
@@ -218,6 +222,7 @@ impl ColumnDeclaration {
             name: self.name.clone(),
             field_type: self.field_type.to_string(),
             link_mode: self.link_mode as i32,
+            link_conditions: self.link_conditions.clone(),
             rounding: self.rounding,
             quantity_ledger: self.quantity_ledger,
             currency: self.currency.clone(),

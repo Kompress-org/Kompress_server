@@ -433,6 +433,28 @@ pub async fn get_profile_details(
         }
     }
 
+    let mut conditions = HashMap::<_, Vec<_>>::new();
+    for row in sqlx::query!(
+        "SELECT link.table_definition_id, link.display_name, linked.table_definition_id AS target,
+                linked.display_name AS linked_column, own.display_name AS own_column
+         FROM table_definition_link_conditions c
+         JOIN table_definition_columns link ON link.id = c.link_column_id
+         JOIN table_definition_columns linked ON linked.id = c.linked_column_id
+         JOIN table_definition_columns own ON own.id = c.own_column_id
+         WHERE link.table_definition_id = ANY($1) AND linked.table_definition_id = ANY($1)
+         ORDER BY linked.display_name", visible_table_ids.as_slice(),
+    ).fetch_all(db_pool).await.map_err(crate::error::internal)? {
+        let visible = |table, name: &str| column_visibility_by_table.get(&table)
+            .is_none_or(|visibility| visibility.is_visible(name));
+        if visible(row.target, &row.linked_column) && visible(row.table_definition_id, &row.own_column) {
+            conditions.entry((row.table_definition_id, row.display_name)).or_default()
+                .push(common::proto::kompress::table_definition::LinkCondition {
+                    linked_column: row.linked_column,
+                    own_column: row.own_column,
+                });
+        }
+    }
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -445,6 +467,7 @@ pub async fn get_profile_details(
                     ))
                 })?;
             for column in &mut columns {
+                column.link_conditions = conditions.remove(&(rec.id, column.name.clone())).unwrap_or_default();
                 column.ledger_postings = postings_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned()

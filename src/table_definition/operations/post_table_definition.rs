@@ -541,6 +541,7 @@ fn prepare_table_definition_with_scope(
             required,
             unique: col_def.unique,
             boolean_ledger: col_def.boolean_ledger,
+            link_conditions: Vec::new(),
             linked_value: None,
             row_currency: None,
             ledger_postings: Vec::new(),
@@ -909,6 +910,8 @@ pub(crate) async fn execute_table_definition(
         table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+    super::link_conditions::register(tx, created_table.table_definition_id,
+        &managed_table.table_name, &recipe_columns).await?;
     if !unique_groups.is_empty() {
         super::unique_groups::replace(tx, created_table.table_definition_id,
             &managed_table.profile_name, &managed_table.table_name, unique_groups).await?;
