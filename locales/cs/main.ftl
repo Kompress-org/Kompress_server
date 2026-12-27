@@ -2612,6 +2612,7 @@ server-cell-money-currency = Peněžní hodnota pro sloupec „{ $v0 }“ musí 
 
 server-company-directory-immutable = Snímky registrových firem a identity zdrojů nelze upravovat
 server-company-directory-invalid-status = Neplatný stav firmy
+server-program-options = Možnosti sloupce „{ $table }.{ $column }“ spravuje Kompress. V šabloně odstraňte tento sloupec z option_aliases a položku allowed_values ze změn jeho validace.
 server-company-source-invalid = Vyberte platný zdroj firmy
 server-company-source-mismatch = Propojená firma nepatří do vybraného zdroje
 server-company-source-disabled = Modul poskytovatele vybraného zdroje firem není v tomto profilu zapnutý

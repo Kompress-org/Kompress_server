@@ -618,11 +618,23 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
         td::PostTableDefinitionRequest {
             profile_name: "books".into(),
             table_name: "orders".into(),
-            columns: vec![td::ColumnDefinition {
-                name: "Partner".into(),
-                field_type: "link(partners)".into(),
-                ..Default::default()
-            }],
+            columns: vec![
+                td::ColumnDefinition {
+                    name: "Partner".into(),
+                    field_type: "link(partners)".into(),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Company".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Partner".into(),
+                        source_column: "Company".into(),
+                        mode: td::LinkMode::Lookup.into(),
+                        overridable: false,
+                    }),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         },
     )
@@ -637,6 +649,8 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     )
     .await
     .unwrap();
+    assert!(!exported.blueprint_json.contains("Company source"));
+    assert_no_register_lists(&pool, "global", 1).await;
     // A global table the destination does not have yet, so the import creates it.
     let blueprint_json = exported.blueprint_json.replace("partners", "suppliers");
     let plan = server::table_definition::plan_profile_blueprint_import(
@@ -672,6 +686,8 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     .await
     .unwrap();
     assert_eq!(target, "company_directory");
+    assert_no_register_lists(&pool, "global", 2).await;
+    assert_no_register_lists(&pool, "books_copy", 1).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -1052,4 +1068,162 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
     assert_eq!(accepted.value_overrides.iter().any(|entry| entry.column == "Supplier"), scripted_supplier);
     let replay = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
     assert_eq!(replay.results[0].outcome(), CompanyApplyOutcome::Stale);
+}
+
+async fn assert_no_register_lists(pool: &PgPool, profile: &str, expected: i64) {
+    let (columns, lists): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE a.column_id IS NOT NULL OR v.config->>'allowed_values' IS NOT NULL)
+         FROM table_definition_columns c
+         JOIN table_definitions t ON t.id = c.table_definition_id
+         JOIN schemas s ON s.id = t.schema_id
+         LEFT JOIN column_option_value_aliases a ON a.column_id = c.id
+         LEFT JOIN table_validation_rules v ON v.table_def_id = t.id AND v.data_key = c.physical_name
+         WHERE s.name = $1 AND c.field_type = $2",
+    ).bind(profile).bind(common::field_type::FieldType::CompanySource.to_string())
+        .fetch_one(pool).await.unwrap();
+    assert_eq!((columns, lists), (expected, 0));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_copy(pool: PgPool) {
+    use common::proto::kompress::table_validation::{
+        self as validation, table_validation_service_server::TableValidationService,
+    };
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "first", &["company_directory", "companies_sk", "companies_cz"]).await.unwrap();
+    let company = td::ColumnDefinition {
+        name: "Firma".into(), field_type: "link(company_directory)".into(), ..Default::default()
+    };
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "adresar".into(),
+        columns: vec![company.clone()], ..Default::default()
+    }).await.unwrap();
+    server::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
+        profile_name: "first".into(), table_name: "notes".into(), columns: vec![company],
+        generated_aliases: vec![td::GeneratedColumnAlias {
+            generated_name: "Firma source".into(), alias: "Register".into(),
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    for (name, mode) in [("orders", td::LinkMode::Lookup), ("copies", td::LinkMode::Copied)] {
+        server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: "first".into(), table_name: name.into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Buyer".into(), field_type: "link(adresar)".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Firma".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Buyer".into(), source_column: "Firma".into(),
+                        mode: mode.into(), overridable: false,
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    assert_no_register_lists(&pool, "first", 4).await;
+    sqlx::query(
+        "DELETE FROM table_validation_rules v USING table_definition_columns c
+         WHERE v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
+           AND c.display_name = 'Register'",
+    ).execute(&pool).await.unwrap();
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let insert = |id, source: &str| data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "adresar".into(),
+        data: value_writes([
+            ("Firma".into(), crate::test_support::link_cell(id)),
+            ("Firma source".into(), text(source)),
+        ]),
+    };
+    let mut ids = Vec::new();
+    for (source, country) in [(CompanySource::SlovakRpo, "SK"), (CompanySource::CzechAres, "CZ")] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, source, source_id, name, country_code)
+             SELECT id, $1, '42', 'Customer', $2 FROM schemas WHERE name = 'first' RETURNING id",
+        ).bind(source as i32).bind(country).fetch_one(&pool).await.unwrap();
+        ids.push(id);
+    }
+    let old = server::tables_data::post_table_data(&pool, insert(ids[0], "Slovakia (RPO)"), &indexer).await.unwrap();
+    let legacy = "SK/CZ (RPO / ARES)";
+    sqlx::query(
+        "INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias)
+         SELECT c.id, 'sk', $1, $2 FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'",
+    ).bind(legacy).bind(common::alias::canonical_alias(legacy)).execute(&pool).await.unwrap();
+    let seeded = sqlx::query(
+        "UPDATE table_validation_rules v SET config = jsonb_set(config, '{allowed_values}', $1)
+         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE t.table_name = 'adresar' AND c.display_name = 'Firma source'
+           AND v.table_def_id = t.id AND v.data_key = c.physical_name",
+    ).bind(serde_json::json!({"values": ["sk", "international", "manual"], "allow_empty": true, "case_insensitive": false}))
+        .execute(&pool).await.unwrap();
+
+    assert_eq!(seeded.rows_affected(), 1);
+    let details = server::table_definition::get_profile_details(&pool, request(actor, td::GetProfileDetailsRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner();
+    let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
+    let labels = ["Slovakia (RPO)", "Czechia (ARES)", "International (GLEIF)", "Manual entry"];
+    for (table, name) in [("adresar", "Firma source"), ("notes", "Register"), ("orders", "Firma source"), ("copies", "Firma source")] {
+        let detail = details.tables.iter().find(|t| t.name == table).unwrap();
+        let behavior = &detail.column_behaviors[name];
+        assert_eq!(behavior.company_source_options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), labels);
+        assert_eq!(behavior.option_value_aliases.iter().map(|o| o.alias.as_str()).collect::<Vec<_>>(), labels);
+        let rules = service.get_table_validation(request(actor, validation::GetTableValidationRequest {
+            profile_name: "first".into(), table_name: table.into(),
+        })).await.unwrap().into_inner();
+        let rule = rules.fields.iter().find(|rule| rule.data_key == name).unwrap();
+        assert_eq!(rule.allowed_values.as_ref().unwrap().values, labels);
+        if table == "notes" {
+            let mut replace = validation::ReplaceTableValidationRequest {
+                profile_name: "first".into(), table_name: table.into(), fields: rules.fields,
+            };
+            service.replace_table_validation(request(actor, replace.clone())).await.unwrap();
+            let field = replace.fields.iter_mut().find(|field| field.data_key == name).unwrap();
+            field.allowed_values.as_mut().unwrap().values.pop();
+            let error = service.replace_table_validation(request(actor, replace)).await.unwrap_err();
+            assert!(error.message().contains("notes.Register"));
+        }
+    }
+    let detail = details.tables.iter().find(|t| t.name == "adresar").unwrap();
+    let error = server::table_definition::set_column_option_aliases(&db, td::SetColumnOptionAliasesRequest {
+        profile_name: "first".into(), table_name: "adresar".into(),
+        column_id: detail.column_behaviors["Firma source"].column_id,
+        expected_row_version: detail.row_version, aliases: Vec::new(),
+    }).await.unwrap_err();
+    assert!(error.message().contains("adresar.Firma source"));
+    let error = service.update_field_validation(request(actor, validation::UpdateFieldValidationRequest {
+        profile_name: "first".into(), table_name: "adresar".into(), data_key: "Firma source".into(),
+        validation: Some(Default::default()),
+        update_mask: Some(prost_types::FieldMask { paths: vec!["allowed_values".into()] }),
+    })).await.unwrap_err();
+    assert!(error.message().contains("adresar.Firma source"));
+
+    for rejected in [legacy, labels[1], labels[2]] {
+        assert!(server::tables_data::post_table_data(&pool, insert(ids[0], rejected), &indexer).await.is_err());
+    }
+    let new = server::tables_data::post_table_data(&pool, insert(ids[1], labels[1]), &indexer).await.unwrap();
+    for (id, label) in [(old.inserted_id, labels[0]), (new.inserted_id, labels[1])] {
+        for table in ["orders", "copies"] {
+            let row = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+                profile_name: "first".into(), table_name: table.into(),
+                data: value_writes([("Buyer".into(), crate::test_support::link_cell(id))]),
+            }, &indexer).await.unwrap();
+            let read = server::tables_data::get_table_data(&db, data::GetTableDataRequest {
+                profile_name: "first".into(), table_name: table.into(), id: row.inserted_id,
+            }).await.unwrap();
+            assert_eq!(read.data["Firma source"], label);
+            assert_eq!(read.resolved_links["Buyer"].saved.as_ref().unwrap().data["Firma source"], label);
+        }
+    }
+    let stored: Vec<String> = sqlx::query_scalar(r#"SELECT "2" FROM first.adresar ORDER BY id"#)
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(stored, ["sk", "cz"]);
+    server::table_definition::copy_profile(&db, td::CopyProfileRequest {
+        source_profile_name: "first".into(), target_profile_name: "next_year".into(), table_names: vec![],
+    }).await.unwrap();
+    assert_no_register_lists(&pool, "next_year", 4).await;
 }

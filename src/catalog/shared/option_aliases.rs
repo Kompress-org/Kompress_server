@@ -1,4 +1,6 @@
+use crate::column_types::registry::{ProgramOptions, program_options};
 use common::alias::canonical_alias;
+use common::field_type::FieldType;
 use common::proto::kompress::table_definition::OptionValueAlias;
 use common::proto::kompress::table_validation::FieldValidation;
 use std::collections::HashMap;
@@ -13,18 +15,57 @@ pub(crate) struct OptionVocabulary {
 
 pub(crate) type OutputAliases = HashMap<String, HashMap<String, String>>;
 
-/// Loads only actual option renames, keyed by the public column name. Canonical
-/// option values stay server-side and are replaced before row data is returned.
-pub(crate) async fn load_output_aliases(
+pub(crate) struct ColumnAliases {
+    pub display_name: String,
+    pub aliases: HashMap<String, String>,
+}
+
+pub(crate) fn program_label(field_type: &FieldType, value: &str) -> Option<&'static str> {
+    program_options(field_type)?.iter().find_map(|&(stored, label)| (stored == value).then_some(label))
+}
+
+pub(crate) fn public_program_cell<'a>(field_type: &FieldType, cell: &'a Cell) -> std::borrow::Cow<'a, Cell> {
+    if let Cell::Text(value) = cell
+        && let Some(label) = program_label(field_type, value)
+    {
+        return std::borrow::Cow::Owned(Cell::Text(label.to_owned()));
+    }
+    std::borrow::Cow::Borrowed(cell)
+}
+
+pub(crate) fn resolve_program_cell(field_type: &FieldType, cell: &mut Cell) {
+    if let Cell::Text(input) = cell
+        && let Some(options) = program_options(field_type)
+    {
+        let key = canonical_alias(input);
+        if let Some(&(value, _)) = options.iter().find(|(_, label)| canonical_alias(label) == key) {
+            *input = value.to_owned();
+        }
+    }
+}
+
+pub(crate) fn require_editable_options(field_type: &FieldType, table: &str, column: &str) -> Result<(), Status> {
+    if program_options(field_type).is_some() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-program-options",
+            &[("table", table.to_owned()), ("column", column.to_owned())],
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_column_aliases(
     db_pool: impl sqlx::PgExecutor<'_>,
-    table_definition_id: i64,
-) -> Result<OutputAliases, Status> {
+    table_ids: &[i64],
+) -> Result<HashMap<i64, ColumnAliases>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT column_definition.display_name, alias.canonical_value, alias.display_alias
-           FROM column_option_value_aliases alias
-           JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
-           WHERE column_definition.table_definition_id = $1"#,
-        table_definition_id,
+        r#"SELECT c.id, c.display_name, c.field_type,
+                  a.canonical_value AS "value?", a.display_alias AS "alias?"
+           FROM table_definition_columns c
+           LEFT JOIN column_option_value_aliases a ON a.column_id = c.id
+           WHERE c.table_definition_id = ANY($1)"#,
+        table_ids,
     )
     .fetch_all(db_pool)
     .await
@@ -32,14 +73,31 @@ pub(crate) async fn load_output_aliases(
         crate::error::internal(format!("Failed to load output option aliases: {error}"))
     })?;
 
-    let mut aliases = OutputAliases::new();
+    let mut columns = HashMap::<i64, ColumnAliases>::new();
     for row in rows {
-        aliases
-            .entry(row.display_name)
-            .or_default()
-            .insert(row.canonical_value, row.display_alias);
+        let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
+            .map_err(crate::error::internal)?;
+        if let Some(options) = program_options(&field_type) {
+            columns.entry(row.id).or_insert_with(|| ColumnAliases {
+                display_name: row.display_name,
+                aliases: options.iter().map(|&(value, label)| (value.to_owned(), label.to_owned())).collect(),
+            });
+        } else if let (Some(value), Some(alias)) = (row.value, row.alias) {
+            columns.entry(row.id).or_insert_with(|| ColumnAliases {
+                display_name: row.display_name,
+                aliases: HashMap::new(),
+            }).aliases.insert(value, alias);
+        }
     }
-    Ok(aliases)
+    Ok(columns)
+}
+
+pub(crate) async fn load_output_aliases(
+    db_pool: impl sqlx::PgExecutor<'_>,
+    table_definition_id: i64,
+) -> Result<OutputAliases, Status> {
+    Ok(load_column_aliases(db_pool, &[table_definition_id]).await?
+        .into_values().map(|column| (column.display_name, column.aliases)).collect())
 }
 
 pub(crate) fn expose_output_aliases(data: &mut HashMap<String, String>, aliases: &OutputAliases) {
@@ -134,14 +192,21 @@ pub(crate) fn resolve_validation_alias_inputs(
     Ok(())
 }
 
-/// Returns the effective option vocabulary for a column. Stored validation is
-/// authoritative, while the type default covers columns whose validation row
-/// has not been materialized yet.
+fn program_vocabulary(options: ProgramOptions) -> OptionVocabulary {
+    OptionVocabulary {
+        values: options.iter().map(|&(value, _)| value.to_owned()).collect(),
+        case_insensitive: false,
+    }
+}
+
 pub(crate) fn option_vocabulary(
     field_type: &common::field_type::FieldType,
     data_key: &str,
     config: Option<serde_json::Value>,
 ) -> Result<Option<OptionVocabulary>, Status> {
+    if let Some(options) = program_options(field_type) {
+        return Ok(Some(program_vocabulary(options)));
+    }
     if let Some(options) = crate::capabilities::registry().intrinsic_options(field_type) {
         return Ok(Some(OptionVocabulary {
             values: options.values.iter().copied().map(str::to_string).collect(),
@@ -204,6 +269,7 @@ pub(crate) fn public_aliases(
 pub(crate) async fn resolve_option_alias_inputs(
     db_pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
+    logical_types: &HashMap<String, FieldType>,
     data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
@@ -233,6 +299,9 @@ pub(crate) async fn resolve_option_alias_inputs(
         let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type").map_err(|error| {
             crate::error::internal(format!("Invalid option field type: {error}"))
         })?;
+        if program_options(&field_type).is_some() {
+            continue;
+        }
         let vocabulary = option_vocabulary(&field_type, &column, row.config)?;
         if vocabulary
             .as_ref()
@@ -243,6 +312,16 @@ pub(crate) async fn resolve_option_alias_inputs(
         }
         if let Some(vocabulary) = vocabulary {
             vocabularies.insert(column, vocabulary);
+        }
+    }
+
+    for column in data.keys() {
+        if let Some(options) = logical_types.get(column).and_then(program_options) {
+            for &(value, label) in options {
+                aliases.insert((column.clone(), canonical_alias(label)), value.to_owned());
+                overrides.insert((column.clone(), value.to_owned()), label.to_owned());
+            }
+            vocabularies.insert(column.clone(), program_vocabulary(options));
         }
     }
 
@@ -337,6 +416,19 @@ mod tests {
             "draft"
         );
         assert!(resolve_public_output_alias("status", "draft", &aliases).is_err());
+    }
+
+    #[test]
+    fn accounting_balance_side_keeps_editable_names() {
+        let kind = common::field_type::FieldType::Accounting(common::field_type::AccountingField::BalanceSide);
+        super::require_editable_options(&kind, "Uc_Osnova", "Strana").unwrap();
+        let vocabulary = option_vocabulary(&kind, "1", None).unwrap().unwrap();
+        let names = HashMap::from([("debit".to_owned(), "Má dať".to_owned())]);
+        let public = public_aliases(&vocabulary.values, &names);
+        assert_eq!(public[0].value, "Má dať");
+        assert_eq!(public[1].value, "credit");
+        let aliases = HashMap::from([("Strana".to_owned(), names)]);
+        assert_eq!(resolve_public_output_alias("Strana", "Má dať", &aliases).unwrap(), "debit");
     }
 
     #[test]

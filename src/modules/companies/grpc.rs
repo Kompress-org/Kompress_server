@@ -137,8 +137,8 @@ impl Companies for CompaniesService {
         rbac::authorize(&self.pool, &request, &table_object(profile, DIRECTORY_TABLE), action::READ).await?;
         let enabled = crate::capabilities::runtime::selection::for_profile(&self.pool, profile).await?;
         enabled.require_modules(&[DIRECTORY_MODULE])?;
-        let directories = [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International, CompanyDirectory::Manual]
-            .into_iter()
+        let directories = crate::modules::company_directory::SOURCES.iter()
+            .map(|&(directory, _)| directory)
             .filter(|directory| required_modules(*directory).iter().all(|module| enabled.contains(module)))
             .map(i32::from)
             .collect();

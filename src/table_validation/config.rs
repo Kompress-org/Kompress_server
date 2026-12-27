@@ -111,6 +111,24 @@ pub fn default_field_validation(
     validation
 }
 
+/// Apply the current choices even if an old rule contains a different list
+/// or the table has no validation row for this column.
+pub(crate) fn apply_program_options(field_type: &FieldType, validation: &mut FieldValidation) {
+    if let Some(options) = crate::column_types::registry::program_options(field_type) {
+        validation.allowed_values = Some(pb::AllowedValues {
+            values: options.iter().map(|&(value, _)| value.to_owned()).collect(),
+            allow_empty: !validation.required,
+            case_insensitive: false,
+        });
+    }
+}
+
+pub(crate) fn omit_program_options(field_type: &FieldType, validation: &mut FieldValidation) {
+    if crate::column_types::registry::program_options(field_type).is_some() {
+        validation.allowed_values = None;
+    }
+}
+
 /// Deserialize the stored JSONB config into the canonical typed model.
 ///
 /// Stored config must match the current
@@ -173,17 +191,15 @@ pub(crate) async fn validate_and_normalize_stored_field_validation(
     physical: &str,
     mut validation: FieldValidation,
 ) -> Result<FieldValidation, Status> {
-    let exists = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2) AS "exists!""#,
+    let kind = sqlx::query_scalar!(
+        "SELECT field_type FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
         table_id,
         physical,
-    ).fetch_one(connection).await.map_err(crate::error::internal)?;
-    if !exists {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-c95d1633f233",
-        ));
-    }
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c95d1633f233"))?;
+    let field_type = crate::table_definition::models::decode_field_type(&kind, "field_type")
+        .map_err(crate::error::internal)?;
+    omit_program_options(&field_type, &mut validation);
     validation.data_key = physical.to_owned();
     normalize_field_validation(&mut validation);
     validate_field_validation(&validation)?;
@@ -271,9 +287,11 @@ pub fn serialize_field_validation(
 /// The top-level fields of `stored` that differ from `base`, leaving out the
 /// column key and the lock, which are kept apart from the document's content.
 pub fn field_validation_changes(
+    field_type: &FieldType,
     base: &FieldValidation,
     stored: &FieldValidation,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Status> {
+    let managed = crate::column_types::registry::program_options(field_type).is_some();
     let serde_json::Value::Object(base) = serialize_field_validation(base)? else {
         return Err(crate::error::internal("Validation config is not an object"));
     };
@@ -284,6 +302,7 @@ pub fn field_validation_changes(
         .into_iter()
         .filter(|(key, value)| {
             key != "data_key" && key != "locked" && base.get(key) != Some(value)
+                && !(managed && key == "allowed_values")
         })
         .collect())
 }

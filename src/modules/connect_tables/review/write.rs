@@ -77,6 +77,11 @@ impl Plan {
                         .ok_or_else(invalid)?;
                     value = link(created.row);
                 }
+                if let Cell::Text(text) = &mut value
+                    && let Some(label) = crate::catalog::shared::option_aliases::program_label(&col.field_type, text)
+                {
+                    *text = label.to_owned();
+                }
                 data.insert(col.physical_name.clone(), value);
             }
             let table_name = table.name.clone();

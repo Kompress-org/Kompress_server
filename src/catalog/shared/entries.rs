@@ -144,12 +144,6 @@ pub(crate) async fn insert_catalog_columns(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;
-        for alias in &column.option_aliases {
-            sqlx::query!("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) VALUES ($1, $2, $3, $4)",
-                column_id, &alias.canonical_value, &alias.display_alias,
-                common::alias::canonical_alias(&alias.display_alias),
-            ).execute(&mut **tx).await.map_err(crate::error::internal)?;
-        }
         column_ids.insert(column.display_name.clone(), column_id);
     }
 

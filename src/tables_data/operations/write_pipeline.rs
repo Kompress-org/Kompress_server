@@ -412,7 +412,7 @@ impl<'a> ParsedWrite<'a> {
         )?;
         crate::column_types::gtin::validate_gtin_values(data, &schema.logical_types)?;
         crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
-            &mut **tx, schema.id, data,
+            &mut **tx, schema.id, &schema.logical_types, data,
         )
         .await?;
         crate::column_types::money::validate_money_input(data, &schema.mappings)?;

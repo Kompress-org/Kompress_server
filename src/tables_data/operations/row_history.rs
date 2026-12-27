@@ -90,7 +90,9 @@ impl Field {
 
     fn stored(self, snapshot: &Value, aliases: &OutputAliases) -> StoredField {
         let display_alias = match &self.value {
-            Cell::Text(value) => aliases.get(&self.name).and_then(|options| options.get(value)).cloned(),
+            Cell::Text(value) if crate::column_types::registry::program_options(&self.field_type).is_none() => {
+                aliases.get(&self.name).and_then(|options| options.get(value)).cloned()
+            }
             _ => None,
         };
         // Reuse ordinary text in the physical snapshot. Projections and a
@@ -118,9 +120,15 @@ impl StoredField {
             }
         };
         if self.display_alias.is_some() && !matches!(&value, Cell::Text(_)) { return Err(invalid()) }
+        let display_alias = match &value {
+            Cell::Text(text) if crate::column_types::registry::program_options(&self.field_type).is_some() => {
+                option_aliases::program_label(&self.field_type, text).map(str::to_owned)
+            }
+            _ => self.display_alias,
+        };
         Ok(Field {
             id: self.id, physical: self.physical, name: self.name, field_type: self.field_type,
-            currency, value, display_alias: self.display_alias,
+            currency, value, display_alias,
         })
     }
 }
@@ -530,6 +538,26 @@ mod tests {
             generated_from_physical_column: None,
             generated_role: None,
         }
+    }
+
+    #[test]
+    fn history_uses_current_register_names_without_saving_them() {
+        let saved = json!({
+            "col_1": "sk",
+            "$history_fields": [
+                {"id": 1, "name": "Origin", "physical": "col_1", "field_type": "company_source", "display_alias": "SK/CZ (RPO / ARES)"}
+            ],
+        });
+        let mut source = column(1, "Register");
+        source.field_type = FieldType::CompanySource;
+        let visibility = crate::capabilities::ColumnVisibility::default();
+        let mut fields = saved_fields(&saved, &[source], &visibility).unwrap();
+        let field = fields.remove(0);
+        assert_eq!(field.history_field(None).value, Some(Cell::Text("Slovakia (RPO)".into()).to_proto()));
+        let aliases = OutputAliases::from([("Origin".into(), std::collections::HashMap::from([
+            ("sk".into(), "Slovakia (RPO)".into()),
+        ]))]);
+        assert!(field.stored(&saved, &aliases).display_alias.is_none());
     }
 
     #[test]
