@@ -56,7 +56,7 @@ pub(in crate::modules::einvoicing) async fn page(
         api::AccountSection::Monthly => AccountSection::Monthly,
         api::AccountSection::Movements => AccountSection::Movements,
         api::AccountSection::Unspecified => {
-            return Err(Status::invalid_argument("Choose an account section."));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-section"));
         }
     };
     let capability = match section {
@@ -123,7 +123,9 @@ pub(in crate::modules::einvoicing) async fn set_threshold(
     let pct = input
         .pct
         .filter(|pct| *pct <= 100)
-        .ok_or_else(|| Status::invalid_argument("Enter a percentage from 0 to 100."))?;
+        .ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-postman-percentage", &[("min", "0".into()), ("max", "100".into())],
+        ))?;
     let current =
         Current::load(db, input.account.as_ref(), api::ProviderCapability::Credit).await?;
     let (provider, _) = current.provider(db).await?;
@@ -131,9 +133,7 @@ pub(in crate::modules::einvoicing) async fn set_threshold(
         .set_threshold(pct as u8)
         .await
         .map_err(|error| match error.http_status {
-            400 | 422 => Status::invalid_argument(
-                "The postman rejected this percentage. Check the allowed range in your account.",
-            ),
+            400 | 422 => crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-percentage-rejected"),
             _ => provider_failed(error),
         })
 }

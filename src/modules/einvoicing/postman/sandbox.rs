@@ -4,23 +4,23 @@ use common::proto::kompress::einvoicing::{self as api, add_sandbox_invoice_reque
 use tonic::Status;
 
 fn sandbox_only() -> Status {
-    Status::failed_precondition("Use a sandbox account to add test invoices.")
+    crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-test-only")
 }
 
 fn document(input: &str, limit: usize) -> Result<(), Status> {
     if input.len() > limit {
-        return Err(Status::invalid_argument("Choose a UBL file up to 5 MB."));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-postman-test-size", &[("limit", (limit / 1_000_000).to_string())],
+        ));
     }
     let root = xml::parse(input)
-        .map_err(|_| Status::invalid_argument("Choose a readable UBL XML file."))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-xml"))?;
     // Deliberately skip billing rules. Testing a rejected import is useful.
     match (root.name.local.as_str(), root.name.namespace.as_deref()) {
         ("Invoice", Some(received::INVOICE)) | ("CreditNote", Some(received::CREDIT_NOTE)) => {
             Ok(())
         }
-        _ => Err(Status::invalid_argument(
-            "Choose a UBL invoice or credit note.",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-type")),
     }
 }
 
@@ -47,34 +47,28 @@ pub(in crate::modules::einvoicing) async fn add(
             &issued
         }
         _ => {
-            return Err(Status::invalid_argument(
-                "Select a file or enter an issued record number.",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-source"));
         }
     };
-    document(
-        xml,
-        provider
-            .capabilities()
-            .document_limits
-            .ok_or_else(sandbox_only)?
-            .bytes,
-    )?;
+    let limit = provider.capabilities().document_limits.ok_or_else(sandbox_only)?.bytes;
+    document(xml, limit)?;
     let result = provider.inject(&current.channel.participant_id, xml).await.map_err(|error| {
         use digital_postman::FailureKind;
         match error.http_status {
-            400 | 413 => Status::invalid_argument(
-                "Choose a UBL invoice or credit note up to 5 MB. Check the supplier’s electronic address.",
+            400 | 413 => crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-postman-test-address", &[("limit", (limit / 1_000_000).to_string())],
             ),
             429 => {
                 let mut error = error;
-                error.message = format!("A sandbox accepts up to 500 test documents per day. ({})", error.message);
+                error.message = crate::i18n::text_args("server-postman-test-limit", &[
+                    ("limit", "500".into()), ("detail", error.message),
+                ]);
                 super::super::provider_status(error)
             }
             _ if error.kind == FailureKind::Configuration => sandbox_only(),
             _ if matches!(error.kind, FailureKind::Unavailable | FailureKind::InvalidResponse) => {
                 let mut error = error;
-                error.message = format!("The postman did not confirm the test. Choose Receive now before trying again. ({})", error.message);
+                error.message = crate::i18n::text_args("server-postman-test-unconfirmed", &[("detail", error.message)]);
                 super::super::provider_status(error)
             }
             _ => provider_failed(error),

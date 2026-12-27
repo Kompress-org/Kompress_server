@@ -11,7 +11,7 @@ pub(in crate::modules::einvoicing) async fn get(
 ) -> Result<api::InvoicePdf, Status> {
     let source = match input.source() {
         api::PdfSource::Unspecified => {
-            return Err(Status::invalid_argument("Choose a PDF source."));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-pdf-source"));
         }
         api::PdfSource::Auto => PdfSource::Auto,
         api::PdfSource::Embedded => PdfSource::Embedded,
@@ -19,7 +19,7 @@ pub(in crate::modules::einvoicing) async fn get(
     };
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
     if !channel.protocol.postman().capabilities().pdf {
-        return Err(Status::failed_precondition("This postman does not provide PDFs."));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-pdf-unsupported"));
     }
     let (remote, digest, direction) = match input.document.ok_or_else(changed)? {
         Document::InboxId(id) => {
@@ -55,14 +55,12 @@ pub(in crate::modules::einvoicing) async fn get(
         .pdf(direction, &remote, source)
         .await
         .map_err(|error| match error.kind {
-            digital_postman::FailureKind::TooLarge => Status::resource_exhausted(
-                "This PDF exceeds 16 MiB. Open it in the provider’s portal.",
+            digital_postman::FailureKind::TooLarge => crate::i18n::status_args(
+                tonic::Code::ResourceExhausted, "server-postman-pdf-size", &[("limit", "16".into())],
             ),
-            digital_postman::FailureKind::InvalidResponse => Status::failed_precondition(
-                "The postman returned an unreadable PDF. Try another source.",
-            ),
+            digital_postman::FailureKind::InvalidResponse => crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-pdf-unreadable"),
             _ if error.http_status == 404 && source == PdfSource::Embedded => {
-                Status::not_found("There is no embedded PDF. Choose the generated PDF.")
+                crate::i18n::status(tonic::Code::NotFound, "server-postman-pdf-missing")
             }
             _ => provider_failed(error),
         })?;
@@ -83,7 +81,7 @@ pub(in crate::modules::einvoicing) async fn downloads(
 ) -> Result<api::DownloadHistory, Status> {
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
     if !channel.protocol.postman().capabilities().download_history {
-        return Err(Status::failed_precondition("This postman does not provide download history."));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-downloads-unsupported"));
     }
     let (remote, saved) = receipt(db, schema, &channel, input.id).await?;
     let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
