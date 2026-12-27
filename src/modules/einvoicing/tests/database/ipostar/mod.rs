@@ -966,3 +966,45 @@ async fn live_account_refuses_injection_before_any_post(pool: sqlx::PgPool) {
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("sandbox"));
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPool) {
+    use crate::auth::rbac;
+    use common::proto::kompress::common::{provider_warning::Code, record_warning::Kind};
+    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#,
+            "/api/v1/inbox" => r#"{"documents":[{"id":73,"updated_at":"2026-12-01T10:00:00Z","warnings":[
+                {"code":"iban_changed","message":"…5671"},{"code":"future","message":"Keep me"}
+            ]}],"hasMore":false,"nextCursor":"first"}"#,
+            "/api/v1/inbox/73/evidence" => r#"{"id":73,"direction":"inbound","sender_id":"0245:2020123456",
+                "receiver_id":"0245:2020654321","simulated":true}"#,
+            "/api/v1/inbox/73/xml" => super::FULL_INVOICE,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, body.into())
+    }
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:2020654321", "ipk_mock_only").await;
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+    let mut result = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive_documents(&db, actor, &request)).await.unwrap();
+    assert!(result.failures.is_empty() && !result.has_more);
+    storage::report_links(&db, rbac::SUPERADMIN, &mut result.documents).await.unwrap();
+    let document = &result.documents[0];
+    assert!(document.settled && document.import_error.is_empty());
+    assert_eq!(document.warnings.len(), 2);
+    let Some(Kind::ProviderWarning(first)) = &document.warnings[0].kind else { panic!() };
+    assert_eq!(first.code(), Code::IbanChanged);
+    let Some(Kind::ProviderWarning(next)) = &document.warnings[1].kind else { panic!() };
+    assert_eq!(next.unknown_code, "future");
+    assert_eq!(next.message, "Keep me");
+    let table = crate::modules::xml::service::template(&db, PROFILE, received::INVOICE_MAPPING)
+        .await.unwrap().scopes[0].table_id;
+    let mut tx = db.begin().await.unwrap();
+    let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
+    let record = document.record_id.unwrap();
+    let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
+    assert_eq!(review[&record], document.warnings);
+}
