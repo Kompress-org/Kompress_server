@@ -1008,3 +1008,47 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
     assert_eq!(review[&record], document.warnings);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool) {
+    use api::{einvoicing_server::Einvoicing, lookup_participant_request::Target};
+    use crate::auth::rbac;
+    fn directory(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
+            "/api/v1/participants/2020123456" => r#"{"peppolId":"0245:2020123456","registered":false,
+                "receivesInvoices":false,"checkedAt":"2026-12-05T18:00:00Z"}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "ipk_mock_only").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    let lookup = |target| user_request(actor, api::LookupParticipantRequest {
+        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
+        target: Some(target),
+    });
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        for target in [Target::ParticipantId("2020123456".into()), Target::IssuedRecord(1)] {
+            let error = server.lookup_participant(lookup(target)).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::PermissionDenied);
+        }
+    }).await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'update')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
+        server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap();
+    assert_eq!(result.into_inner().registered, Some(false));
+}
