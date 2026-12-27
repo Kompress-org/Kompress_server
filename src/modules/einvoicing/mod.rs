@@ -112,7 +112,7 @@ fn retry_message(message: String, seconds: Option<u64>) -> String {
 
 /// Add account guidance to the provider's sanitized explanation. Keep the
 /// original diagnostic, translation metadata, retry status and wait time.
-fn account_failed(mut failure: digital_postman::Failure) -> tonic::Status {
+fn provider_failed(mut failure: digital_postman::Failure) -> tonic::Status {
     let advice = match failure.http_status {
         401 => Some("The postman rejected the key. Ask a manager to reconnect it."),
         402 => Some("Credit has run out. Top up the account before sending."),
@@ -127,11 +127,11 @@ fn account_failed(mut failure: digital_postman::Failure) -> tonic::Status {
     if let Some(message) = advice {
         failure.message = format!("{message} ({})", failure.message);
     }
-    provider_failed(failure)
+    provider_status(failure)
 }
 
 /// The access point did not do what was asked.
-fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
+fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
     if failure.kind == digital_postman::FailureKind::AccountMismatch {
         return crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-account");
     }

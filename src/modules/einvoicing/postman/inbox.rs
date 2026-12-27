@@ -2,7 +2,7 @@
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
-use super::super::{account_failed, archive, provider_failed, received, service};
+use super::super::{archive, provider_failed, provider_status, received, service};
 use super::{changed, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -158,7 +158,7 @@ pub(in crate::modules::einvoicing) async fn receive(
             if !seen.insert(cursor.clone()) {
                 return Err(service::waiting_failed());
             }
-            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(account_failed)?;
+            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
             // Receive the whole page before an optional detail can use up the request budget.
             for item in &page.items {
                 inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
@@ -175,7 +175,7 @@ pub(in crate::modules::einvoicing) async fn receive(
                             let stop = matches!(error.http_status, 401 | 403 | 429) || error.retryable;
                             if stop || response.warning_notice.is_empty() {
                                 response.warning_notice = format!("Some invoice warnings could not be read. {}",
-                                    account_failed(error).message());
+                                    provider_failed(error).message());
                             }
                             if stop {
                                 break;
@@ -188,7 +188,7 @@ pub(in crate::modules::einvoicing) async fn receive(
         } else {
             // Acknowledgements change the listing. Restart from its head for the
             // next batch and refuse to switch if the provider makes no progress.
-            let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_failed)?;
+            let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_status)?;
             response.has_more = waiting.has_more;
             if fetch == Fetch::BeforeSwitch {
                 match waiting.items.first() {

@@ -25,7 +25,7 @@ fn postman_advice_keeps_codes_translation_and_retry_delay() {
         retry_after_seconds: (http_status == 429).then_some(37),
     };
     for http in [0, 429, 503] {
-        let status = super::account_failed(failure(http, "RATE_LIMIT"));
+        let status = super::provider_failed(failure(http, "RATE_LIMIT"));
         assert_eq!(status.code(), tonic::Code::Unavailable);
         assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-7d4b1e8a3c62");
         assert!(status.message().contains("RATE_LIMIT"));
@@ -33,7 +33,7 @@ fn postman_advice_keeps_codes_translation_and_retry_delay() {
             assert!(status.message().contains("37 seconds"));
         }
     }
-    let status = super::account_failed(failure(403, "NO_SEND_PLAN"));
+    let status = super::provider_failed(failure(403, "NO_SEND_PLAN"));
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
     assert!(status.message().contains("NO_SEND_PLAN") && status.message().contains("permissions"));
     let error = failure(404, "HTTP 404: SAPI-PROC-002");

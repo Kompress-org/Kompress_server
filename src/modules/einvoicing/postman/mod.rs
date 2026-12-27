@@ -7,7 +7,7 @@ use tonic::{Code, Status};
 
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{account_failed, service};
+use super::{provider_failed, service};
 use crate::db::DatabaseContext;
 
 pub(super) mod account;
@@ -119,7 +119,7 @@ fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
             {
                 return Err(wrong_account());
             }
-            Provider::ipostar(&channel.credentials["api_key"]).map_err(account_failed)
+            Provider::ipostar(&channel.credentials["api_key"]).map_err(provider_failed)
         }
     }
 }
@@ -199,9 +199,9 @@ pub(super) async fn probe(channel: &Channel) -> Result<api::TestChannelResponse,
                 && !channel.participant_id.is_empty() {
                 crate::i18n::status(Code::FailedPrecondition, "server-postman-id")
             } else if channel.protocol.postman().capabilities().credit {
-                account_failed(failure)
+                provider_failed(failure)
             } else {
-                super::provider_failed(failure)
+                super::provider_status(failure)
             }
         })?;
     Ok(api::TestChannelResponse {
@@ -240,7 +240,7 @@ async fn authenticate<'a>(
     let account = provider
         .account(&channel.participant_id)
         .await
-        .map_err(account_failed)?;
+        .map_err(provider_failed)?;
     let sandbox = verify_account(db, profile, schema, channel, account).await?;
     Ok((provider, Some(sandbox)))
 }

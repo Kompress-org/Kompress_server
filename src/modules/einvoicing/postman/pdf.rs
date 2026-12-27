@@ -3,7 +3,7 @@ use common::proto::kompress::einvoicing::{self as api, get_invoice_pdf_request::
 use digital_postman::{Direction, PdfSource};
 use tonic::Status;
 
-use super::{authenticate, changed, account_failed, service};
+use super::{authenticate, changed, provider_failed, service};
 
 pub(in crate::modules::einvoicing) async fn get(
     db: &DatabaseContext,
@@ -46,7 +46,7 @@ pub(in crate::modules::einvoicing) async fn get(
         let xml = provider
             .outgoing_xml(&remote)
             .await
-            .map_err(account_failed)?;
+            .map_err(provider_failed)?;
         if Some(crate::digest::sha256_hex(xml.as_bytes())) != digest {
             return Err(super::wrong_account());
         }
@@ -64,7 +64,7 @@ pub(in crate::modules::einvoicing) async fn get(
             _ if error.http_status == 404 && source == PdfSource::Embedded => {
                 Status::not_found("There is no embedded PDF. Choose the generated PDF.")
             }
-            _ => account_failed(error),
+            _ => provider_failed(error),
         })?;
     Ok(api::InvoicePdf {
         source: match file.source {
@@ -87,7 +87,7 @@ pub(in crate::modules::einvoicing) async fn downloads(
     }
     let (remote, saved) = receipt(db, schema, &channel, input.id).await?;
     let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
-    let history = provider.download_history(&remote).await.map_err(account_failed)?;
+    let history = provider.download_history(&remote).await.map_err(provider_failed)?;
     Ok(api::DownloadHistory {
         read: history.state.read.or(saved.read),
         downloaded: history.state.downloaded.or(saved.downloaded),

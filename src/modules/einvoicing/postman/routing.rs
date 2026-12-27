@@ -139,10 +139,10 @@ pub(in crate::modules::einvoicing) async fn validate(
             if provider.capabilities().credit
                 && (failure.retry_after_seconds.is_some() || matches!(failure.http_status, 401..=403))
             {
-                return super::super::account_failed(failure);
+                return super::super::provider_failed(failure);
             }
             if failure.retry_after_seconds.is_some() {
-                return super::super::provider_failed(failure);
+                return super::super::provider_status(failure);
             }
             let key = match failure.kind {
                 FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
@@ -179,7 +179,7 @@ pub(in crate::modules::einvoicing) fn receive_error(provider: digital_postman::K
         FailureKind::InvalidEnvelope => crate::i18n::text("server-receipt-envelope"),
         FailureKind::Checksum => crate::i18n::text("server-receipt-checksum"),
         FailureKind::Http | FailureKind::Unavailable if provider.capabilities().durable_cursor => {
-            super::super::account_failed(failure).message().into()
+            super::super::provider_failed(failure).message().into()
         }
         _ => failure.message,
     }
