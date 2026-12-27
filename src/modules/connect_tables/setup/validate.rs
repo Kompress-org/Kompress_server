@@ -38,6 +38,7 @@ pub(super) async fn check(
         catalog,
         source: source.id,
         current: source,
+        through: &[],
         target: 0,
         rows: HashMap::new(),
         asks: HashMap::new(),
@@ -52,9 +53,24 @@ pub(super) async fn check(
     }
     let mut sources = HashSet::from([source.id]);
     for group in &def.groups {
-        if let Some(each) = &group.each {
-            sources.insert(scope.child(each)?);
+        if group.each.is_none() && !group.through.is_empty() {
+            return Err(invalid());
         }
+        let mut parent = source.id;
+        let mut path = HashSet::from([source.id]);
+        for link in super::super::row_path(group).rev() {
+            let table = require(&link.table)?.id;
+            let column = catalog.column(link, table)?;
+            // A source column identifies its row by table, so it must occur only once on this path.
+            if !path.insert(table) {
+                return Err(problem("server-connect-reference", &link.name));
+            }
+            if column.field_type.link_target().is_none() || column.linked_table_id != Some(parent) {
+                return Err(problem("server-connect-type", &link.name));
+            }
+            parent = table;
+        }
+        sources.extend(path);
     }
     let mut groups = HashSet::new();
     let mut keys = HashSet::new();
@@ -68,6 +84,7 @@ pub(super) async fn check(
             None => source,
         };
         scope.current = current;
+        scope.through = &group.through;
         scope.each = group.each.is_some();
         scope.asks.clear();
         let main = group

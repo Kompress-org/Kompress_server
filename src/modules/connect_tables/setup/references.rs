@@ -53,8 +53,8 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
         f(Reference::Column(date), Role::Existing)?;
     }
     for group in &mut def.groups {
-        if let Some(each) = &mut group.each {
-            f(Reference::Column(each), Role::Existing)?;
+        for link in group.each.iter_mut().chain(&mut group.through) {
+            f(Reference::Column(link), Role::Existing)?;
         }
         for target in &mut group.targets {
             let table = target.table.as_mut().ok_or_else(invalid)?;
