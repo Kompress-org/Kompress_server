@@ -244,11 +244,12 @@ impl Response {
             && answer
                 .extra
                 .iter()
-                .all(|(name, value)| safe_context(name, value))
+                .all(|(name, value)| matches!(name.as_str(), "billing" | "balanceCents") || safe_context(name, value))
             && warnings.iter().all(|finding| finding.0.flag == Flag::Warning)
             && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
+            outcome.billing = super::services::submission_billing(&self.body, self.replayed);
             outcome.response = if self.replayed {
                 format!("QUEUED (Idempotent-Replayed){details}")
             } else {

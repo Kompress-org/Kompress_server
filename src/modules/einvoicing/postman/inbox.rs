@@ -102,6 +102,8 @@ fn next_cursor<'a>(
 fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
     let mut page = Page {
         items: vec![InboxItem {
+            download_state: Default::default(),
+            warnings: None,
             id: "4".into(),
             approval: Some(Approval::Pending),
             updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
@@ -117,6 +119,12 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
     assert_eq!(next_cursor(&page, Some("next")).unwrap(), Some("next"));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::modules::einvoicing) enum Fetch {
+    Page,
+    BeforeSwitch,
+}
+
 pub(in crate::modules::einvoicing) async fn receive(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -124,6 +132,7 @@ pub(in crate::modules::einvoicing) async fn receive(
     profile: &str,
     schema_id: i64,
     channel: &Channel,
+    fetch: Fetch,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let (provider, sandbox) = super::connect(db, profile, schema_id, channel).await?;
     let inbox = Inbox {
@@ -136,44 +145,61 @@ pub(in crate::modules::einvoicing) async fn receive(
         provider,
         sandbox,
     };
-    let mut response = api::ReceiveDocumentsResponse::default();
-    if !provider.capabilities().durable_cursor {
-        let waiting = provider
-            .waiting(&channel.participant_id)
-            .await
-            .map_err(provider_failed)?;
-        for id in waiting {
-            inbox.process(&id, &mut response).await;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        inbox.current().await?;
+        let mut response = api::ReceiveDocumentsResponse::default();
+        if provider.capabilities().durable_cursor {
+            let cursor = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
+            )
+            .bind(schema_id).bind(channel.id)
+            .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
+            if !seen.insert(cursor.clone()) {
+                return Err(service::waiting_failed());
+            }
+            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
+            for item in &mut page.items {
+                if item.warnings.is_none() && provider.capabilities().invoice_warnings {
+                    match provider.invoice_warnings(&item.id).await {
+                        Ok(warnings) => item.warnings = warnings,
+                        Err(error) if response.warning_notice.is_empty() => {
+                            response.warning_notice = format!("Some invoice warnings could not be read. {}",
+                                provider_failed(error).message());
+                        }
+                        Err(_) => {}
+                    }
+                }
+                inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
+            }
+            checkpoint(db, schema_id, channel, cursor.as_deref(), &page, writer.actor, &mut response).await?;
+        } else {
+            // Acknowledgements change the listing. Restart from its head for the
+            // next batch and refuse to switch if the provider makes no progress.
+            let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_failed)?;
+            response.has_more = waiting.has_more;
+            if fetch == Fetch::BeforeSwitch {
+                match waiting.items.first() {
+                    Some(id) if seen.insert(Some(id.clone())) => response.has_more = true,
+                    None if !waiting.has_more => {}
+                    _ => return Err(service::waiting_failed()),
+                }
+            }
+            for id in waiting.items {
+                inbox.process(&id, None, &mut response).await;
+            }
         }
-        return Ok(response);
+        if !response.failures.is_empty() {
+            // Individual failures are text in the response. A concurrent switch
+            // is a stale request, even if it happened while processing one item.
+            inbox.current().await?;
+            response.has_more = true;
+            return Ok(response);
+        }
+        if fetch == Fetch::Page || !response.has_more {
+            return Ok(response);
+        }
     }
-
-    let cursor = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
-    )
-    .bind(schema_id).bind(channel.id)
-    .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
-    inbox.current().await?;
-    // Bound a receive to one durable page. A failed or busy page is replayed
-    // from its original cursor, skipping all already-settled XML.
-    let page = provider
-        .inbox(&channel.participant_id, cursor.as_deref())
-        .await
-        .map_err(provider_failed)?;
-    for item in &page.items {
-        inbox.process(&item.id, &mut response).await;
-    }
-    checkpoint(
-        db,
-        schema_id,
-        channel,
-        cursor.as_deref(),
-        &page,
-        writer.actor,
-        &mut response,
-    )
-    .await?;
-    Ok(response)
 }
 
 /// Keep provider state separate from import and archive references.
@@ -240,15 +266,24 @@ async fn checkpoint_attempt<'a>(
     let mut decisions = Vec::new();
     for item in items {
         let at = item.updated_at.ok_or_else(changed)?;
+        let mut extra = serde_json::json!({});
+        if let Some(warnings) = &item.warnings {
+            extra["invoiceWarnings"] = serde_json::json!(warnings);
+        }
+        if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
+            extra["downloadState"] = serde_json::json!(item.download_state);
+        }
         let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
-                 provider_updated_at = GREATEST(provider_updated_at, $5)
+                 provider_updated_at = GREATEST(provider_updated_at, $5),
+                 metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
              RETURNING provider_approval, provider_updated_at",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(approval(item.approval) as i32).bind(at.to_sqlx())
+        .bind(extra)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let Some((approval, updated)) = state else {
             complete = false;
@@ -306,15 +341,18 @@ impl Inbox<'_> {
         tx.rollback().await.map_err(crate::error::internal)
     }
 
-    async fn process(&self, id: &str, response: &mut api::ReceiveDocumentsResponse) {
+    async fn process(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>, response: &mut api::ReceiveDocumentsResponse) {
         let failed = |error| api::ReceiveFailure {
             provider_document_id: id.into(),
             error,
         };
-        match self.take_up(id).await {
+        match self.take_up(id, warnings).await {
             Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
-            Ok(Taken::Busy) => return,
+            Ok(Taken::Busy) => {
+                response.failures.push(failed(changed().message().into()));
+                return;
+            }
             Err(error) => {
                 response.failures.push(failed(error));
                 return;
@@ -342,18 +380,23 @@ impl Inbox<'_> {
 
     /// Keeps a document unless it is kept, then finishes it unless it is
     /// finished.
-    async fn take_up(&self, id: &str) -> Result<Taken, String> {
+    async fn take_up(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>) -> Result<Taken, String> {
         let message = |status: Status| status.message().to_string();
         let kept = match self.progress(id).await.map_err(message)? {
             Progress::Settled => return Ok(Taken::Settled),
             Progress::Kept(kept) => kept,
             Progress::New => {
                 self.current().await.map_err(message)?;
-                let (metadata, xml) = self
+                let (mut metadata, xml) = self
                     .provider
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(routing::receive_error)?;
+                if let Some(warnings) = warnings {
+                    metadata["invoiceWarnings"] = serde_json::json!(warnings);
+                } else if let Some(fields) = metadata.as_object_mut() {
+                    fields.remove("invoiceWarnings");
+                }
                 write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml))
                     .await
                     .map_err(message)?;
@@ -365,7 +408,11 @@ impl Inbox<'_> {
                 }
             }
         };
-        match self.finish(kept).await.map_err(message)? {
+        let settlement = Settlement {
+            db: self.db, indexer: self.indexer, writer: self.writer, profile: self.profile,
+            schema_id: self.schema_id, channel: self.channel,
+        };
+        match settlement.finish(kept).await.map_err(message)? {
             Some(document) => Ok(Taken::Finished(document)),
             None => match self.progress(id).await.map_err(message)? {
                 Progress::Settled => Ok(Taken::Settled),
@@ -405,6 +452,27 @@ impl Inbox<'_> {
         storage::keep_received(&mut tx, received).await?;
         write_transaction::commit(tx, Some(self.writer.actor)).await
     }
+}
+
+// Completing an already kept document needs no new provider access.
+struct Settlement<'a> {
+    db: &'a DatabaseContext,
+    indexer: &'a mpsc::Sender<IndexCommand>,
+    writer: &'a xml::Writer,
+    profile: &'a str,
+    schema_id: i64,
+    channel: &'a Channel,
+}
+
+impl Settlement<'_> {
+    // Keep the XML row insertion future out of the switch, receive and retry futures.
+    fn import<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'static, Postgres>,
+        claimed: &'a storage::Claimed,
+    ) -> futures::future::BoxFuture<'a, Result<xml::service::KeptImport, Status>> {
+        Box::pin(import(self.db, tx, self.indexer, self.writer, self.profile, self.schema_id, claimed))
+    }
 
     /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
@@ -438,7 +506,7 @@ impl Inbox<'_> {
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
-                let imported = import(self.db, &mut tx, self.indexer, self.writer, self.profile, self.schema_id, &claimed).await?;
+                let imported = self.import(&mut tx, &claimed).await?;
                 (Some(imported.import_id), imported.error, imported.pending)
             }
             Err(error) => (None, error, None),
@@ -476,11 +544,7 @@ async fn import(
     claimed: &storage::Claimed,
 ) -> Result<xml::service::KeptImport, Status> {
     let template = xml::service::template_for(&mut *tx, schema, received::INVOICE_MAPPING, &claimed.xml).await?;
-    let mut imported = xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await?;
-    if imported.rejection == Some(tonic::Code::AlreadyExists) {
-        imported.error = crate::i18n::text("server-27d1d4b6dceb");
-    }
-    Ok(imported)
+    xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await
 }
 
 pub(in crate::modules::einvoicing) async fn import_again(
@@ -491,6 +555,10 @@ pub(in crate::modules::einvoicing) async fn import_again(
 ) -> Result<api::ReceivedDocument, Status> {
     let profile = &request.profile_name;
     let (schema, channel) = service::load_channel(db, profile, &request.channel).await?;
+    let settlement = Settlement { db, indexer, writer, profile, schema_id: schema, channel: &channel };
+    if let Some(document) = settlement.finish(request.id).await? {
+        return Ok(document);
+    }
     let (document, pending) = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         storage::lock_receiver(&mut tx, schema, &channel).await?;
@@ -500,7 +568,7 @@ pub(in crate::modules::einvoicing) async fn import_again(
             return Err(changed());
         }
         belongs(&claimed).map_err(Status::failed_precondition)?;
-        let imported = import(db, &mut tx, indexer, writer, profile, schema, &claimed).await?;
+        let imported = settlement.import(&mut tx, &claimed).await?;
         storage::replace_import(&mut tx, request.id, imported.import_id, &imported.error).await?;
         let document = storage::received_summary(&mut tx, &channel, request.id).await?;
         write_transaction::commit(tx, Some(writer.actor)).await?;

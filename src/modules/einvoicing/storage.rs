@@ -312,6 +312,7 @@ pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>)
     })
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct VerifiedChannel<'a> {
     pub previous: Option<&'a Channel>,
     pub environment: api::ProviderEnvironment,
@@ -337,17 +338,18 @@ pub(super) async fn save_channel_if_current(
     let name = channel.name.trim();
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    // Serialize even concurrent initial upserts. Receipt persistence takes a
-    // shared lock on the same row after the HTTP response has arrived.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
-        .bind(name).bind(schema_id)
-        .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    lock_accounts(connection).await?;
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2) FOR UPDATE OF channel"
     )))
     .bind(schema_id).bind(name)
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
     .map(self::channel).transpose()?;
+    if !channel.disabled && active_ids(connection).await?.iter()
+        .any(|id| stored.as_ref().is_none_or(|old| old.id != *id))
+    {
+        return Err(super::postman::changed());
+    }
     if let Some(verified) = verified {
         if stored.as_ref() != verified.previous {
             return Err(super::postman::changed());
@@ -401,6 +403,9 @@ pub(super) async fn save_channel_if_current(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if let Some(verified) = verified && protocol == Protocol::Ipostar {
+        super::postman::pin_environment(connection, schema_id, id, verified.environment).await?;
+    }
     sqlx::query("DELETE FROM einvoicing_channel_layouts WHERE channel_id = $1")
         .bind(id).execute(&mut *connection).await.map_err(crate::error::database)?;
     if !channel.layouts.is_empty() {
@@ -440,7 +445,8 @@ pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> 
     }
 }
 
-const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
+const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.updated_at,
+            format.name AS format, mapping.name AS mapping, mapping.table_id,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('type_codes', l.type_codes, 'format', f.name, 'mapping', m.name) ORDER BY l.ordinal)
                       FROM einvoicing_channel_layouts l
@@ -496,20 +502,74 @@ pub(crate) async fn load_channel(
         .ok_or_else(|| channel_not_found(name))
 }
 
-pub(crate) async fn list_channels(
+async fn channel_rows(
     connection: &mut PgConnection,
     schema_id: i64,
-) -> Result<Vec<Channel>, Status> {
+) -> Result<Vec<sqlx::postgres::PgRow>, Status> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 ORDER BY lower(channel.name)"
+        "SELECT account.*,
+                CASE WHEN account.disabled AND account.endpoint = '' THEN
+                    EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = account.id)
+                    OR EXISTS (SELECT 1 FROM e_inbox WHERE channel_id = account.id)
+                ELSE account.disabled END AS previous
+         FROM ({CHANNEL_SELECT} WHERE channel.schema_id = $1) account
+         ORDER BY lower(account.name)"
     )))
     .bind(schema_id)
     .fetch_all(&mut *connection)
     .await
-    .map_err(crate::error::internal)?
-    .into_iter()
-    .map(channel)
-    .collect()
+    .map_err(crate::error::internal)
+}
+
+pub(crate) async fn list_channels(
+    connection: &mut PgConnection,
+    schema_id: i64,
+) -> Result<Vec<Channel>, Status> {
+    channel_rows(connection, schema_id).await?.into_iter().map(channel).collect()
+}
+
+pub(super) async fn accounts(
+    connection: &mut PgConnection,
+    schema: i64,
+    history: bool,
+) -> Result<Vec<(Channel, super::grpc::Account)>, Status> {
+    let rows = channel_rows(connection, schema).await?;
+    let mut summaries = BTreeMap::new();
+    if history {
+        let ids = rows.iter().filter(|row| row.get::<bool, _>("previous"))
+            .map(|row| row.get::<i64, _>("id")).collect::<Vec<_>>();
+        // There is no activation date. Report the first documented use, and
+        // count only when an administrator opens the previous accounts.
+        let totals = sqlx::query(
+            "SELECT channel_id, MIN(first_use) AS first_document, SUM(sent)::bigint AS sent, SUM(received)::bigint AS received
+             FROM (
+                 SELECT channel_id, MIN(created_at) AS first_use,
+                        COUNT(*) FILTER (WHERE NOT retried AND status IN ('accepted', 'tested', 'submitted')) AS sent,
+                        0 AS received
+                 FROM einvoicing_deliveries WHERE channel_id = ANY($1) GROUP BY channel_id
+                 UNION ALL
+                 SELECT channel_id, MIN(received_at), 0, COUNT(*)
+                 FROM e_inbox WHERE channel_id = ANY($1) GROUP BY channel_id
+             ) history GROUP BY channel_id",
+        ).bind(&ids).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        for row in totals {
+            summaries.insert(row.get::<i64, _>("channel_id"), row);
+        }
+    }
+    rows.into_iter().map(|row| {
+        let id = row.get::<i64, _>("id");
+        let previous = row.get::<bool, _>("previous");
+        let summary = summaries.get(&id);
+        let account = super::grpc::Account {
+            id: id.to_string(),
+            environment: super::postman::environment(row.get("sandbox")).into(),
+            first_document: summary.map(|row| row.get::<jiff_sqlx::Timestamp, _>("first_document").to_jiff().to_string()).unwrap_or_default(),
+            until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
+            sent: (history && previous).then(|| summary.map(|row| row.get("sent")).unwrap_or(0)),
+            received: (history && previous).then(|| summary.map(|row| row.get("received")).unwrap_or(0)),
+        };
+        Ok((channel(row)?, account))
+    }).collect()
 }
 
 async fn has_receipts(connection: &mut PgConnection, channel_id: i64) -> Result<bool, Status> {
@@ -523,6 +583,7 @@ pub(crate) async fn delete_channel(
     schema_id: i64,
     name: &str,
 ) -> Result<(), Status> {
+    lock_accounts(connection).await?;
     // Serialize deletion with the channel FK taken by a pending send.
     // Cascading deletion must not erase the evidence of a send.
     let id: i64 = sqlx::query_scalar(
@@ -607,6 +668,31 @@ impl DeliveryStatus {
             Self::Unconfirmed => api::DeliveryStatus::Unconfirmed,
         }
     }
+}
+
+/// A legacy database with more than one live account must choose explicitly.
+pub(super) async fn require_current(connection: &mut PgConnection, channel: &Channel) -> Result<(), Status> {
+    super::postman::require_active(channel)?;
+    let ids = active_ids(connection).await?;
+    if ids.len() > 1 {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-choose"));
+    }
+    if ids != [channel.id] {
+        return Err(super::postman::changed());
+    }
+    Ok(())
+}
+
+pub(super) async fn active_ids(connection: &mut PgConnection) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar("SELECT id FROM einvoicing_channels WHERE NOT disabled AND endpoint <> '' ORDER BY id")
+        .fetch_all(connection).await.map_err(crate::error::internal)
+}
+
+// One company database, including the first connection when there is no row to lock.
+pub(super) async fn lock_accounts(connection: &mut PgConnection) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('einvoicing_channels', 0))")
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(())
 }
 
 pub(super) async fn lock_channel(
@@ -818,7 +904,7 @@ pub(crate) async fn begin_delivery(
     delivery: BeginDelivery<'_>,
 ) -> Result<Option<Reservation>, Status> {
     let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
-    super::postman::require_active(delivery.channel)?;
+    require_current(&mut tx, delivery.channel).await?;
     // Always lock the source before claiming a delivery or its retry key.
     let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id, delivery.follows).await?;
     if !delivery.follows && state != FreezeState::Sealed {
@@ -910,6 +996,7 @@ pub(crate) async fn begin_delivery(
 
 /// What a pending send came to.
 pub(crate) struct FinishDelivery<'a> {
+    pub billing: Option<&'a digital_postman::SubmissionBilling>,
     pub id: i64,
     pub status: DeliveryStatus,
     pub http_status: i32,
@@ -939,6 +1026,7 @@ pub(crate) async fn finish_delivery(
                    AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
                    AND old.status IN ('rejected', 'tested')
              ) THEN 'rejected' ELSE $2 END,
+             route = CASE WHEN $8::jsonb IS NULL THEN d.route ELSE jsonb_set(d.route, '{billing}', $8) END,
              http_status = $3, response = $4, provider_document_id = $5
          WHERE d.id = $1 AND d.status = 'pending' RETURNING status",
     )
@@ -948,6 +1036,7 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
     .bind(duplicate).bind(Protocol::Ipostar.as_str())
+    .bind(delivery.billing.map(sqlx::types::Json))
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -1149,6 +1238,9 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    billing: Option<serde_json::Value>,
+    channel_name: String,
+    channel_table: i64,
     schema_id: i64,
     source_table_id: i64,
     mapping: String,
@@ -1176,10 +1268,30 @@ struct DeliveryRow {
 }
 
 fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
+    if protocol == Protocol::Ipostar && http == 402 {
+        return "Credit has run out. Top up the account before sending.".into();
+    }
+    if protocol == Protocol::Ipostar && http == 403 {
+        return "The provider denied sending. Check the key’s permissions, sender, plan and credit.".into();
+    }
     if status == DeliveryStatus::Rejected && protocol == Protocol::Ipostar && http == 409 && !provider_id.is_empty() {
         crate::i18n::text("server-postman-number-taken")
     } else {
         response
+    }
+}
+
+pub(super) enum History {
+    Profile(i64),
+    Channel(i64),
+}
+
+impl History {
+    fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
+        match self {
+            Self::Profile(id) => query.push("schema_id = ").push_bind(id),
+            Self::Channel(id) => query.push("channel_id = ").push_bind(id),
+        };
     }
 }
 
@@ -1188,32 +1300,53 @@ pub(crate) async fn deliveries(
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let rows = sqlx::query_as::<_, DeliveryRow>(
-        "SELECT delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
+    delivery_page(connection, History::Channel(channel.id), record_id, None, None).await
+}
+
+pub(super) async fn delivery_page(
+    connection: &mut PgConnection,
+    history: History,
+    record_id: Option<i64>,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Vec<api::Delivery>, Status> {
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(
+        "SELECT channel.name AS channel_name, mapping.table_id AS channel_table,
+                delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, status, http_status, response, document_sha256, provider_document_id,
-                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, sandbox,
-                archive_id, delivery.created_at,
+                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
+                delivery.route->'billing' AS billing, archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
                 NOT retried AND (status IN ('failed', 'unconfirmed')
                     OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
-         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
-         ORDER BY delivery.id DESC",
-    )
-    .bind(channel.id)
-    .bind(record_id)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
+         JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
+         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         WHERE delivery.",
+    );
+    history.filter(&mut query);
+    if let Some(record) = record_id {
+        query.push(" AND delivery.record_id = ").push_bind(record);
+    }
+    if let Some(id) = before {
+        query.push(" AND delivery.id < ").push_bind(id);
+    }
+    query.push(" ORDER BY delivery.id DESC");
+    if let Some(limit) = limit {
+        query.push(" LIMIT ").push_bind(limit);
+    }
+    let rows = query.build_query_as::<DeliveryRow>().fetch_all(&mut *connection)
+        .await.map_err(crate::error::internal)?;
     // A channel or a mapping may have been edited since the original was sent.
     // Resolve each distinct layout once for this list, using its current columns.
     let mut supported = BTreeMap::new();
     for row in &rows {
-        if row.source_table_id != channel.table_id || row.draft_kinds.0.is_empty()
+        let layout = (row.mapping.clone(), row.source_table_id);
+        if row.source_table_id != row.channel_table || row.draft_kinds.0.is_empty()
             || row.sandbox || row.retried || DeliveryStatus::parse(&row.status)? != DeliveryStatus::Accepted
-            || supported.contains_key(&row.mapping)
+            || supported.contains_key(&layout)
         {
             continue;
         }
@@ -1223,7 +1356,7 @@ pub(crate) async fn deliveries(
             Err(error) if matches!(error.code(), tonic::Code::NotFound | tonic::Code::InvalidArgument) => false,
             Err(error) => return Err(error),
         };
-        supported.insert(row.mapping.clone(), available);
+        supported.insert(layout, available);
     }
     rows.into_iter()
         .map(|row| {
@@ -1231,12 +1364,13 @@ pub(crate) async fn deliveries(
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
+                billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
-                    && row.source_table_id == channel.table_id && supported.get(&row.mapping) == Some(&true) {
+                    && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {
                     row.draft_kinds.0.into_iter().map(i32::from).collect()
                 } else { Vec::new() },
                 id: row.id,
-                channel: channel.name.clone(),
+                channel: row.channel_name,
                 record_id: row.record_id,
                 status: status.to_proto() as i32,
                 http_status: row.http_status,
@@ -1392,7 +1526,7 @@ pub(super) async fn claim_again(
         .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
     if received_summary(connection, channel, id).await?.record_id.is_some() {
-        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-27d1d4b6dceb"));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-receipt-imported"));
     }
     Ok(claimed)
 }
@@ -1442,13 +1576,14 @@ pub(super) async fn settle_received(
 /// The kept XML is still exactly what was received.
 pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     if crate::digest::sha256_hex(xml.as_bytes()) != digest {
-        return Err(crate::error::data_loss("Received invoice XML digest mismatch"));
+        return Err(crate::error::data_loss("Invoice XML digest mismatch"));
     }
     Ok(())
 }
 
 const RECEIVED_COLUMNS: &str =
-    "id, provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+    "id, (SELECT name FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS channel_name,
+     provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id,
      (SELECT table_id FROM xml_imports WHERE xml_imports.id = import_id) AS imported_table,
      (SELECT protocol FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_protocol,
@@ -1457,14 +1592,14 @@ const RECEIVED_COLUMNS: &str =
      import_error,
      archive_id, received_at, settled_at IS NOT NULL AS settled";
 
-fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
+fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
     let metadata: serde_json::Value = row.get("metadata");
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
     let provider_updated_at: Option<jiff_sqlx::Timestamp> = row.get("provider_updated_at");
     Ok(api::ReceivedDocument {
         id: row.get("id"),
-        channel: channel.name.clone(),
+        channel: row.get("channel_name"),
         provider_document_id: row.get("provider_document_id"),
         provider_approval: row.get::<Option<i32>, _>("provider_approval")
             .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
@@ -1484,6 +1619,7 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
         unfilled_links: Vec::new(),
+        warnings: super::received::provider_warnings(&metadata),
     })
 }
 
@@ -1491,13 +1627,12 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
 // together, even on a full page of receipts.
 async fn current_documents(
     connection: &mut PgConnection,
-    channel: &Channel,
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let mut documents = Vec::with_capacity(rows.len());
     let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
     for row in rows {
-        let document = received_document(channel, row)?;
+        let document = received_document(row)?;
         if let Some(record) = document.record_id {
             groups.entry(row.get("imported_table")).or_default().push((documents.len(), record));
         }
@@ -1520,7 +1655,7 @@ async fn current_documents(
     Ok(documents)
 }
 
-/// Only disclose missing matches on targets the current reader can see.
+/// Only disclose missing links and related records the current reader can see.
 pub(super) async fn report_links(
     db: &DatabaseContext,
     role: &str,
@@ -1531,18 +1666,35 @@ pub(super) async fn report_links(
     if ids.is_empty() {
         return Ok(());
     }
-    let mut reports = sqlx::query_as::<_, (i64, i64, sqlx::types::Json<Vec<xml::UnfilledLink>>)>(
-        "SELECT inbox.id, kept.record_id, kept.unfilled_links
+    let mut reports = sqlx::query_as::<_, (i64, i64, i64, sqlx::types::Json<Vec<xml::UnfilledLink>>)>(
+        "SELECT inbox.id, kept.table_id, kept.record_id, kept.unfilled_links
          FROM e_inbox inbox JOIN xml_imports kept ON kept.id = inbox.import_id
-         WHERE inbox.id = ANY($1) AND kept.record_id IS NOT NULL AND kept.unfilled_links <> '[]'::jsonb",
+         WHERE inbox.id = ANY($1) AND kept.record_id IS NOT NULL",
     ).bind(ids).fetch_all(db.pool()).await.map_err(crate::error::database)?;
-    xml::restrict_links(db.pool(), role, reports.iter_mut().map(|(_, _, links)| &mut links.0).collect()).await?;
-    for (id, record, links) in reports {
-        if let Some(document) = documents.iter_mut().find(|doc| doc.id == id && doc.record_id == Some(record)) {
+    xml::restrict_links(db.pool(), role, reports.iter_mut().map(|(_, _, _, links)| &mut links.0).collect()).await?;
+    let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
+    for (id, table, record, links) in reports {
+        if let Some((index, document)) = documents.iter_mut().enumerate()
+            .find(|(_, doc)| doc.id == id && doc.record_id == Some(record))
+        {
             document.unfilled_links = links.0.into_iter().map(xml::UnfilledLink::into_proto).collect();
+            groups.entry(table).or_default().push((index, record));
         }
     }
-    Ok(())
+    let mut tx = db.begin().await.map_err(crate::error::database)?;
+    for (table, group) in groups {
+        let ids = group.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let modules = crate::capabilities::for_table_on(&mut tx, table).await?;
+        let mut warnings = modules.record_warnings(&mut tx, role, table, &ids).await?;
+        for (index, record) in group {
+            for warning in warnings.remove(&record).unwrap_or_default() {
+                if !documents[index].warnings.contains(&warning) {
+                    documents[index].warnings.push(warning);
+                }
+            }
+        }
+    }
+    tx.rollback().await.map_err(crate::error::database)
 }
 
 /// The same summary on settlement as on a list read.
@@ -1559,29 +1711,25 @@ pub(super) async fn received_summary(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(current_documents(connection, channel, &[row]).await?.remove(0))
+    Ok(current_documents(connection, &[row]).await?.remove(0))
 }
 
 /// Up to `limit` received documents older than `before_id` (any when None),
 /// newest first.
-pub(crate) async fn received_page(
+pub(super) async fn received_page(
     connection: &mut PgConnection,
-    channel: &Channel,
+    history: History,
     before_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS} FROM e_inbox
-         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id < $2)
-         ORDER BY id DESC LIMIT $3"
-    )))
-    .bind(channel.id)
-    .bind(before_id)
-    .bind(limit)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
-    current_documents(connection, channel, &rows).await
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(format!("SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE "));
+    history.filter(&mut query);
+    if let Some(id) = before_id {
+        query.push(" AND id < ").push_bind(id);
+    }
+    query.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
+    let rows = query.build().fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    current_documents(connection, &rows).await
 }
 
 /// One received document and its XML.
@@ -1599,7 +1747,7 @@ pub(crate) async fn received_with_xml(
     .await
     .map_err(crate::error::internal)?;
     let Some(row) = row else { return Ok(None) };
-    let document = current_documents(connection, channel, std::slice::from_ref(&row)).await?.remove(0);
+    let document = current_documents(connection, std::slice::from_ref(&row)).await?.remove(0);
     let xml: String = row.get("xml");
     verify_xml(&xml, &document.xml_sha256)?;
     let evidence_json = if channel.protocol == Protocol::Ipostar {

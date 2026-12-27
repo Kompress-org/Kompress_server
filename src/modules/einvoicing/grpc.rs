@@ -11,6 +11,51 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::tables_data::grpc::{authorize_table_action, load_user_table_preferences};
 
+// Binary metadata on PutChannel and ListChannels. Keep both ends of this contract together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub(super) enum Change {
+    Connect = 1,
+    UseAgain = 2,
+    Rename = 3,
+    ChangeKey = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub(super) enum Waiting {
+    Fetch = 1,
+    SwitchAnyway = 2,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct Selection {
+    #[prost(enumeration = "Change", tag = "1")]
+    pub change: i32,
+    #[prost(int64, tag = "2")]
+    pub target: i64,
+    #[prost(int64, repeated, tag = "3")]
+    pub expected: Vec<i64>,
+    #[prost(enumeration = "Waiting", tag = "4")]
+    pub waiting: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct Account {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(enumeration = "ProviderEnvironment", tag = "2")]
+    pub environment: i32,
+    #[prost(string, tag = "3")]
+    pub first_document: String,
+    #[prost(string, tag = "4")]
+    pub until: String,
+    #[prost(int64, optional, tag = "5")]
+    pub sent: Option<i64>,
+    #[prost(int64, optional, tag = "6")]
+    pub received: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct EinvoicingService {
     pub db_pool: DatabaseContext,
@@ -185,33 +230,45 @@ impl Einvoicing for EinvoicingService {
         request: Request<PutChannelRequest>,
     ) -> Result<Response<Channel>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let connect = request.metadata().contains_key("kompress-test-channel");
-        let channel = request.into_inner().channel.unwrap_or_default();
-        let new_key = channel.credentials.iter().any(|(name, value)| {
-            matches!(name.trim(), "api_key" | "client_secret") && !value.trim().is_empty()
-        });
-        if connect || new_key {
-            let (saved, test) = service::connect_channel(&self.db_pool, channel).await?;
-            // PutChannel returns the masked channel. Carry the typed test result alongside it
-            // so the desktop never has to repeat a provider call after the commit.
-            let mut response = Response::new(saved);
-            let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
-            report.set_sensitive(true);
-            response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
-            return Ok(response);
+        let meta = request.metadata().get_bin("kompress-selection-bin")
+            .and_then(|value| value.to_bytes().ok())
+            .and_then(|bytes| Selection::decode(bytes).ok())
+            .ok_or_else(postman::changed)?;
+        let channel = request.get_ref().channel.clone().ok_or_else(postman::changed)?;
+        let selection = service::Selection::read(meta)?;
+        if selection.change == Change::Rename {
+            return Ok(Response::new(service::rename(&self.db_pool, &channel, &selection).await?));
         }
-        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
+        let profile = channel.profile_name.clone();
+        let authorize = async {
+            let writer = self.authorize_import(&request, &profile).await?;
+            Ok((&self.indexer_tx, writer))
+        };
+        let (saved, test) = service::connect_channel(&self.db_pool, channel, selection, authorize).await?;
+        let mut response = Response::new(saved);
+        let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
+        report.set_sensitive(true);
+        response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
+        Ok(response)
     }
 
     async fn list_channels(
         &self,
         request: Request<ListChannelsRequest>,
     ) -> Result<Response<ListChannelsResponse>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        Ok(Response::new(ListChannelsResponse {
-            channels: service::list_channels(&self.db_pool, &request.get_ref().profile_name)
-                .await?,
-        }))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = &request.get_ref().profile_name;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        let schema = service::require_enabled(&mut tx, profile).await?;
+        let history = role == rbac::SUPERADMIN && request.metadata().contains_key("kompress-postman-history");
+        let accounts = storage::accounts(&mut tx, schema, history).await?;
+        let mut response = Response::new(ListChannelsResponse::default());
+        for (channel, account) in accounts {
+            response.get_mut().channels.push(channel.to_proto(profile));
+            response.metadata_mut().append_bin("kompress-account-bin",
+                tonic::metadata::MetadataValue::from_bytes(&account.encode_to_vec()));
+        }
+        Ok(response)
     }
 
     async fn delete_channel(
@@ -271,19 +328,101 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<ListDeliveriesResponse>, Status> {
         let input = request.get_ref();
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let mut deliveries = service::list_deliveries(
-            &self.db_pool, &input.profile_name, &input.channel, input.record_id,
-        ).await?;
-        let ids = deliveries.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
-        let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
-        deliveries.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
-        for delivery in deliveries.iter_mut().filter(|delivery| delivery.can_reconcile) {
-            if let Some(Some(root)) = visible.get(&delivery.id) {
-                let object = rbac::table_object(&input.profile_name, root);
-                delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+        let mut before = request.metadata().get("kompress-before-delivery").map(|value| {
+            value.to_str().ok().and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-page"))
+        }).transpose()?;
+        const PAGE: usize = 50;
+        let mut deliveries = Vec::new();
+        // Page by visible deliveries. A row hidden by table permissions must
+        // neither end the list prematurely nor become the public cursor.
+        loop {
+            let mut rows = service::delivery_page(
+                &self.db_pool, &input.profile_name, &input.channel, input.record_id, before, (PAGE + 1) as i64,
+            ).await?;
+            let more = rows.len() > PAGE;
+            before = rows.last().map(|delivery| delivery.id);
+            let ids = rows.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
+            let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
+            rows.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
+            for delivery in rows.iter_mut().filter(|delivery| delivery.can_reconcile) {
+                if let Some(Some(root)) = visible.get(&delivery.id) {
+                    let object = rbac::table_object(&input.profile_name, root);
+                    delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+                }
+            }
+            deliveries.extend(rows);
+            if deliveries.len() > PAGE || !more {
+                break;
             }
         }
-        Ok(Response::new(ListDeliveriesResponse { deliveries }))
+        let mut response = Response::new(ListDeliveriesResponse::default());
+        if deliveries.len() > PAGE {
+            let cursor = deliveries[PAGE - 1].id.to_string().parse().map_err(crate::error::internal)?;
+            response.metadata_mut().insert("kompress-next-delivery", cursor);
+            deliveries.truncate(PAGE);
+        }
+        response.get_mut().deliveries = deliveries;
+        Ok(response)
+    }
+
+    async fn add_sandbox_invoice(
+        &self, request: Request<AddSandboxInvoiceRequest>,
+    ) -> Result<Response<SandboxReceipt>, Status> {
+        let input = request.get_ref();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        if !rbac::may_manage_area(&role, rbac::area::TABLE)? {
+            let profile = &input.account.as_ref().ok_or_else(postman::changed)?.profile_name;
+            self.authorize_inbox(&request, profile, action::IMPORT).await?;
+            self.authorize_inbox(&request, profile, action::READ).await?;
+        }
+        Ok(Response::new(postman::sandbox::add(&self.db_pool, &role, input).await?))
+    }
+
+    async fn get_account_page(
+        &self, request: Request<GetAccountPageRequest>,
+    ) -> Result<Response<AccountPage>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(postman::account::page(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn set_notify_threshold(
+        &self, request: Request<SetNotifyThresholdRequest>,
+    ) -> Result<Response<ThresholdSaved>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        postman::account::set_threshold(&self.db_pool, request.get_ref()).await?;
+        Ok(Response::new(ThresholdSaved {}))
+    }
+
+    async fn lookup_participant(
+        &self, request: Request<LookupParticipantRequest>,
+    ) -> Result<Response<Participant>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(postman::current::lookup(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn get_download_history(
+        &self, request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<DownloadHistory>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        Ok(Response::new(postman::pdf::downloads(&self.db_pool, input).await?))
+    }
+
+    async fn get_invoice_pdf(
+        &self, request: Request<GetInvoicePdfRequest>,
+    ) -> Result<Response<InvoicePdf>, Status> {
+        use get_invoice_pdf_request::Document;
+        let input = request.get_ref();
+        match input.document.ok_or_else(postman::changed)? {
+            Document::InboxId(_) => {
+                self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+            }
+            Document::DeliveryId(id) => {
+                self.delivery_source(&request, &input.profile_name, id).await?;
+            }
+        }
+        Ok(Response::new(postman::pdf::get(&self.db_pool, input).await?))
     }
 
     async fn get_delivery_evidence(
@@ -387,6 +526,14 @@ impl Einvoicing for EinvoicingService {
         request: Request<GetReceivedDocumentRequest>,
     ) -> Result<Response<GetReceivedDocumentResponse>, Status> {
         let input = request.get_ref();
+        if let Some(source) = request.metadata().get("kompress-delivery-xml") {
+            if source != "1" {
+                return Err(postman::changed());
+            }
+            self.delivery_source(&request, &input.profile_name, input.id).await?;
+            let xml = service::delivery_xml(&self.db_pool, input).await?;
+            return Ok(Response::new(GetReceivedDocumentResponse { xml, ..Default::default() }));
+        }
         self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;

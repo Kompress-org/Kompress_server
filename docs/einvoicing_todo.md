@@ -41,8 +41,8 @@ default column names on a database that registered the tables before
   warnings in the review history and blocks documents addressed to
   another participant.
 - Standalone XML imports use separate invoice and credit note mappings.
-  Duplicate detection uses the seller, number and issue date and excludes
-  deleted invoices.
+  Each new provider ID on a channel is imported separately. Matching sellers
+  and numbers warn on both live records in Received and before Allow.
 - Received tables: 13 module tables from a migration, readable default column
   names users can rename, mappings added when the module is switched on.
 - Control characters: a document or a value holding a character XML 1.0

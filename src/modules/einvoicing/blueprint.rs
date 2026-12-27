@@ -167,7 +167,6 @@ impl PortableChannel {
             && self.headers == other.headers
             && self.protocol == other.protocol
             && self.participant_id == other.participant_id
-            && self.disabled == other.disabled
     }
 }
 
@@ -226,6 +225,11 @@ async fn save_channel(
     headers: BTreeMap<String, String>,
     credentials: BTreeMap<String, String>,
 ) -> Result<(), Status> {
+    // A blueprint describes routes, never authority to replace a connected account.
+    storage::lock_accounts(connection).await?;
+    if storage::find_channel(connection, schema_id, &channel.name).await?.is_some() {
+        return Err(super::postman::changed());
+    }
     storage::save_channel(
         connection,
         schema_id,
@@ -240,7 +244,7 @@ async fn save_channel(
             protocol: channel.protocol.to_proto() as i32,
             credentials: credentials.into_iter().collect(),
             participant_id: channel.participant_id.clone(),
-            disabled: channel.disabled,
+            disabled: true,
         },
     )
     .await
@@ -419,9 +423,8 @@ pub(super) async fn copy(
         return Ok(());
     }
     for channel in storage::list_channels(tx, context.source_schema_id).await? {
-        let mut target = PortableChannel::from_channel(&channel);
+        let target = PortableChannel::from_channel(&channel);
         let credentials = if channel.protocol == Protocol::Ipostar {
-            target.disabled = true;
             Default::default()
         } else {
             channel.credentials.clone()

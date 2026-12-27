@@ -342,7 +342,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
             .map_err(xml::invalid_document)?;
-    let (provider, sandbox) = super::connect(db, profile, schema, channel).await?;
+    let (provider, sandbox) = super::authenticate(db, profile, schema, channel).await?;
     let sandbox = sandbox.ok_or_else(wrong_account)?;
     if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
         return Err(wrong_account());
@@ -631,6 +631,7 @@ mod tests {
 
     fn accepted(sandbox: bool) -> digital_postman::Outcome {
         digital_postman::Outcome {
+            billing: None,
             status: digital_postman::DeliveryStatus::Accepted,
             http_status: 202,
             provider_document_id: "27".into(),

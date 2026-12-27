@@ -17,6 +17,7 @@ use uuid::Uuid;
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
 pub use ipostar::answers;
+pub use ipostar::services::*;
 #[cfg(feature = "test-transport")]
 pub use ipostar::IPOSTAR_TRANSPORT;
 pub use validation::{Issue, Severity, ValidationResult};
@@ -41,6 +42,13 @@ pub struct Capabilities {
     pub outgoing_status: bool,
     pub evidence: bool,
     pub invoice_answers: bool,
+    pub invoice_warnings: bool,
+    pub pdf: bool,
+    pub download_history: bool,
+    pub participant_lookup: bool,
+    pub credit: bool,
+    pub notifications: bool,
+    pub sandbox_inbox: bool,
     /// Reuse a key only with identical bytes and within this window from
     /// the first attempt. Reconcile unresolved submissions after expiry.
     pub idempotency_window: SignedDuration,
@@ -56,6 +64,13 @@ impl Kind {
                 outgoing_status: false,
                 evidence: false,
                 invoice_answers: false,
+                invoice_warnings: false,
+                pdf: false,
+                download_history: false,
+                participant_lookup: false,
+                credit: false,
+                notifications: false,
+                sandbox_inbox: false,
                 idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
@@ -65,6 +80,13 @@ impl Kind {
                 outgoing_status: true,
                 evidence: true,
                 invoice_answers: true,
+                invoice_warnings: true,
+                pdf: true,
+                download_history: true,
+                participant_lookup: true,
+                credit: true,
+                notifications: true,
+                sandbox_inbox: true,
                 idempotency_window: SignedDuration::from_hours(30 * 24),
             },
         }
@@ -107,6 +129,7 @@ pub enum DeliveryStatus {
 
 #[derive(Debug)]
 pub struct Outcome {
+    pub billing: Option<SubmissionBilling>,
     pub status: DeliveryStatus,
     pub http_status: i32,
     pub provider_document_id: String,
@@ -122,6 +145,7 @@ impl Outcome {
         Self {
             status,
             http_status,
+            billing: None,
             response,
             provider_document_id: String::new(),
             sandbox: None,
@@ -151,6 +175,8 @@ pub enum Approval {
 
 #[derive(Debug)]
 pub struct InboxItem {
+    pub download_state: DownloadState,
+    pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
     pub approval: Option<Approval>,
     pub updated_at: Option<Timestamp>,
@@ -344,7 +370,7 @@ impl<'a> Provider<'a> {
 
     /// Collect the transient SAPI listing before acknowledgements mutate it.
     /// Durable feeds require the caller to checkpoint each page instead.
-    pub async fn waiting(&self, participant: &str) -> Result<Vec<String>, Failure> {
+    pub async fn waiting(&self, participant: &str) -> Result<Page<String>, Failure> {
         if self.capabilities().durable_cursor {
             return Err(Failure::unsupported());
         }
@@ -358,7 +384,7 @@ impl<'a> Provider<'a> {
                 break;
             }
         }
-        Ok(ids)
+        Ok(Page { items: ids, has_more: token.is_some(), next_cursor: token })
     }
 
     /// Return the provider's routing metadata and original UTF-8 XML, without

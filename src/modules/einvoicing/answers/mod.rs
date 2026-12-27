@@ -117,7 +117,7 @@ pub(super) async fn open(
     let profile = &input.profile_name;
     let channel = invoice.channel.clone();
     let (provider, sandbox) =
-        match postman::authenticate(db, profile, invoice.schema, &channel, account_error).await {
+        match postman::authenticate_with(db, profile, invoice.schema, &channel, account_error).await {
             Ok(account) => account,
             Err(status) => {
                 let state = match status.code() {
