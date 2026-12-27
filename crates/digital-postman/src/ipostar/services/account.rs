@@ -16,6 +16,7 @@ pub enum AccountSection {
 #[derive(Debug)]
 pub struct AccountPage {
     pub entries: Vec<AccountEntry>,
+    pub has_more: bool,
     pub incomplete: bool,
     pub fields: BTreeSet<String>,
 }
@@ -115,6 +116,7 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
     use AccountSection::*;
     let mut page = AccountPage {
         entries: vec![],
+        has_more: false,
         incomplete: false,
         fields: BTreeSet::new(),
     };
@@ -130,6 +132,17 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
     let inner = outer
         .as_ref()
         .and_then(|row| row.get(list).or_else(|| row.get("items")));
+    if inner.is_some() && section != Credit {
+        // A final page can still have a checkpoint. Only use the cursor as
+        // a hint when the provider did not explicitly say whether more exist.
+        let more = value.get("hasMore");
+        let cursor = value.get("nextCursor");
+        page.incomplete |= more.is_some_and(|v| !v.is_boolean())
+            || cursor.is_some_and(|v| !v.is_null() && !v.is_string());
+        page.has_more = more.and_then(Value::as_bool).unwrap_or_else(|| {
+            cursor.and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        });
+    }
     let envelope_currency = outer.as_ref().and_then(|row| row.get("currency"))
         .and_then(|v| serde_json::from_str::<String>(v.get()).ok());
     let payload = inner.map_or(body, |v| v.get());

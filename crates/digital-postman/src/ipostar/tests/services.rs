@@ -198,3 +198,25 @@ async fn download_history_is_silent_and_never_relays_keys() {
     assert_eq!(history.downloads[1].actor.as_deref(), Some("Office"));
     assert!(server.await.unwrap()[0].contains("/inbox/7?silentDownload=true"));
 }
+
+#[tokio::test]
+async fn account_pages_expose_more_entries_without_exposing_the_cursor() {
+    let (url, server) = mock(vec![
+        json(r#"{"transactions":[{"at":"2026-12-03T00:00:00Z","amount":2,"currency":"EUR"}],"hasMore":true}"#),
+        json(r#"{"notifications":[{"at":"2026-12-03T00:00:00Z","message":"New"}],"nextCursor":"private-token"}"#),
+        json(r#"{"items":[],"hasMore":false,"nextCursor":"last-checkpoint"}"#),
+        json(r#"{"transactions":[],"hasMore":"maybe","nextCursor":null}"#),
+    ]).await;
+    let provider = test_provider(&url);
+    for section in [AccountSection::Movements, AccountSection::Notifications] {
+        let page = provider.account_page(section).await.unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.has_more && !page.incomplete);
+        assert!(page.fields.iter().all(|field| !field.contains("private-token")));
+    }
+    let last = provider.account_page(AccountSection::Notifications).await.unwrap();
+    assert!(!last.has_more && !last.incomplete);
+    let unknown = provider.account_page(AccountSection::Movements).await.unwrap();
+    assert!(unknown.incomplete && !unknown.has_more);
+    assert_eq!(server.await.unwrap().len(), 4);
+}
