@@ -101,7 +101,27 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
         let blank = api::ReviewRequest { source, ..review.clone() };
         assert!(f.preview(&blank).await.unwrap().warnings.is_empty());
     }
-    assert_eq!(f.allow(&review, &next).await.unwrap().rows.len(), 1);
+    let table = service::template(&f.api.db, "global", "Peppol invoice (received)").await.unwrap().scopes[0].table_id;
+    sqlx::query(
+        "WITH receipt AS (
+             INSERT INTO xml_imports (schema_id, table_id, mapping_name, outcome, record_id, xml, imported_by)
+             SELECT id, $1, 'Peppol invoice (received)', 'exact', $2, '<Invoice/>', $3 FROM schemas WHERE name = 'global'
+             RETURNING id, schema_id
+         )
+         INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, provider_approval, metadata,
+                              xml, xml_sha256, receiver, import_id, received_by, settled_at)
+         SELECT receipt.schema_id, channel.id, '73', $4, '{}', '<Invoice/>', $5, '', receipt.id, $3, CURRENT_TIMESTAMP
+         FROM receipt JOIN einvoicing_channels channel ON channel.schema_id = receipt.schema_id",
+    ).bind(table).bind(review.source).bind(actor)
+        .bind(common::proto::kompress::einvoicing::ProviderApproval::Rejected as i32)
+        .bind(crate::digest::sha256_hex(b"<Invoice/>")).execute(&pool).await.unwrap();
+    let rejected = f.preview(&review).await.unwrap();
+    assert!(rejected.warnings.iter().any(|w| matches!(
+        &w.kind, Some(common::proto::kompress::common::record_warning::Kind::RejectedDocument(_))
+    )));
+    assert!(rejected.complete);
+    assert_eq!(rejected.digest, next.digest);
+    assert_eq!(f.allow(&review, &rejected).await.unwrap().rows.len(), 1);
 }
 
 #[sqlx::test(migrations = false)]

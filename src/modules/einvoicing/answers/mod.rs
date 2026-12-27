@@ -24,6 +24,17 @@ pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-invoice-answer-invalid")
 }
 
+pub(super) fn rejected(row: &sqlx::postgres::PgRow) -> Result<bool, Status> {
+    let approval = row.get::<Option<i32>, _>("provider_approval")
+        .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?;
+    let mut journal = store::journal(row)?;
+    if let Some(approval) = approval {
+        journal.decision.approval = (approval == api::ProviderApproval::Rejected)
+            .then_some(digital_postman::Approval::Rejected);
+    }
+    Ok(journal.rejected())
+}
+
 pub(super) fn summary(
     row: &sqlx::postgres::PgRow,
     received: Timestamp,

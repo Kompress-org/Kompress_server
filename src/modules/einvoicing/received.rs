@@ -5,7 +5,7 @@ use crate::catalog::shared::table_source::{self, quote};
 use common::field_type::FieldType;
 use common::iso_money::{money_from_decimal, money_to_proto};
 use common::proto::kompress::common::{RecordWarning, SimilarDocument, record_warning};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 pub(super) const INVOICE_MAPPING: &str = "Peppol invoice (received)";
@@ -97,15 +97,22 @@ pub(super) async fn warnings(
     };
     let mut warnings = Vec::new();
     if show_date {
-        let rows = sqlx::query_as::<_, (i64, serde_json::Value)>(
-            "SELECT kept.record_id, inbox.metadata
+        let rows = sqlx::query(
+            "SELECT kept.record_id, inbox.metadata, inbox.provider_approval, answers.journal
              FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
+             LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
              WHERE kept.schema_id = $1 AND inbox.schema_id = $1 AND kept.table_id = $2
-               AND kept.record_id = ANY($3) AND inbox.metadata ? 'invoiceWarnings'",
+               AND kept.record_id = ANY($3)",
         ).bind(source.schema_id).bind(table).bind(ids)
         .fetch_all(&mut *connection).await.map_err(crate::error::database)?;
-        for (id, metadata) in rows {
-            warnings.extend(provider_warnings(&metadata).into_iter().map(|warning| (id, warning)));
+        for row in rows {
+            let id = row.get("record_id");
+            warnings.extend(provider_warnings(&row.get("metadata")).into_iter().map(|warning| (id, warning)));
+            if super::answers::rejected(&row)? {
+                warnings.push((id, RecordWarning {
+                    kind: Some(record_warning::Kind::RejectedDocument(Default::default())),
+                }));
+            }
         }
     }
     // Fetch the page by primary key, then match the whole page in one pass.
