@@ -1563,8 +1563,8 @@ pub(super) mod database {
             profile_name: PROFILE.into(), delivery_id: retry.id,
         }).await.unwrap();
         assert!(!evidence.receipt_xml.is_empty() && !evidence.evidence_json.is_empty());
-        assert_eq!(service::delivery_xml(&db, &api::GetReceivedDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: retry.id,
+        assert_eq!(service::delivery_xml(&db, &api::GetDeliveryXmlRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), delivery_id: retry.id,
         }).await.unwrap(), EXPECTED);
         let mut connection = db.acquire().await.unwrap();
         for history in [false, true] {
@@ -2185,7 +2185,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn sapi_receive_reports_more_and_switch_collects_the_remaining_batches(pool: sqlx::PgPool) {
-        use crate::modules::einvoicing::grpc::{Change, Waiting};
+        use api::{ChannelChange as Change, WaitingPolicy as Waiting};
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(|request, before| {
@@ -2235,7 +2235,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn stalled_sapi_listing_keeps_the_old_postman_until_confirmed(pool: sqlx::PgPool) {
-        use crate::modules::einvoicing::grpc::{Change, Waiting};
+        use api::{ChannelChange as Change, WaitingPolicy as Waiting};
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, _) = sapi_stub(Box::new(|request, before| {
@@ -2253,14 +2253,15 @@ pub(super) mod database {
             change: Change::Connect, target: 0, expected: vec![old.id], waiting,
         };
         let (indexer, _rx) = mpsc::channel(64);
-        let error = service::connect_channel(&db, next.clone(), switch(Waiting::Fetch), async {
+        let outcome = service::connect_channel(&db, next.clone(), switch(Waiting::Fetch), async {
             Ok((&indexer, writer))
-        }).await.unwrap_err();
-        assert!(error.metadata().contains_key("kompress-inbox-pending"));
+        }).await.unwrap();
+        assert!(matches!(outcome, api::put_channel_response::Outcome::InboxPending(_)));
         assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1 == old);
-        service::connect_channel(&db, next, switch(Waiting::SwitchAnyway), async {
+        let confirmed = service::connect_channel(&db, next, switch(Waiting::SwitchAnyway), async {
             panic!("Confirmed switch must not fetch again")
         }).await.unwrap();
+        assert!(matches!(confirmed, api::put_channel_response::Outcome::Saved(_)));
         assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1.disabled);
     }
 

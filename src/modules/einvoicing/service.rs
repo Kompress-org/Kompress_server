@@ -1,15 +1,13 @@
 //! What the module does, independent of transport.
 
-use common::proto::kompress::einvoicing as api;
+use common::proto::kompress::einvoicing::{self as api, ChannelChange, WaitingPolicy, put_channel_response::Outcome};
 use jiff::civil::Date;
-use prost::Message;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
 use super::format::{Checked, Format, Issue, Severity};
-use super::grpc::{Change, Waiting};
 use super::local_validation::LocalCheck;
 use super::protocol::Protocol;
 use super::postman::routing;
@@ -92,26 +90,30 @@ pub(crate) async fn put_channel(
 }
 
 pub(super) struct Selection {
-    pub change: Change,
+    pub change: ChannelChange,
     pub target: i64,
     pub expected: Vec<i64>,
-    pub waiting: Waiting,
+    pub waiting: WaitingPolicy,
 }
 
 impl Selection {
-    pub(super) fn read(input: super::grpc::Selection) -> Result<Self, Status> {
-        let mut expected = input.expected;
+    pub(super) fn read(input: api::ChannelSelection) -> Result<Self, Status> {
+        let change = ChannelChange::try_from(input.change).map_err(|_| postman::changed())?;
+        let waiting = WaitingPolicy::try_from(input.waiting).map_err(|_| postman::changed())?;
+        let target = input.target_id;
+        let mut expected = input.expected_active_ids;
         expected.sort_unstable();
-        Ok(Self {
-            change: Change::try_from(input.change).map_err(|_| postman::changed())?,
-            target: input.target,
-            expected,
-            waiting: Waiting::try_from(input.waiting).map_err(|_| postman::changed())?,
-        })
+        if change == ChannelChange::Unspecified || waiting == WaitingPolicy::Unspecified
+            || target < 0 || (change == ChannelChange::Connect) != (target == 0)
+            || expected.iter().any(|id| *id <= 0) || expected.windows(2).any(|ids| ids[0] == ids[1])
+        {
+            return Err(postman::changed());
+        }
+        Ok(Self { change, target, expected, waiting })
     }
 
     fn fetch_waiting(&self) -> bool {
-        self.waiting == Waiting::Fetch && self.expected.iter().any(|id| *id != self.target)
+        self.waiting == WaitingPolicy::Fetch && self.expected.iter().any(|id| *id != self.target)
     }
 
     async fn snapshot(&self, connection: &mut PgConnection, schema: i64) -> Result<Vec<Channel>, Status> {
@@ -148,12 +150,6 @@ pub(super) async fn rename(
     Ok(saved.to_proto(&input.profile_name))
 }
 
-pub(super) fn waiting_failed() -> Status {
-    let mut status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-waiting");
-    status.metadata_mut().insert("kompress-inbox-pending", tonic::metadata::MetadataValue::from_static("1"));
-    status
-}
-
 /// No database connection is held across provider calls. Commit only if both
 /// the selected account and the accounts we just drained are still the same.
 pub(super) async fn connect_channel<'a>(
@@ -161,23 +157,23 @@ pub(super) async fn connect_channel<'a>(
     mut input: api::Channel,
     selection: Selection,
     authorize: impl Future<Output = Result<(&'a mpsc::Sender<IndexCommand>, xml::Writer), Status>>,
-) -> Result<(api::Channel, api::TestChannelResponse), Status> {
+) -> Result<Outcome, Status> {
     let (schema, channels) = {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         let schema = require_enabled(&mut connection, &input.profile_name).await?;
         let channels = selection.snapshot(&mut connection, schema).await?;
-        if selection.change == Change::Connect && storage::find_channel(&mut connection, schema, &input.name).await?.is_some() {
+        if selection.change == ChannelChange::Connect && storage::find_channel(&mut connection, schema, &input.name).await?.is_some() {
             return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-postman-duplicate"));
         }
         (schema, channels)
     };
     let previous = channels.iter().find(|c| c.id == selection.target);
     match (selection.change, previous) {
-        (Change::Connect, None) if selection.target == 0 => {}
-        (Change::UseAgain, Some(old)) if old.disabled || selection.expected.len() > 1 => {
+        (ChannelChange::Connect, None) if selection.target == 0 => {}
+        (ChannelChange::UseAgain, Some(old)) if old.disabled || selection.expected.len() > 1 => {
             input = old.to_proto(&input.profile_name);
         }
-        (Change::ChangeKey, Some(old)) if selection.expected == [old.id] => {
+        (ChannelChange::ChangeKey, Some(old)) if selection.expected == [old.id] => {
             let keys = input.credentials;
             input = old.to_proto(&input.profile_name);
             input.credentials = keys;
@@ -198,18 +194,12 @@ pub(super) async fn connect_channel<'a>(
         result = verified;
     }
     if input.participant_id.trim().is_empty() {
-        let mut status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-id");
-        status.metadata_mut().insert("kompress-participant-required", tonic::metadata::MetadataValue::from_static("1"));
-        return Err(status);
+        return Ok(Outcome::ParticipantRequired(api::ParticipantRequired {}));
     }
     if !result.inbox_readable {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-inbox"));
     }
     input.disabled = false;
-    // Leave room for base64 encoding and the other response headers before committing.
-    if result.encoded_len() > 4096 {
-        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-postman-profile"));
-    }
     if selection.fetch_waiting() {
         if let Some(old) = previous && old.protocol == Protocol::Ipostar {
             let mut connection = db.acquire().await.map_err(crate::error::internal)?;
@@ -230,7 +220,7 @@ pub(super) async fn connect_channel<'a>(
                     if selection.snapshot(&mut connection, schema).await? != channels {
                         return Err(postman::changed());
                     }
-                    return Err(waiting_failed());
+                    return Ok(Outcome::InboxPending(api::InboxPending {}));
                 }
             }
         }
@@ -252,7 +242,7 @@ pub(super) async fn connect_channel<'a>(
     storage::save_channel_if_current(&mut tx, schema, &input, Some(verified)).await?;
     let saved = storage::load_channel(&mut tx, schema, &input.name).await?;
     tx.commit().await.map_err(crate::error::internal)?;
-    Ok((saved.to_proto(&input.profile_name), result))
+    Ok(Outcome::Saved(api::SavedChannel { channel: Some(saved.to_proto(&input.profile_name)), test: Some(result) }))
 }
 
 #[cfg(test)]
@@ -945,14 +935,14 @@ pub(crate) async fn list_received(
 /// Use the original submission even when there is no archive entry (e.g. sandbox).
 pub(super) async fn delivery_xml(
     db: &DatabaseContext,
-    request: &api::GetReceivedDocumentRequest,
+    request: &api::GetDeliveryXmlRequest,
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = require_enabled(&mut tx, &request.profile_name).await?;
     let channel = storage::load_channel(&mut tx, schema, &request.channel).await?;
     let (xml, digest) = sqlx::query_as::<_, (String, String)>(
         "SELECT xml, document_sha256 FROM einvoicing_deliveries WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
-    ).bind(schema).bind(channel.id).bind(request.id)
+    ).bind(schema).bind(channel.id).bind(request.delivery_id)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.ok_or_else(super::archive::delivery_not_found)?;
     storage::verify_xml(&xml, &digest)?;
     Ok(xml)

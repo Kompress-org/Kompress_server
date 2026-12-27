@@ -157,7 +157,8 @@ pub(in crate::modules::einvoicing) async fn receive(
             .bind(schema_id).bind(channel.id)
             .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
             if !seen.insert(cursor.clone()) {
-                return Err(service::waiting_failed());
+                response.has_more = true;
+                return Ok(response);
             }
             let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
             // Receive the whole page before an optional detail can use up the request budget.
@@ -195,7 +196,10 @@ pub(in crate::modules::einvoicing) async fn receive(
                 match waiting.items.first() {
                     Some(id) if seen.insert(Some(id.clone())) => response.has_more = true,
                     None if !waiting.has_more => {}
-                    _ => return Err(service::waiting_failed()),
+                    _ => {
+                        response.has_more = true;
+                        return Ok(response);
+                    }
                 }
             }
             for id in waiting.items {

@@ -345,14 +345,21 @@ and typed submission outcomes.
 identity, review integration, inbox checkpoints and delivery tracking.
 `ListProviders` reports supported capabilities and credential names.
 `PutChannel` takes `PROTOCOL_IPOSTAR` with `credentials["api_key"]` or
-`PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. The desktop sends
-the operation, target ID, expected current IDs and inbox policy as protobuf
-metadata in `kompress-selection-bin`. The server verifies the connection and
-returns the masked channel and `TestChannelResponse` in `kompress-channel-test-bin`.
-`ListChannels` returns matching account details in `kompress-account-bin`.
-An empty channel filter lists history across all postmen. The document read
-with `kompress-delivery-xml` set to 1 uses the delivery ID and its source
-permissions to return the submitted XML, including sandbox submissions.
+`PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Send a `ChannelSelection`
+with the change, target ID, expected active account IDs and waiting policy.
+Start with `WAITING_POLICY_FETCH`. Only choose `WAITING_POLICY_SWITCH_ANYWAY`
+after the person confirms an `inbox_pending` result. If the result is
+`participant_required`, ask for the Peppol ID. A `rejected` result explains
+why the selection stayed unchanged. A `saved` result includes the masked
+channel and, except for a rename, the connection test.
+
+`ListChannels` pairs each channel with its account ID and environment.
+Administrators can request previous account totals with `include_history`.
+An empty channel filter lists history across all postmen. Start
+`ListDeliveries` with `before_id` zero, then pass each nonzero
+`next_before_id` as `before_id`. `GetDeliveryXml` checks source permissions
+and returns the original submission, including a sandbox submission.
+`GetReceivedDocument` reads an inbox document.
 `TestChannel` returns the participant, environment and inbox access.
 `GetDeliveryEvidence`
 reads stored data without contacting the provider.

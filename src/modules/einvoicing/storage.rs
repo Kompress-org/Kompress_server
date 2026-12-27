@@ -532,7 +532,7 @@ pub(super) async fn accounts(
     connection: &mut PgConnection,
     schema: i64,
     history: bool,
-) -> Result<Vec<(Channel, super::grpc::Account)>, Status> {
+) -> Result<Vec<(Channel, api::ChannelAccount)>, Status> {
     let rows = channel_rows(connection, schema).await?;
     let mut summaries = BTreeMap::new();
     if history {
@@ -560,8 +560,8 @@ pub(super) async fn accounts(
         let id = row.get::<i64, _>("id");
         let previous = row.get::<bool, _>("previous");
         let summary = summaries.get(&id);
-        let account = super::grpc::Account {
-            id: id.to_string(),
+        let account = api::ChannelAccount {
+            id,
             environment: super::postman::environment(row.get("sandbox")).into(),
             first_document: summary.map(|row| row.get::<jiff_sqlx::Timestamp, _>("first_document").to_jiff().to_string()).unwrap_or_default(),
             until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
