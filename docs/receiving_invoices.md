@@ -1,6 +1,6 @@
 # Receiving invoices
 
-Select **Receive now** on an enabled [digital postman channel](einvoicing_providers.md). Kompress saves the original XML in `e_inbox` before importing it. An interrupted receive resumes from that copy. The same provider document ID on the same channel reuses the receipt.
+Select **Receive now** to collect invoices from the current [digital postman](einvoicing_providers.md). Kompress saves the original XML in `e_inbox` before importing it. An interrupted receive resumes from that copy. The same provider document ID on the same channel reuses the receipt.
 
 The profile's received invoice or credit note mapping writes ordinary rows to `received_invoices` and its linked tables. Choose **Open record** to see the imported invoice or **Original XML** to see what the provider sent. The original is automatically archived even if the import fails.
 

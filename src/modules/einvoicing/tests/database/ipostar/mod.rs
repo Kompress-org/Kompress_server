@@ -8,7 +8,7 @@ use super::{
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::tables_data::write_transaction;
-use crate::modules::einvoicing::{postman, received, service, storage};
+use crate::modules::einvoicing::{grpc::{Change, Waiting}, postman, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use invoices::{Case, invoice};
@@ -98,6 +98,10 @@ async fn synthetic_party(
     .await
 }
 
+fn selection(change: Change, target: i64, expected: &[i64]) -> service::Selection {
+    service::Selection { change, target, expected: expected.to_vec(), waiting: Waiting::Fetch }
+}
+
 #[sqlx::test(migrations = false)]
 async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx::PgPool) {
     fn refuse(_: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
@@ -111,7 +115,13 @@ async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx:
         draft.protocol = api::Protocol::Ipostar.into();
         draft.credentials.insert("api_key".into(), "refused".into());
         draft.disabled = true;
-        let error = digital_postman::IPOSTAR_TRANSPORT.scope(refuse, service::connect_channel(&db, draft))
+        let action = if before.disabled {
+            draft.name = "Replacement".into();
+            selection(Change::Connect, 0, &[])
+        } else {
+            selection(Change::ChangeKey, before.id, &[before.id])
+        };
+        let error = digital_postman::IPOSTAR_TRANSPORT.scope(refuse, service::connect_channel(&db, draft, action, None))
             .await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
         let (_, after) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
@@ -144,7 +154,7 @@ async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
     draft.protocol = api::Protocol::Ipostar.into();
     draft.credentials.insert("api_key".into(), "refused".into());
     draft.disabled = true;
-    let error = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
+    let error = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft, selection(Change::Connect, 0, &[]), None))
         .await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
     assert_eq!(service::list_channels(&db, PROFILE).await.unwrap(), before);
@@ -152,30 +162,172 @@ async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn verified_connection_saves_the_discovered_id_and_masks_the_key(pool: sqlx::PgPool) {
-    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
-        let body = match path {
-            "/api/v1/account" => r#"{"dic":"1234567890","name":"Example","sandbox":true}"#,
-            "/api/v1/inbox" => r#"{"documents":[],"hasMore":false}"#,
-            _ => panic!("Unexpected request {path}"),
-        };
-        (reqwest::StatusCode::OK, body.into())
-    }
-
     let (db, _) = profile(&pool).await;
     let mut draft = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
     draft.protocol = api::Protocol::Ipostar.into();
+    draft.name = "ipostar-test".into();
     draft.credentials.insert("api_key".into(), "working".into());
     draft.disabled = true;
-    let (saved, test) = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
-        .await.unwrap();
+    let (saved, test) = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, draft, selection(Change::Connect, 0, &[]), None),
+    ).await.unwrap();
     assert!(test.inbox_readable);
     assert_eq!(test.company_name, "Example");
     assert_eq!(test.environment(), api::ProviderEnvironment::Sandbox);
     assert_eq!(saved.participant_id, "0245:1234567890");
     assert_eq!(saved.credentials["api_key"], "");
-    let (_, stored) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (_, stored) = service::load_channel(&db, PROFILE, "ipostar-test").await.unwrap();
+    assert!(!stored.disabled);
     assert_eq!(stored.participant_id, saved.participant_id);
     assert_eq!(stored.credentials["api_key"], "working");
+}
+
+fn sandbox(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+    let body = match path {
+        "/api/v1/account" => r#"{"dic":"1234567890","name":"Example","sandbox":true}"#,
+        "/api/v1/inbox" => r#"{"documents":[],"hasMore":false}"#,
+        _ => panic!("Unexpected request {path}"),
+    };
+    (reqwest::StatusCode::OK, body.into())
+}
+
+#[sqlx::test(migrations = false)]
+async fn one_existing_account_rename_switch_and_reuse_keep_history(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    sqlx::query("UPDATE einvoicing_channels SET name = 'ipostar-test', sandbox = TRUE")
+        .execute(&pool).await.unwrap();
+    let (schema, original) = service::load_channel(&db, PROFILE, "ipostar-test").await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    storage::require_current(&mut conn, &original).await.unwrap();
+    storage::keep_received(&mut conn, storage::NewReceived {
+        schema_id: schema, channel_id: original.id, actor, receiver: &original.participant_id,
+        provider_document_id: "73", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+    }).await.unwrap();
+    drop(conn);
+    let mut draft = original.to_proto(PROFILE);
+    draft.name = "Sales".into();
+    let rename = selection(Change::Rename, original.id, &[original.id]);
+    service::rename(&db, &draft, &rename).await.unwrap();
+    let (_, renamed) = service::load_channel(&db, PROFILE, "SALES").await.unwrap();
+    assert_eq!(renamed.id, original.id);
+    assert_eq!(renamed.credentials, original.credentials);
+    draft.name = "Next".into();
+    draft.credentials.insert("api_key".into(), "second".into());
+    let switch = || selection(Change::Connect, 0, &[original.id]);
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
+    let inbox = Some((&indexer, &writer));
+    digital_postman::IPOSTAR_TRANSPORT.scope(sandbox, async {
+        let missing = service::connect_channel(&db, draft.clone(), switch(), None).await.unwrap_err();
+        assert!(missing.metadata().contains_key("kompress-inbox-pending"));
+        assert!(!service::load_channel(&db, PROFILE, "Sales").await.unwrap().1.disabled);
+        service::connect_channel(&db, draft.clone(), switch(), inbox).await.unwrap();
+        let (_, next) = service::load_channel(&db, PROFILE, "Next").await.unwrap();
+        let (_, previous) = service::load_channel(&db, PROFILE, "Sales").await.unwrap();
+        assert!(previous.disabled && !next.disabled);
+        let mut duplicate = draft.clone();
+        duplicate.name = "sALeS".into();
+        assert!(service::rename(&db, &duplicate, &selection(Change::Rename, next.id, &[next.id])).await.is_err());
+        let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: "Sales".into() };
+        assert!(receive_documents(&db, actor, &request).await.is_err());
+        let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(page.documents[0].channel, "Sales");
+        let target = api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: "Sales".into(), id: page.documents[0].id,
+        };
+        assert_eq!(service::get_received(&db, &target).await.unwrap().xml, "<Invoice/>");
+        assert!(postman::inbox::import_again(&db, &indexer, &writer, &target).await.unwrap().settled);
+        assert!(service::delete_channel(&db, PROFILE, "Sales").await.is_err());
+        service::connect_channel(&db, previous.to_proto(PROFILE),
+            selection(Change::UseAgain, previous.id, &[next.id]), inbox).await.unwrap();
+        let (_, current) = service::load_channel(&db, PROFILE, "Sales").await.unwrap();
+        assert!(!current.disabled && current.id == original.id && current.credentials == original.credentials);
+        assert!(receive_documents(&db, actor, &request).await.is_ok());
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn failed_switch_rolls_back_and_production_requires_a_separate_account(pool: sqlx::PgPool) {
+    fn production(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        let (status, json) = sandbox(path, body);
+        (status, json.replace("true", "false"))
+    }
+
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    sqlx::query("UPDATE einvoicing_channels SET sandbox = TRUE").execute(&pool).await.unwrap();
+    let (_, original) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut draft = original.to_proto(PROFILE);
+    draft.credentials.insert("api_key".into(), "production".into());
+    digital_postman::IPOSTAR_TRANSPORT.scope(production, async {
+        let key = selection(Change::ChangeKey, original.id, &[original.id]);
+        assert!(service::connect_channel(&db, draft.clone(), key, None).await.is_err());
+        let switch = || service::Selection {
+            waiting: Waiting::SwitchAnyway, ..selection(Change::Connect, 0, &[original.id])
+        };
+        draft.name = "Production".into();
+        let mut broken = draft.clone();
+        broken.mapping = "Missing mapping".into();
+        assert!(service::connect_channel(&db, broken, switch(), None).await.is_err());
+        assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1 == original);
+        let (saved, test) = service::connect_channel(&db, draft, switch(), None).await.unwrap();
+        assert!(!saved.disabled);
+        assert_eq!(test.environment(), api::ProviderEnvironment::Production);
+        let (_, previous) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        let account = storage::account(&mut conn, &previous, true).await.unwrap();
+        assert!(previous.disabled && !account.until.is_empty());
+        assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn several_enabled_accounts_require_an_explicit_choice(pool: sqlx::PgPool) {
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut second = old.to_proto(PROFILE);
+    second.name = "Second".into();
+    second.disabled = true;
+    second.credentials.insert("api_key".into(), "second".into());
+    service::put_channel(&db, second).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = FALSE").execute(&pool).await.unwrap();
+    let (_, other) = service::load_channel(&db, PROFILE, "Second").await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert!(storage::require_current(&mut conn, &old).await.is_err());
+    assert!(storage::require_current(&mut conn, &other).await.is_err());
+    let mut choice = selection(Change::UseAgain, other.id, &[old.id, other.id]);
+    choice.waiting = Waiting::SwitchAnyway;
+    digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, other.to_proto(PROFILE), choice, None),
+    ).await.unwrap();
+    assert_eq!(storage::active_ids(&mut conn).await.unwrap(), [other.id]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_switches_from_one_snapshot_have_one_winner(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
+    let switch = |name: &str| {
+        let mut draft = old.to_proto(PROFILE);
+        draft.name = name.into();
+        draft.credentials.insert("api_key".into(), "other".into());
+        service::connect_channel(&db, draft, selection(Change::Connect, 0, &[old.id]), Some((&indexer, &writer)))
+    };
+    let (a, b) = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox, async {
+        tokio::join!(switch("One"), switch("Two"))
+    }).await;
+    assert_ne!(a.is_ok(), b.is_ok());
+    let accounts = service::list_channels(&db, PROFILE).await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts.iter().filter(|c| !c.disabled).count(), 1);
+    assert!(accounts.iter().find(|c| c.name == CHANNEL).unwrap().disabled);
 }
 
 #[sqlx::test(migrations = false)]

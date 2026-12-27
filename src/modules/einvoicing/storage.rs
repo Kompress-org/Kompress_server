@@ -312,6 +312,7 @@ pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>)
     })
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct VerifiedChannel<'a> {
     pub previous: Option<&'a Channel>,
     pub environment: api::ProviderEnvironment,
@@ -337,17 +338,18 @@ pub(super) async fn save_channel_if_current(
     let name = channel.name.trim();
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    // Serialize even concurrent initial upserts. Receipt persistence takes a
-    // shared lock on the same row after the HTTP response has arrived.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
-        .bind(name).bind(schema_id)
-        .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    lock_accounts(connection).await?;
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2) FOR UPDATE OF channel"
     )))
     .bind(schema_id).bind(name)
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
     .map(self::channel).transpose()?;
+    if !channel.disabled && active_ids(connection).await?.iter()
+        .any(|id| stored.as_ref().is_none_or(|old| old.id != *id))
+    {
+        return Err(super::postman::changed());
+    }
     if let Some(verified) = verified {
         if stored.as_ref() != verified.previous {
             return Err(super::postman::changed());
@@ -401,6 +403,9 @@ pub(super) async fn save_channel_if_current(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if let Some(verified) = verified && protocol == Protocol::Ipostar {
+        super::postman::pin_environment(connection, schema_id, id, verified.environment).await?;
+    }
     sqlx::query("DELETE FROM einvoicing_channel_layouts WHERE channel_id = $1")
         .bind(id).execute(&mut *connection).await.map_err(crate::error::database)?;
     if !channel.layouts.is_empty() {
@@ -512,6 +517,35 @@ pub(crate) async fn list_channels(
     .collect()
 }
 
+pub(super) async fn account(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    counts: bool,
+) -> Result<super::grpc::Account, Status> {
+    // Older databases have no activation date. Report the first documented use.
+    let row = sqlx::query(
+        "SELECT sandbox, updated_at,
+                CASE WHEN $2 THEN (SELECT MIN(created_at) FROM einvoicing_deliveries WHERE channel_id = $1) END AS first_sent,
+                CASE WHEN $2 THEN (SELECT MIN(received_at) FROM e_inbox WHERE channel_id = $1) END AS first_received,
+                CASE WHEN $2 THEN (SELECT COUNT(*) FROM einvoicing_deliveries
+                                   WHERE channel_id = $1 AND NOT retried AND status IN ('accepted', 'tested', 'submitted')) END AS sent,
+                CASE WHEN $2 THEN (SELECT COUNT(*) FROM e_inbox WHERE channel_id = $1) END AS received
+         FROM einvoicing_channels WHERE id = $1",
+    ).bind(channel.id).bind(counts && channel.disabled)
+        .fetch_optional(connection).await.map_err(crate::error::internal)?.ok_or_else(super::postman::changed)?;
+    let first = ["first_sent", "first_received"].into_iter()
+        .filter_map(|field| row.get::<Option<jiff_sqlx::Timestamp>, _>(field))
+        .map(|at| at.to_jiff()).min();
+    Ok(super::grpc::Account {
+        id: channel.id.to_string(),
+        environment: super::postman::environment(row.get("sandbox")).into(),
+        first_document: first.map(|at| at.to_string()).unwrap_or_default(),
+        until: if channel.disabled { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
+        sent: row.get("sent"),
+        received: row.get("received"),
+    })
+}
+
 async fn has_receipts(connection: &mut PgConnection, channel_id: i64) -> Result<bool, Status> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM e_inbox WHERE channel_id = $1)")
         .bind(channel_id)
@@ -523,6 +557,7 @@ pub(crate) async fn delete_channel(
     schema_id: i64,
     name: &str,
 ) -> Result<(), Status> {
+    lock_accounts(connection).await?;
     // Serialize deletion with the channel FK taken by a pending send.
     // Cascading deletion must not erase the evidence of a send.
     let id: i64 = sqlx::query_scalar(
@@ -607,6 +642,28 @@ impl DeliveryStatus {
             Self::Unconfirmed => api::DeliveryStatus::Unconfirmed,
         }
     }
+}
+
+/// A legacy database with more than one live account must choose explicitly.
+pub(super) async fn require_current(connection: &mut PgConnection, channel: &Channel) -> Result<(), Status> {
+    super::postman::require_active(channel)?;
+    let ids = active_ids(connection).await?;
+    if ids != [channel.id] {
+        return Err(super::postman::changed());
+    }
+    Ok(())
+}
+
+pub(super) async fn active_ids(connection: &mut PgConnection) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar("SELECT id FROM einvoicing_channels WHERE NOT disabled AND endpoint <> '' ORDER BY id")
+        .fetch_all(connection).await.map_err(crate::error::internal)
+}
+
+// One company database, including the first connection when there is no row to lock.
+pub(super) async fn lock_accounts(connection: &mut PgConnection) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('einvoicing_channels', 0))")
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(())
 }
 
 pub(super) async fn lock_channel(
@@ -818,7 +875,7 @@ pub(crate) async fn begin_delivery(
     delivery: BeginDelivery<'_>,
 ) -> Result<Option<Reservation>, Status> {
     let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
-    super::postman::require_active(delivery.channel)?;
+    require_current(&mut tx, delivery.channel).await?;
     // Always lock the source before claiming a delivery or its retry key.
     let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id, delivery.follows).await?;
     if !delivery.follows && state != FreezeState::Sealed {
@@ -1284,7 +1341,7 @@ pub(super) async fn lock_receiver(
     expected: &Channel,
 ) -> Result<(), Status> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND channel.id = $2 AND NOT channel.disabled FOR SHARE OF channel"
+        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND channel.id = $2 FOR SHARE OF channel"
     )))
     .bind(schema_id).bind(expected.id)
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
@@ -1442,26 +1499,27 @@ pub(super) async fn settle_received(
 /// The kept XML is still exactly what was received.
 pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     if crate::digest::sha256_hex(xml.as_bytes()) != digest {
-        return Err(crate::error::data_loss("Received invoice XML digest mismatch"));
+        return Err(crate::error::data_loss("Invoice XML digest mismatch"));
     }
     Ok(())
 }
 
 const RECEIVED_COLUMNS: &str =
-    "id, provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+    "id, (SELECT name FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS channel_name,
+     provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id,
      (SELECT table_id FROM xml_imports WHERE xml_imports.id = import_id) AS imported_table,
      import_error,
      archive_id, received_at, settled_at IS NOT NULL AS settled";
 
-fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
+fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
     let metadata: serde_json::Value = row.get("metadata");
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
     let provider_updated_at: Option<jiff_sqlx::Timestamp> = row.get("provider_updated_at");
     Ok(api::ReceivedDocument {
         id: row.get("id"),
-        channel: channel.name.clone(),
+        channel: row.get("channel_name"),
         provider_document_id: row.get("provider_document_id"),
         provider_approval: row.get::<Option<i32>, _>("provider_approval")
             .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
@@ -1487,13 +1545,12 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
 // together, even on a full page of receipts.
 async fn current_documents(
     connection: &mut PgConnection,
-    channel: &Channel,
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let mut documents = Vec::with_capacity(rows.len());
     let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
     for row in rows {
-        let document = received_document(channel, row)?;
+        let document = received_document(row)?;
         if let Some(record) = document.record_id {
             groups.entry(row.get("imported_table")).or_default().push((documents.len(), record));
         }
@@ -1555,29 +1612,31 @@ pub(super) async fn received_summary(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(current_documents(connection, channel, &[row]).await?.remove(0))
+    Ok(current_documents(connection, &[row]).await?.remove(0))
 }
 
 /// Up to `limit` received documents older than `before_id` (any when None),
 /// newest first.
 pub(crate) async fn received_page(
     connection: &mut PgConnection,
-    channel: &Channel,
+    schema: i64,
+    channel: Option<i64>,
     before_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {RECEIVED_COLUMNS} FROM e_inbox
-         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id < $2)
+         WHERE schema_id = $4 AND ($1::BIGINT IS NULL OR channel_id = $1) AND ($2::BIGINT IS NULL OR id < $2)
          ORDER BY id DESC LIMIT $3"
     )))
-    .bind(channel.id)
+    .bind(channel)
     .bind(before_id)
     .bind(limit)
+    .bind(schema)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    current_documents(connection, channel, &rows).await
+    current_documents(connection, &rows).await
 }
 
 /// One received document and its XML.
@@ -1595,7 +1654,7 @@ pub(crate) async fn received_with_xml(
     .await
     .map_err(crate::error::internal)?;
     let Some(row) = row else { return Ok(None) };
-    let document = current_documents(connection, channel, std::slice::from_ref(&row)).await?.remove(0);
+    let document = current_documents(connection, std::slice::from_ref(&row)).await?.remove(0);
     let xml: String = row.get("xml");
     verify_xml(&xml, &document.xml_sha256)?;
     let evidence_json = if channel.protocol == Protocol::Ipostar {

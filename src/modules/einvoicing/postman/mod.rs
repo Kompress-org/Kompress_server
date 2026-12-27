@@ -106,10 +106,39 @@ pub(super) async fn test(
 ) -> Result<api::TestChannelResponse, Status> {
     let test = probe(channel).await?;
     if channel.protocol == Protocol::Ipostar {
-        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        check_environment(&mut connection, schema, channel.id, test.environment()).await?;
+        let mut tx = db.begin().await.map_err(crate::error::internal)?;
+        if channel.disabled {
+            check_environment(&mut tx, schema, channel.id, test.environment()).await?;
+        } else {
+            pin_environment(&mut tx, schema, channel.id, test.environment()).await?;
+        }
+        storage::lock_receiver(&mut tx, schema, channel).await?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     Ok(test)
+}
+
+pub(super) async fn pin_environment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    id: i64,
+    expected: api::ProviderEnvironment,
+) -> Result<(), Status> {
+    let sandbox = match expected {
+        api::ProviderEnvironment::Sandbox => true,
+        api::ProviderEnvironment::Production => false,
+        _ => return Err(wrong_account()),
+    };
+    let updated = sqlx::query(
+        "UPDATE einvoicing_channels SET sandbox = $3
+         WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
+    )
+    .bind(schema).bind(id).bind(sandbox)
+    .execute(connection).await.map_err(crate::error::internal)?;
+    if updated.rows_affected() != 1 {
+        return Err(wrong_account());
+    }
+    Ok(())
 }
 
 pub(super) async fn check_environment(
@@ -167,6 +196,16 @@ pub(super) async fn connect<'a>(
     channel: &'a Channel,
 ) -> Result<(Provider<'a>, Option<bool>), Status> {
     require_active(channel)?;
+    authenticate(db, profile, schema, channel).await
+}
+
+/// Historical evidence still belongs to this provider and pinned account.
+async fn authenticate<'a>(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &'a Channel,
+) -> Result<(Provider<'a>, Option<bool>), Status> {
     let provider = connector(channel)?;
     if provider.kind() != Kind::Ipostar {
         return Ok((provider, None));
@@ -186,19 +225,7 @@ pub(super) async fn connect<'a>(
     if service::require_enabled(&mut tx, profile).await? != schema {
         return Err(changed());
     }
-    let updated = sqlx::query(
-        "UPDATE einvoicing_channels SET sandbox = $3
-         WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
-    )
-    .bind(schema)
-    .bind(channel.id)
-    .bind(sandbox)
-    .execute(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    if updated.rows_affected() != 1 {
-        return Err(wrong_account());
-    }
+    pin_environment(&mut tx, schema, channel.id, environment(Some(sandbox))).await?;
     storage::lock_receiver(&mut tx, schema, channel).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok((provider, Some(sandbox)))

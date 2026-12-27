@@ -11,6 +11,51 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::tables_data::grpc::{authorize_table_action, load_user_table_preferences};
 
+// Binary metadata on PutChannel and ListChannels. Keep both ends of this contract together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub(super) enum Change {
+    Connect = 1,
+    UseAgain = 2,
+    Rename = 3,
+    ChangeKey = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub(super) enum Waiting {
+    Fetch = 1,
+    SwitchAnyway = 2,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct Selection {
+    #[prost(enumeration = "Change", tag = "1")]
+    pub change: i32,
+    #[prost(int64, tag = "2")]
+    pub target: i64,
+    #[prost(int64, repeated, tag = "3")]
+    pub expected: Vec<i64>,
+    #[prost(enumeration = "Waiting", tag = "4")]
+    pub waiting: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct Account {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(enumeration = "ProviderEnvironment", tag = "2")]
+    pub environment: i32,
+    #[prost(string, tag = "3")]
+    pub first_document: String,
+    #[prost(string, tag = "4")]
+    pub until: String,
+    #[prost(int64, optional, tag = "5")]
+    pub sent: Option<i64>,
+    #[prost(int64, optional, tag = "6")]
+    pub received: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct EinvoicingService {
     pub db_pool: DatabaseContext,
@@ -185,33 +230,48 @@ impl Einvoicing for EinvoicingService {
         request: Request<PutChannelRequest>,
     ) -> Result<Response<Channel>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let connect = request.metadata().contains_key("kompress-test-channel");
-        let channel = request.into_inner().channel.unwrap_or_default();
-        let new_key = channel.credentials.iter().any(|(name, value)| {
-            matches!(name.trim(), "api_key" | "client_secret") && !value.trim().is_empty()
-        });
-        if connect || new_key {
-            let (saved, test) = service::connect_channel(&self.db_pool, channel).await?;
-            // PutChannel returns the masked channel. Carry the typed test result alongside it
-            // so the desktop never has to repeat a provider call after the commit.
-            let mut response = Response::new(saved);
-            let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
-            report.set_sensitive(true);
-            response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
-            return Ok(response);
+        let meta = request.metadata().get_bin("kompress-selection-bin")
+            .and_then(|value| value.to_bytes().ok())
+            .and_then(|bytes| Selection::decode(bytes).ok())
+            .ok_or_else(postman::changed)?;
+        let channel = request.get_ref().channel.clone().ok_or_else(postman::changed)?;
+        let selection = service::Selection::read(meta)?;
+        if selection.change == Change::Rename {
+            return Ok(Response::new(service::rename(&self.db_pool, &channel, &selection).await?));
         }
-        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
+        let writer = if selection.fetch_waiting() {
+            Some(self.authorize_import(&request, &channel.profile_name).await.map_err(|_| service::waiting_failed())?)
+        } else {
+            None
+        };
+        let (saved, test) = service::connect_channel(
+            &self.db_pool, channel, selection, writer.as_ref().map(|writer| (&self.indexer_tx, writer)),
+        ).await?;
+        let mut response = Response::new(saved);
+        let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
+        report.set_sensitive(true);
+        response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
+        Ok(response)
     }
 
     async fn list_channels(
         &self,
         request: Request<ListChannelsRequest>,
     ) -> Result<Response<ListChannelsResponse>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        Ok(Response::new(ListChannelsResponse {
-            channels: service::list_channels(&self.db_pool, &request.get_ref().profile_name)
-                .await?,
-        }))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = &request.get_ref().profile_name;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        let schema = service::require_enabled(&mut tx, profile).await?;
+        let channels = storage::list_channels(&mut tx, schema).await?;
+        let mut response = Response::new(ListChannelsResponse {
+            channels: channels.iter().map(|channel| channel.to_proto(profile)).collect(),
+        });
+        for channel in channels {
+            let account = storage::account(&mut tx, &channel, role == rbac::SUPERADMIN).await?;
+            response.metadata_mut().append_bin("kompress-account-bin",
+                tonic::metadata::MetadataValue::from_bytes(&account.encode_to_vec()));
+        }
+        Ok(response)
     }
 
     async fn delete_channel(
@@ -361,6 +421,14 @@ impl Einvoicing for EinvoicingService {
         request: Request<GetReceivedDocumentRequest>,
     ) -> Result<Response<GetReceivedDocumentResponse>, Status> {
         let input = request.get_ref();
+        if let Some(source) = request.metadata().get("kompress-delivery-xml") {
+            if source != "1" {
+                return Err(postman::changed());
+            }
+            self.delivery_source(&request, &input.profile_name, input.id).await?;
+            let xml = service::delivery_xml(&self.db_pool, input).await?;
+            return Ok(Response::new(GetReceivedDocumentResponse { xml, ..Default::default() }));
+        }
         self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;

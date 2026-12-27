@@ -315,7 +315,10 @@ impl Inbox<'_> {
         match self.take_up(id).await {
             Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
-            Ok(Taken::Busy) => return,
+            Ok(Taken::Busy) => {
+                response.failures.push(failed(changed().message().into()));
+                return;
+            }
             Err(error) => {
                 response.failures.push(failed(error));
                 return;
@@ -366,7 +369,11 @@ impl Inbox<'_> {
                 }
             }
         };
-        match self.finish(kept).await.map_err(message)? {
+        let settlement = Settlement {
+            db: self.db, indexer: self.indexer, writer: self.writer, profile: self.profile,
+            schema_id: self.schema_id, channel: self.channel,
+        };
+        match settlement.finish(kept).await.map_err(message)? {
             Some(document) => Ok(Taken::Finished(document)),
             None => match self.progress(id).await.map_err(message)? {
                 Progress::Settled => Ok(Taken::Settled),
@@ -406,7 +413,19 @@ impl Inbox<'_> {
         storage::keep_received(&mut tx, received).await?;
         write_transaction::commit(tx, Some(self.writer.actor)).await
     }
+}
 
+// Completing an already kept document needs no new provider access.
+struct Settlement<'a> {
+    db: &'a DatabaseContext,
+    indexer: &'a mpsc::Sender<IndexCommand>,
+    writer: &'a xml::Writer,
+    profile: &'a str,
+    schema_id: i64,
+    channel: &'a Channel,
+}
+
+impl Settlement<'_> {
     /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
@@ -492,6 +511,10 @@ pub(in crate::modules::einvoicing) async fn import_again(
 ) -> Result<api::ReceivedDocument, Status> {
     let profile = &request.profile_name;
     let (schema, channel) = service::load_channel(db, profile, &request.channel).await?;
+    let settlement = Settlement { db, indexer, writer, profile, schema_id: schema, channel: &channel };
+    if let Some(document) = settlement.finish(request.id).await? {
+        return Ok(document);
+    }
     let (document, pending) = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         storage::lock_receiver(&mut tx, schema, &channel).await?;
