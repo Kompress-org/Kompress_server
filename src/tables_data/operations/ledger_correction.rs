@@ -419,7 +419,7 @@ async fn correct_attempt(
         };
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-            false, &[], None, Some(actor), Some(&mut tx),
+            false, &[], None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
             put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }

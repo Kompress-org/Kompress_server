@@ -89,7 +89,7 @@ impl Results {
 
     pub(in crate::tables_data::operations) async fn events(
         mut self,
-        tx: &mut Transaction<'_, Postgres>,
+        tx: &mut super::super::row_batch::TransactionScope<'_, '_>,
         touched: TouchedTargets,
         writer: TouchedTarget,
         pool: &sqlx::PgPool,
@@ -111,7 +111,7 @@ impl Results {
                 }
             }
         }
-        let inputs = capabilities::registry().record_inputs(tx, &candidates).await?;
+        let inputs = capabilities::registry().record_inputs(tx.as_mut(), &candidates).await?;
         let mut events = Vec::new();
         for (key @ (table, row), cells) in self.cells {
             let mut ledger_columns = ledgers.remove(&key).unwrap_or_default();
@@ -135,7 +135,7 @@ impl Results {
                 actor,
                 indexer,
             };
-            Box::pin(capabilities::registry().record_event(tx, table, row, event)).await?;
+            capabilities::registry().record_event(tx, table, row, event).await?;
         }
         Ok(())
     }

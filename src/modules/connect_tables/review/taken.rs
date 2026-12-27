@@ -11,6 +11,7 @@ use crate::{
     error::database,
     tables_data::{
         grpc::{UserTablePreferences, table_preferences_on},
+        operations::row_batch::TransactionScope,
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
@@ -471,21 +472,25 @@ fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
     Ok(values)
 }
 
-pub(in crate::modules::connect_tables) async fn record_event(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+// Split the rare prepare/seal paths out of the hot saved-row future so
+// their stack slots are not reserved during every ordinary follow save.
+pub(in crate::modules::connect_tables) fn record_event(
+    transaction: &mut TransactionScope<'_, '_>,
     table: i64,
     row: i64,
     event: &mut RecordEvent<'_>,
-) -> Result<()> {
-    if let RecordEvent::Saved {
+) -> impl Future<Output = Result<()>> {
+    let RecordEvent::Saved {
         mutation,
         origin,
         previous,
         pool,
         actor,
         indexer,
-    } = event
-    {
+    } = event else {
+        return futures::future::Either::Right(Box::pin(prepare_or_seal(transaction, table, row, event)));
+    };
+    futures::future::Either::Left(Box::pin(async move {
         let (posted_by, changed) = match *origin {
             SaveOrigin::Direct => (None, None),
             SaveOrigin::Indirect { writer, ledger_columns } => (
@@ -502,8 +507,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                    WHERE i.connection_id = c.id AND f.table_definition_id = $1 AND f.physical_name = ANY($2)
                ))
              ORDER BY c.id FOR SHARE OF c",
-        ).bind(table).bind(changed).fetch_all(&mut **tx).await.map_err(database)?;
+        ).bind(table).bind(changed).fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
         for (connection, profile, Json(def)) in definitions {
+            let tx = transaction.as_mut();
             let mut relations = HashMap::new();
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
@@ -550,6 +556,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 scope
             };
             for source in sources {
+                let tx = transaction.as_mut();
                 let taken = {
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
                     store.lock(need(&def.source)?.id, source).await?;
@@ -660,14 +667,23 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 };
                 let actor = actor.unwrap_or(taken.actor);
                 relations = sync(
-                    tx, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
+                    transaction, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
                     relations,
                 )
                 .await?;
             }
         }
-        return Ok(());
-    }
+        Ok(())
+    }))
+}
+
+async fn prepare_or_seal(
+    transaction: &mut TransactionScope<'_, '_>,
+    table: i64,
+    row: i64,
+    event: &mut RecordEvent<'_>,
+) -> Result<()> {
+    let tx = transaction.as_mut();
     let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
         "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
@@ -711,7 +727,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             let actor = taken.actor;
             sync(
-                tx,
+                transaction,
                 pool,
                 &indexer,
                 &scope,
@@ -789,9 +805,9 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             unlock(tx, connection, taken.source).await?;
-            plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &mut relations)
-                .await?;
-            taken.lock(tx, connection, &scope.definition, &mut relations).await?;
+            relations = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
+                FOLLOWING.try_with(Clone::clone).unwrap_or_default()).await?;
+            taken.lock(transaction.as_mut(), connection, &scope.definition, &mut relations).await?;
         }
     }
     Ok(())
@@ -806,11 +822,11 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
 }
 
 tokio::task_local! {
-    static FOLLOWING: BTreeMap<i64, i64>;
+    pub(super) static FOLLOWING: BTreeMap<i64, i64>;
 }
 
 async fn sync(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut TransactionScope<'_, '_>,
     pool: &sqlx::PgPool,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     scope: &Scope,
@@ -822,6 +838,7 @@ async fn sync(
     today: Option<jiff::civil::Date>,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
+    let tx = transaction.as_mut();
     let preferences = preferences(tx, &mut actor).await?;
     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
     store.today = match today {
@@ -841,7 +858,7 @@ async fn sync(
         refresh_dates: today.is_some(),
     };
     let plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
-    let mut relations = store.into_relations();
+    let relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
@@ -863,8 +880,7 @@ async fn sync(
         .await
         .map_err(database)?;
     }
-    FOLLOWING.scope(path, plan.apply_nested(tx, pool, indexer, scope, actor, &preferences, &mut relations)).await?;
-    Ok(relations)
+    plan.apply_nested(transaction, pool, indexer, scope, actor, preferences, relations, path).await
 }
 
 async fn unlock(db: &mut PgConnection, connection: i64, source: i64) -> Result<()> {

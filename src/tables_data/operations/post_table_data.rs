@@ -23,19 +23,7 @@ use super::value_overrides::OverrideWrite;
 pub(crate) use super::write_pipeline::ImportChanges;
 use super::write_pipeline::{WriteSchema, WriteTarget};
 
-pub(crate) enum TransactionScope<'pool, 'borrow> {
-    Owned(Transaction<'pool, Postgres>),
-    Borrowed(&'borrow mut Transaction<'pool, Postgres>),
-}
-
-impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
-    pub(crate) fn as_mut(&mut self) -> &mut Transaction<'pool, Postgres> {
-        match self {
-            Self::Owned(transaction) => transaction,
-            Self::Borrowed(transaction) => transaction,
-        }
-    }
-}
+use super::row_batch::TransactionScope;
 
 /// Inserts new record into a table with validation through associated scripts.
 ///
@@ -264,7 +252,7 @@ pub(crate) async fn insert_row_in_transaction(
     link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
     insert_row_in_transaction_with_options(
-        db_pool, transaction, insert, indexer_tx, link_display_cache, None,
+        db_pool, TransactionScope::Borrowed(transaction), insert, indexer_tx, link_display_cache, None,
     )
     .await
 }
@@ -273,7 +261,7 @@ pub(crate) async fn insert_row_in_transaction(
 /// `rows_written` for them before commit.
 pub(super) async fn insert_row_in_transaction_with_options(
     db_pool: &PgPool,
-    transaction: &mut Transaction<'_, Postgres>,
+    transaction: TransactionScope<'_, '_>,
     insert: TransactionalInsert<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,
@@ -297,41 +285,47 @@ pub(super) async fn insert_row_in_transaction_with_options(
     .await
 }
 
-async fn post_table_data_attempt(
-    db_pool: &PgPool,
-    profile_name: String,
+enum PostStage {
+    Early(PostTableDataResponse),
+    Ready(Box<PreparedPost>),
+}
+
+struct PreparedPost {
+    table_id: i64,
+    table_name: String,
+    script_fetch_ms: u128,
+    timings: super::write_pipeline::ScriptTimings,
+    insert_ms: u128,
+    quantity_reconciliation_ms: u128,
+    pending: super::write_pipeline::PendingFinish,
+    results: super::live_results::Results,
+    touched_ledger_targets: crate::ledgers::TouchedTargets,
+    capability_output: Vec<crate::capabilities::ModuleWriteOutput>,
+}
+
+// Kept separate from `post_table_data_attempt` so this phase finishes and is
+// off the stack before linked saves run through `record_event`.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_post(
+    tx: &mut Transaction<'_, Postgres>,
+    owns_transaction: bool,
+    profile_name: &str,
     table_name: String,
     mut input: IncomingRow<'_>,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
-    capability_options: Option<crate::capabilities::RowOptions>,
+    capability_options: Option<&crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-    idempotency: Option<PostIdempotency>,
+    idempotency: Option<&PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
-    external_transaction: Option<&mut Transaction<'_, Postgres>>,
-) -> Result<PostTableDataResponse, Status> {
-    let request_started = Instant::now();
-
-    // Execute validation scripts and every resulting write in one transaction. Bulk/import
-    // callers lend us their transaction; ordinary single-row posts own and commit one here.
-    let owns_transaction = external_transaction.is_none();
-    let mut transaction = match external_transaction {
-        Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
-    };
-    let transaction_started = Instant::now();
-    let pre_transaction_ms = request_started.elapsed().as_millis();
-    let tx = transaction.as_mut();
-
+) -> Result<PostStage, Status> {
     // Fetch schema and table metadata inside the transaction, after the table
     // definition is locked, so the row is checked against the definition it is
     // written under.
-    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
-        &profile_name,
+        profile_name,
         &table_name,
     )
     .await?;
@@ -402,10 +396,10 @@ async fn post_table_data_attempt(
         parsed.add_mapped_links(tx, found).await?;
     }
     let qualified_table = table_def.source.read_sql();
-    let capability_values = capability_options.as_ref().map(|options| options.values());
+    let capability_values = capability_options.map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
-        profile_name: &profile_name,
+        profile_name,
         table_definition_id: table_def.id,
         table_name: &table_name,
         qualified_table: &qualified_table,
@@ -480,7 +474,7 @@ async fn post_table_data_attempt(
         WriteTarget::Insert
     };
     let resolved_row = parsed.resolve(tx, target, &accepted, restore_terms).await?;
-    if let Some(idempotency) = &idempotency {
+    if let Some(idempotency) = idempotency {
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
                (actor_id, idempotency_key, profile_name, table_name, request_hash)
@@ -488,7 +482,7 @@ async fn post_table_data_attempt(
                ON CONFLICT (actor_id, idempotency_key) DO NOTHING"#,
             idempotency.actor_id,
             idempotency.key,
-            &profile_name,
+            profile_name,
             &table_name,
             &idempotency.request_hash,
         )
@@ -531,7 +525,7 @@ async fn post_table_data_attempt(
             };
             // Returning drops an owned transaction (which SQLx rolls back). This path is never
             // used by an import transaction because staged rows do not carry idempotency keys.
-            return Ok(PostTableDataResponse {
+            return Ok(PostStage::Early(PostTableDataResponse {
                 success: true,
                 message: crate::i18n::text("server-final-8cc6a63a691d").into(),
                 inserted_id,
@@ -543,7 +537,7 @@ async fn post_table_data_attempt(
                     inserted_id,
                 )
                 .await?,
-            });
+            }));
         }
     }
     let evaluated = resolved_row.evaluate(tx).await?;
@@ -552,7 +546,7 @@ async fn post_table_data_attempt(
         if let Some(review) = duplicate_review.take()
             && evaluated.review_duplicate(tx, review).await?
         {
-            return Ok(PostTableDataResponse::default());
+            return Ok(PostStage::Early(PostTableDataResponse::default()));
         }
     } else if duplicate_review.is_some() {
         // Review postings only after their inputs settle. An omitted child
@@ -591,7 +585,7 @@ async fn post_table_data_attempt(
     if let Some((changes, index)) = import_changes {
         changes.push(tx, stored, index, import_assertions.unwrap()).await?;
         changes.schema = Some(table_def);
-        return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
+        return Ok(PostStage::Early(PostTableDataResponse { success: true, inserted_id, ..Default::default() }));
     }
     let quantity_reconciliation_started = Instant::now();
     let mut results = super::live_results::Results::default();
@@ -609,7 +603,7 @@ async fn post_table_data_attempt(
         sqlx::query("RELEASE SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         if omit {
-            return Ok(PostTableDataResponse::default());
+            return Ok(PostStage::Early(PostTableDataResponse::default()));
         }
     }
     let row_revision = stored.revision(tx).await?;
@@ -639,6 +633,77 @@ async fn post_table_data_attempt(
         stock.finish(&mut **tx, &touched_ledger_targets.rows).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
+    Ok(PostStage::Ready(Box::new(PreparedPost {
+        table_id: table_def.id,
+        table_name,
+        script_fetch_ms: table_def.script_fetch_ms,
+        timings,
+        insert_ms,
+        quantity_reconciliation_ms,
+        pending: stored.into_pending(),
+        results,
+        touched_ledger_targets,
+        capability_output,
+    })))
+}
+
+async fn post_table_data_attempt(
+    db_pool: &PgPool,
+    profile_name: String,
+    table_name: String,
+    input: IncomingRow<'_>,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    queue_index_update: bool,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    capability_options: Option<crate::capabilities::RowOptions>,
+    selected_by_user_id: Option<Uuid>,
+    idempotency: Option<PostIdempotency>,
+    link_display_cache: Option<&mut LinkDisplayCache>,
+    external_transaction: Option<TransactionScope<'_, '_>>,
+) -> Result<PostTableDataResponse, Status> {
+    let request_started = Instant::now();
+
+    // Execute validation scripts and every resulting write in one transaction. Bulk/import
+    // callers lend us their transaction; ordinary single-row posts own and commit one here.
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => transaction,
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
+    };
+    let transaction_started = Instant::now();
+    let pre_transaction_ms = request_started.elapsed().as_millis();
+    let prepared = match Box::pin(prepare_post(
+        transaction.as_mut(),
+        owns_transaction,
+        &profile_name,
+        table_name,
+        input,
+        user_timezone,
+        phone_country,
+        capability_options.as_ref(),
+        selected_by_user_id,
+        idempotency.as_ref(),
+        link_display_cache,
+    ))
+    .await?
+    {
+        PostStage::Early(response) => return Ok(response),
+        PostStage::Ready(prepared) => prepared,
+    };
+    let PreparedPost {
+        table_id,
+        table_name,
+        script_fetch_ms,
+        timings,
+        insert_ms,
+        quantity_reconciliation_ms,
+        pending,
+        results,
+        touched_ledger_targets,
+        capability_output,
+    } = *prepared;
+    let inserted_id = pending.id;
 
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
@@ -648,11 +713,12 @@ async fn post_table_data_attempt(
         actor: selected_by_user_id,
         indexer: indexer_tx,
     };
-    Box::pin(crate::capabilities::registry().record_event(tx, table_def.id, inserted_id, event)).await?;
+    crate::capabilities::registry().record_event(&mut transaction, table_id, inserted_id, event).await?;
     results.events(
-        tx, touched_ledger_targets, (table_def.id, inserted_id), db_pool, selected_by_user_id, indexer_tx,
+        &mut transaction, touched_ledger_targets, (table_id, inserted_id), db_pool, selected_by_user_id, indexer_tx,
     ).await?;
-    let committed = stored.finish(tx, &profile_name).await?;
+    let tx = transaction.as_mut();
+    let committed = pending.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query!(
@@ -688,7 +754,7 @@ async fn post_table_data_attempt(
         warn!(
             pre_transaction_ms,
             transaction_ms = transaction_started.elapsed().as_millis(),
-            script_fetch_ms = table_def.script_fetch_ms,
+            script_fetch_ms,
             script_execution_ms = timings.execution_ms,
             script_context_ms = timings.context_ms,
             script_engine_ms = timings.engine_ms,
