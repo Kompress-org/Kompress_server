@@ -3505,3 +3505,7 @@ server-connect-seal-target = Choose a table outside the document. Records in { $
 server-link-condition-mismatch = The row chosen in "{ $v0 }" does not belong to the one in "{ $v1 }". Choose another row or change "{ $v1 }".
 server-link-condition-definition = Invalid condition on "{ $v0 }.{ $v1 }" for "{ $v2 }" and "{ $v3 }". Use stored links to the same table. Choose a different local link and specify each linked column once.
 server-link-condition-used = Cannot remove "{ $v0 }". The link "{ $v1 }.{ $v2 }" uses it in a condition.
+server-document-rule-invalid = Choose an existing posting, a current state and a final state for this table.
+server-document-rule-changed = The closing rule or the record changed. Open the draft again before issuing it.
+server-document-closed = This record is already closed. You can open the issued document.
+server-document-one-posting = To close this record, it must have exactly one linked posting. No document was issued.

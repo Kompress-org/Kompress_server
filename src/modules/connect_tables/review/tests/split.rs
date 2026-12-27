@@ -408,7 +408,7 @@ async fn follow(pool: PgPool) {
     assert_eq!(parts(second).await, unchanged);
     let mut tx = f.api.db.begin().await.unwrap();
     record_event(
-        &mut tx,
+        &mut crate::tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
         table,
         unchanged[0].0,
         &mut crate::capabilities::contracts::RecordEvent::Sealed {

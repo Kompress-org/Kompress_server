@@ -21,6 +21,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.follow && def.groups[0].each.is_some() && def.groups[0].each_of.is_none() {
         return Err(invalid());
     }
+    if def.seal_source && (!def.follow || !def.groups.iter().flat_map(|g| &g.targets).any(|t| !t.on_seal.is_empty())) {
+        return Err(invalid());
+    }
     let mut changes = Changes::default();
     let mut scope = Scope {
         catalog,

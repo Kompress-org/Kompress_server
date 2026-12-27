@@ -1,6 +1,7 @@
 pub(crate) mod autogenerate;
 pub(crate) mod blueprint;
 mod format;
+mod issue;
 pub mod grpc;
 pub(crate) mod lifecycle;
 mod repo;

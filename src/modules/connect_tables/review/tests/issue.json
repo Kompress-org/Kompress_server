@@ -1,0 +1,56 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "sales",
+  "modules": ["connect_tables", "documents_text"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [{
+      "name": "Electronic delivery",
+      "follow": true,
+      "seal_source": true,
+      "source": {"name": "orders"},
+      "conditions": [{"column": {"name": "State"}, "values": ["k"]}],
+      "groups": [{
+        "key": "root", "main": "draft",
+        "targets": [
+          {
+            "key": "draft", "table": {"name": "outbox"}, "can_create": true,
+            "pairs": [{"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Number"}}}}]
+          },
+          {
+            "key": "decision", "table": {"name": "decisions"},
+            "find": [{"pairs": [{"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+            "on_seal": [{"column": {"name": "Value"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fs"}}}}}],
+            "seal_date": {"name": "Day"}
+          }
+        ]
+      }]
+    }]
+  },
+  "tables": [
+    {"name": "orders", "columns": [
+      {"name": "Number", "field_type": "text"},
+      {"name": "Note", "field_type": "text"},
+      {"name": "State", "field_type": "enum_ledger(e, k, f, s, fs!)"}
+    ]},
+    {"name": "decisions", "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true, "unique": true},
+      {"name": "Day", "field_type": "date", "required": true},
+      {"name": "Value", "field_type": "text", "ledger_postings": [
+        {"link_column": "Order", "target_column": "State", "date_column": "Day"}
+      ]}
+    ]},
+    {"name": "goods", "root_table": "orders", "lifecycle_policy": {"owner_link_column": "Order"}, "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Item", "field_type": "text"}
+    ]},
+    {"name": "outbox", "columns": [{"name": "Number", "field_type": "text"}]},
+    {"name": "payments", "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Amount", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+    ]}
+  ]
+}

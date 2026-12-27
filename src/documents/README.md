@@ -181,3 +181,9 @@ cargo test -p server --features full --lib capabilities::storage_contract_tests
 cargo test -p server --features full --test document_data_lifecycle
 cargo test -p server --features full --test module_table_registration
 ```
+
+### Closing a record on issue
+
+An enabled template can have an \`issue_closure\` with \`state_column\`, \`when_state\`, \`posting_table\`, \`link_column\`, \`posting_column\` and \`final_state\`. The table must have one dated posting through a unique link to this root. The condition and final value are options of the same enum ledger. Only the final value may have the final mark.
+
+Documents → Templates shows this setting for the template enabled in the current profile. A layout update keeps it. The draft returns the action only when the saved state matches. The person confirms the action they saw. A changed action requires review. The server locks the root, checks the reviewed sources and writes the output, dated posting and permanent seal in one transaction. Other states issue a copy. A second issue on a closed record is refused. A following connection can separately enable \`seal_source\` to apply the same seal after its destination is accepted.

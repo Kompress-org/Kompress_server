@@ -119,6 +119,11 @@ async fn generate(
         }
         let qualified = load(&mut **tx, root).await?.read_sql();
         for root_record in roots {
+            if crate::tables_data::operations::row_lifecycle::FINAL_POSTING
+                .try_with(|closing| closing.root == (root, root_record)).unwrap_or(false)
+            {
+                continue;
+            }
             // Lock the root so concurrent writes of one invoice create only one document.
             let deleted: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT deleted FROM {qualified} WHERE id = $1 FOR UPDATE"
