@@ -1063,7 +1063,7 @@ async fn run_attempt(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.copies, owner_review,
+            (authorized_table_id, request.id), already_preserved, &edit.copies, owner_review,
         ).await?;
     }
 

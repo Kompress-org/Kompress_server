@@ -610,7 +610,8 @@ impl DerivedModel {
                 crate::i18n::status_args(tonic::Code::InvalidArgument, key, &args),
                 "server-import-value-required",
                 &label,
-                Some(String::new()),
+                // The linked record lacks a value. The file supplied the link.
+                matches!(input, Input::SameRow(_)).then(String::new),
                 message,
             );
             if let Some(check) = check {

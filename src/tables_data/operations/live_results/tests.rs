@@ -748,6 +748,7 @@ async fn incomplete_money_sum_includes_rows_in_another_currency(pool: sqlx::PgPo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("basket", vec![column("name", "text"), row_money("total"), row_money("low"), row_money("high")]).await;
@@ -755,6 +756,7 @@ async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::
     for (name, operation) in [("total", "sum"), ("low", "min"), ("high", "max")] {
         f.formula("basket", name, &format!(r#"(steel_related_aggregate "{operation}" "item" "price" "item")"#)).await;
     }
+    calculated_checks::reader(&f, crate::auth::rbac::profile_object(PROFILE)).await;
     let basket = f.insert("basket", vec![("name", text("School"))]).await;
     assert_eq!(f.read("basket", basket, "total").await, "");
     f.update("basket", basket, vec![("denomination", text("JPY"))]).await;
@@ -767,11 +769,13 @@ async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::
     assert_eq!(f.read("basket", basket, "total").await, "10");
     assert_eq!(f.read("basket", basket, "low").await, "3");
     assert_eq!(f.read("basket", basket, "high").await, "7");
-    let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("4"))]).await.unwrap_err();
-    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
     // The same number in another currency is also a mixed sum.
-    let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("3"))]).await.unwrap_err();
-    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+    for price in ["4", "3"] {
+        let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur(price))]).await.unwrap_err();
+        assert!(["total", "low", "high"].iter().any(|column| error.message().ends_with(&format!(
+            "In table basket: Script execution failed for '{column}': Cannot combine different currencies in 'item.price'."
+        ))), "{error}");
+    }
     f.update("item", second, vec![("price", yen("9"))]).await;
     assert_eq!(f.read("basket", basket, "total").await, "16");
     f.delete("item", first).await;

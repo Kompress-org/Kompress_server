@@ -22,6 +22,7 @@ const REASON: &str = "calculated-check";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckSite {
     Current,
+    New,
     Dependent(i64),
 }
 
@@ -52,7 +53,7 @@ pub(crate) fn is_failure(status: &Status) -> bool {
 impl Reason {
     fn message(self, original: &Status, table: &str, column: &str, disclose: bool) -> String {
         use crate::i18n::text_args;
-        let mut args = vec![("table", table.to_owned()), ("label1", column.to_owned())];
+        let mut args = vec![("table", table.to_owned()), ("column", column.to_owned())];
         let key = match self {
             Self::TooShort(limit, mode) | Self::TooLong(limit, mode) => {
                 let unit = match mode {
@@ -61,14 +62,14 @@ impl Reason {
                     _ => "server-import-unit-characters",
                 };
                 args.push(("limit", limit.to_string()));
-                args.push(("label2", text_args(unit, &[])));
+                args.push(("unit", text_args(unit, &[])));
                 if matches!(self, Self::TooLong(..)) { "server-calculated-long" } else { "server-calculated-short" }
             }
             Self::Allowed => "server-calculated-option",
             Self::Empty => "server-calculated-empty",
             Self::Required => "server-calculated-required",
             Self::Range => "server-calculated-range",
-            Self::Type if original.code() != Code::InvalidArgument => "server-calculated-type",
+            Self::Type => "server-calculated-type",
             Self::Formula if original.code() == Code::Internal => "server-calculated-formula",
             Self::Unique => "server-calculated-unique",
             // Keep the original character and position, mask, linked row,
@@ -80,10 +81,14 @@ impl Reason {
             Self::MissingInput => "server-calculated-input",
             Self::Combination => "server-calculated-combination",
             Self::Mask | Self::Pattern => "server-calculated-format",
-            Self::Type => "server-calculated-type",
             Self::Formula => "server-calculated-formula",
         };
-        text_args(key, &args)
+        let mut message = text_args(key, &args);
+        if disclose && matches!(self, Self::Range | Self::Type) {
+            message.push('\n');
+            message.push_str(original.message());
+        }
+        message
     }
 }
 
@@ -385,8 +390,12 @@ pub(crate) async fn reject<T>(
         ("inputs", serde_json::to_string(&highlight).map_err(internal)?),
         ("table", owner),
     ];
+    if output.is_none() {
+        args.push(("columnLabelKey", "server-calculated-value".into()));
+    }
     let key = match site {
         CheckSite::Current => "server-calculated-check",
+        CheckSite::New => "server-calculated-new",
         CheckSite::Dependent(id) => record_key(tx, role.as_deref(), table, id, &mut args).await?,
     };
     Err(failure(status_args(code, key, &args), problem))

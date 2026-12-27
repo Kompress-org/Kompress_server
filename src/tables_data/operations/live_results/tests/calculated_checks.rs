@@ -560,14 +560,19 @@ async fn calculation_type_range_and_execution_failures_are_distinct(pool: sqlx::
     let f = Fixture::new(pool).await;
     f.define("Totals", vec![column("Input", "int"), column("Result", "int")]).await;
     reader(&f, rbac::profile_object(PROFILE)).await;
-    for (script, reason) in [
-        (r#"(decimal-div (steel_get_column "Input") 2)"#, "The result for Result in Totals has the wrong type."),
-        (r#"(decimal-add (steel_get_column "Input") 2147483647)"#, "Result in Totals is outside the allowed range."),
-        (r#"(decimal-div (steel_get_column "Input") 0)"#, "In table Totals: Script execution failed for 'Result':"),
+    for (script, reason, detail) in [
+        (r#"(decimal-div (steel_get_column "Input") 2)"#, "The result for Result in Totals has the wrong type.",
+            Some("does not fit a int column")),
+        (r#"(decimal-add (steel_get_column "Input") 2147483647)"#, "Result in Totals is outside the allowed range.",
+            Some("number too large to fit in target type")),
+        (r#"(decimal-div (steel_get_column "Input") 0)"#, "In table Totals: Script execution failed for 'Result':", None),
     ] {
         f.formula("Totals", "Result", script).await;
         let error = f.import(vec![("Totals", vec![import_row([("Input", int(1))])])]).await.unwrap_err();
         assert!(error.message().starts_with(reason), "{error}");
+        if let Some(detail) = detail {
+            assert!(error.message().ends_with(detail), "{error}");
+        }
     }
 }
 
@@ -591,7 +596,9 @@ async fn required_copied_link_keeps_the_record_and_description(pool: sqlx::PgPoo
     let id = f.insert("Cenniky", vec![("Label", text("A"))]).await;
     let error = f.import(vec![("Polozky", vec![import_row([("Cennik", link(id))])])]).await.unwrap_err();
     assert_eq!(error.message(), format!("In table Polozky: Cennik → Cenniky:{id} has no Cena, and Suma needs it\nDoplňte cenu.\nNot filled in on Cennik → Cenniky: Cena."));
-    assert_eq!(import_row_problem(&error).unwrap().column, "Cennik");
+    let problem = import_row_problem(&error).unwrap();
+    assert_eq!(problem.column, "Cennik");
+    assert_eq!(problem.received, None);
 }
 
 #[sqlx::test(migrations = false)]
@@ -796,4 +803,84 @@ async fn empty_lookup_through_a_linked_formula_names_the_editable_source(pool: s
     reader(&f, rbac::table_object(PROFILE, "contacts")).await;
     let error = f.import(rows()).await.unwrap_err();
     assert_eq!(error.message(), "Doplňte meno.\nNot filled in on Order → orders → Buyer → contacts: Name.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn connected_and_restored_inserts_name_the_new_record(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("Dodavky", vec![column("Number", "text"), column("Termin", "text"), column("Review", "text")]).await;
+    review(&f, "Dodavky", r#"(if (has-var? "Termin") "ok" "bad")"#, "Doplňte termín").await;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
+        .bind(f.ids("Dodavky").await.1).execute(f.pool.pool()).await.unwrap();
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let number = f.physical("Dodavky", "Number").await;
+    let date = f.physical("Dodavky", "Termin").await;
+    let terms = crate::tables_data::operations::copied_fields::Plan::default();
+    let mut batch = f.batch().await;
+    let insert = |row| TransactionalInsert {
+        profile_name: PROFILE.into(), table_name: "Dodavky".into(), actor: Uuid::nil(),
+        row, user_timezone: "UTC".into(), phone_country: None,
+    };
+    for id in 1..=3 {
+        let data = PhysicalRow::from_storage([
+            (number.clone(), Cell::Text(id.to_string())), (date.clone(), Cell::Text("Friday".into())),
+        ].into());
+        batch.insert(insert(IncomingRow::Connected(data))).await.unwrap();
+    }
+    let missing = PhysicalRow::from_storage([(number, Cell::Text("4".into()))].into());
+    let expected = "The change cannot be saved because of a new record in Dodavky.\nDoplňte termín.\nNot filled in: Termin.";
+    let error = batch.insert(insert(IncomingRow::Connected(missing.clone()))).await.unwrap_err();
+    assert_eq!(error.message(), expected);
+    drop(batch);
+    let restored = IncomingRow::Restore { data: missing, modes: Default::default(), terms: &terms };
+    let error = f.batch().await.insert(insert(restored)).await.unwrap_err();
+    assert_eq!(error.message(), expected);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx::PgPool) {
+    use crate::tables_data::operations::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction};
+    use crate::tables_data::operations::row_batch::MappedLinks;
+
+    let f = Fixture::new(pool).await;
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: PROFILE.into(), table_name: "Dodavky".into(),
+        columns: vec![column("Number", "text"), column("Termin", "text"), column("Review", "text")],
+        row_display_columns: vec!["Number".into()],
+        ..Default::default()
+    }).await.unwrap();
+    review(&f, "Dodavky", r#"(if (has-var? "Termin") "ok" "bad")"#, "Doplňte termín").await;
+    let table = f.ids("Dodavky").await.1;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
+        .bind(table).execute(f.pool.pool()).await.unwrap();
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let open = f.insert("Dodavky", vec![("Number", text("A")), ("Termin", text("Friday"))]).await;
+    let id = f.insert("Dodavky", vec![("Number", text("D4")), ("Termin", text("Friday"))]).await;
+    let request = PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "Dodavky".into(), id,
+        expected_revision: f.revision("Dodavky", id).await,
+        data: [("Termin".to_owned(), cell(Kind::Empty(Default::default())))].into(),
+    };
+    let mapped = PhysicalRow::from_storage([(f.physical("Dodavky", "Termin").await, Cell::Empty)].into());
+    let copies = crate::tables_data::operations::copied_fields::Plan::default();
+    let restore = |root| UpdatePurpose::Restore {
+        open: (table, root), version: 1, already_preserved: false, copies: &copies, owner_review: None,
+    };
+    let reason = "Doplňte termín.\nNot filled in: Termin.";
+    let other = format!("The change cannot be saved because of record “D4” (no. {id}) in Dodavky.\n{reason}");
+    for (purpose, expected) in [
+        (UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview), other.as_str()),
+        (restore(open), other.as_str()),
+        (UpdatePurpose::CorrectLedgers([(table, open), (table, id)]), other.as_str()),
+        (restore(id), reason),
+        (UpdatePurpose::Edit, reason),
+    ] {
+        let error = put_table_data_attempt_with_transaction(
+            f.pool.pool(), request.clone(), &f.indexer, "UTC", None, false, &[], None,
+            Some(Uuid::nil()), None, purpose, None, None,
+        ).await.unwrap_err();
+        assert_eq!(error.message(), expected);
+    }
 }

@@ -454,6 +454,7 @@ impl<'a> ParsedWrite<'a> {
         target: WriteTarget<'a>,
         accepted: &'a HashMap<String, i64>,
         terms: Option<&copied_fields::Plan>,
+        check_site: CheckSite,
     ) -> Result<ResolvedRow<'a>, Status> {
         let schema = self.schema;
         let existing = match target {
@@ -587,7 +588,7 @@ impl<'a> ParsedWrite<'a> {
         }
         expose_link_versions(&mut effective, &links.versions);
         let row = RowWrite {
-            check_site: CheckSite::Current,
+            check_site,
             schema,
             existing,
             changes: self.data,

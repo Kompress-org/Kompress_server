@@ -15,6 +15,7 @@ use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::table_validation::calculated::CheckSite;
 use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -196,6 +197,7 @@ pub(crate) enum IncomingRow<'a> {
     /// Module mappings explicitly supply their inputs. Any mapped overridable
     /// value is manual, and unmapped outputs are computed by the server.
     MappedInputs(PhysicalRow<Cell>),
+    Connected(PhysicalRow<Cell>),
     MappedWithLinks(PhysicalRow<Cell>, &'a mut dyn MappedLinks),
 }
 
@@ -353,6 +355,10 @@ async fn prepare_post(
     let mut mapped_links = None;
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
+    let site = match &input {
+        IncomingRow::Connected(_) | IncomingRow::Restore { .. } => CheckSite::New,
+        _ => CheckSite::Current,
+    };
     let mut parsed = match input {
         IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
             reference_match = mode;
@@ -373,7 +379,7 @@ async fn prepare_post(
             restore_terms = Some(terms);
             table_def.parse((data, modes))?
         }
-        IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
+        IncomingRow::MappedInputs(data) | IncomingRow::Connected(data) => table_def.mapped_inputs(data)?,
         IncomingRow::MappedWithLinks(data, links) => {
             mapped_links = Some(links);
             table_def.mapped_inputs(data)?
@@ -473,7 +479,7 @@ async fn prepare_post(
     } else {
         WriteTarget::Insert
     };
-    let resolved_row = parsed.resolve(tx, target, &accepted, restore_terms).await?;
+    let resolved_row = parsed.resolve(tx, target, &accepted, restore_terms, site).await?;
     if let Some(idempotency) = idempotency {
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency

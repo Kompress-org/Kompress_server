@@ -391,6 +391,7 @@ pub(super) fn follow<'a, 'c: 'a>(
 /// Keep the original write's final callbacks while its
 /// deferred results and their readers are calculated in dependency order.
 pub(super) struct Saving<'a> {
+    pub(super) site: crate::table_validation::calculated::CheckSite,
     pub(super) import_index: Option<usize>,
     row: TouchedTarget,
     outputs: BTreeSet<Output>,
@@ -407,13 +408,14 @@ impl<'a> Saving<'a> {
         schema: &'a super::write_pipeline::WriteSchema,
         id: i64,
         changes: &PhysicalRow<Cell>,
+        site: crate::table_validation::calculated::CheckSite,
     ) -> Self {
         let mut outputs = schema.deferred.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
         if !schema.deferred.is_empty() {
             outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
         }
         Self {
-            import_index: None, row: (schema.id, id), outputs, readers: &schema.readers,
+            site, import_index: None, row: (schema.id, id), outputs, readers: &schema.readers,
             date_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.date)),
             rate_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.rate)),
             changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),

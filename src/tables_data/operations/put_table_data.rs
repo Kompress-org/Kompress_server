@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::table_validation::calculated::CheckSite;
 use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 
@@ -184,6 +185,7 @@ pub(super) async fn restore_row_in_transaction(
     indexer: &mpsc::Sender<IndexCommand>,
     phone_country: &str,
     from_version: i64,
+    open: crate::ledgers::TouchedTarget,
     already_preserved: bool,
     copies: &super::copied_fields::Plan,
     owner_review: Option<(i64, i64)>,
@@ -191,7 +193,7 @@ pub(super) async fn restore_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), Some(TransactionScope::Borrowed(tx)),
-        UpdatePurpose::Restore { version: from_version, already_preserved, copies, owner_review }, None, None,
+        UpdatePurpose::Restore { version: from_version, open, already_preserved, copies, owner_review }, None, None,
     )).await
 }
 
@@ -366,6 +368,7 @@ pub(super) enum UpdatePurpose<'a> {
     ModuleOrBatch,
     Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks),
     Restore {
+        open: crate::ledgers::TouchedTarget,
         owner_review: Option<(i64, i64)>,
         version: i64,
         already_preserved: bool,
@@ -587,7 +590,13 @@ async fn prepare_put(
     let target = WriteTarget::Update(ExistingRow {
         id: record_id, revision: current_revision, data: &current_row_data,
     });
-    let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms).await?;
+    let site = match purpose {
+        UpdatePurpose::Mapped(..) => CheckSite::Dependent(record_id),
+        UpdatePurpose::Restore { open, .. } | UpdatePurpose::CorrectLedgers([open, _])
+            if open != (table_def.id, record_id) => CheckSite::Dependent(record_id),
+        _ => CheckSite::Current,
+    };
+    let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms, site).await?;
     let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
     // Only the exchange can construct Received. Its binding is verified on
     // this transaction before commit, including for partial conflict imports.

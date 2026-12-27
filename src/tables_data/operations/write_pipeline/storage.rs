@@ -523,7 +523,7 @@ impl StoredRow<'_> {
         if let Some(effects) = review.effects.as_deref_mut() {
             effects.touched.extend(&balances.rows);
         }
-        let save = live_results::Saving::new(schema, self.id, &self.row.changes);
+        let save = live_results::Saving::new(schema, self.id, &self.row.changes, self.row.check_site);
         let key = (schema.id, self.id);
         let mut saves = BTreeMap::from([(key, save)]);
         let touched = live_results::Saving::follow(&mut saves, tx, changes, balances, actor, review).await?;
@@ -783,7 +783,7 @@ impl ImportChanges {
         let Self { schema, rows, changes, balances } = std::mem::take(self);
         let Some(schema) = schema else { return Ok(()) };
         let mut saves = rows.iter().map(|row| {
-            let mut save = live_results::Saving::new(&schema, row.id, &row.changes);
+            let mut save = live_results::Saving::new(&schema, row.id, &row.changes, CheckSite::Current);
             save.import_index = Some(row.index);
             ((schema.id, row.id), save)
         }).collect::<BTreeMap<_, _>>();

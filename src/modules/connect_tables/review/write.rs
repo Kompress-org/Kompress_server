@@ -120,7 +120,7 @@ impl Plan {
                         profile_name,
                         table_name,
                         actor,
-                        row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
+                        row: IncomingRow::Connected(PhysicalRow::from_storage(data)),
                         user_timezone: preferences.timezone.clone(),
                         phone_country: Some(preferences.phone_country.clone()),
                     })

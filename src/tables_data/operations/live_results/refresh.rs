@@ -156,11 +156,11 @@ impl Row {
         }
         let accepted = HashMap::new();
         let target = WriteTarget::Update(ExistingRow { id, revision, data: &before });
+        let site = saving.as_ref().map_or(CheckSite::Dependent(id), |save| save.site);
         let resolved = schema
             .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
-            .resolve(tx, target, &accepted, None)
+            .resolve(tx, target, &accepted, None, site)
             .await?;
-        let site = if saving.is_some() { CheckSite::Current } else { CheckSite::Dependent(id) };
         let evaluated = match output {
             Output::Rate => {
                 let input = match (dirty.rate_input, &saving) {
@@ -171,7 +171,7 @@ impl Row {
                 };
                 resolved.evaluate_rate(tx, input).await
             }
-            Output::Script(name) => resolved.evaluate_output(tx, name, actor, site).await,
+            Output::Script(name) => resolved.evaluate_output(tx, name, actor).await,
             Output::Posting(_) => unreachable!(),
         }?;
         let bound = evaluated.bind_result(tx, actor).await?;

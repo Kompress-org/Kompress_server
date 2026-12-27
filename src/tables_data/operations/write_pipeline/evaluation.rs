@@ -45,13 +45,11 @@ impl<'a> ResolvedRow<'a> {
     }
 
     pub async fn evaluate_output(
-        mut self,
+        self,
         tx: &mut Transaction<'_, Postgres>,
         name: &str,
         actor: Option<Uuid>,
-        site: CheckSite,
     ) -> Result<EvaluatedRow<'a>, Status> {
-        self.row.check_site = site;
         self.evaluate_selected(tx, Evaluation::Output(name), actor).await
     }
 
@@ -178,6 +176,10 @@ impl<'a> ResolvedRow<'a> {
             DerivationDecision::Empty => (Cell::Empty, ScriptLedgerEffects::default()),
             DerivationDecision::Run => {
                 let start = Instant::now();
+                let failure = |detail| crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-template-bd3109af328e",
+                    &[("v0", label.to_owned()), ("detail1", detail)],
+                );
                 let context = match snapshot::prepare_script_context(
                     tx,
                     script.id,
@@ -188,7 +190,7 @@ impl<'a> ResolvedRow<'a> {
                     linked,
                 ).await {
                     Err(status) if status.code() == tonic::Code::InvalidArgument => {
-                        return row.reject_calculation(tx, actor, name, Reason::Formula, status).await;
+                        return row.reject_calculation(tx, actor, name, Reason::Formula, failure(status.message().to_owned())).await;
                     }
                     result => result?,
                 };
@@ -202,12 +204,7 @@ impl<'a> ResolvedRow<'a> {
                             execution::ExecutionError::RuntimeError(_) => Reason::Formula,
                             execution::ExecutionError::TypeConversionError(_) => Reason::Type,
                         };
-                        let status = crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-bd3109af328e",
-                            &[("v0", label.to_owned()), ("detail1", error.to_string())],
-                        );
-                        return row.reject_calculation(tx, actor, name, reason, status).await;
+                        return row.reject_calculation(tx, actor, name, reason, failure(error.to_string())).await;
                     }
                 };
                 timings.engine_ms += engine_start.elapsed().as_millis();
