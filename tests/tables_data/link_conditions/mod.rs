@@ -463,3 +463,41 @@ async fn adding_a_link_and_its_two_later_columns_checks_both_conditions() {
     let err = f.post("orders", order(a)).await.unwrap_err();
     assert!(err.message().contains("Seller"), "{err}");
 }
+
+#[tokio::test]
+#[serial(db)]
+async fn a_table_with_the_buyer_before_the_address_and_its_profile_can_be_deleted() {
+    use common::proto::kompress::table_definition::{
+        DeleteProfileRequest, DeleteTableRequest, GetTableDeletionPlanRequest,
+    };
+    let f = definitions().await;
+    for table in ["invoices", "offers"] {
+        f.define(table, vec![column("Buyer", "link(firms)"), address()]).await;
+    }
+    let plan = server::table_definition::get_table_deletion_plan(
+        &f.pool,
+        GetTableDeletionPlanRequest {
+            profile_name: f.profile.clone(),
+            table_name: "invoices".into(),
+        },
+    )
+    .await
+    .unwrap();
+    server::table_definition::delete_table(
+        &f.pool,
+        DeleteTableRequest {
+            profile_name: f.profile.clone(),
+            table_name: "invoices".into(),
+            expected_table_revision: plan.table_revision,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    server::table_definition::delete_profile(
+        &f.pool,
+        DeleteProfileRequest { profile_name: f.profile.clone() },
+    )
+    .await
+    .unwrap();
+}
