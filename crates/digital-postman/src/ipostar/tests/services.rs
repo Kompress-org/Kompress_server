@@ -85,14 +85,16 @@ async fn directory_preserves_unknown_and_false() {
 #[tokio::test]
 async fn partial_account_and_notifications_preserve_numbers_and_dates() {
     let (url,server)=mock(vec![
- json(r#"{"state":"active","balanceCents":9700,"price":0.0400,"pct":80,"other":"secret-value"}"#),
+ json(r#"{"dic":2020123456,"sandbox":true,"name":{},"state":"active","balanceCents":9700,"price":0.0400,"pct":80,"other":"secret-value"}"#),
  json(r#"{"transactions":[{"at":"2026-12-01T10:00:00Z","amountCents":-10,"currency":"EUR"},null]}"#),
  json(r#"{"sent":4,"received":2,"consumption":null}"#),
  json(r#"[{"message":"Older","created_at":"2026-12-01T10:00:00Z"},{"message":"New","created_at":"2026-12-04T10:00:00Z"}]"#),
  Reply(204,"","")
  ]).await;
     let p = test_provider(&url);
-    let account = p.account_page(AccountSection::Credit).await.unwrap();
+    let (profile, account) = p.credit_profile(COMPANY).await.unwrap();
+    assert_eq!(profile.sandbox, Some(true));
+    assert!(profile.company_name.is_empty());
     assert!(account.incomplete);
     assert!(account.fields.iter().all(|s| !s.contains("secret-value")));
     let price = account.entries[0].price.as_ref().unwrap();

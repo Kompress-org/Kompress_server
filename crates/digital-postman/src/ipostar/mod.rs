@@ -282,6 +282,11 @@ impl<'a> Ipostar<'a> {
     }
 
     async fn profile(&self, expected: Option<&str>) -> Result<Test, Failure> {
+        let body = self.get(&["account"]).await?;
+        self.read_profile(expected, &body).await
+    }
+
+    async fn read_profile(&self, expected: Option<&str>, body: &str) -> Result<Test, Failure> {
         // /account's profile is not fully specified. Only accept an explicit
         // Peppol identity or the account's own Slovak tax identifier.
         #[derive(Deserialize)]
@@ -303,8 +308,8 @@ impl<'a> Ipostar<'a> {
             #[serde(alias = "peppolId")]
             peppol_id: Option<String>,
             dic: Option<Identifier>,
-            ico: Option<Identifier>,
-            name: Option<String>,
+            ico: Option<serde_json::Value>,
+            name: Option<serde_json::Value>,
             sandbox: Option<bool>,
         }
         #[derive(Deserialize)]
@@ -319,7 +324,7 @@ impl<'a> Ipostar<'a> {
             environment: Environment,
         }
 
-        let profile: Account = object(&self.get(&["account"]).await?)?;
+        let profile: Account = object(body)?;
         let participant_id = profile
             .peppol_id
             .filter(|id| !id.is_empty())
@@ -344,8 +349,9 @@ impl<'a> Ipostar<'a> {
                 Environment::Sandbox
             ),
         };
-        let company_id = profile.ico.map(Identifier::text).unwrap_or_default();
-        let company_name = profile.name.unwrap_or_default();
+        let company_id = profile.ico.and_then(|value| serde_json::from_value::<Identifier>(value).ok())
+            .map(Identifier::text).unwrap_or_default();
+        let company_name = profile.name.and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         if company_id.contains('\0') || company_name.contains('\0') {
             return Err(Failure::invalid_response());
         }

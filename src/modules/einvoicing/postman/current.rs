@@ -48,6 +48,14 @@ impl Current {
         Ok(provider)
     }
 
+    pub(super) async fn credit(&self, db: &DatabaseContext) -> Result<digital_postman::AccountPage, Status> {
+        let provider = super::connector(&self.channel)?;
+        let (account, page) = provider.credit_profile(&self.channel.participant_id).await.map_err(provider_failed)?;
+        super::verify_account(db, &self.profile, self.schema, &self.channel, account).await?;
+        self.ensure_current(db).await?;
+        Ok(page)
+    }
+
     pub(in crate::modules::einvoicing) async fn authorize_reader(&self, db: &DatabaseContext, role: &str) -> Result<(), Status> {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         rbac::authorize_catalogue_read_on(&mut connection, role, self.channel.table_id).await

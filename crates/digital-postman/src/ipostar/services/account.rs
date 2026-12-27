@@ -51,6 +51,16 @@ pub struct ReportedAmount {
 type Row = BTreeMap<String, Box<RawValue>>;
 
 impl Provider<'_> {
+    /// Validate the identity and read billing from the same answer.
+    pub async fn credit_profile(&self, participant: &str) -> Result<(crate::Test, AccountPage), Failure> {
+        let provider = self.native()?;
+        let body = provider.get(&["account"]).await?;
+        let profile = provider.read_profile(Some(participant), &body).await?;
+        let mut page = decode(AccountSection::Credit, &body);
+        page.fields.retain(|name| !name.contains(provider.api_key));
+        Ok((profile, page))
+    }
+
     pub async fn account_page(&self, section: AccountSection) -> Result<AccountPage, Failure> {
         let path: &[&str] = match section {
             AccountSection::Credit => &["account"],
@@ -120,6 +130,8 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
     let inner = outer
         .as_ref()
         .and_then(|row| row.get(list).or_else(|| row.get("items")));
+    let envelope_currency = outer.as_ref().and_then(|row| row.get("currency"))
+        .and_then(|v| serde_json::from_str::<String>(v.get()).ok());
     let payload = inner.map_or(body, |v| v.get());
     let rows = serde_json::from_str::<Vec<Box<RawValue>>>(payload).unwrap_or_else(|_| {
         if matches!(section, Credit | Monthly) {
@@ -140,7 +152,7 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
             continue;
         };
         let mut entry = AccountEntry::default();
-        let mut currency = None;
+        let mut currency = envelope_currency.clone();
         let mut numbers = Vec::new();
         for (key, raw) in &row {
             let input = raw.get();
@@ -231,7 +243,9 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
                         false
                     }
                 }
-                "id" | "ico" | "dic" | "name" | "peppolid" | "sandbox" => true,
+                "name" | "peppolid" => text().is_some(),
+                "ico" | "dic" | "id" => text().is_some() || input.parse::<u64>().is_ok(),
+                "sandbox" => input.parse::<bool>().is_ok(),
                 _ => false,
             };
             page.incomplete |= !read;

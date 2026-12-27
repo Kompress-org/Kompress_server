@@ -236,6 +236,17 @@ async fn authenticate<'a>(
         .account(&channel.participant_id)
         .await
         .map_err(provider_failed)?;
+    let sandbox = verify_account(db, profile, schema, channel, account).await?;
+    Ok((provider, Some(sandbox)))
+}
+
+async fn verify_account(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &Channel,
+    account: digital_postman::Test,
+) -> Result<bool, Status> {
     let sandbox = account.sandbox.ok_or_else(wrong_account)?;
     if !account
         .participant_id
@@ -250,7 +261,7 @@ async fn authenticate<'a>(
     pin_environment(&mut tx, schema, channel.id, environment(Some(sandbox))).await?;
     storage::lock_receiver(&mut tx, schema, channel).await?;
     tx.commit().await.map_err(crate::error::database)?;
-    Ok((provider, Some(sandbox)))
+    Ok(sandbox)
 }
 
 #[cfg(test)]

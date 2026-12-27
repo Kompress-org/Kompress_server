@@ -54,11 +54,12 @@ pub(in crate::modules::einvoicing) async fn page(
     if !rbac::may_manage_area(role, rbac::area::TABLE)? {
         current.authorize_reader(db, role).await?;
     }
-    let (provider, _) = current.provider(db).await?;
-    let page = provider
-        .account_page(section)
-        .await
-        .map_err(provider_failed)?;
+    let page = if section == AccountSection::Credit {
+        current.credit(db).await?
+    } else {
+        let (provider, _) = current.provider(db).await?;
+        provider.account_page(section).await.map_err(provider_failed)?
+    };
     let mut incomplete = page.incomplete;
     let entries = page
         .entries
