@@ -3493,3 +3493,10 @@ server-connect-sent = Doklad z tabulky { $table } již byl odeslán. Opravu zaev
 server-connect-final-letter = Písmeno je konečné. { server-connect-sent }
 server-connect-cycle = Upravte propojení { $name }. Jeho zápisy znovu spouštějí stejné propojení.
 server-connect-seal-target = Vyberte tabulku mimo doklad. Při zapečetění jsou záznamy v tabulce { $name } již uzamčené.
+
+server-connect-opening-previous = Před otevřením skladu propojte předchozí účetní období.
+server-connect-opening-local = Tabulka { $name } patří jednomu roku. Přenést lze pouze odkazy na společné tabulky.
+server-connect-opening-key = Doplňte číslo na každé kartě v předchozím roce.
+server-connect-opening-occupied = Číslo karty { $number } se již používá. Zkontrolujte oba roky.
+server-connect-opening-negative = Karta { $number } má v předchozím roce záporné množství.
+server-connect-opening-cost = Zkontrolujte nákupní cenu na kartě { $number }.

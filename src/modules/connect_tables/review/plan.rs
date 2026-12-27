@@ -63,7 +63,7 @@ pub(super) fn change(
 impl Plan {
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
-    fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values) -> Cell {
+    pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values) -> Cell {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
                 table: table.clone(),
@@ -74,7 +74,7 @@ impl Plan {
         link(row.unwrap_or(-(self.edits.len() as i64)))
     }
 
-    fn digest(&self, definition: &api::Connection) -> String {
+    pub(super) fn digest(&self, definition: &api::Connection) -> String {
         let mut hash = Sha256::new();
         hash.update(definition.encode_length_delimited_to_vec());
         hash.update(self.review.encode_length_delimited_to_vec());

@@ -15,6 +15,14 @@ use super::{
 
 pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes, Status> {
     let source = require(&def.source)?;
+    if let Some(o) = &def.opening {
+        if def.name.trim().is_empty() || def.follow || !def.groups.is_empty()
+            || !def.conditions.is_empty() || !def.year_dates.is_empty() {
+            return Err(invalid());
+        }
+        opening(catalog, source, o)?;
+        return Ok(Changes::default());
+    }
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
     }
@@ -260,4 +268,53 @@ fn required(catalog: &Catalog, table: i64, written: &HashSet<i64>) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn opening(catalog: &Catalog, card: &api::Table, o: &api::OpeningMapping) -> Result<(), Status> {
+    let receipt = require(&o.receipt)?;
+    if card.global || receipt.global || card.id == receipt.id || o.year_prefix.trim().is_empty() {
+        return Err(invalid());
+    }
+    let mut fields = HashSet::new();
+    for (table, field, ty) in [
+        (card, &o.number, FieldType::Text),
+        (card, &o.goods, FieldType::Text),
+        (card, &o.batch, FieldType::Text),
+        (card, &o.quantity, FieldType::Numeric),
+        (card, &o.reserved, FieldType::Numeric),
+        (card, &o.cost, FieldType::Money),
+        (card, &o.card_start_date, FieldType::Date),
+        (receipt, &o.receipt_quantity, FieldType::Numeric),
+        (receipt, &o.receipt_cost, FieldType::Money),
+        (receipt, &o.receipt_start_date, FieldType::Date),
+        (receipt, &o.year_label, FieldType::Text),
+    ] {
+        let c = catalog.column(require(field)?, table.id)?;
+        if c.field_type != ty || !fields.insert(c.id) {
+            return Err(problem("server-connect-type", &c.display_name));
+        }
+    }
+    let cost = catalog.column(require(&o.cost)?, card.id)?;
+    if cost.currency.is_none() || cost.currency != catalog.column(require(&o.receipt_cost)?, receipt.id)?.currency {
+        return Err(problem("server-connect-type", &cost.display_name));
+    }
+    let link = catalog.column(require(&o.receipt_card)?, receipt.id)?;
+    Type::link(card).fits(&Type::from(link), &link.display_name)?;
+    let mut written = HashSet::new();
+    for c in [require(&o.number)?, require(&o.batch)?, require(&o.card_start_date)?]
+        .into_iter().chain(&o.copy) {
+        catalog.column(c, card.id)?;
+        writable(catalog, c.id)?;
+        if !written.insert(c.id) || [&o.quantity, &o.cost, &o.reserved].iter().any(|v| v.as_ref() == Some(c)) {
+            return Err(invalid());
+        }
+    }
+    required(catalog, card.id, &written)?;
+    written.clear();
+    for field in [&o.receipt_card, &o.receipt_quantity, &o.receipt_cost, &o.receipt_start_date, &o.year_label] {
+        let id = require(field)?.id;
+        writable(catalog, id)?;
+        written.insert(id);
+    }
+    required(catalog, receipt.id, &written)
 }

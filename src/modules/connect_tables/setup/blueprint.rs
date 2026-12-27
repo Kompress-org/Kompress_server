@@ -64,7 +64,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<api::Connection>, Status> 
     defs.into_iter()
         .map(|def| {
             if def.name.trim().is_empty()
-                || def.groups.is_empty()
+                || (def.groups.is_empty() && def.opening.is_none())
                 || !names.insert(def.name.to_lowercase())
             {
                 return Err(invalid());

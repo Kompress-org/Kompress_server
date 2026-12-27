@@ -1,6 +1,7 @@
 mod data;
 mod evaluate;
 pub(crate) mod grpc;
+mod opening;
 mod plan;
 mod reduced;
 mod select;

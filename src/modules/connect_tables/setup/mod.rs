@@ -1,5 +1,7 @@
 pub(super) mod blueprint;
 mod catalog;
+mod opening;
+pub(super) use opening::previous_columns;
 mod provision;
 mod references;
 mod storage;

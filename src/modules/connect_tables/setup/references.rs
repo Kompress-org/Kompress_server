@@ -31,6 +31,22 @@ type Visitor<'a> = dyn FnMut(Reference<'_>, Role) -> Result<(), Status> + 'a;
 pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<(), Status> {
     let source = def.source.as_mut().ok_or_else(invalid)?;
     f(Reference::Table(source), Role::Existing)?;
+    if let Some(o) = &mut def.opening {
+        for field in [&mut o.number, &mut o.goods, &mut o.batch, &mut o.quantity,
+            &mut o.reserved, &mut o.cost, &mut o.card_start_date] {
+            column(field, source, Role::Existing, f)?;
+        }
+        for field in &mut o.copy {
+            field.table.get_or_insert_with(|| source.clone());
+            f(Reference::Column(field), Role::Existing)?;
+        }
+        let receipt = o.receipt.as_mut().ok_or_else(invalid)?;
+        f(Reference::Table(receipt), Role::Existing)?;
+        for field in [&mut o.receipt_card, &mut o.receipt_quantity, &mut o.receipt_cost,
+            &mut o.receipt_start_date, &mut o.year_label] {
+            column(field, receipt, Role::Existing, f)?;
+        }
+    }
     conditions(&mut def.conditions, source, f)?;
     for date in &mut def.year_dates {
         date.table.get_or_insert_with(|| source.clone());

@@ -3493,3 +3493,10 @@ server-connect-sent = The document in { $table } has already been sent. Record a
 server-connect-final-letter = The letter is final. { server-connect-sent }
 server-connect-cycle = Change connection { $name }. Its writes trigger the same connection again.
 server-connect-seal-target = Choose a table outside the document. Records in { $name } are already locked when the seal is applied.
+
+server-connect-opening-previous = Link the previous accounting period before opening stock.
+server-connect-opening-local = The table { $name } belongs to one year. Only links to shared tables can be copied.
+server-connect-opening-key = Enter a number on each card in the previous year.
+server-connect-opening-occupied = Card number { $number } is already in use. Check both years.
+server-connect-opening-negative = Card { $number } has a negative quantity in the previous year.
+server-connect-opening-cost = Check the purchase price on card { $number }.

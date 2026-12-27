@@ -3493,3 +3493,10 @@ server-connect-sent = A(z) { $table } táblában lévő bizonylatot már elküld
 server-connect-final-letter = A betűjel végleges. { server-connect-sent }
 server-connect-cycle = Módosítsa a(z) { $name } kapcsolatot. A bejegyzései újra elindítják ugyanezt a kapcsolatot.
 server-connect-seal-target = Válasszon olyan táblát, amely nem része a bizonylatnak. A lezáráskor a(z) { $name } tábla érintett sorai már zárolva vannak.
+
+server-connect-opening-previous = A készlet megnyitása előtt kapcsolja össze az előző üzleti évet a jelenlegivel.
+server-connect-opening-local = A(z) { $name } tábla egyetlen évhez tartozik. Csak közös táblákra mutató hivatkozásokat lehet átvinni.
+server-connect-opening-key = Adja meg minden karton számát az előző évben.
+server-connect-opening-occupied = A(z) { $number } kartonszám már foglalt. Ellenőrizze mindkét évet.
+server-connect-opening-negative = A(z) { $number } számú kartonon az előző évi mennyiség negatív.
+server-connect-opening-cost = Ellenőrizze a beszerzési árat a(z) { $number } számú kartonon.

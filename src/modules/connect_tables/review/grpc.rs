@@ -18,6 +18,38 @@ pub(crate) struct ReviewService {
 
 #[tonic::async_trait]
 impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
+    async fn preview_opening(
+        &self,
+        request: Request<api::OpeningRequest>,
+    ) -> Result<Response<api::OpeningReview>, Status> {
+        let role = rbac::role_of(&self.db, &request).await?;
+        let mut tx = write_transaction::begin(&self.db).await?;
+        let mut store = Store::new(&mut tx, &role);
+        let opening = super::opening::Opening::compute(&mut store, request.get_ref()).await?;
+        Ok(Response::new(opening.review))
+    }
+
+    async fn save_opening(
+        &self,
+        request: Request<api::SaveOpeningRequest>,
+    ) -> Result<Response<api::Allowed>, Status> {
+        let role = rbac::role_of(&self.db, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let preferences = load_user_table_preferences(&self.db, actor).await?;
+        let input = request.into_inner();
+        let request = need(&input.opening)?;
+        write_transaction::retry(|| async {
+            let options = RowOptions::new(Default::default(), vec![]);
+            let mut batch = RowBatch::begin(&self.db, &self.indexer, options).await?;
+            let mut store = Store::new(batch.connection(), &role);
+            let opening = super::opening::Opening::compute(&mut store, request).await?;
+            let mut relations = store.into_relations();
+            let result = opening.save(&mut batch, &role, actor, &preferences, &input, &mut relations).await?;
+            batch.commit().await?;
+            Ok(Response::new(result))
+        }).await
+    }
+
     async fn list_sources(
         &self,
         request: Request<api::SourcesRequest>,

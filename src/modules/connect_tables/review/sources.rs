@@ -89,6 +89,9 @@ pub(super) async fn conditions(
 impl Scope {
     pub async fn review(store: &mut Store<'_>, profile: &str, name: &str) -> Result<Self> {
         let scope = Self::load(store, profile, name).await?;
+        if scope.definition.opening.is_some() {
+            return Err(invalid());
+        }
         if scope.definition.follow {
             return Err(super::taken::change_source(need(&scope.definition.source)?));
         }

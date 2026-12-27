@@ -101,6 +101,10 @@ impl Catalog {
             catalog.bind(reference, role, mode)
         })?;
         let mut targets = HashSet::new();
+        if let Some(opening) = &def.opening {
+            targets.insert(super::require(&def.source)?.id);
+            targets.insert(super::require(&opening.receipt)?.id);
+        }
         for target in def.groups.iter().flat_map(|group| &group.targets) {
             if let Some(table) = &target.table {
                 targets.insert(table.id);
@@ -152,7 +156,7 @@ impl Catalog {
         Ok(())
     }
 
-    fn by_name(&self, owner: i64, name: &str) -> Result<&StoredColumn, Status> {
+    pub(super) fn by_name(&self, owner: i64, name: &str) -> Result<&StoredColumn, Status> {
         let physical = self.names[&owner]
             .physical(name)
             .map_err(|_| missing(name))?;
