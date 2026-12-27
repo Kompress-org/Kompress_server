@@ -291,6 +291,7 @@ pub(super) async fn warnings(
     Ok(warnings)
 }
 
+#[cfg(test)]
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn received_list_uses_snapshots_and_readable_earlier_imports(pool: sqlx::PgPool) {
