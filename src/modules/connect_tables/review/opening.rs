@@ -15,7 +15,8 @@ use crate::{
 };
 use common::{
     decimal::format_decimal,
-    iso_money::{IsoMoney, money_to_proto},
+    iso_money::{IsoMoney, money_from_decimal, money_to_proto, round_money},
+    money::MoneyRounding,
 };
 use prost::Message;
 use rust_decimal::Decimal;
@@ -27,18 +28,29 @@ pub(super) struct Opening {
     schema: i64,
     definition: api::Connection,
     source: i64,
-    changes: Vec<Change>,
+    changes: HashMap<i64, Change>,
 }
 
 struct Change {
-    source_row: i64,
     plan: Plan,
+    quantity: Decimal,
+    cost: IsoMoney,
 }
 
+#[derive(sqlx::FromRow)]
 struct Prior {
-    card: Record,
-    receipt: Record,
+    source_table: i64,
     source_row: i64,
+    card_row: i64,
+    receipt_table: i64,
+    receipt_row: i64,
+    opened_quantity: Decimal,
+    opened_cost: Decimal,
+    currency: String,
+}
+
+fn stale() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-connect-review-stale")
 }
 
 fn problem(key: &'static str, number: &str) -> Status {
@@ -61,10 +73,51 @@ fn quantity(cell: &Cell) -> Result<Decimal> {
     }
 }
 
-fn price(cell: &Cell, number: &str) -> Result<IsoMoney> {
+fn price(cell: &Cell) -> Option<IsoMoney> {
     match cell {
-        Cell::Money(value) if !value.amount().is_sign_negative() => Ok(*value),
-        _ => Err(problem("server-connect-opening-cost", number)),
+        Cell::Money(value) if !value.amount().is_sign_negative() => Some(*value),
+        _ => None,
+    }
+}
+
+impl Prior {
+    fn correction(
+        &self,
+        o: &api::OpeningMapping,
+        card: Option<&Record>,
+        entry: Option<Record>,
+        after: Decimal,
+        cost: IsoMoney,
+        values: &mut Values,
+    ) -> Result<api::OpeningState> {
+        let (Some(card), Some(entry)) = (card, entry) else {
+            return Ok(OpeningBroken);
+        };
+        if entry.read(need(&o.receipt_card)?)?.link_id() != Some(self.card_row) {
+            return Ok(OpeningBroken);
+        }
+        let received = quantity(&entry.read(need(&o.receipt_quantity)?)?)?;
+        let balance = quantity(&card.read(need(&o.quantity)?)?)?;
+        let delta = after.checked_sub(self.opened_quantity).ok_or_else(invalid)?;
+        let corrected = received.checked_add(delta).ok_or_else(invalid)?;
+        let remaining = balance.checked_add(delta).ok_or_else(invalid)?;
+        if remaining < Decimal::ZERO || corrected < Decimal::ZERO {
+            return Ok(OpeningNegative);
+        }
+        if remaining < quantity(&card.read(need(&o.reserved)?)?)? {
+            return Ok(OpeningReserved);
+        }
+        if *cost.amount() != self.opened_cost {
+            let current = price(&entry.read(need(&o.receipt_cost)?)?);
+            if received != self.opened_quantity || current.is_none_or(|v| *v.amount() != self.opened_cost) {
+                return Ok(OpeningAverageRequired);
+            }
+            values.insert(need(&o.receipt_cost)?.id, Cell::Money(cost));
+        }
+        if !delta.is_zero() {
+            values.insert(need(&o.receipt_quantity)?.id, Cell::Decimal(corrected));
+        }
+        Ok(OpeningCorrect)
     }
 }
 
@@ -72,9 +125,8 @@ async fn cards(
     store: &mut Store<'_>,
     table: i64,
     key: i64,
-    target: bool,
-) -> Result<BTreeMap<String, Record>> {
-    let mut result = BTreeMap::new();
+) -> Result<HashMap<i64, (String, Record)>> {
+    let mut result = HashMap::new();
     let mut before = 0;
     loop {
         let page = store
@@ -82,7 +134,7 @@ async fn cards(
                 table,
                 Filter {
                     page: Some((before, 500)),
-                    include_retired: target,
+                    include_retired: true,
                     ..Default::default()
                 },
             )
@@ -91,18 +143,7 @@ async fn cards(
         before = last.id;
         for row in page {
             let number = text(row.cells.get(&key).ok_or_else(invalid)?)?;
-            if number.trim().is_empty() {
-                if target {
-                    continue;
-                }
-                return Err(crate::i18n::status(
-                    Code::FailedPrecondition,
-                    "server-connect-opening-key",
-                ));
-            }
-            if result.insert(number.clone(), row).is_some() {
-                return Err(problem("server-connect-opening-occupied", &number));
-            }
+            result.insert(row.id, (number, row));
         }
     }
     Ok(result)
@@ -115,6 +156,8 @@ impl Opening {
         let o = need(&definition.opening)?;
         let card = need(&definition.source)?;
         let receipt = need(&o.receipt)?;
+        store.relation(card.id).await?;
+        let receipts = store.relation(receipt.id).await?;
         let (start, status, previous, profile): (jiff_sqlx::Date, PeriodStatus, Option<i64>, Option<String>) =
             sqlx::query_as(
                 "SELECT p.period_start, p.status, prev.schema_id, s.name
@@ -139,20 +182,20 @@ impl Opening {
             label: format!("{}{}", o.year_prefix, start.year()),
             ..Default::default()
         };
-        store.relation(card.id).await?;
-        let receipts = store.relation(receipt.id).await?;
         let currency = receipts
             .column(need(&o.receipt_cost)?.id)?
             .currency
             .as_deref()
             .ok_or_else(invalid)?;
         let (source, columns) =
-            setup::previous_columns(store.db, previous, store.role, card, o).await?;
+            setup::previous_columns(store.db, previous, store.role, &definition).await?;
         let key = need(&o.number)?.id;
-        let mut old = cards(store, source, columns[&key], false).await?;
-        let mut current = cards(store, card.id, key, true).await?;
-        let saved: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT number, source_table, source_row, card_row, receipt_table, receipt_row
+        let mut old = cards(store, source, columns[&key]).await?;
+        let current = cards(store, card.id, key).await?;
+        let mut occupied: HashSet<_> = current.values().map(|(n, _)| n.clone()).collect();
+        let saved: Vec<Prior> = sqlx::query_as(
+            "SELECT source_table, source_row, card_row, receipt_table, receipt_row,
+                    opened_quantity, opened_cost, currency
              FROM table_connection_openings WHERE period_id = $1 AND card_table = $2",
         )
         .bind(request.period)
@@ -161,55 +204,36 @@ impl Opening {
         .await
         .map_err(database)?;
         review.corrections = !saved.is_empty();
-        let mut prior = BTreeMap::new();
-        let mut opened_sources = HashSet::new();
-        let ids = saved.iter().map(|row| row.5).collect::<Vec<_>>();
+        let ids = saved.iter().map(|p| p.receipt_row).collect::<Vec<_>>();
         store.prefetch_ids(receipt.id, &ids, true).await?;
-        for (number, source_table, source_row, card_id, receipt_table, id) in saved {
-            if source_table != source || receipt_table != receipt.id {
+        let mut lines = BTreeMap::new();
+        for prior in saved {
+            if prior.source_table != source || prior.receipt_table != receipt.id || prior.currency != currency {
                 return Err(missing());
             }
-            opened_sources.insert(source_row);
-            let card = current
-                .remove(&number)
-                .filter(|r| r.id == card_id)
-                .ok_or_else(missing)?;
-            let receipt = store
-                .get_by_id(receipt_table, id, true)
-                .await?
-                .ok_or_else(missing)?;
-            if receipt.read(need(&o.receipt_card)?)?.link_id() != Some(card_id) {
-                return Err(missing());
-            }
-            prior.insert(
-                number,
-                Prior {
-                    card,
-                    receipt,
-                    source_row,
-                },
-            );
+            let (number, row) = match old.remove(&prior.source_row) {
+                Some((number, row)) => (number, Some(row)),
+                None => (current.get(&prior.card_row).map(|(n, _)| n.clone()).unwrap_or_default(), None),
+            };
+            lines.insert((number, prior.source_row), (row, Some(prior)));
+        }
+        for (id, (number, row)) in old {
+            lines.insert((number, id), (Some(row), None));
         }
 
-        let mut changes = Vec::new();
+        let mut changes = HashMap::new();
         let mut hash = Sha256::new();
         hash.update(request.encode_length_delimited_to_vec());
         hash.update(source.to_be_bytes());
-        let numbers = old
-            .keys()
-            .chain(prior.keys())
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut total = common::iso_money::money_from_decimal(Decimal::ZERO, currency)
+        let mut total = money_from_decimal(Decimal::ZERO, currency)
             .map_err(crate::error::internal)?;
-        for number in numbers {
-            let prior = prior.remove(&number);
-            let row = old.remove(&number);
+        for ((number, source_row), (row, prior)) in lines {
+            let target = prior.as_ref().and_then(|p| current.get(&p.card_row)).map(|(_, r)| r);
             let read = |field: &Option<api::Column>| -> Result<Cell> {
                 let c = need(field)?;
                 match &row {
                     Some(r) => r.cells.get(&columns[&c.id]).cloned().ok_or_else(invalid),
-                    None => prior.as_ref().ok_or_else(missing)?.card.read(c),
+                    None => target.map_or(Ok(Cell::Empty), |r| r.read(c)),
                 }
             };
             let after = if row.is_some() {
@@ -217,66 +241,60 @@ impl Opening {
             } else {
                 Decimal::ZERO
             };
-            if after < Decimal::ZERO {
-                return Err(problem("server-connect-opening-negative", &number));
-            }
-            if prior.is_none() && after.is_zero() {
+            let missing_number = row.is_some() && number.trim().is_empty();
+            if after.is_zero() && (prior.is_none() || missing_number) {
+                if !review.corrections {
+                    review.left_out += 1;
+                }
                 continue;
             }
-            if current.contains_key(&number) {
-                return Err(problem("server-connect-opening-occupied", &number));
+            let before = prior.as_ref().map_or(Decimal::ZERO, |p| p.opened_quantity);
+            let previous_cost = prior.as_ref()
+                .map(|p| money_from_decimal(p.opened_cost, &p.currency))
+                .transpose().map_err(crate::error::internal)?;
+            let cost = if after.is_zero() { previous_cost } else { price(&read(&o.cost)?) };
+            if before == after && previous_cost == cost {
+                continue;
             }
-            let mut line = api::OpeningLine {
+            let mut values = Values::new();
+            let state = match (&prior, cost) {
+                _ if missing_number => OpeningMissingNumber,
+                _ if after < Decimal::ZERO => OpeningSourceNegative,
+                (_, None) => OpeningInvalidCost,
+                (None, _) if !occupied.insert(number.clone()) => OpeningOccupied,
+                (None, _) => OpeningAdd,
+                (Some(saved), Some(cost)) => {
+                    let entry = store.get_by_id(receipt.id, saved.receipt_row, true).await?;
+                    saved.correction(o, target, entry, after, cost, &mut values)?
+                }
+            };
+            if !review.corrections {
+                match state {
+                    OpeningMissingNumber => return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-opening-key")),
+                    OpeningSourceNegative => return Err(problem("server-connect-opening-negative", &number)),
+                    OpeningOccupied => return Err(problem("server-connect-opening-occupied", &number)),
+                    OpeningInvalidCost => return Err(problem("server-connect-opening-cost", &number)),
+                    _ => {}
+                }
+            }
+            review.lines.push(api::OpeningLine {
+                source_row,
                 number: number.clone(),
                 goods: text(&read(&o.goods)?)?,
                 batch: text(&read(&o.batch)?)?,
                 quantity: format_decimal(&after),
-                ..Default::default()
-            };
+                cost: cost.as_ref().map(money_to_proto),
+                previous_quantity: prior.as_ref().map(|_| format_decimal(&before)).unwrap_or_default(),
+                previous_cost: previous_cost.as_ref().map(money_to_proto),
+                state: state.into(),
+            });
+            if !matches!(state, OpeningAdd | OpeningCorrect) {
+                continue;
+            }
+            let cost = cost.ok_or_else(invalid)?;
             let mut plan = Plan::default();
-            let mut values = Values::new();
-            let cost;
-            let source_row;
-            let id;
-            if let Some(saved) = &prior {
-                source_row = saved.source_row;
-                if row.as_ref().is_some_and(|r| r.id != source_row) {
-                    return Err(problem("server-connect-opening-occupied", &number));
-                }
-                let before = quantity(&saved.receipt.read(need(&o.receipt_quantity)?)?)?;
-                let previous_cost = price(&saved.receipt.read(need(&o.receipt_cost)?)?, &number)?;
-                cost = if after.is_zero() {
-                    previous_cost
-                } else {
-                    price(&read(&o.cost)?, &number)?
-                };
-                if before == after && previous_cost == cost {
-                    continue;
-                }
-                let balance = quantity(&saved.card.read(need(&o.quantity)?)?)?;
-                let reserved = quantity(&saved.card.read(need(&o.reserved)?)?)?;
-                let remaining = balance
-                    .checked_sub(before)
-                    .and_then(|v| v.checked_add(after))
-                    .ok_or_else(invalid)?;
-                line.state = if remaining < Decimal::ZERO {
-                    OpeningNegative
-                } else if remaining < reserved {
-                    OpeningReserved
-                } else {
-                    OpeningCorrect
-                }
-                .into();
-                line.previous_quantity = format_decimal(&before);
-                line.previous_cost = Some(money_to_proto(&previous_cost));
-                id = Some(saved.receipt.id);
-            } else {
+            if state == OpeningAdd {
                 let row = row.as_ref().ok_or_else(missing)?;
-                source_row = row.id;
-                if opened_sources.contains(&source_row) {
-                    return Err(problem("server-connect-opening-occupied", &number));
-                }
-                cost = price(&read(&o.cost)?, &number)?;
                 let mut fields = Values::from([
                     (key, Cell::Text(number.clone())),
                     (need(&o.batch)?.id, read(&o.batch)?),
@@ -300,28 +318,21 @@ impl Opening {
                     Cell::Temporal(review.date.clone()),
                 );
                 values.insert(need(&o.year_label)?.id, Cell::Text(review.label.clone()));
-                line.state = OpeningAdd.into();
-                id = None;
+                values.insert(need(&o.receipt_quantity)?.id, Cell::Decimal(after));
+                values.insert(need(&o.receipt_cost)?.id, Cell::Money(cost));
             }
-            line.cost = Some(money_to_proto(&cost));
-            values.insert(need(&o.receipt_quantity)?.id, Cell::Decimal(after));
-            values.insert(need(&o.receipt_cost)?.id, Cell::Money(cost));
-            plan.push(receipt, id, values);
-            if cost.currency() != total.currency() {
-                return Err(invalid());
+            plan.push(receipt, prior.map(|p| p.receipt_row), values);
+            if !review.corrections {
+                let amount = cost.amount().checked_mul(after).ok_or_else(invalid)?;
+                let value = round_money(IsoMoney::from_decimal(amount, cost.currency()), MoneyRounding::HalfUp);
+                let sum = total.amount().checked_add(*value.amount()).ok_or_else(invalid)?;
+                total = IsoMoney::from_decimal(sum, total.currency());
             }
-            let amount = cost
-                .amount()
-                .checked_mul(after)
-                .and_then(|v| total.amount().checked_add(v))
-                .ok_or_else(invalid)?;
-            total = IsoMoney::from_decimal(amount, total.currency());
             hash.update(source_row.to_be_bytes());
             hash.update(plan.digest(&definition));
-            review.lines.push(line);
-            changes.push(Change { source_row, plan });
+            changes.insert(source_row, Change { plan, quantity: after, cost });
         }
-        review.total = Some(money_to_proto(&total));
+        review.total = (!review.corrections).then(|| money_to_proto(&total));
         hash.update(review.encode_length_delimited_to_vec());
         review.digest = format!("{:x}", hash.finalize());
         Ok(Self {
@@ -334,7 +345,7 @@ impl Opening {
     }
 
     pub async fn save(
-        self,
+        mut self,
         batch: &mut RowBatch<'_>,
         role: &str,
         actor: uuid::Uuid,
@@ -343,10 +354,7 @@ impl Opening {
         relations: &mut HashMap<i64, std::sync::Arc<data::Relation>>,
     ) -> Result<api::Allowed> {
         if self.review.digest != request.digest {
-            return Err(crate::i18n::status(
-                Code::FailedPrecondition,
-                "server-connect-review-stale",
-            ));
+            return Err(stale());
         }
         let mut selected: HashSet<_> = request.selected.iter().collect();
         if self.review.corrections == selected.is_empty()
@@ -354,15 +362,15 @@ impl Opening {
         {
             return Err(invalid());
         }
+        let period = need(&request.opening)?.period;
+        let card_table = need(&self.definition.source)?.id;
         let mut result = api::Allowed::default();
-        for (line, change) in self.review.lines.into_iter().zip(self.changes) {
-            if self.review.corrections && !selected.remove(&line.number) {
+        for line in self.review.lines {
+            if self.review.corrections && !selected.remove(&line.source_row) {
                 continue;
             }
-            if !matches!(line.state(), OpeningAdd | OpeningCorrect) {
-                return Err(invalid());
-            }
-            for edit in &change.plan.edits {
+            let Change { plan, quantity, cost } = self.changes.remove(&line.source_row).ok_or_else(invalid)?;
+            for edit in &plan.edits {
                 let action = if edit.row.is_some() {
                     action::UPDATE
                 } else {
@@ -371,8 +379,7 @@ impl Opening {
                 rbac::authorize_catalogue_on(batch.connection(), role, edit.table.id, action)
                     .await?;
             }
-            let written = change
-                .plan
+            let written = plan
                 .apply(
                     batch,
                     self.schema,
@@ -381,17 +388,36 @@ impl Opening {
                     preferences,
                     relations,
                 )
-                .await?;
+                .await
+                .map_err(|status| match status.code() {
+                    Code::Aborted => status,
+                    Code::AlreadyExists if line.state() == OpeningAdd => stale(),
+                    code => crate::i18n::status_args(code, "server-connect-opening-save", &[
+                        ("number", line.number.clone()), ("reason", status.message().into()),
+                    ]),
+                })?;
             if line.state() == OpeningAdd {
                 let [card, receipt] = written.rows.as_slice() else {
                     return Err(invalid());
                 };
                 sqlx::query(
                     "INSERT INTO table_connection_openings
-                     (period_id, card_table, number, source_table, source_row, card_row, receipt_table, receipt_row)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                ).bind(need(&request.opening)?.period).bind(need(&card.table)?.id).bind(&line.number)
-                .bind(self.source).bind(change.source_row).bind(card.row).bind(need(&receipt.table)?.id).bind(receipt.row)
+                     (period_id, card_table, source_table, source_row, card_row, receipt_table,
+                      receipt_row, opened_quantity, opened_cost, currency)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                     ON CONFLICT DO NOTHING RETURNING source_row",
+                )
+                .bind(period).bind(card_table).bind(self.source).bind(line.source_row)
+                .bind(card.row).bind(need(&receipt.table)?.id).bind(receipt.row)
+                .bind(quantity).bind(cost.amount()).bind(cost.currency().iso_alpha_code)
+                .fetch_optional(batch.connection()).await.map_err(database)?.ok_or_else(stale)?;
+            } else {
+                sqlx::query(
+                    "UPDATE table_connection_openings SET opened_quantity = $4, opened_cost = $5
+                     WHERE period_id = $1 AND card_table = $2 AND source_row = $3",
+                )
+                .bind(period).bind(card_table).bind(line.source_row)
+                .bind(quantity).bind(cost.amount())
                 .execute(batch.connection()).await.map_err(database)?;
             }
             result.rows.extend(written.rows);

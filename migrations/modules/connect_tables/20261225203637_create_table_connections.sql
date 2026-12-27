@@ -44,11 +44,13 @@ CREATE INDEX table_connection_reviews_latest ON table_connection_reviews (connec
 CREATE TABLE table_connection_openings (
     period_id BIGINT NOT NULL,
     card_table BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
-    number TEXT NOT NULL,
     source_table BIGINT NOT NULL,
     source_row BIGINT NOT NULL,
     card_row BIGINT NOT NULL,
     receipt_table BIGINT NOT NULL,
     receipt_row BIGINT NOT NULL,
-    PRIMARY KEY (period_id, card_table, number)
+    opened_quantity NUMERIC NOT NULL,
+    opened_cost NUMERIC NOT NULL,
+    currency TEXT NOT NULL,
+    PRIMARY KEY (period_id, card_table, source_row)
 );

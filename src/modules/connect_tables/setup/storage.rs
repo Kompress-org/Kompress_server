@@ -140,7 +140,7 @@ pub(super) async fn read(
         // A structural edit can add a required column. Keep the definition
         // editable, but do not let it run until the new requirement is met.
         if name.is_some() {
-            validate::check(&def, &catalog)?;
+            validate::check(conn, &def, &catalog).await?;
         }
         connections.push(def);
     }

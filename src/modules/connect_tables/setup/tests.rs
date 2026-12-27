@@ -42,7 +42,9 @@ fn memory(def: &api::Connection) -> &api::Remember {
         .unwrap()
 }
 
-async fn renamed(db: &DatabaseContext, profile: &str, column: &api::Column) {
+pub(in crate::modules::connect_tables) async fn renamed(
+    db: &DatabaseContext, profile: &str, column: &api::Column,
+) {
     let table = column.table.as_ref().unwrap();
     let revision = tables::row_revision_by_id(db.pool(), table.id)
         .await
@@ -196,7 +198,7 @@ async fn receipt_roundtrip(pool: PgPool) {
     let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Put)
         .await
         .unwrap();
-    validate::check(&def, &catalog).unwrap();
+    validate::check(&mut tx, &def, &catalog).await.unwrap();
     assert_eq!(memory(&def).table.as_ref().unwrap().id, 0);
     assert_eq!(def.groups[1].link_back.as_ref().unwrap().id, 0);
     let mut wrong = def.clone();

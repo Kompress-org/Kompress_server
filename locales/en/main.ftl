@@ -3500,3 +3500,7 @@ server-connect-opening-key = Enter a number on each card in the previous year.
 server-connect-opening-occupied = Card number { $number } is already in use. Check both years.
 server-connect-opening-negative = Card { $number } has a negative quantity in the previous year.
 server-connect-opening-cost = Check the purchase price on card { $number }.
+server-connect-opening-save = Card { $number }. { $reason }
+server-connect-opening-missing = Check the previous year. Table or column “{ $name }” is missing.
+server-connect-opening-unique = Make card numbers unique in “{ $name }”.
+server-connect-opening-post = Post “{ $name }” to the card through the receipt’s card link.

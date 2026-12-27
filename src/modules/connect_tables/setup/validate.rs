@@ -13,14 +13,18 @@ use super::{
     values::{Scope, Type},
 };
 
-pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes, Status> {
+pub(super) async fn check(
+    db: &mut sqlx::PgConnection,
+    def: &api::Connection,
+    catalog: &Catalog,
+) -> Result<Changes, Status> {
     let source = require(&def.source)?;
     if let Some(o) = &def.opening {
         if def.name.trim().is_empty() || def.follow || !def.groups.is_empty()
             || !def.conditions.is_empty() || !def.year_dates.is_empty() {
             return Err(invalid());
         }
-        opening(catalog, source, o)?;
+        opening(db, catalog, source, o).await?;
         return Ok(Changes::default());
     }
     if def.name.trim().is_empty() || def.groups.is_empty() {
@@ -270,7 +274,12 @@ fn required(catalog: &Catalog, table: i64, written: &HashSet<i64>) -> Result<(),
     Ok(())
 }
 
-fn opening(catalog: &Catalog, card: &api::Table, o: &api::OpeningMapping) -> Result<(), Status> {
+async fn opening(
+    db: &mut sqlx::PgConnection,
+    catalog: &Catalog,
+    card: &api::Table,
+    o: &api::OpeningMapping,
+) -> Result<(), Status> {
     let receipt = require(&o.receipt)?;
     if card.global || receipt.global || card.id == receipt.id || o.year_prefix.trim().is_empty() {
         return Err(invalid());
@@ -300,10 +309,36 @@ fn opening(catalog: &Catalog, card: &api::Table, o: &api::OpeningMapping) -> Res
     }
     let link = catalog.column(require(&o.receipt_card)?, receipt.id)?;
     Type::link(card).fits(&Type::from(link), &link.display_name)?;
+    let number = require(&o.number)?;
+    if !catalog.unique[&card.id].contains(&HashSet::from([number.id])) {
+        return Err(problem("server-connect-opening-unique", &number.name));
+    }
+    for (source, target) in [(&o.receipt_quantity, &o.quantity), (&o.receipt_cost, &o.cost)] {
+        let source = require(source)?;
+        let posts: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definition_ledger_postings
+                            WHERE source_column_id = $1 AND link_column_id = $2
+                              AND target_column_id = $3 AND direction = 'add')",
+        )
+        .bind(source.id).bind(link.id).bind(require(target)?.id)
+        .fetch_one(&mut *db).await.map_err(crate::error::database)?;
+        if !posts {
+            return Err(problem("server-connect-opening-post", &source.name));
+        }
+    }
     let mut written = HashSet::new();
     for c in [require(&o.number)?, require(&o.batch)?, require(&o.card_start_date)?]
         .into_iter().chain(&o.copy) {
-        catalog.column(c, card.id)?;
+        let column = catalog.column(c, card.id)?;
+        if let Some(target) = column.linked_table_id {
+            let (name, shared): (String, bool) = sqlx::query_as(
+                "SELECT table_name, is_global FROM active_table_definitions WHERE id = $1",
+            )
+            .bind(target).fetch_one(&mut *db).await.map_err(crate::error::database)?;
+            if !shared {
+                return Err(problem("server-connect-opening-local", &name));
+            }
+        }
         writable(catalog, c.id)?;
         if !written.insert(c.id) || [&o.quantity, &o.cost, &o.reserved].iter().any(|v| v.as_ref() == Some(c)) {
             return Err(invalid());

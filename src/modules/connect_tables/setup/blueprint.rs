@@ -82,7 +82,7 @@ async fn install(
 ) -> Result<(), Status> {
     def.profile = profile.into();
     let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;
-    validate::check(&def, &catalog)?;
+    validate::check(conn, &def, &catalog).await?;
     storage::save(conn, schema, None, def).await?;
     Ok(())
 }

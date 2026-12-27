@@ -70,14 +70,14 @@ pub(super) async fn put(
     def.name = def.name.trim().to_owned();
     let existing = storage::revision(tx, schema, &def.name, def.revision, previous).await?;
     let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Put).await?;
-    let changes = validate::check(&def, &catalog)?;
+    let changes = validate::check(tx, &def, &catalog).await?;
     if let Some((id, saved)) = &existing {
         storage::protect_links(tx, *id, saved, Some(&def)).await?;
     }
     if !changes.links.is_empty() || !changes.tables.is_empty() {
         changes.apply(tx, &def.profile).await?;
         let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Existing).await?;
-        validate::check(&def, &catalog)?;
+        validate::check(tx, &def, &catalog).await?;
     }
     storage::save(tx, schema, existing.map(|(id, _)| id), def).await
 }

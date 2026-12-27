@@ -3500,3 +3500,7 @@ server-connect-opening-key = Adja meg minden karton számát az előző évben.
 server-connect-opening-occupied = A(z) { $number } kartonszám már foglalt. Ellenőrizze mindkét évet.
 server-connect-opening-negative = A(z) { $number } számú kartonon az előző évi mennyiség negatív.
 server-connect-opening-cost = Ellenőrizze a beszerzési árat a(z) { $number } számú kartonon.
+server-connect-opening-save = { $number } számú karton. { $reason }
+server-connect-opening-missing = Ellenőrizze az előző évet. Hiányzik a(z) „{ $name }” tábla vagy oszlop.
+server-connect-opening-unique = Állítson be egyedi kartonszámokat a(z) „{ $name }” oszlopban.
+server-connect-opening-post = Adja hozzá a(z) „{ $name }” oszlop értékét a kartonhoz a bevételezési bizonylat kartonhivatkozásán keresztül.

@@ -1,32 +1,31 @@
-use super::{
-    api,
-    catalog::{Catalog, Mode},
-    invalid, problem, require,
-};
+use super::{api, invalid, problem, require};
+use crate::{catalog::repo::columns, error::database};
+use common::alias::canonical_table_name;
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use tonic::Status;
 
-// Only the card table needs to exist in the predecessor. Bind by the
-// blueprint names there, then use column IDs for the rest of the review.
 pub(in crate::modules::connect_tables) async fn previous_columns(
     db: &mut PgConnection,
     schema: i64,
     role: &str,
-    card: &api::Table,
-    o: &api::OpeningMapping,
+    definition: &api::Connection,
 ) -> Result<(i64, HashMap<i64, i64>), Status> {
-    let mut previous = api::Connection {
-        source: Some(api::Table {
-            name: card.name.clone(),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let old = Catalog::resolve(db, schema, &mut previous, Mode::Existing).await?;
-    let table = require(&previous.source)?.id;
+    let card = require(&definition.source)?;
+    let o = require(&definition.opening)?;
+    let missing = |name: &str| problem("server-connect-opening-missing", name);
+    // The same opening in both years keeps its source ID through table renames.
+    let table: i64 = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t
+         LEFT JOIN table_connections c ON c.schema_id = t.schema_id
+           AND lower(c.name) = lower($2) AND c.definition->>'opening' IS NOT NULL
+         WHERE t.schema_id = $1 AND NOT t.is_global
+           AND (t.id = c.source_id OR (c.source_id IS NULL AND t.canonical_table_name = $3))",
+    )
+    .bind(schema).bind(&definition.name).bind(canonical_table_name(&card.name))
+    .fetch_optional(&mut *db).await.map_err(database)?.ok_or_else(|| missing(&card.name))?;
     crate::auth::rbac::authorize_catalogue_read_on(db, role, table).await?;
-    let current = crate::catalog::repo::columns::by_tables(&mut *db, &[card.id]).await?;
+    let fields = columns::by_tables(&mut *db, &[card.id, table]).await?;
     let mut columns = HashMap::new();
     for c in [
         require(&o.number)?,
@@ -38,26 +37,10 @@ pub(in crate::modules::connect_tables) async fn previous_columns(
     .into_iter()
     .chain(&o.copy)
     {
-        let from = old.by_name(table, &c.name)?;
-        let to = current
-            .iter()
-            .find(|field| field.id == c.id)
-            .ok_or_else(invalid)?;
-        for target in [from.linked_table_id, to.linked_table_id]
-            .into_iter()
-            .flatten()
-        {
-            let (name, shared): (String, bool) = sqlx::query_as(
-                "SELECT table_name, is_global FROM active_table_definitions WHERE id = $1",
-            )
-            .bind(target)
-            .fetch_one(&mut *db)
-            .await
-            .map_err(crate::error::database)?;
-            if !shared {
-                return Err(problem("server-connect-opening-local", &name));
-            }
-        }
+        let to = fields.iter().find(|field| field.id == c.id).ok_or_else(invalid)?;
+        let from = fields.iter()
+            .find(|field| field.table_definition_id == table && field.physical_name == to.physical_name)
+            .ok_or_else(|| missing(&c.name))?;
         if from.field_type != to.field_type
             || from.currency != to.currency
             || from.linked_table_id != to.linked_table_id

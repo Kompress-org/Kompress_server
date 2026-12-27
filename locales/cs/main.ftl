@@ -3500,3 +3500,7 @@ server-connect-opening-key = Doplňte číslo na každé kartě v předchozím r
 server-connect-opening-occupied = Číslo karty { $number } se již používá. Zkontrolujte oba roky.
 server-connect-opening-negative = Karta { $number } má v předchozím roce záporné množství.
 server-connect-opening-cost = Zkontrolujte nákupní cenu na kartě { $number }.
+server-connect-opening-save = Karta { $number }. { $reason }
+server-connect-opening-missing = Zkontrolujte předchozí rok. Chybí tabulka nebo sloupec „{ $name }“.
+server-connect-opening-unique = Nastavte jedinečná čísla karet ve sloupci „{ $name }“.
+server-connect-opening-post = Přičtěte hodnotu sloupce „{ $name }“ ke kartě přes odkaz na kartu v příjemce.
