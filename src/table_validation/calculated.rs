@@ -172,10 +172,12 @@ struct Label {
     table_name: String,
     physical: String,
     display: String,
+    ordinal: i32,
     #[sqlx(try_from = "String")]
     field_type: common::field_type::FieldType,
     hidden_from_forms: bool,
     live_projection: bool,
+    fixed_projection: bool,
     calculated: bool,
 }
 
@@ -220,8 +222,9 @@ pub(crate) async fn reject<T>(
         readable.insert(table);
     }
     let labels: Vec<Label> = sqlx::query_as(
-        "SELECT t.id AS owner, t.table_name, c.physical_name AS physical, c.display_name AS display,
+        "SELECT t.id AS owner, t.table_name, c.physical_name AS physical, c.display_name AS display, c.ordinal,
                 c.field_type, c.hidden_from_forms, (p.mode = $3 AND NOT p.overridable) IS TRUE AS live_projection,
+                p.overridable IS FALSE AS fixed_projection,
                 EXISTS (SELECT 1 FROM table_scripts s WHERE s.table_definitions_id = t.id AND s.target_column = c.physical_name) AS calculated
          FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
          LEFT JOIN table_definition_link_projections p ON p.output_column_id = c.id
@@ -259,25 +262,31 @@ pub(crate) async fn reject<T>(
         readable.contains(&id) && name.as_deref().is_none_or(|name| label(id, name).is_some())
     });
     let output = label(table, &check.output).filter(|_| disclose || role.is_none());
-    let column = output.map(|field| field.display.clone())
-        .unwrap_or_else(|| text_args("server-calculated-value", &[]));
-    let message = reason.message(&original, &owner, &column, disclose);
+    let hidden_check = output.is_some_and(|field| field.hidden_from_forms);
+    let description = description.as_deref().map(str::trim).filter(|s| disclose && !s.is_empty());
+    let description_only = hidden_check && matches!(reason, Reason::Allowed | Reason::Empty) && description.is_some();
+    let message = if description_only {
+        String::new()
+    } else {
+        let column = output.map(|field| field.display.clone())
+            .unwrap_or_else(|| text_args("server-calculated-value", &[]));
+        reason.message(&original, &owner, &column, disclose)
+    };
     let problem = if disclose {
         common::grpc_error::import_row_problem(&original).unwrap_or_default()
     } else {
         ImportRowProblem::default()
     };
     let mut text = String::new();
-    if disclose && let Some(description) = description {
-        let description = description.trim();
-        if !description.is_empty() {
-            text = format!("\n{description}");
-            if !description.ends_with(['.', '!', '?', '…']) { text.push('.'); }
-        }
+    if let Some(description) = description {
+        if !description_only { text.push('\n'); }
+        text.push_str(description);
+        if !description.ends_with(['.', '!', '?', '…']) { text.push('.'); }
     }
 
-    let mut empty = BTreeMap::<Option<(String, String)>, BTreeSet<String>>::new();
+    let mut empty = BTreeMap::new();
     let mut hidden = BTreeSet::new();
+    let mut can_fill = false;
     let mut pending = Vec::new();
     if matches!(reason, Reason::Allowed | Reason::Empty | Reason::Required | Reason::MissingInput) {
         pending.extend(check.inputs.iter().cloned());
@@ -324,34 +333,40 @@ pub(crate) async fn reject<T>(
                             continue;
                         }
                     }
-                    (Some((link.display.clone(), field.table_name.clone())), field)
+                    (Some((link.ordinal, &link.display, &field.table_name)), field)
                 }
             }
         };
-        if field.hidden_from_forms { hidden.insert(field.display.clone()); }
-        empty.entry(source).or_default().insert(field.display.clone());
+        let entry = (field.ordinal, field.display.as_str());
+        if field.hidden_from_forms { hidden.insert(entry); }
+        can_fill |= !field.hidden_from_forms && !field.fixed_projection && !field.calculated;
+        empty.entry(source).or_insert_with(BTreeSet::new).insert(entry);
     }
     let mut details = Vec::new();
-    let mut highlight: Vec<String> = Vec::new();
+    let mut highlight = Vec::new();
     for (source, fields) in empty {
-        let columns = fields.iter().cloned().collect::<Vec<_>>().join(", ");
+        let fields = fields.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+        let columns = fields.join(", ");
         let line = match source {
             None => {
-                if site == CheckSite::Current { highlight.extend(fields); }
+                if site == CheckSite::Current { highlight = fields; }
                 text_args("server-calculated-local", &[("columns", columns)])
             }
-            Some((link, table)) => {
-                let source = if link == table { table } else { format!("{link} → {table}") };
+            Some((_, link, table)) => {
+                let source = if link == table { table.clone() } else { format!("{link} → {table}") };
                 text_args("server-calculated-linked", &[("source", source), ("columns", columns)])
             }
         };
         details.push(line);
     }
-    if output.is_some_and(|c| c.hidden_from_forms) {
-        details.push(text_args("server-calculated-hidden", &[]));
-    }
-    for column in hidden {
-        details.push(text_args("server-calculated-hidden-input", &[("column", column)]));
+    if hidden_check {
+        if !description_only && !can_fill {
+            details.push(text_args("server-calculated-hidden", &[]));
+        }
+    } else {
+        for (_, column) in hidden {
+            details.push(text_args("server-calculated-hidden-input", &[("column", column.to_owned())]));
+        }
     }
     let mut args: Vec<(&'static str, String)> = vec![
         ("detail1", message), ("text", text),

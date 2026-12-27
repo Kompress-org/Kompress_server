@@ -165,7 +165,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
         assert!(crate::table_validation::calculated::is_failure(&error));
         assert_eq!(
             error.message(),
-            format!("Datumy_zakazky in Fakturacia is not one of the allowed options.\n{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.\nThis column is not on the form. Contact an administrator.")
+            format!("{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.")
         );
         let problem = import_row_problem(&error).unwrap();
         assert_eq!(problem.title, error.message());
@@ -175,7 +175,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
     }
     f.update("Zakazka", order, vec![("Datum_vystavenia", cell(Kind::Empty(Default::default())))]).await;
     let error = f.try_update("Fakturacia", invoice, vec![("Stav", text("k"))]).await.unwrap_err();
-    assert_eq!(error.message(), format!("Datumy_zakazky in Fakturacia is not one of the allowed options.\n{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti, Datum_vystavenia.\nThis column is not on the form. Contact an administrator."));
+    assert_eq!(error.message(), format!("{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_vystavenia, Datum_splatnosti."));
 }
 
 #[sqlx::test(migrations = false)]
@@ -186,10 +186,13 @@ async fn hidden_check_without_description_names_the_rule(pool: sqlx::PgPool) {
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
         .await
         .unwrap_err();
-    assert_eq!(
-        error.message(),
-        "Datumy_zakazky in Fakturacia is not one of the allowed options.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.\nThis column is not on the form. Contact an administrator."
-    );
+    let expected = "Datumy_zakazky in Fakturacia is not one of the allowed options.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.";
+    assert_eq!(error.message(), expected);
+
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1")
+        .bind(f.ids("Zakazka").await.1).execute(f.pool.pool()).await.unwrap();
+    let error = f.try_update("Fakturacia", invoice, vec![("Stav", text("k"))]).await.unwrap_err();
+    assert_eq!(error.message(), format!("{expected}\nThis column is not on the form. Contact an administrator."));
 }
 
 #[sqlx::test(migrations = false)]
@@ -515,11 +518,15 @@ async fn calculated_rules_keep_reason_and_description(pool: sqlx::PgPool) {
             sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE table_definition_id = $2 AND physical_name = $3")
                 .bind(hidden).bind(table).bind(&key).execute(f.pool.pool()).await.unwrap();
             let notice = if hidden { "\nThis column is not on the form. Contact an administrator." } else { "" };
-            for (name, reason, rule) in [
-                ("Bob", option, "Meno allows: Alice"),
-                ("Alexandra Green", length, "Meno allows at most 10 characters"),
+            let option_message = if hidden && !description.is_empty() {
+                "Customer full name.".to_owned()
+            } else {
+                format!("{option}{explanation}{notice}")
+            };
+            for (name, expected, rule) in [
+                ("Bob", option_message, "Meno allows: Alice"),
+                ("Alexandra Green", format!("{length}{explanation}{notice}"), "Meno allows at most 10 characters"),
             ] {
-                let expected = format!("{reason}{explanation}{notice}");
                 let error = f.import(vec![("Customers", vec![import_row([("Name", text(name))])])]).await.unwrap_err();
                 assert_eq!(error.message(), expected);
                 let problem = import_row_problem(&error).unwrap();
@@ -615,7 +622,7 @@ async fn system_and_write_only_saves_explain_hidden_rules(pool: sqlx::PgPool) {
     sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
         .bind(f.ids("notes").await.1).execute(f.pool.pool()).await.unwrap();
     let rows = || vec![("notes", vec![import_row([("Label", text("A"))])])];
-    let expected = "Review in notes is not one of the allowed options.\nDoplňte poznámku.\nNot filled in: Comment.\nThis column is not on the form. Contact an administrator.";
+    let expected = "Doplňte poznámku.\nNot filled in: Comment.";
     assert_eq!(f.import(rows()).await.unwrap_err().message(), expected);
     reader(&f, rbac::table_object(PROFILE, "notes")).await;
     for action in [rbac::action::IMPORT, rbac::action::INSERT, rbac::action::UPDATE] {
@@ -670,7 +677,7 @@ async fn calculated_text_rules_keep_details_without_optional_inputs(pool: sqlx::
     };
     let f = Fixture::new(pool).await;
     f.define("notes", vec![column("Label", "text"), column("Optional", "text"), column("Review", "text")]).await;
-    f.formula("notes", "Review", r#"(if (has-var? "Optional") "ok" (steel_get_column "Label"))"#).await;
+    review(&f, "notes", r#"(if (has-var? "Optional") "ok" (steel_get_column "Label"))"#, "Review label").await;
     reader(&f, rbac::profile_object(PROFILE)).await;
     let table = f.ids("notes").await.1;
     let key = f.physical("notes", "Review").await;
@@ -693,9 +700,14 @@ async fn calculated_text_rules_keep_details_without_optional_inputs(pool: sqlx::
         ("Az", "In table notes: Validation failed for column 'Review': character 'z' at raw position 1 does not satisfy the configured constraint"),
         ("A234567", "In table notes: Validation failed for column 'Review': value exceeds mask capacity of 6 raw characters"),
     ] {
-        let row = import_row([("Label", text(name))]);
-        let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
-        assert_eq!(error.message(), expected);
+        for hidden in [false, true] {
+            sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE table_definition_id = $2 AND physical_name = $3")
+                .bind(hidden).bind(table).bind(&key).execute(f.pool.pool()).await.unwrap();
+            let row = import_row([("Label", text(name))]);
+            let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
+            let notice = if hidden { "\nThis column is not on the form. Contact an administrator." } else { "" };
+            assert_eq!(error.message(), format!("{expected}\nReview label.{notice}"));
+        }
     }
 }
 
@@ -719,6 +731,25 @@ async fn calculated_empty_and_required_keep_distinct_reasons(pool: sqlx::PgPool)
         let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
         assert_eq!(error.message(), format!("Review in notes {expected}.\nNot filled in: Comment."));
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn hidden_empty_option_lists_inputs_in_table_order(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("notes", vec![
+        column("Label", "text"), column("Zulu", "text"), column("Alpha", "text"), column("Review", "text"),
+    ]).await;
+    review(&f, "notes", r#"(if (and (has-var? "Alpha") (has-var? "Zulu")) "ok" "")"#, "Doplňte údaje.").await;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
+        .bind(f.ids("notes").await.1).execute(f.pool.pool()).await.unwrap();
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let row = import_row([("Label", text("A"))]);
+    let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
+    assert_eq!(error.message(), "Doplňte údaje.\nNot filled in: Zulu, Alpha.");
+    let args = error.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+    let args: serde_json::Value = serde_json::from_slice(&args).unwrap();
+    assert_eq!(args["inputs"], r#"["Zulu","Alpha"]"#);
 }
 
 #[sqlx::test(migrations = false)]
