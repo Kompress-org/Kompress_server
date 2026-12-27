@@ -3484,6 +3484,7 @@ server-connect-review-condition = Ez a rekord nem felel meg a kapcsolat feltéte
 server-connect-review-stale = Az adatok megváltoztak. Ellenőrizze az aktuális értékeket és hagyja jóvá őket újra.
 server-connect-review-linked = Ez a sor már össze van kapcsolva. Válasszon másik sort.
 server-connect-review-duplicate = Több sor is megfelel a mentett választásnak. Törölje az ismétlődő sorokat.
+server-connect-nothing-to-divide = A(z) { $table } táblában nincs olyan adat, amely alapján az összeg felosztható. Először töltse ki a táblát.
 server-connect-review-calculation = Ellenőrizze a számokat. Az eredmény túl nagy vagy az osztó nulla.
 server-row-lock-source = A módosítást a(z) { $table } forrástáblában végezze el.
 server-connect-after-send = Ne módosítsa ezt az értéket. A program a(z) { $table } táblában lévő bizonylat elküldése után állítja be.

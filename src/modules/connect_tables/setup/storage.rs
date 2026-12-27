@@ -43,7 +43,8 @@ pub(super) async fn revision(
 }
 
 fn same_path(a: &api::Group, b: &api::Group) -> bool {
-    super::super::row_path(a).map(|c| c.id).eq(super::super::row_path(b).map(|c| c.id))
+    a.each_of.as_ref().map(|c| c.id) == b.each_of.as_ref().map(|c| c.id)
+        && super::super::row_path(a).map(|c| c.id).eq(super::super::row_path(b).map(|c| c.id))
 }
 
 fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {

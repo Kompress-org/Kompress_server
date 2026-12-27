@@ -39,6 +39,41 @@ fn cumulative(discount: IsoMoney, weight: IsoMoney, total: IsoMoney) -> Result<I
     ))
 }
 
+pub(super) fn nothing_to_divide(table: &api::Table) -> Status {
+    crate::i18n::status_args(
+        Code::FailedPrecondition, "server-connect-nothing-to-divide", &[("table", table.name.clone())],
+    )
+}
+
+pub(super) fn share(spec: &api::Share, root: &Record, rows: &[Record], source: &Record) -> Result<Cell> {
+    let Cell::Money(amount) = root.read(need(&spec.amount)?)? else {
+        return Ok(Cell::Empty);
+    };
+    if amount.amount().is_zero() {
+        return Ok(Cell::Money(amount));
+    }
+    let by = need(&spec.by)?;
+    let zero = money::zero(amount.currency().iso_alpha_code)?;
+    let (mut previous, mut current, mut total) = (zero, zero, zero);
+    for row in rows {
+        if let Cell::Money(weight) = row.read(by)? {
+            total = money::add(total, weight)?;
+        }
+        if row.id < source.id {
+            previous = total;
+        }
+        if row.id == source.id {
+            current = total;
+        }
+    }
+    if total.amount().is_zero() {
+        return Err(nothing_to_divide(need(&by.table)?));
+    }
+    Ok(Cell::Money(money::subtract(
+        cumulative(amount, current, total)?, cumulative(amount, previous, total)?,
+    )?))
+}
+
 impl Eval<'_, '_> {
     // A skipped or overridden price still has a share on the source side.
     // Read just the reductions, without asking questions or doing the division.

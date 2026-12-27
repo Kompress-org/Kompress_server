@@ -3484,6 +3484,7 @@ server-connect-review-condition = Tento záznam nesplňuje podmínky propojení 
 server-connect-review-stale = Údaje se změnily. Zkontrolujte aktuální hodnoty a znovu je schvalte.
 server-connect-review-linked = Tento řádek již je propojený. Vyberte jiný řádek.
 server-connect-review-duplicate = Uložené volbě odpovídá více řádků. Odstraňte duplicity.
+server-connect-nothing-to-divide = V tabulce { $table } nejsou údaje, podle kterých lze částku rozdělit. Nejprve je doplňte.
 server-connect-review-calculation = Zkontrolujte čísla. Výsledek je příliš velký nebo je dělitel nulový.
 server-row-lock-source = Proveďte tuto změnu ve zdrojové tabulce { $table }.
 server-connect-after-send = Tuto hodnotu neměňte. Program ji nastaví po odeslání dokladu z tabulky { $table }.

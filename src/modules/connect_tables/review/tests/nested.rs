@@ -52,7 +52,7 @@ async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
     (f, def)
 }
 
-async fn save(f: &Fixture, def: api::Connection) -> Result<api::Connection> {
+pub(super) async fn save(f: &Fixture, def: api::Connection) -> Result<api::Connection> {
     let mut tx = f.api.db.begin().await.unwrap();
     let saved = setup::put(&mut tx, def, "").await?;
     tx.commit().await.unwrap();
