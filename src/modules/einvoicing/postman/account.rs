@@ -1,4 +1,4 @@
-use super::{current::Current, provider_failed};
+use super::{current::Current, account_failed};
 use crate::{auth::rbac, db::DatabaseContext};
 use common::iso_money::{money_from_decimal, money_to_proto, parse_decimal_exact};
 use common::proto::kompress::einvoicing::{self as api, account_amount::Value};
@@ -71,7 +71,7 @@ pub(in crate::modules::einvoicing) async fn page(
         current.credit(db).await?
     } else {
         let (provider, _) = current.provider(db).await?;
-        provider.account_page(section).await.map_err(provider_failed)?
+        provider.account_page(section).await.map_err(account_failed)?
     };
     let mut incomplete = page.incomplete;
     let entries = page
@@ -134,7 +134,7 @@ pub(in crate::modules::einvoicing) async fn set_threshold(
             400 | 422 => Status::invalid_argument(
                 "The postman rejected this percentage. Check the allowed range in your account.",
             ),
-            _ => provider_failed(error),
+            _ => account_failed(error),
         })
 }
 

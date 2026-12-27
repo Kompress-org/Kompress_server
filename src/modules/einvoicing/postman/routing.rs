@@ -136,7 +136,12 @@ pub(in crate::modules::einvoicing) async fn validate(
         .validate(participant, xml)
         .await
         .map_err(|failure| {
-            if failure.retry_after_seconds.is_some() || matches!(failure.http_status, 401..=403) {
+            if provider.capabilities().credit
+                && (failure.retry_after_seconds.is_some() || matches!(failure.http_status, 401..=403))
+            {
+                return super::super::account_failed(failure);
+            }
+            if failure.retry_after_seconds.is_some() {
                 return super::super::provider_failed(failure);
             }
             let key = match failure.kind {
@@ -168,12 +173,14 @@ pub(in crate::modules::einvoicing) async fn validate(
     })
 }
 
-pub(in crate::modules::einvoicing) fn receive_error(failure: Failure) -> String {
+pub(in crate::modules::einvoicing) fn receive_error(provider: digital_postman::Kind, failure: Failure) -> String {
     match failure.kind {
         FailureKind::TooLarge => crate::i18n::text("server-receipt-too-large"),
         FailureKind::InvalidEnvelope => crate::i18n::text("server-receipt-envelope"),
         FailureKind::Checksum => crate::i18n::text("server-receipt-checksum"),
-        FailureKind::Http | FailureKind::Unavailable => super::super::provider_failed(failure).message().into(),
+        FailureKind::Http | FailureKind::Unavailable if provider.capabilities().durable_cursor => {
+            super::super::account_failed(failure).message().into()
+        }
         _ => failure.message,
     }
 }

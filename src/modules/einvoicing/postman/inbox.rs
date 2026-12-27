@@ -2,7 +2,7 @@
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
-use super::super::{archive, provider_failed, received, service};
+use super::super::{account_failed, archive, provider_failed, received, service};
 use super::{changed, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -158,14 +158,14 @@ pub(in crate::modules::einvoicing) async fn receive(
             if !seen.insert(cursor.clone()) {
                 return Err(service::waiting_failed());
             }
-            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
+            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(account_failed)?;
             for item in &mut page.items {
                 if item.warnings.is_none() && provider.capabilities().invoice_warnings {
                     match provider.invoice_warnings(&item.id).await {
                         Ok(warnings) => item.warnings = warnings,
                         Err(error) if response.warning_notice.is_empty() => {
                             response.warning_notice = format!("Some invoice warnings could not be read. {}",
-                                provider_failed(error).message());
+                                account_failed(error).message());
                         }
                         Err(_) => {}
                     }
@@ -391,7 +391,7 @@ impl Inbox<'_> {
                     .provider
                     .fetch(&self.channel.participant_id, id)
                     .await
-                    .map_err(routing::receive_error)?;
+                    .map_err(|error| routing::receive_error(self.provider.kind(), error))?;
                 if let Some(warnings) = warnings {
                     metadata["invoiceWarnings"] = serde_json::json!(warnings);
                 } else if let Some(fields) = metadata.as_object_mut() {

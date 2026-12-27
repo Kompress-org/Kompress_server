@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
-use super::super::{archive, provider_failed, service, transport};
+use super::super::{archive, account_failed, service, transport};
 use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
@@ -117,7 +117,7 @@ fn evidence_error(failure: digital_postman::Failure) -> Status {
     use digital_postman::FailureKind;
     match failure.kind {
         FailureKind::InvalidResponse | FailureKind::InvalidEnvelope => invalid_evidence(),
-        _ => provider_failed(failure),
+        _ => account_failed(failure),
     }
 }
 
@@ -344,10 +344,10 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
             .map_err(xml::invalid_document)?;
     let (provider, sandbox) = super::authenticate(db, profile, schema, channel).await?;
     let sandbox = sandbox.ok_or_else(wrong_account)?;
-    if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
+    if provider.outgoing_xml(id).await.map_err(account_failed)? != xml {
         return Err(wrong_account());
     }
-    let status = provider.status(id).await.map_err(provider_failed)?;
+    let status = provider.status(id).await.map_err(account_failed)?;
     if status.id != id
         || status.sandbox != Some(sandbox)
         || status

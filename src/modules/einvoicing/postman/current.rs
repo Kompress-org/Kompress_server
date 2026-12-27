@@ -1,4 +1,4 @@
-use super::{Channel, changed, connect, provider_failed, routing, service, storage};
+use super::{Channel, changed, connect, account_failed, routing, service, storage};
 use crate::{auth::rbac, db::DatabaseContext, modules::xml};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::Provider;
@@ -50,7 +50,7 @@ impl Current {
 
     pub(super) async fn credit(&self, db: &DatabaseContext) -> Result<digital_postman::AccountPage, Status> {
         let provider = super::connector(&self.channel)?;
-        let (account, page) = provider.credit_profile(&self.channel.participant_id).await.map_err(provider_failed)?;
+        let (account, page) = provider.credit_profile(&self.channel.participant_id).await.map_err(account_failed)?;
         super::verify_account(db, &self.profile, self.schema, &self.channel, account).await?;
         self.ensure_current(db).await?;
         Ok(page)
@@ -117,11 +117,11 @@ pub(in crate::modules::einvoicing) async fn lookup(
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
             Status::invalid_argument("Enter a Peppol ID or Slovak tax number.")
         } else if error.retryable || error.kind == digital_postman::FailureKind::InvalidResponse {
-            Status::failed_precondition(
-                "The recipient’s status is unknown. Please try again later.",
-            )
+            let mut error = error;
+            error.message = format!("The recipient’s status is unknown. Please try again later. ({})", error.message);
+            super::super::provider_failed(error)
         } else {
-            provider_failed(error)
+            account_failed(error)
         }
     })?;
     let point = answer.access_point;

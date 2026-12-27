@@ -1,4 +1,4 @@
-use super::{super::received, current::Current, provider_failed};
+use super::{super::received, current::Current, account_failed};
 use crate::{db::DatabaseContext, modules::xml};
 use common::proto::kompress::einvoicing::{self as api, add_sandbox_invoice_request::Source};
 use tonic::Status;
@@ -66,13 +66,15 @@ pub(in crate::modules::einvoicing) async fn add(
             400 | 413 => Status::invalid_argument(
                 "Choose a UBL invoice or credit note up to 5 MB. Check the supplier’s electronic address.",
             ),
-            429 => Status::resource_exhausted(
-                "Try again later. A sandbox accepts up to 500 test documents per day.",
-            ),
+            429 => {
+                let mut error = error;
+                error.message = format!("A sandbox accepts up to 500 test documents per day. ({})", error.message);
+                super::super::provider_failed(error)
+            }
             _ if error.kind == FailureKind::Configuration => sandbox_only(),
             _ if matches!(error.kind, FailureKind::Unavailable | FailureKind::InvalidResponse) =>
                 Status::failed_precondition("The postman did not confirm the test. Choose Receive now before trying again."),
-            _ => provider_failed(error),
+            _ => account_failed(error),
         }
     })?;
     Ok(api::SandboxReceipt {

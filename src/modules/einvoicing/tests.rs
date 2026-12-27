@@ -14,6 +14,32 @@ fn rule(path: &str, required: bool, allowed: &[&str], severity: api::Severity) -
     }
 }
 
+#[test]
+fn postman_advice_keeps_codes_translation_and_retry_delay() {
+    use digital_postman::{Failure, FailureKind, Kind};
+    let failure = |http_status, message: &str| Failure {
+        kind: if http_status == 0 { FailureKind::Unavailable } else { FailureKind::Http },
+        http_status,
+        message: message.to_owned(),
+        retryable: matches!(http_status, 0 | 429 | 503),
+        retry_after_seconds: (http_status == 429).then_some(37),
+    };
+    for http in [0, 429, 503] {
+        let status = super::account_failed(failure(http, "RATE_LIMIT"));
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-7d4b1e8a3c62");
+        assert!(status.message().contains("RATE_LIMIT"));
+        if http == 429 {
+            assert!(status.message().contains("37 seconds"));
+        }
+    }
+    let status = super::account_failed(failure(403, "NO_SEND_PLAN"));
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    assert!(status.message().contains("NO_SEND_PLAN") && status.message().contains("permissions"));
+    let error = failure(404, "HTTP 404: SAPI-PROC-002");
+    assert_eq!(super::postman::routing::receive_error(Kind::SapiSk, error), "HTTP 404: SAPI-PROC-002");
+}
+
 fn small_format() -> api::Format {
     api::Format {
         name: "Small".into(),
