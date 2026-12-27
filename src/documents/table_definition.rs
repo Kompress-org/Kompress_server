@@ -82,8 +82,22 @@ async fn apply_invoice_template_table_attempt(
         ));
     }
     let contract = format.fields(&template.source_code)?;
+    if request.clear_issue_closure && request.issue_closure.is_some() {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-document-rule-invalid"));
+    }
     if request.tables.is_empty() && request.field_bindings.is_empty() {
-        apply_layout_revision(&mut tx, &profile_name, &template, &contract).await?;
+        if request.issue_closure.is_some() || request.clear_issue_closure {
+            // Changing the rule must never switch the layout back to a stale selection.
+            let schema = sqlx::query_scalar::<_, i64>(
+                "SELECT a.schema_id FROM active_templates a JOIN schemas s ON s.id = a.schema_id
+                 WHERE s.name = $1 AND a.template_id = $2 AND a.applied_template_version_id = $3 FOR UPDATE OF a",
+            ).bind(&profile_name).bind(template.template_id).bind(template.version_id)
+                .fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62"))?;
+            super::issue::set(&mut tx, schema, template.template_id, request.issue_closure.as_ref()).await?;
+        } else {
+            apply_layout_revision(&mut tx, &profile_name, &template, &contract).await?;
+        }
         write_transaction::commit_schema(tx, None, schema_change).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
             success: true,
@@ -179,6 +193,9 @@ async fn apply_invoice_template_table_attempt(
         root_table_definition_id,
     )
     .await?;
+    if let Some(rule) = &request.issue_closure {
+        super::issue::set(&mut tx, schema_id, template.template_id, Some(rule)).await?;
+    }
 
     write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(CreateInvoiceTemplateTableResponse {

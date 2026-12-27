@@ -15,6 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
+use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
@@ -677,6 +678,10 @@ pub(in crate::modules::connect_tables) fn record_event(
                             let relation = store.relation(posting).await?;
                             if seal_values(target, &relation)?.iter().any(|(id, value)| {
                                 posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                                    && !row_lifecycle::FINAL_POSTING.try_with(|allowed| {
+                                        allowed.root == (table, source) && allowed.writer == (posting, record)
+                                            && allowed.column == *id && matches!(value, Cell::Text(text) if text == &allowed.value)
+                                    }).unwrap_or(false)
                             }) {
                                 let root = def.groups.first().ok_or_else(invalid)?;
                                 let main = root.targets.iter().find(|t| t.key == root.main).ok_or_else(invalid)?;
@@ -839,6 +844,9 @@ async fn prepare_or_seal(
                     earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                 }
             }
+            if scope.definition.seal_source && plan.edits.is_empty() {
+                return Err(missing());
+            }
             let mut relations = store.into_relations();
             taken.sealed = true;
             sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
@@ -848,6 +856,12 @@ async fn prepare_or_seal(
             relations = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
                 FOLLOWING.try_with(Clone::clone).unwrap_or_default()).await?;
             taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
+            if scope.definition.seal_source {
+                row_lifecycle::seal_after_posting(
+                    transaction.as_mut(), root.table, root.id, super::super::ID,
+                    format!("sealed:{connection}:{table}:{row}"), taken.actor,
+                ).await?;
+            }
         }
     }
     Ok(())

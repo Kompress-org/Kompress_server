@@ -3505,3 +3505,7 @@ server-connect-seal-target = Vyberte tabulku mimo doklad. Při zapečetění jso
 server-link-condition-mismatch = Řádek vybraný v poli „{ $v0 }“ nepatří k řádku v poli „{ $v1 }“. Vyberte jiný řádek nebo změňte pole „{ $v1 }“.
 server-link-condition-definition = Neplatná podmínka v poli „{ $v0 }.{ $v1 }“ pro „{ $v2 }“ a „{ $v3 }“. Použijte uložené odkazy na stejnou tabulku. Vyberte jiný místní odkaz a každý sloupec propojené tabulky uveďte jen jednou.
 server-link-condition-used = Sloupec „{ $v0 }“ nelze odstranit. Odkaz „{ $v1 }.{ $v2 }“ jej používá v podmínce.
+server-document-rule-invalid = Vyberte existující zápis, výchozí stav a konečný stav této tabulky.
+server-document-rule-changed = Pravidlo uzavření nebo záznam se změnily. Před vydáním znovu otevřete návrh.
+server-document-closed = Záznam je již uzavřen. Můžete otevřít vydaný doklad.
+server-document-one-posting = K uzavření záznamu je třeba právě jeden propojený zápis. Doklad nebyl vydán.

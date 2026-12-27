@@ -819,6 +819,135 @@ async fn exercise(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool: PgPool) {
+    use crate::documents::{DocumentState, FinalizeDocumentInput, finalize_document, list_documents};
+    use crate::tables_data::{operations::row_batch::TransactionScope, row_locks};
+    use common::proto::kompress::document_data::IssueClosure;
+    use serde_json::json;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let rule = IssueClosure {
+        state_column: "State".into(), when_state: "f".into(), posting_table: "decisions".into(),
+        link_column: "Order".into(), posting_column: "Value".into(), final_state: "fs".into(),
+    };
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("issue.json")).unwrap();
+    let mut settings = json!({"templates": [], "enabled_templates": [], "invoice_bindings": []});
+    for name in ["Domestic", "Export"] {
+        let source = format!("{name} {{{{number}}}}");
+        let digest = crate::digest::sha256_hex(source.as_bytes());
+        settings["templates"].as_array_mut().unwrap().push(json!({
+            "name": name, "input_table_name": "orders", "source_code": source,
+            "source_sha256": digest, "renderer_version": common::text_template::VERSION
+        }));
+        settings["enabled_templates"].as_array_mut().unwrap().push(json!({
+            "template_name": name, "template_source_sha256": digest, "input_table_name": "orders",
+            "root_table": "orders", "issue_closure": rule
+        }));
+        settings["invoice_bindings"].as_array_mut().unwrap().push(json!({
+            "template_name": name, "template_source_sha256": digest, "field_path": "number",
+            "ordinal": 0, "table": "orders", "column": "Number", "source_global": false
+        }));
+    }
+    profile["profile"]["documents_text"] = settings;
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let order = async |number: &str, state: &str| {
+        let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
+        let item = f.insert(YEAR, "goods", &[("Order", link(id)), ("Item", text("Old"))]).await;
+        let posting = f.insert(YEAR, "decisions", &[
+            ("Order", link(id)), ("Value", text(state)), ("Day", Cell::Temporal("2027-01-03".into())),
+        ]).await;
+        (id, item, posting)
+    };
+    let draft = async |id, name: &str| {
+        let doc = list_documents(db, YEAR, Some(name), Some(YEAR), Some("orders"), Some(id), 2)
+            .await.unwrap().pop().unwrap();
+        assert_eq!(doc.state, DocumentState::Draft);
+        FinalizeDocumentInput {
+            profile_name: YEAR.into(), document_run_id: doc.document_run_id, expected_version_number: doc.version_number,
+        }
+    };
+    let locked = async |id, item| {
+        assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
+        assert!(edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.is_err());
+        assert!(edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.is_err());
+        assert!(delete(&f, "goods", item).await.is_err());
+        f.insert(YEAR, "payments", &[("Order", link(id)), ("Amount", money("7.00"))]).await;
+    };
+
+    let versions = crate::documents::list_enabled_document_templates(db, YEAR).await.unwrap();
+    let domestic = versions.iter().find(|t| t.template_name == "Domestic").unwrap();
+    let configure = |value: Option<IssueClosure>| crate::table_definition::apply_invoice_template_table(
+        &f.api.db,
+        common::proto::kompress::table_definition::ApplyInvoiceTemplateTableRequest {
+            profile_name: YEAR.into(), template_name: domestic.template_name.clone(),
+            template_version_id: domestic.id, clear_issue_closure: value.is_none(), issue_closure: value,
+            ..Default::default()
+        },
+    );
+    let mut invalid = rule.clone();
+    invalid.final_state = "k".into();
+    assert!(configure(Some(invalid)).await.is_err());
+    configure(None).await.unwrap();
+    configure(Some(rule.clone())).await.unwrap();
+
+    let (a, goods, posting) = order("A", "f").await;
+    let (b, other_goods, _) = order("B", "k").await;
+    let paper = draft(a, "Domestic").await;
+    let sibling = draft(a, "Export").await;
+    let issue = |input| finalize_document(db, input, actor, None, Some(rule.clone()));
+    assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
+    assert!(finalize_document(db, paper.clone(), actor, None, None).await.is_err());
+
+    // Refuse the posting after output storage. The same reviewed draft must still be usable.
+    let mut tx = db.begin().await.unwrap();
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, YEAR, "decisions")
+        .await.unwrap().table_definition_id;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
+    row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, posting, row_locks::RowLockSpec {
+        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Frozen,
+        locked_columns: vec![], locked_by: Some(actor), reason: "Review".into(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(issue(paper.clone()).await.is_err());
+    assert_eq!(get(&f, "orders", a).await.data["State"], "f");
+    assert_eq!(get(&f, "decisions", posting).await.data["Value"], "f");
+    assert!(crate::documents::get_document_output(db, YEAR, paper.document_run_id, paper.expected_version_number).await.is_err());
+    assert_eq!(draft(a, "Domestic").await.expected_version_number, paper.expected_version_number);
+    let mut tx = db.begin().await.unwrap();
+    row_locks::release_row_lock(&mut tx, &source, source.schema_id, table, posting, "manual", "freeze", Some(actor)).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let (left, right) = tokio::join!(issue(paper.clone()), issue(sibling.clone()));
+    assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
+    locked(a, goods).await;
+    for input in [paper, sibling] {
+        let refusal = crate::documents::status(issue(input).await.unwrap_err());
+        assert_eq!(refusal.message(), crate::i18n::text("server-document-closed"));
+    }
+    let copy = draft(b, "Domestic").await;
+    finalize_document(db, copy, actor, None, None).await.unwrap();
+    assert_eq!(get(&f, "orders", b).await.data["State"], "k");
+    edit(&f, "orders", b, &[("Note", text("Still open").to_proto().into())]).await.unwrap();
+    let (table, record) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT target_table, target_id FROM table_connection_reviews WHERE source_id = $1",
+    ).bind(b).fetch_one(db).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    record_event(&mut TransactionScope::Borrowed(&mut tx), table, record,
+        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now() },
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    locked(b, other_goods).await;
+    configure(None).await.unwrap();
+    let sibling = draft(b, "Export").await;
+    assert!(issue(sibling).await.is_err());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn outgoing_dispatch(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), dispatch(pool))
         .await

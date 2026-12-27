@@ -3505,3 +3505,7 @@ server-connect-seal-target = Válasszon olyan táblát, amely nem része a bizon
 server-link-condition-mismatch = A(z) „{ $v0 }” mezőben kiválasztott sor nem tartozik a(z) „{ $v1 }” mezőben kiválasztott sorhoz. Válasszon másik sort, vagy módosítsa a(z) „{ $v1 }” mezőt.
 server-link-condition-definition = Érvénytelen feltétel a(z) „{ $v0 }.{ $v1 }” mezőben a(z) „{ $v2 }” és „{ $v3 }” oszlopokra. Használjon azonos táblára mutató tárolt hivatkozásokat. Válasszon másik helyi hivatkozást, és a kapcsolt tábla minden oszlopát csak egyszer adja meg.
 server-link-condition-used = A(z) „{ $v0 }” oszlop nem törölhető. A(z) „{ $v1 }.{ $v2 }” hivatkozás feltétele használja.
+server-document-rule-invalid = Válasszon a táblához létező bejegyzést, kiinduló állapotot és végállapotot.
+server-document-rule-changed = A lezárási szabály vagy a rekord megváltozott. Kiadás előtt nyissa meg újra a tervezetet.
+server-document-closed = A rekord már le van zárva. A kiadott dokumentum megnyitható.
+server-document-one-posting = A lezáráshoz pontosan egy kapcsolódó bejegyzés szükséges. A dokumentum nem készült el.
