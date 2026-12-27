@@ -93,6 +93,11 @@ impl CapabilityRegistry {
         Ok(())
     }
 
+    pub(crate) fn period_guard(&self) -> Result<Module, Status> {
+        self.entries.iter().copied().find(Module::guards_closed_periods)
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-period-provider"))
+    }
+
     pub(crate) fn ids(&self) -> Vec<&'static str> {
         self.entries.iter().map(|entry| entry.id()).collect()
     }

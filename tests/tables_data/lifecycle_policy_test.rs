@@ -2110,3 +2110,148 @@ async fn newly_created_rows_are_editable_until_sealed() {
     );
     assert_eq!(fixture.read(&events, id, "title").await, "Reviewed");
 }
+
+async fn configure_movement_year(f: &Fixture) -> (i64, Uuid) {
+    use common::proto::kompress::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
+
+    let actor: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ('closer', 'accountant', 'UTC', 'SK') RETURNING id",
+    ).fetch_one(&*f.pool).await.unwrap();
+    let year = server::modules::accounting::configure_accounting_period(&f.pool, ConfigureAccountingPeriodRequest {
+        profile_name: f.profile.clone(),
+        period_start: "2017-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(),
+        ..Default::default()
+    }).await.unwrap();
+    (year.id, actor)
+}
+
+#[tokio::test]
+async fn closed_period_date_protects_both_sides_of_each_write_until_reopened() {
+    use crate::common::{close_balance_only_fixture, provision_accounting};
+    use common::proto::kompress::accounting::{
+        AccountingPeriodType, CloseAccountingPeriodRequest, ConfigureClosingPeriodRequest,
+        ReopenAccountingPeriodRequest,
+    };
+    use server::modules::accounting::{configure_closing_period, reopen_accounting_period};
+
+    let f = Fixture::new().await;
+    provision_accounting(&f.pool, &f.profile).await;
+    let table = "movement";
+    f.define(table, vec![column("Day", "date"), column("Units", "int")]).await;
+    let policy = |alias: &str| TableLifecyclePolicy {
+        closed_period_date_column: Some(alias.into()),
+        ..Default::default()
+    };
+    assert!(f.set_policy(table, policy("Missing")).await.is_err());
+    assert!(f.set_policy(table, policy("Units")).await.is_err());
+    f.set_policy(table, policy("DAY")).await.unwrap();
+
+    let day = |date: &str| Value { kind: Some(Kind::Temporal(date.into())) };
+    let january = day("2017-01-31");
+    let february = day("2017-02-01");
+    let next_year = day("2018-04-10");
+    let blank = f.post(table, vec![("Units", integer(1))]).await.unwrap();
+    let first = f.post(table, vec![("Day", january.clone()), ("Units", integer(10))]).await.unwrap();
+    let (year, actor) = configure_movement_year(&f).await;
+    let month = configure_closing_period(&f.pool, ConfigureClosingPeriodRequest {
+        financial_year_id: year,
+        period_start: "2017-01-01".into(),
+        period_type: AccountingPeriodType::Month.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let close = |period_id| close_balance_only_fixture(&f.pool, CloseAccountingPeriodRequest {
+        period_id, ..Default::default()
+    }, actor);
+    close(month.id).await.unwrap();
+
+    let err = f.post(table, vec![("Day", january.clone())]).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(err.message(), server::i18n::text_args("server-period-row-closed", &[
+        ("start", "2017-01-01".into()), ("end", "2017-01-31".into()),
+    ]));
+    assert_refused(f.put(table, first, vec![("Units", integer(12))]).await);
+    assert_refused(f.put(table, first, vec![("Day", february.clone())]).await);
+    assert_refused(f.delete(table, first).await);
+    assert_refused(server::tables_data::retire_row(
+        &f.pool, &f.profile, table, first, f.revision(table, first).await, None, "retire", &f.indexer,
+    ).await);
+    assert_refused(f.set_policy(table, Default::default()).await);
+    assert_refused(f.post(table, vec![("Units", integer(3))]).await);
+    assert_refused(f.put(table, blank, vec![("Day", february.clone())]).await);
+    assert_eq!(f.read(table, first, "Units").await, "10");
+
+    let second = f.post(table, vec![("Day", february.clone())]).await.unwrap();
+    assert_refused(f.put(table, second, vec![("Day", january.clone())]).await);
+    f.put(table, second, vec![("Units", integer(4))]).await.unwrap();
+    let later = f.post(table, vec![("Day", next_year.clone()), ("Units", integer(3))]).await.unwrap();
+    let err = f.post(table, vec![("Day", day("2016-12-31"))]).await.unwrap_err();
+    assert_eq!(err.message(), server::i18n::text_args("server-period-row-closed", &[
+        ("start", "2017-01-01".into()), ("end", "2017-01-31".into()),
+    ]));
+    assert_refused(f.put(table, second, vec![("Day", day("2016-12-31"))]).await);
+
+    close(year).await.unwrap();
+    let err = f.post(table, vec![("Day", next_year.clone()), ("Units", integer(3))]).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(err.message(), server::i18n::text_args("server-period-row-year-closed", &[
+        ("start", "2017-01-01".into()), ("end", "2017-12-31".into()),
+    ]));
+    assert_eq!(f.delete(table, first).await.unwrap_err().message(), err.message());
+    assert_refused(f.post(table, vec![("Day", day("2016-12-31"))]).await);
+    assert_refused(f.post(table, vec![("Units", integer(3))]).await);
+    assert_refused(f.put(table, later, vec![("Units", integer(5))]).await);
+    assert_refused(f.delete(table, later).await);
+    assert_refused(f.delete(table, second).await);
+    assert_refused(f.delete(table, blank).await);
+    reopen_accounting_period(&f.pool, ReopenAccountingPeriodRequest {
+        period_id: year, ..Default::default()
+    }, actor).await.unwrap();
+    f.post(table, vec![("Day", next_year)]).await.unwrap();
+    f.delete(table, later).await.unwrap();
+    f.put(table, first, vec![("Day", february)]).await.unwrap();
+    f.put(table, second, vec![("Day", january)]).await.unwrap();
+    f.delete(table, blank).await.unwrap();
+    f.delete(table, first).await.unwrap();
+}
+
+#[tokio::test]
+async fn closed_period_date_allows_an_unchanged_live_result() {
+    use crate::common::{close_balance_only_fixture, provision_accounting};
+    use common::proto::kompress::accounting::CloseAccountingPeriodRequest;
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+
+    let f = Fixture::new().await;
+    provision_accounting(&f.pool, &f.profile).await;
+    f.define("orders", vec![column("stage", "text")]).await;
+    f.define("issues", vec![
+        column("day", "date"), column("order", "link(orders)"), column("status", "text"),
+    ]).await;
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: f.table_id(&f.profile, "issues").await,
+        target_column: "status".into(),
+        script: r#"(if (equal? (steel_get_column "order" "stage") "s") "cancelled" "issued")"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    f.set_policy("issues", TableLifecyclePolicy {
+        closed_period_date_column: Some("day".into()), ..Default::default()
+    }).await.unwrap();
+    let order = f.post("orders", vec![("stage", text("k"))]).await.unwrap();
+    let issue = f.post("issues", vec![
+        ("day", Value { kind: Some(Kind::Temporal("2017-12-30".into())) }),
+        ("order", link_cell(order)),
+    ]).await.unwrap();
+    let (year, actor) = configure_movement_year(&f).await;
+    close_balance_only_fixture(&f.pool, CloseAccountingPeriodRequest {
+        period_id: year, ..Default::default()
+    }, actor).await.unwrap();
+
+    let revision = f.revision("issues", issue).await;
+    f.put("orders", order, vec![("stage", text("fs"))]).await.unwrap();
+    assert_eq!(f.revision("issues", issue).await, revision);
+    assert_refused(f.put("orders", order, vec![("stage", text("s"))]).await);
+    assert_eq!(f.read("orders", order, "stage").await, "fs");
+    assert_eq!(f.read("issues", issue, "status").await, "issued");
+}

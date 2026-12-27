@@ -126,6 +126,65 @@ impl Module {
         }
     }
 
+    pub(crate) fn guards_closed_periods(&self) -> bool {
+        match self {
+            Self::Accounting(module) => Capability::guards_closed_periods(module),
+            Self::ExchangeRates(module) => Capability::guards_closed_periods(module),
+            Self::DocumentsTypst(module) => Capability::guards_closed_periods(module),
+            Self::DocumentsText(module) => Capability::guards_closed_periods(module),
+            Self::FinancialReports(module) => Capability::guards_closed_periods(module),
+            Self::PostingTemplates(module) => Capability::guards_closed_periods(module),
+            Self::CarryManual(module) => Capability::guards_closed_periods(module),
+            Self::CarryAccounts(module) => Capability::guards_closed_periods(module),
+            Self::LegalArchive(module) => Capability::guards_closed_periods(module),
+            Self::ConnectTables(module) => Capability::guards_closed_periods(module),
+            Self::Xml(module) => Capability::guards_closed_periods(module),
+            Self::Einvoicing(module) => Capability::guards_closed_periods(module),
+            Self::Eshop(module) => Capability::guards_closed_periods(module),
+            Self::BankReconciliation(module) => Capability::guards_closed_periods(module),
+            Self::SingleEntryAccounting(module) => {
+                Capability::guards_closed_periods(module)
+            }
+            Self::Sales(module) => Capability::guards_closed_periods(module),
+            Self::Companies(module) => Capability::guards_closed_periods(module),
+            Self::CompanyDirectory(module) => Capability::guards_closed_periods(module),
+            Self::InventoryValuation(module) => Capability::guards_closed_periods(module),
+            Self::Pricing(module) => Capability::guards_closed_periods(module),
+        }
+    }
+
+    pub(crate) async fn ensure_dates_mutable(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        dates: &BTreeSet<Option<jiff::civil::Date>>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::ExchangeRates(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::DocumentsTypst(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::DocumentsText(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::FinancialReports(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::PostingTemplates(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::CarryManual(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::CarryAccounts(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::LegalArchive(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::ConnectTables(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Xml(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Einvoicing(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Eshop(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::BankReconciliation(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::SingleEntryAccounting(module) => {
+                module.ensure_dates_mutable(tx, schema_id, dates).await
+            }
+            Self::Sales(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Companies(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::CompanyDirectory(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::InventoryValuation(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Pricing(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+        }
+    }
+
     pub(crate) fn supports_inventory_accounting(&self) -> bool {
         match self {
             Self::Accounting(module) => Capability::supports_inventory_accounting(module),

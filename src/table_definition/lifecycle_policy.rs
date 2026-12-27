@@ -227,9 +227,9 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     executor: impl PgExecutor<'_>,
     table: &ResolvedTable,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (value, row_revision, owner_alias, ledgers): (serde_json::Value, i64, Option<String>, Vec<String>) =
+    let (value, row_revision, owner_alias, date_alias, ledgers): (serde_json::Value, i64, Option<String>, Option<String>, Vec<String>) =
         sqlx::query_as(
-            "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name,
+            "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name, period_date.display_name,
                     ARRAY(SELECT col.display_name FROM table_definition_columns col
                           WHERE col.table_definition_id = definition.id
                             AND col.child_link_column_id IS NULL
@@ -239,6 +239,10 @@ pub(crate) async fn get_table_lifecycle_policy_public(
                ON owner_link.table_definition_id = definition.id
               AND owner_link.child_link_column_id IS NULL
               AND owner_link.physical_name = definition.lifecycle_policy->>'owner_link_column'
+             LEFT JOIN table_definition_columns period_date
+               ON period_date.table_definition_id = definition.id
+              AND period_date.child_link_column_id IS NULL
+              AND period_date.physical_name = definition.lifecycle_policy->>'closed_period_date_column'
              WHERE definition.schema_id = $1 AND definition.id = $2 AND definition.deleted = FALSE",
         )
         .bind(table.schema_id)
@@ -251,6 +255,10 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     if policy.owner_link_column.is_some() && owner_alias.is_none() {
         return Err(crate::error::internal("Owner link has no public alias mapping"));
     }
+    if policy.closed_period_date_column.is_some() && date_alias.is_none() {
+        return Err(crate::error::internal("Period date has no public alias mapping"));
+    }
+    policy.closed_period_date_column = date_alias;
     if ledgers.len() != policy.nonnegative_ledger_columns.len() {
         return Err(crate::error::internal("Restricted ledger has no public alias mapping"));
     }
@@ -266,7 +274,9 @@ async fn resolve_policy_aliases(
 ) -> Result<TableLifecyclePolicy, Status> {
     let mut public = policy.clone();
     policy.validate_invariants().map_err(invalid_policy)?;
-    if policy.owner_link_column.is_some() || !policy.nonnegative_ledger_columns.is_empty() {
+    if policy.owner_link_column.is_some() || policy.closed_period_date_column.is_some()
+        || !policy.nonnegative_ledger_columns.is_empty()
+    {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut **tx, table_id, &[],
         )
@@ -276,6 +286,16 @@ async fn resolve_policy_aliases(
         if let Some(alias) = &mut policy.owner_link_column {
             let physical = names.physical(alias)?;
             public.owner_link_column = Some(names.alias(physical)?.to_owned());
+            *alias = physical.to_owned();
+        }
+        if let Some(alias) = &mut policy.closed_period_date_column {
+            let physical = names.physical(alias)?;
+            if !mappings.iter().any(|column| column.physical_name == physical
+                && column.field_type == common::field_type::FieldType::Date)
+            {
+                return Err(crate::i18n::status(Code::InvalidArgument, "server-period-date-column"));
+            }
+            public.closed_period_date_column = Some(names.alias(physical)?.to_owned());
             *alias = physical.to_owned();
         }
         public.nonnegative_ledger_columns.clear();
@@ -387,6 +407,9 @@ pub(crate) async fn guard_column_removal(
         return Ok(());
     }
     let policy = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if policy.closed_period_date_column.as_ref().is_some_and(|date| removed_physical_columns.contains(date)) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-period-date-remove"));
+    }
     if removed_physical_columns.iter().any(|name| policy.nonnegative_ledger_columns.contains(name)) {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-ledger-remove-restriction"));
     }
@@ -612,6 +635,15 @@ async fn store_lifecycle_policy(
     policy: &TableLifecyclePolicy,
 ) -> Result<Option<i64>, Status> {
     let previous = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if previous.closed_period_date_column != policy.closed_period_date_column {
+        let schema_id = sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let provider = crate::capabilities::for_schema_on(&mut **tx, schema_id).await?.period_guard()?;
+        if previous.closed_period_date_column.is_some() {
+            // Removing or redirecting the guard must not bypass a close.
+            provider.ensure_dates_mutable(tx, schema_id, &BTreeSet::from([None])).await?;
+        }
+    }
     validate_ledger_restrictions(tx, table_definition_id, &previous, policy).await?;
     if previous.owner_link_column != policy.owner_link_column {
         validate_owner_change(tx, table_definition_id, &previous, policy).await?;
@@ -696,6 +728,7 @@ pub(crate) fn lifecycle_policy_from_proto(
     };
     let policy = TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
+        closed_period_date_column: policy.closed_period_date_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
         on_profile_approval,
     };
@@ -710,6 +743,7 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
     };
     proto::TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
+        closed_period_date_column: policy.closed_period_date_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
         on_profile_approval: on_profile_approval.into(),
     }
@@ -729,6 +763,7 @@ mod tests {
     fn public_policy_round_trips_ownership_approval_and_ledger_restrictions() {
         let policy = TableLifecyclePolicy {
             owner_link_column: Some("Order".into()),
+            closed_period_date_column: Some("Date".into()),
             nonnegative_ledger_columns: BTreeSet::from(["Available".into()]),
             on_profile_approval: ProfileApprovalPolicy::KeepOpen,
         };

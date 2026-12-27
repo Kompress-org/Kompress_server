@@ -35,6 +35,19 @@ pub(crate) trait Capability {
         &[]
     }
 
+    fn guards_closed_periods(&self) -> bool {
+        false
+    }
+
+    async fn ensure_dates_mutable(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+        _dates: &BTreeSet<Option<jiff::civil::Date>>,
+    ) -> Result<(), Status> {
+        Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-period-provider"))
+    }
+
     fn supports_inventory_accounting(&self) -> bool {
         false
     }

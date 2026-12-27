@@ -24,6 +24,19 @@ pub(super) fn posting_reference(
 }
 
 impl Capability for AccountingCapability {
+    fn guards_closed_periods(&self) -> bool {
+        true
+    }
+
+    async fn ensure_dates_mutable(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        dates: &std::collections::BTreeSet<Option<jiff::civil::Date>>,
+    ) -> Result<(), Status> {
+        super::periods::lifecycle::ensure_table_dates_mutable(tx, schema_id, dates).await
+    }
+
     fn supports_inventory_accounting(&self) -> bool {
         true
     }
@@ -445,6 +458,13 @@ impl Capability for AccountingCapability {
         tx: &mut Transaction<'_, Postgres>,
         context: crate::capabilities::contracts::ModuleContext<'_>,
     ) -> Result<(), Status> {
+        let guarded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND NOT deleted
+                            AND lifecycle_policy ? 'closed_period_date_column')",
+        ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if guarded {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-period-provider"));
+        }
         super::inventory::validate_deactivation(&mut **tx, context.schema_id).await?;
         super::profile::validate_deactivation(tx, context.schema_id).await
     }
