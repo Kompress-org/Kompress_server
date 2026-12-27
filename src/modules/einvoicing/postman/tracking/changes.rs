@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tonic::Status;
 
-use super::{Channel, DatabaseContext, Protocol, Summary, changed, provider_failed, service, storage, transport};
+use super::{
+    Channel, DatabaseContext, Protocol, Summary, changed, provider_failed, service, storage,
+    transport,
+};
 
 #[derive(Serialize, Deserialize)]
 struct Change {
@@ -26,9 +29,13 @@ impl Change {
     }
 
     fn observed(&self, summary: &Summary) -> bool {
-        summary.provider_updated_at.is_some_and(|at| at > self.updated)
-            || (self.transfer == summary.transfer && self.mls == summary.mls
-                && self.reason == summary.mls_reason && self.mls_at == summary.mls_at)
+        summary
+            .provider_updated_at
+            .is_some_and(|at| at > self.updated)
+            || (self.transfer == summary.transfer
+                && self.mls == summary.mls
+                && self.reason == summary.mls_reason
+                && self.mls_at == summary.mls_at)
     }
 }
 
@@ -36,8 +43,12 @@ impl Change {
 // The list can already contain the MLS while the detail still lacks it.
 pub(super) fn include(bytes: &[u8], summary: &mut Summary) -> Result<(), Status> {
     let change = Change::read(bytes)?;
-    if summary.provider_updated_at.is_some_and(|at| at > change.updated)
-        || summary.mls_at.is_some_and(|at| at > change.mls_at.unwrap_or(change.updated))
+    if summary
+        .provider_updated_at
+        .is_some_and(|at| at > change.updated)
+        || summary
+            .mls_at
+            .is_some_and(|at| at > change.mls_at.unwrap_or(change.updated))
     {
         return Ok(());
     }
@@ -66,7 +77,11 @@ pub(super) async fn collect(db: &DatabaseContext, profiles: &[String]) -> sqlx::
            AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
                        WHERE d.channel_id = c.id AND NOT d.retried AND d.provider_document_id <> ''
                          AND d.status IN ('submitted', 'accepted', 'tested'))",
-    ).bind(profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
+    )
+    .bind(profiles)
+    .bind(Protocol::Ipostar.as_str())
+    .fetch_all(db.pool())
+    .await?;
     for (profile, name, id, cursor) in accounts {
         if let Err(error) = pages(db, &profile, &name, id, cursor).await {
             tracing::warn!(id, code = ?error.code(), "Could not synchronize outgoing iPoštár changes");
@@ -95,7 +110,10 @@ async fn pages(
         if !seen.insert(cursor.clone()) {
             return Err(changed());
         }
-        let page = provider.outgoing(cursor.as_deref()).await.map_err(provider_failed)?;
+        let page = provider
+            .outgoing(cursor.as_deref())
+            .await
+            .map_err(provider_failed)?;
         if page.next_cursor == cursor && page.items.is_empty() {
             break;
         }
@@ -103,22 +121,44 @@ async fn pages(
             return Err(changed());
         }
         let mut changes = BTreeMap::new();
-        for Outgoing { id, status, mls_status, mls_reason, mls_at, updated_at, sandbox: reported, .. } in page.items {
+        for Outgoing {
+            id,
+            status,
+            mls_status,
+            mls_reason,
+            mls_at,
+            updated_at,
+            sandbox: reported,
+            ..
+        } in page.items
+        {
             if reported.is_some_and(|value| value != sandbox)
                 || (!sandbox && mls_status == Some(MlsStatus::Simulated))
             {
                 return Err(super::wrong_account());
             }
             // The provider returns updates in chronological order, including repeats.
-            changes.insert(id, Change {
-                updated: updated_at.ok_or_else(changed)?,
-                transfer: status,
-                mls: mls_status,
-                reason: mls_reason.map(transport::truncate),
-                mls_at,
-            });
+            changes.insert(
+                id,
+                Change {
+                    updated: updated_at.ok_or_else(changed)?,
+                    transfer: status,
+                    mls: mls_status,
+                    reason: mls_reason.map(transport::truncate),
+                    mls_at,
+                },
+            );
         }
-        checkpoint(db, schema, &channel, sandbox, cursor.as_deref(), page.next_cursor.as_deref(), changes).await?;
+        checkpoint(
+            db,
+            schema,
+            &channel,
+            sandbox,
+            cursor.as_deref(),
+            page.next_cursor.as_deref(),
+            changes,
+        )
+        .await?;
         cursor = page.next_cursor;
         if !page.has_more {
             break;
@@ -175,7 +215,9 @@ async fn checkpoint(
         sqlx::query("UPDATE einvoicing_deliveries SET pending_change = $2 WHERE id = $1")
             .bind(row.get::<i64, _>("id"))
             .bind(serde_json::to_vec(change).map_err(crate::error::internal)?)
-            .execute(&mut *tx).await.map_err(crate::error::database)?;
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::database)?;
     }
     tx.commit().await.map_err(crate::error::database)
 }
