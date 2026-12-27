@@ -299,7 +299,9 @@ impl Eval<'_, '_> {
         let tests = super::sources::conditions(self.store, conditions).await?;
         for (condition, (_, allowed)) in conditions.iter().zip(tests) {
             let actual = self.path.read(self.source, need(&condition.column)?)?;
-            if !allowed.iter().any(|value| value.same_value(&actual)) {
+            if condition.filled {
+                if actual.is_empty() { return Ok(false); }
+            } else if !allowed.iter().any(|value| value.same_value(&actual)) {
                 return Ok(false);
             }
         }
@@ -372,6 +374,7 @@ impl Eval<'_, '_> {
             let cell = match kind {
                 Today(_) => Cell::Temporal(self.store.today.to_string()),
                 ThisRecord(_) => link(self.source.id),
+                SourceRecord(_) => link(self.path.root.id),
                 Source(c) => self.path.read(self.source, c)?,
                 Fixed(v) => {
                     let mapping = if let Some(c) = column {
@@ -419,6 +422,7 @@ impl Eval<'_, '_> {
                     .await?
                     .agreed()
                     .map_or(Cell::Empty, |row| link(row.id)),
+                Share(spec) => super::reduced::share(spec, self.path.root, self.path.rows, self.source)?,
                 Reduced(spec) => self.reduced(spec).await?,
                 Child(child) => {
                     let via = need(&child.via)?;

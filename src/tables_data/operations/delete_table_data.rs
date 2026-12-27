@@ -37,9 +37,10 @@ pub(super) fn delete_row_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor: uuid::Uuid,
     options: crate::capabilities::RowOptions,
+    purpose: DeletePurpose,
 ) -> impl Future<Output = Result<DeleteTableDataResponse, Status>> {
     Box::pin(delete_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), DeletePurpose::Ordinary,
+        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), purpose,
     ))
 }
 
@@ -55,8 +56,9 @@ async fn delete_table_data_attempt(
     .await
 }
 
-enum DeletePurpose {
+pub(crate) enum DeletePurpose {
     Ordinary,
+    IfUnused,
     Restore,
 }
 
@@ -222,6 +224,9 @@ async fn delete_table_data_attempt_with_transaction(
     if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {
+        if matches!(purpose, DeletePurpose::IfUnused) {
+            return Ok(DeleteTableDataResponse { success: false });
+        }
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-row-has-lookup-references",
@@ -235,6 +240,9 @@ async fn delete_table_data_attempt_with_transaction(
     )
     .await?
     {
+        if matches!(purpose, DeletePurpose::IfUnused) {
+            return Ok(DeleteTableDataResponse { success: false });
+        }
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-4b2d8d0941a7",
@@ -343,6 +351,9 @@ async fn delete_table_data_attempt_with_transaction(
     };
 
     let success = rows_affected > 0;
+    if !success && matches!(purpose, DeletePurpose::IfUnused) {
+        return Err(row_stale_status("server-detail-eebc3813efa8", &[("v0", request.record_id.to_string())]));
+    }
 
     if success {
         super::value_overrides::delete_row(

@@ -644,6 +644,7 @@ pub(crate) async fn execute_add_columns(
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
             link_mode: column.link_mode,
+            link_conditions: Vec::new(),
             rounding: column.rounding.into(),
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
@@ -906,6 +907,7 @@ pub(crate) async fn execute_add_columns(
         crate::table_definition::lifecycle_policy::restrict_added_ledgers(tx, table_def.id, physical).await?;
     }
     if !prepared.recipe_columns.is_empty() {
+        super::link_conditions::register(tx, table_def.id, &stored_table_name, &prepared.recipe_columns).await?;
         crate::table_definition::recipe::record_added(
             tx,
             table_def.id,

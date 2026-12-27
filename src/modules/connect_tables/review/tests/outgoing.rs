@@ -3,7 +3,7 @@ use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, 
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::HashMap;
 
-fn money(amount: &str) -> Cell {
+pub(super) fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
 }
 
@@ -26,7 +26,7 @@ async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
     .unwrap()
 }
 
-async fn edit(
+pub(super) async fn edit(
     f: &Fixture,
     table: &str,
     id: i64,
@@ -53,7 +53,7 @@ async fn edit(
     .await
 }
 
-async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
+pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     let old = get(f, table, id).await;
     tables_data::operations::delete_table_data::delete_table_data(
         &f.api.db,

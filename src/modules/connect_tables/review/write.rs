@@ -10,6 +10,7 @@ use crate::{
     tables_data::{
         grpc::UserTablePreferences,
         operations::{
+            delete_table_data::DeletePurpose,
             post_table_data::{IncomingRow, TransactionalInsert},
             row_batch::{MappedLinks, RowBatch, TransactionScope},
         },
@@ -131,11 +132,27 @@ impl Plan {
                 created: edit.row.is_none(),
             });
         }
+        let tracked: HashSet<_> = self.removals.iter().map(|(t, id)| (t.id, *id))
+            .chain(self.shared.keys().copied()).collect();
         if !self.removals.is_empty() {
-            remove_untracked(batch, profile, actor, &self.removals).await?;
+            let owners = self.removals.iter().filter(|(t, id)| !self.shared.contains_key(&(t.id, *id)));
+            remove_untracked(batch, profile, actor, &tracked, owners.cloned().collect()).await?;
         }
         for (table, record_id) in self.removals {
-            remove(batch, table, record_id, profile, actor).await?;
+            if self.shared.contains_key(&(table.id, record_id)) {
+                // Keeping the row also keeps its hand-entered children and downstream rows.
+                sqlx::query("SAVEPOINT shared_row")
+                    .execute(batch.connection()).await.map_err(crate::error::database)?;
+                remove_untracked(batch, profile, actor, &tracked, vec![(table.clone(), record_id)]).await?;
+                if !remove(batch, table, record_id, profile, actor, DeletePurpose::IfUnused).await? {
+                    sqlx::query("ROLLBACK TO SAVEPOINT shared_row")
+                        .execute(batch.connection()).await.map_err(crate::error::database)?;
+                }
+                sqlx::query("RELEASE SAVEPOINT shared_row")
+                    .execute(batch.connection()).await.map_err(crate::error::database)?;
+            } else {
+                remove(batch, table, record_id, profile, actor, DeletePurpose::Ordinary).await?;
+            }
         }
         if let Some(mut taken) = self.taken {
             taken.actor = actor;
@@ -192,10 +209,10 @@ async fn remove_untracked(
     batch: &mut RowBatch<'_>,
     profile: &str,
     actor: Uuid,
-    tracked: &[(api::Table, i64)],
+    tracked: &HashSet<(i64, i64)>,
+    mut owners: Vec<(api::Table, i64)>,
 ) -> Result<()> {
     let mut store = Store::new(batch.connection(), crate::auth::rbac::SUPERADMIN);
-    let mut owners = tracked.to_vec();
     let mut pending = BTreeMap::new();
     while let Some((table, record_id)) = owners.pop() {
         let source = table_source::load(&mut *store.db, table.id).await?;
@@ -203,7 +220,7 @@ async fn remove_untracked(
             store.db, source.schema_id, table.id, &[record_id],
         ).await?;
         for (id, mut ids) in children {
-            ids.retain(|row| !tracked.iter().any(|(t, r)| t.id == id && r == row));
+            ids.retain(|row| !tracked.contains(&(id, *row)));
             if ids.is_empty() {
                 continue;
             }
@@ -230,7 +247,7 @@ async fn remove_untracked(
         }
         for key in ready {
             let (table, _) = pending.remove(&key).ok_or_else(invalid)?;
-            remove(batch, table, key.1, profile, actor).await?;
+            remove(batch, table, key.1, profile, actor, DeletePurpose::Ordinary).await?;
         }
     }
     Ok(())
@@ -242,14 +259,15 @@ async fn remove(
     record_id: i64,
     profile: &str,
     actor: Uuid,
-) -> Result<()> {
+    purpose: DeletePurpose,
+) -> Result<bool> {
     if let Some(expected_revision) = revision(batch.connection(), table.id, record_id).await? {
-        batch.delete(DeleteTableDataRequest {
+        return batch.delete_with(DeleteTableDataRequest {
             profile_name: if table.global { "global" } else { profile }.into(),
             table_name: table.name,
             record_id,
             expected_revision,
-        }, actor).await?;
+        }, actor, purpose).await;
     }
-    Ok(())
+    Ok(false)
 }

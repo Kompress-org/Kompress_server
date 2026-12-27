@@ -9,7 +9,7 @@ use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::write_transaction;
 
-use super::delete_table_data::delete_row_in_transaction;
+use super::delete_table_data::{DeletePurpose, delete_row_in_transaction};
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
 use super::put_table_data::{UpdatePurpose, update_row_in_transaction};
@@ -262,23 +262,32 @@ impl<'a> RowBatch<'a> {
         request: DeleteTableDataRequest,
         actor: Uuid,
     ) -> Result<(), Status> {
+        self.delete_with(request, actor, DeletePurpose::Ordinary).await.map(|_| ())
+    }
+
+    pub(crate) async fn delete_with(
+        &mut self, request: DeleteTableDataRequest, actor: Uuid, purpose: DeletePurpose,
+    ) -> Result<bool, Status> {
         let command = IndexCommand::Delete(IndexCommandData {
             profile_name: request.profile_name.clone(),
             table_name: request.table_name.clone(),
             row_id: request.record_id,
         });
         self.actor = Some(actor);
-        delete_row_in_transaction(
+        let result = delete_row_in_transaction(
             &self.pool,
             TransactionScope::Batch(&mut self.tx),
             request,
             &self.indexer,
             actor,
             self.options.clone(),
+            purpose,
         )
         .await?;
-        self.written.push(command);
-        Ok(())
+        if result.success {
+            self.written.push(command);
+        }
+        Ok(result.success)
     }
 
     /// A savepoint leaves its durable index jobs for the outer write's wake-up.
