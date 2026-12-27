@@ -52,15 +52,24 @@ pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
         reason_code: value.reason_code.map(read_reason).transpose()?,
         reason: (!value.reason.trim().is_empty()).then(|| value.reason.clone()),
     };
-    if !rules::valid(&answer) {
-        return Err(invalid());
-    }
-    // iPoštár assigns OTH to a sentence without a code. Store this same
-    // pair when matching a lost send, after enforcing explicit choices.
+    // A sentence alone is a valid reason, including for RE, UQ and CA.
     if answer.reason.is_some() && answer.reason_code.is_none() {
         answer.reason_code = Some(AnswerReason::Other);
     }
+    if !rules::valid(&answer) {
+        return Err(invalid());
+    }
     Ok(answer)
+}
+
+pub(super) fn private_decision(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
+    let status = read_status(value.status)?;
+    if !matches!(status, AnswerStatus::Accepted | AnswerStatus::Rejected)
+        || value.reason_code.is_some() || !value.reason.is_empty()
+    {
+        return Err(invalid());
+    }
+    Ok(Answer { status, reason_code: None, reason: None })
 }
 
 fn status(value: AnswerStatus) -> i32 {
@@ -166,13 +175,12 @@ impl Entry {
 }
 
 impl Journal {
-    pub fn summary(&self, received: Timestamp) -> Result<api::InvoiceAnswerSummary, Status> {
+    pub fn summary(&self, received: Option<Timestamp>) -> Result<api::InvoiceAnswerSummary, Status> {
         Ok(api::InvoiceAnswerSummary {
             latest: self.latest().map(Entry::to_proto),
-            answer_by: if self.entries.iter().any(Entry::communicated) {
-                String::new()
-            } else {
-                rules::answer_by(received)?.to_string()
+            answer_by: match received {
+                Some(at) if !self.entries.iter().any(Entry::communicated) => rules::answer_by(at)?.to_string(),
+                _ => String::new(),
             },
             environment: postman::environment(self.sandbox).into(),
         })
@@ -180,7 +188,7 @@ impl Journal {
 
     pub fn view(
         &self,
-        received: Timestamp,
+        received: Option<Timestamp>,
         revision: Option<Uuid>,
         state: api::AnswerViewState,
         may_answer: bool,
@@ -202,6 +210,7 @@ impl Journal {
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
             history_read: api::InvoiceHistoryRead::Unspecified.into(),
+            can_decide: may_answer && fresh && revision.is_some() && self.can_decide(),
             can_resolve: may_answer && self.unresolved().is_some_and(|id| !super::sending::active(id)),
         })
     }

@@ -140,21 +140,10 @@ pub struct Outcome {
     pub receipt: Receipt,
 }
 
-#[derive(Debug)]
-pub struct HistoryItem {
-    pub created_at: Timestamp,
-    pub answer: Answer,
-    pub receipt: Receipt,
-}
-
-impl HistoryItem {
-    // Without an identifier we can only associate an answer created during
-    // the POST. Allow for provider timestamps truncated to whole seconds.
-    pub fn within_request(&self, started: Timestamp) -> bool {
-        let elapsed = self.created_at.duration_since(started);
-        elapsed > jiff::SignedDuration::from_secs(-1)
-            && elapsed <= jiff::SignedDuration::from_secs(super::REQUEST_TIMEOUT.as_secs() as i64)
-    }
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum AnswerHistory {
+    Empty,
+    Unrecognized,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -173,13 +162,20 @@ impl Route {
         }
     }
 
-    fn request(self, answer: &Answer) -> Result<(&'static str, String), Failure> {
+    fn request(self, answer: &Answer, approval_note: Option<&str>) -> Result<(&'static str, String), Failure> {
+        if approval_note.is_some() && self != Self::Approve {
+            return Err(Failure::local("Only approval accepts a separate note"));
+        }
         let (endpoint, body) = match self {
             Self::Approve => {
                 if answer.reason_code.is_some() || answer.reason.is_some() {
                     return Err(Failure::local("Approval does not forward a reason"));
                 }
-                ("approve", json!({"notify_supplier": true}))
+                let mut body = json!({"notify_supplier": true});
+                if let Some(note) = approval_note {
+                    body["note"] = json!(note);
+                }
+                ("approve", body)
             }
             Self::Reject => {
                 let mut body = json!({"notify_supplier": true, "reason_code": answer.reason_code.unwrap_or(AnswerReason::Other)});
@@ -241,8 +237,6 @@ struct Notification {
     id: Option<NonZeroU64>,
     message_id: Option<String>,
     #[serde(
-        alias = "code",
-        alias = "error_code",
         default,
         deserialize_with = "crate::http::optional_enum_string"
     )]
@@ -311,7 +305,7 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
         StatusCode::CONFLICT if route == Route::Respond => {
             #[derive(Deserialize)]
             struct Refusal {
-                #[serde(alias = "code", deserialize_with = "crate::http::enum_string")]
+                #[serde(deserialize_with = "crate::http::enum_string")]
                 error: Cause,
             }
             match object::<Refusal>(&response.body).map(|body| body.error) {
@@ -338,69 +332,6 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
     })
 }
 
-// Keep recognizable rows even when the provider adds a different row shape.
-#[derive(Debug, Default)]
-pub struct AnswerHistory {
-    pub items: Vec<HistoryItem>,
-    pub incomplete: bool,
-    pub fields: std::collections::BTreeSet<String>,
-}
-
-fn history(body: &str, key: &str) -> AnswerHistory {
-    #[derive(Deserialize)]
-    struct Row {
-        #[serde(alias = "createdAt")]
-        created_at: Timestamp,
-        #[serde(alias = "responseCode", deserialize_with = "crate::http::enum_string")]
-        response_code: AnswerStatus,
-        #[serde(
-            alias = "reasonCode",
-            default,
-            deserialize_with = "crate::http::optional_enum_string"
-        )]
-        reason_code: Option<AnswerReason>,
-        reason: Option<String>,
-        #[serde(flatten)]
-        notification: Notification,
-    }
-    let mut result = AnswerHistory::default();
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        result.incomplete = true;
-        return result;
-    };
-    super::services::account::shape(&value, &mut result.fields, 0);
-    result.fields.retain(|name| !name.contains(key));
-    let Some(rows) = value.as_array().or_else(|| value["responses"].as_array())
-        .or_else(|| value["items"].as_array()) else {
-        result.incomplete = true;
-        return result;
-    };
-    result.incomplete = value.get("hasMore").is_some_and(|more| more.as_bool() != Some(false));
-    let mut ids = std::collections::BTreeSet::new();
-    for item in rows {
-        let Ok(JsonObject(row)) = serde_json::from_value::<JsonObject<Row>>(item.clone()) else {
-            result.incomplete = true;
-            continue;
-        };
-        let receipt = row.notification.receipt();
-        if !receipt.id.is_some_and(|id| ids.insert(id)) || crate::http::contains_nul(item) {
-            result.incomplete = true;
-            continue;
-        }
-        result.items.push(HistoryItem {
-            created_at: row.created_at,
-            answer: Answer {
-                status: row.response_code,
-                reason_code: row.reason_code,
-                reason: row.reason,
-            },
-            receipt,
-        });
-    }
-    result.items.sort_by_key(|row| (row.created_at, row.receipt.id));
-    result
-}
-
 impl Provider<'_> {
     pub async fn invoice_decision(&self, id: &str) -> Result<Decision, Failure> {
         serde_json::from_value(self.inbox_detail(id).await?).map_err(|_| Failure::invalid_response())
@@ -411,7 +342,41 @@ impl Provider<'_> {
         let body = provider
             .get(&["inbox", provider_id(id)?, "responses"])
             .await?;
-        Ok(history(&body, provider.api_key))
+        // The company guide names the endpoint but gives no row schema.
+        // Never associate a response with a local attempt by time or content.
+        Ok(match serde_json::from_str::<Value>(&body) {
+            Ok(Value::Array(rows)) if rows.is_empty() => AnswerHistory::Empty,
+            _ => AnswerHistory::Unrecognized,
+        })
+    }
+
+    /// Change the decision in the approval workflow without sending a T111.
+    pub async fn decide_invoice(
+        &self,
+        id: &str,
+        status: AnswerStatus,
+        note: Option<&str>,
+    ) -> Result<Decision, Failure> {
+        let (endpoint, expected) = match status {
+            AnswerStatus::Accepted => ("approve", Approval::Approved),
+            AnswerStatus::Rejected => ("reject", Approval::Rejected),
+            _ => return Err(Failure::local("Expected approval or rejection")),
+        };
+        let mut body = json!({"notify_supplier": false});
+        if let Some(note) = note {
+            body["note"] = json!(note);
+        }
+        let provider = self.native()?;
+        let url = provider.url(&["inbox", provider_id(id)?, endpoint]);
+        let response = provider.request(url, Request::Answer(&body.to_string())).await?;
+        if !response.status.is_success() {
+            return Err(response.failure());
+        }
+        let doc = document(&response.body, id)?;
+        if doc.decision.approval != Some(expected) {
+            return Err(Failure::invalid_response());
+        }
+        Ok(doc.decision)
     }
 
     /// One POST. A transport or decoding error after dispatch is indeterminate.
@@ -420,10 +385,11 @@ impl Provider<'_> {
         id: &str,
         approval: Option<Approval>,
         answer: &Answer,
+        approval_note: Option<&str>,
     ) -> Result<Outcome, Failure> {
         let provider = self.native()?;
         let route = Route::select(approval, answer.status);
-        let (endpoint, body) = route.request(answer)?;
+        let (endpoint, body) = route.request(answer, approval_note)?;
         let url = provider.url(&["inbox", provider_id(id)?, endpoint]);
         let response = provider.request(url, Request::Answer(&body)).await?;
         outcome(route, id, response)

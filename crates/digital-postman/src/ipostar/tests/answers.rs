@@ -24,6 +24,7 @@ async fn approval_and_response_are_exclusive() {
             "1234",
             Some(Approval::Pending),
             &answer(AnswerStatus::Accepted),
+            Some("Reviewed"),
         )
         .await
         .unwrap();
@@ -38,7 +39,7 @@ async fn approval_and_response_are_exclusive() {
         reason: Some("Neobjednaná služba".into()),
     };
     let rejected = provider
-        .answer_invoice("1235", Some(Approval::Approved), &rejection)
+        .answer_invoice("1235", Some(Approval::Approved), &rejection, None)
         .await
         .unwrap();
     assert_eq!(rejected.receipt.id.unwrap().get(), 88);
@@ -46,7 +47,7 @@ async fn approval_and_response_are_exclusive() {
     rejection.reason = Some("Nesprávna objednávka".into());
     assert!(
         provider
-            .answer_invoice("1236", None, &rejection)
+            .answer_invoice("1236", None, &rejection, None)
             .await
             .unwrap()
             .decision
@@ -57,13 +58,14 @@ async fn approval_and_response_are_exclusive() {
             "1237",
             Some(Approval::Rejected),
             &answer(AnswerStatus::Paid),
+            None,
         )
         .await
         .unwrap();
     assert_eq!(paid.receipt.delivery, AnswerDelivery::Sandbox);
     let requests = calls.await.unwrap();
     for (request, (path, body)) in requests.iter().zip([
-        ("1234/approve", json!({"notify_supplier":true})),
+        ("1234/approve", json!({"notify_supplier":true, "note":"Reviewed"})),
         (
             "1235/reject",
             json!({"note":"Neobjednaná služba","notify_supplier":true,"reason_code":"REF"}),
@@ -100,6 +102,7 @@ async fn saved_approval_survives_unsent_notification() {
                 "1",
                 Some(Approval::Pending),
                 &answer(AnswerStatus::Accepted),
+                None,
             )
             .await
             .unwrap();
@@ -130,7 +133,7 @@ async fn refusal_is_specific_to_the_route() {
         (None, Unavailable),
     ] {
         let outcome = test_provider(&url)
-            .answer_invoice("1", approval, &answer(AnswerStatus::Accepted))
+            .answer_invoice("1", approval, &answer(AnswerStatus::Accepted), None)
             .await
             .unwrap();
         assert!(outcome.decision.is_none());
@@ -140,40 +143,47 @@ async fn refusal_is_specific_to_the_route() {
 }
 
 #[tokio::test]
-async fn silent_decision_and_complete_history_only() {
+async fn approval_without_notification_uses_only_the_private_note() {
+    let (url, calls) = mock(vec![
+        response(r#"{"id":7,"approval":"approved","approvalNote":"For our team"}"#),
+        response(r#"{"id":7,"approval":"rejected","approvalNote":null}"#),
+        Reply(409, "", "{}"),
+    ]).await;
+    let provider = test_provider(&url);
+    let saved = provider.decide_invoice("7", AnswerStatus::Accepted, Some("For our team")).await.unwrap();
+    assert_eq!(saved.approval_note.as_deref(), Some("For our team"));
+    let changed = provider.decide_invoice("7", AnswerStatus::Rejected, None).await.unwrap();
+    assert_eq!(changed.approval, Some(Approval::Rejected));
+    assert_eq!(provider.decide_invoice("7", AnswerStatus::Accepted, None).await.unwrap_err().http_status, 409);
+    let requests = calls.await.unwrap();
+    for (request, (path, body)) in requests.iter().zip([
+        ("approve", json!({"notify_supplier":false,"note":"For our team"})),
+        ("reject", json!({"notify_supplier":false})),
+        ("approve", json!({"notify_supplier":false})),
+    ]) {
+        assert!(request.starts_with(&format!("POST /api/v1/inbox/7/{path} ")));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(), body);
+    }
+}
+
+#[tokio::test]
+async fn silent_decision_and_no_assumed_history_fields() {
     assert!(!Kind::SapiSk.capabilities().invoice_answers);
     assert!(Kind::Ipostar.capabilities().invoice_answers);
-    // History fixture is an assumption, not a published example.
     let (url, calls) = mock(vec![
         response(r#"{"id":7,"approval":"pending"}"#),
-        response(r#"{"responses":[{"id":88,"response_code":"RE","reason_code":"REF","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]}"#),
-        response(r#"{"responses":[],"hasMore":true}"#),
-        response(r#"{"responses":[{"id":88,"status":"SENT"}]}"#),
+        response("[]"),
+        response(r#"[{"id":88,"response_code":"AP","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]"#),
+        response(r#"{"responses":[]}"#),
         response(r#"{"id":8,"approval":"pending"}"#),
     ]).await;
     let provider = test_provider(&url);
-    assert_eq!(
-        provider.invoice_decision("7").await.unwrap().approval,
-        Some(Approval::Pending)
-    );
-    let rows = provider.invoice_answers("7").await.unwrap();
-    assert_eq!(rows.items[0].answer.reason_code, Some(AnswerReason::Reference));
-    assert!(provider.invoice_answers("7").await.unwrap().incomplete);
-    assert!(provider.invoice_answers("7").await.unwrap().incomplete);
+    assert_eq!(provider.invoice_decision("7").await.unwrap().approval, Some(Approval::Pending));
+    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Empty);
+    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Unrecognized);
+    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Unrecognized);
     assert!(provider.invoice_decision("7").await.is_err());
     let requests = calls.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/inbox/7?silentDownload=true "));
     assert!(requests[1].starts_with("GET /api/v1/inbox/7/responses "));
-}
-
-#[tokio::test]
-async fn partial_history_keeps_known_rows_and_logs_only_shape() {
-    let (url, calls) = mock(vec![response(r#"{"responses":[{"id":88,"response_code":"AP","status":"SENT","created_at":"2026-11-30T09:15:00Z"},{"unknown":"private text","nested":{"amount":123456}}]}"#)]).await;
-    let history = test_provider(&url).invoice_answers("7").await.unwrap();
-    assert!(history.incomplete);
-    assert_eq!(history.items.len(), 1);
-    assert!(history.fields.contains("unknown: string"));
-    assert!(history.fields.contains("amount: number"));
-    assert!(!history.fields.iter().any(|field| field.contains("private") || field.contains("123456")));
-    calls.await.unwrap();
 }

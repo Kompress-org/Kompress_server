@@ -12,7 +12,7 @@ use crate::db::DatabaseContext;
 use common::proto::kompress::einvoicing::{self as api, AnswerViewState as State};
 use digital_postman::{
     Failure, FailureKind, Provider,
-    answers::{Answer, AnswerDelivery, Outcome, Receipt},
+    answers::{Answer, AnswerDelivery, AnswerHistory, AnswerStatus, Outcome, Receipt},
 };
 use jiff::Timestamp;
 use sqlx::Row;
@@ -38,7 +38,7 @@ pub(super) fn rejected(row: &sqlx::postgres::PgRow) -> Result<bool, Status> {
 
 pub(super) fn summary(
     row: &sqlx::postgres::PgRow,
-    received: Timestamp,
+    received: Option<Timestamp>,
 ) -> Result<Option<api::InvoiceAnswerSummary>, Status> {
     let protocol = super::protocol::Protocol::parse(row.get("answer_protocol"))?;
     if !protocol.postman().capabilities().invoice_answers || !row.get::<bool, _>("settled") {
@@ -90,13 +90,8 @@ impl Invoice {
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
         self.history_read = match provider.invoice_answers(&self.remote).await {
-            Ok(history) => {
-                let read = next.reconcile(history.items, history.incomplete);
-                if read == HistoryRead::Incomplete {
-                    tracing::warn!(fields = ?history.fields, "Unrecognized invoice answer history");
-                }
-                read
-            }
+            Ok(AnswerHistory::Empty) => HistoryRead::Complete,
+            Ok(AnswerHistory::Unrecognized) => HistoryRead::Incomplete,
             Err(error) if error.http_status == 403 => HistoryRead::Forbidden,
             // Treat a missing route as such only if the invoice itself exists.
             Err(error) if matches!(error.http_status, 404 | 405) => HistoryRead::NotOffered,
@@ -118,14 +113,14 @@ impl Invoice {
                 if self.history_read == HistoryRead::NotOffered {
                     self.history_read = HistoryRead::Unspecified;
                 }
-                // A failed decision lookup disables writes, but cannot erase
-                // responses that were just read from the portal.
-                if next != self.journal {
-                    self.replace_history(db, profile, next).await?;
-                }
                 return Ok(failure(error));
             }
         };
+        // A private decision never creates an unresolved supplier message.
+        // After a lost reply, read the decision before another person can edit it.
+        if next.pending_decision.is_some_and(|id| !sending::active(id)) {
+            next.pending_decision = None;
+        }
         self.replace(db, profile, next).await?;
         Ok(if self.history_read == HistoryRead::Complete {
             State::Current
@@ -139,14 +134,28 @@ pub(super) struct Confirmation {
     revision: Uuid,
     actor: Uuid,
     answer: Answer,
+    notify_supplier: bool,
+    approval_note: Option<String>,
 }
 
 impl Confirmation {
     pub fn read(input: &api::SendInvoiceAnswerRequest, actor: Uuid) -> Result<Self, Status> {
+        let value = input.answer.as_ref().ok_or_else(invalid)?;
+        let answer = if input.notify_supplier {
+            wire::read(value)?
+        } else {
+            wire::private_decision(value)?
+        };
+        let note = input.approval_note.trim();
+        if note.contains('\0') || (input.notify_supplier && answer.status != AnswerStatus::Accepted && !note.is_empty()) {
+            return Err(invalid());
+        }
         Ok(Self {
             revision: input.revision.parse().map_err(|_| invalid())?,
             actor,
-            answer: wire::read(input.answer.as_ref().ok_or_else(invalid)?)?,
+            answer,
+            notify_supplier: input.notify_supplier,
+            approval_note: (!note.is_empty()).then(|| note.to_owned()),
         })
     }
 }
@@ -183,11 +192,47 @@ pub(super) async fn open(
     if invoice.revision != Some(confirmation.revision) {
         return invoice.view(State::Changed, true);
     }
-    if !invoice.journal.can_send(&confirmation.answer) {
+    let mut next = invoice.journal.clone();
+    if !confirmation.notify_supplier {
+        if !next.can_decide() {
+            return Err(invalid());
+        }
+        let attempt = Uuid::new_v4();
+        let sending = sending::Guard::start(attempt);
+        next.pending_decision = Some(attempt);
+        invoice.replace(db, profile, next).await?;
+        let result = provider.decide_invoice(
+            &invoice.remote, confirmation.answer.status, confirmation.approval_note.as_deref(),
+        ).await;
+        match result {
+            Ok(decision) => {
+                let mut saved = invoice.journal.clone();
+                saved.decision = decision;
+                saved.pending_decision = None;
+                invoice.replace(db, profile, saved).await?;
+                return invoice.view(state, true);
+            }
+            Err(error) => {
+                drop(sending);
+                if matches!(error.http_status, 401 | 403 | 404 | 429) {
+                    return invoice.view(failure(error), true);
+                }
+                // A conflict or lost decision reply requires a fresh view.
+                // Do not change the route or repeat the request.
+                let current = invoice.refresh(db, profile, provider, sandbox).await?;
+                return invoice.view(match current {
+                    State::Current | State::LimitedHistory => State::Changed,
+                    other => other,
+                }, true);
+            }
+        }
+    }
+    if !next.can_send(&confirmation.answer)
+        || (confirmation.approval_note.is_some() && !next.can_decide())
+    {
         return Err(invalid());
     }
 
-    let mut next = invoice.journal.clone();
     let attempt = next.reserve(confirmation.actor, confirmation.answer.clone());
     let _sending = sending::Guard::start(attempt);
     invoice.replace(db, profile, next).await?;
@@ -196,6 +241,7 @@ pub(super) async fn open(
             &invoice.remote,
             invoice.journal.decision.approval,
             &confirmation.answer,
+            confirmation.approval_note.as_deref(),
         )
         .await
         .unwrap_or_else(|error| Outcome {
@@ -238,7 +284,7 @@ pub(super) async fn resolve(
         api::InvoiceAnswerFinding::Unspecified => return Err(invalid()),
     };
     let revision: Uuid = input.revision.parse().map_err(|_| invalid())?;
-    // A portal result published since the form was opened takes precedence.
+    // Recheck the portal before accepting a manual finding.
     let mut latest = open(db, document, true, None).await?;
     if latest.revision != input.revision || !latest.can_resolve {
         if matches!(latest.state(), State::Current | State::LimitedHistory) {

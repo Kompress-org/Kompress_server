@@ -35,7 +35,7 @@ pub(super) fn may_follow(previous: &Answer, next: AnswerStatus) -> bool {
 
 pub(super) fn valid(answer: &Answer) -> bool {
     if matches!(answer.status, Rejected | Disputed | ConditionallyAccepted)
-        && answer.reason_code.is_none()
+        && answer.reason_code.is_none() && answer.reason.is_none()
     {
         return false;
     }

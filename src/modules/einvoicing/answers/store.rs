@@ -19,7 +19,7 @@ pub(super) struct Invoice {
     id: i64,
     pub channel: Channel,
     pub remote: String,
-    pub received: Timestamp,
+    pub received: Option<Timestamp>,
     pub revision: Option<Uuid>,
     pub journal: Journal,
     pub history_read: api::InvoiceHistoryRead,
@@ -41,7 +41,7 @@ impl Invoice {
         let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
         // Never resolve the current/default postman for an older invoice.
         let row = sqlx::query(
-            "SELECT i.channel_id, c.name, c.sandbox, i.receiver, i.provider_document_id, i.received_at,
+            "SELECT i.channel_id, c.name, c.sandbox, i.receiver, i.provider_document_id, i.metadata,
                     i.provider_approval, i.provider_updated_at, a.revision, a.journal
              FROM e_inbox i
              JOIN einvoicing_channels c ON c.schema_id = i.schema_id AND c.id = i.channel_id
@@ -84,7 +84,7 @@ impl Invoice {
             id: request.id,
             channel,
             remote: row.get("provider_document_id"),
-            received: row.get::<jiff_sqlx::Timestamp, _>("received_at").to_jiff(),
+            received: super::super::received::receipt_time(&row.get("metadata")),
             revision: row.get("revision"),
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,

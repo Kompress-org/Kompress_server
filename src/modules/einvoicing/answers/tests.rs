@@ -9,7 +9,7 @@ use crate::modules::xml::tests::database::{PROFILE, setup};
 use api::einvoicing_server::Einvoicing;
 use digital_postman::{
     Approval, IPOSTAR_TRANSPORT,
-    answers::{AnswerReason, AnswerStatus::*, Decision, HistoryItem},
+    answers::{AnswerReason, AnswerStatus::*, Decision},
 };
 use jiff::civil::date;
 use reqwest::StatusCode;
@@ -78,7 +78,7 @@ fn reasons_and_partial_payment_are_validated_at_the_boundary() {
         let mut answer = draft(status);
         assert_eq!(rules::valid(&answer), !required);
         answer.reason = Some("Please check the price.".into());
-        assert_eq!(rules::valid(&answer), !required);
+        assert!(rules::valid(&answer));
         answer.reason_code = Some(AnswerReason::Price);
         answer.reason = None;
         assert!(rules::valid(&answer));
@@ -95,7 +95,11 @@ fn reasons_and_partial_payment_are_validated_at_the_boundary() {
         ..Default::default()
     };
     assert_eq!(wire::read(&note).unwrap().reason_code, Some(AnswerReason::Other));
-    assert!(wire::read(&api::InvoiceAnswer { status: api::AnswerStatus::Disputed.into(), ..note }).is_err());
+    for status in [api::AnswerStatus::Disputed, api::AnswerStatus::Rejected, api::AnswerStatus::ConditionallyAccepted] {
+        let text = api::InvoiceAnswer { status: status.into(), ..note.clone() };
+        assert_eq!(wire::read(&text).unwrap().reason_code, Some(AnswerReason::Other));
+        assert!(wire::read(&api::InvoiceAnswer { reason: "   ".into(), ..text }).is_err());
+    }
     for code in [0, 99] {
         assert!(
             wire::read(&api::InvoiceAnswer {
@@ -116,6 +120,23 @@ fn reasons_and_partial_payment_are_validated_at_the_boundary() {
 }
 
 #[test]
+fn first_answer_uses_the_postmans_receipt_and_never_the_download_time() {
+    use crate::modules::einvoicing::received::receipt_time;
+    let journal = Journal::default();
+    for metadata in [
+        json!({"receivedAt": "2026-11-27T18:00:00Z"}),
+        json!({"evidence":{"transmission":{"received_at":"2026-11-27T18:00:00Z"}}}),
+    ] {
+        let receipt = receipt_time(&metadata);
+        assert_eq!(journal.summary(receipt).unwrap().answer_by, "2026-12-02");
+        let view = journal.view(receipt, None, State::Current, true).unwrap();
+        assert_eq!(view.summary.unwrap().answer_by, "2026-12-02");
+    }
+    let missing = receipt_time(&json!({"evidence":{"receipt":{"sent_at":"2026-12-10T10:00:00Z"}}}));
+    assert!(journal.summary(missing).unwrap().answer_by.is_empty());
+}
+
+#[test]
 fn first_answer_skips_weekends() {
     for (received, expected) in [
         ("2026-12-24T11:00:00Z", date(2026, 12, 29)),
@@ -133,37 +154,14 @@ fn first_answer_skips_weekends() {
 #[test]
 fn unknown_blocks_and_queued_reserves_a_step() {
     let mut journal = Journal::default();
-    journal.reserve(Uuid::new_v4(), draft(Accepted));
-    let now = Timestamp::now();
-    let row = |id, delivery| HistoryItem {
-        answer: draft(Accepted),
-        created_at: now,
-        receipt: Receipt {
-            id: std::num::NonZeroU64::new(id),
-            ..Receipt::new(delivery)
-        },
-    };
-    assert_eq!(journal.reconcile(vec![], false), HistoryRead::Complete);
+    let attempt = journal.reserve(Uuid::new_v4(), draft(Accepted));
     assert!(!journal.allows(Accepted));
     assert!(!journal.allows(Paid));
-    let mut ambiguous = journal.clone();
-    assert_eq!(ambiguous.reconcile(vec![
-        row(7, AnswerDelivery::Sent), row(8, AnswerDelivery::Sent),
-        portal_row(9, now, draft(InProcess), AnswerDelivery::Sent),
-    ], false), HistoryRead::Incomplete);
-    assert!(ambiguous.unresolved().is_some());
-    assert!(ambiguous.entries.iter().any(|entry| entry.answer.status == InProcess));
-    assert_eq!(journal.reconcile(vec![row(7, AnswerDelivery::Sent)], true), HistoryRead::Incomplete);
-    assert!(journal.unresolved().is_some());
-    assert_eq!(journal.reconcile(vec![row(7, AnswerDelivery::Queued)], false), HistoryRead::Complete);
+    assert_eq!(journal.unresolved(), Some(attempt));
+    assert!(journal.finish(attempt, Outcome { decision: None, receipt: Receipt::new(AnswerDelivery::Queued) }));
     assert!(journal.allows(Paid));
     assert!(!journal.allows(Accepted));
-    assert_eq!(journal.reconcile(vec![row(7, AnswerDelivery::Sent)], false), HistoryRead::Complete);
-    assert_eq!(journal.reconcile(vec![], false), HistoryRead::Complete);
-    assert_eq!(journal.entries.len(), 1);
-    assert!(!journal.allows(Accepted));
-    assert!(journal.allows(Paid));
-    assert!(journal.summary(now).unwrap().answer_by.is_empty());
+    assert!(journal.unresolved().is_none());
 }
 
 #[test]
@@ -178,15 +176,15 @@ fn queued_rejection_warns_before_allow_without_claiming_dispatch() {
     }));
     assert!(journal.rejected());
     assert!(!journal.entries[0].communicated());
-    let summary = journal.summary(Timestamp::now()).unwrap();
+    let summary = journal.summary(Some(Timestamp::now())).unwrap();
     assert_eq!(summary.latest.unwrap().delivery(), api::AnswerDelivery::Queued);
     assert!(!summary.answer_by.is_empty());
 
     for (delivery, rejected) in [(AnswerDelivery::Failed, false), (AnswerDelivery::Sent, true)] {
-        let mut refreshed = journal.clone();
-        let row = portal_row(42, Timestamp::now(), answer.clone(), delivery);
-        assert_eq!(refreshed.reconcile(vec![row], false), HistoryRead::Complete);
-        assert_eq!(refreshed.rejected(), rejected);
+        let mut other = Journal::default();
+        let attempt = other.reserve(Uuid::new_v4(), answer.clone());
+        assert!(other.finish(attempt, Outcome { decision: None, receipt: Receipt::new(delivery) }));
+        assert_eq!(other.rejected(), rejected);
     }
 }
 
@@ -213,7 +211,7 @@ fn saved_rejection_is_distinct_from_an_unsupported_supplier() {
     assert!(journal.rejected());
     assert!(journal.allows(Accepted));
     let view = journal
-        .view(Timestamp::now(), Some(Uuid::new_v4()), State::Current, true)
+        .view(Some(Timestamp::now()), Some(Uuid::new_v4()), State::Current, true)
         .unwrap();
     assert_eq!(
         view.history[0].delivery(),
@@ -244,7 +242,7 @@ fn sandbox_cannot_report_a_live_dispatch() {
     assert!(journal.allows(Paid));
     assert!(!journal.allows(Rejected));
     assert_eq!(
-        journal.summary(Timestamp::now()).unwrap().environment(),
+        journal.summary(Some(Timestamp::now())).unwrap().environment(),
         api::ProviderEnvironment::Sandbox
     );
 }
@@ -322,6 +320,8 @@ fn accept(view: &api::InvoiceAnswers, actor: Uuid) -> Confirmation {
         actor,
         revision: view.revision.parse().unwrap(),
         answer: draft(Accepted),
+        notify_supplier: true,
+        approval_note: None,
     }
 }
 
@@ -463,7 +463,9 @@ async fn lost_result_is_durable_and_an_empty_history_does_not_unlock_it(pool: Pg
         reply(path, body)
     }, open(&db, &input, true, None)).await.unwrap();
     assert_eq!(reconciled.history.len(), 1);
-    assert_eq!(reconciled.allowed, vec![api::AnswerStatus::Paid as i32]);
+    assert_eq!(reconciled.history_read(), HistoryRead::Incomplete);
+    assert_eq!(reconciled.history[0].delivery(), api::AnswerDelivery::Unknown);
+    assert!(reconciled.allowed.is_empty() && reconciled.can_resolve);
 }
 
 fn request<T>(actor: Uuid, data: T) -> Request<T> {
@@ -518,7 +520,10 @@ async fn inbox_read_alone_cannot_answer(pool: PgPool) {
                 .unwrap()
                 .into_inner();
             assert!(view.allowed.is_empty());
+            assert!(!view.can_decide);
             let send = api::SendInvoiceAnswerRequest {
+                notify_supplier: true,
+                approval_note: String::new(),
                 document: Some(input),
                 revision: view.revision,
                 answer: Some(api::InvoiceAnswer {
@@ -563,36 +568,72 @@ async fn only_one_confirmation_can_reserve_the_same_revision(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_portal_answer_supersedes_an_open_confirmation(pool: PgPool) {
+async fn private_decisions_do_not_consume_or_reverse_supplier_answers(pool: PgPool) {
     let (db, actor, input) = fixture(&pool).await;
-    let view = IPOSTAR_TRANSPORT
-        .scope(reply, open(&db, &input, true, None))
-        .await
-        .unwrap();
+    let sent = IPOSTAR_TRANSPORT.scope(reply, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert!(view.can_decide);
+        open(&db, &input, true, Some(accept(&view, actor))).await.unwrap()
+    }).await;
+    assert!(sent.can_decide);
+    assert_eq!(sent.allowed, [api::AnswerStatus::Paid as i32]);
+    let change = api::SendInvoiceAnswerRequest {
+        document: Some(input.clone()),
+        revision: sent.revision,
+        answer: Some(api::InvoiceAnswer { status: api::AnswerStatus::Rejected.into(), ..Default::default() }),
+        approval_note: "For accounts".into(),
+        ..Default::default()
+    };
+    let confirmed = Confirmation::read(&change, actor).unwrap();
     let result = IPOSTAR_TRANSPORT.scope(|path, body| {
-        assert!(body.is_none());
-        if path.ends_with("/responses") {
-            return (StatusCode::OK, json!([{"id":89,"status":"SENT","response_code":"RE","reason_code":"REF","created_at":"2026-12-01T10:00:00Z"}]).to_string());
+        match path {
+            "/api/v1/inbox/73" => (StatusCode::OK, r#"{"id":73,"approval":"approved"}"#.into()),
+            "/api/v1/inbox/73/reject" => {
+                assert_eq!(serde_json::from_str::<serde_json::Value>(body.unwrap()).unwrap(),
+                    json!({"notify_supplier":false,"note":"For accounts"}));
+                (StatusCode::OK, r#"{"id":73,"approval":"rejected","approvalNote":"For accounts"}"#.into())
+            }
+            _ => reply(path, body),
+        }
+    }, open(&db, &input, true, Some(confirmed))).await.unwrap();
+    assert_eq!(result.history, sent.history);
+    assert_eq!(result.allowed, [api::AnswerStatus::Paid as i32]);
+    assert!(result.can_decide);
+    let decision = result.decision.unwrap();
+    assert_eq!(decision.approval(), api::ProviderApproval::Rejected);
+    assert_eq!(decision.note, "For accounts");
+    let stored = Invoice::load(&db, &input).await.unwrap();
+    assert!(stored.journal.rejected());
+    assert_eq!(stored.journal.entries.len(), 1);
+    assert!(stored.journal.pending_decision.is_none());
+}
+
+#[sqlx::test(migrations = false)]
+async fn notified_rejection_maps_text_to_other_and_keeps_unsent_separate(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    let view = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
+    let request = api::SendInvoiceAnswerRequest {
+        document: Some(input.clone()),
+        revision: view.revision,
+        answer: Some(api::InvoiceAnswer {
+            status: api::AnswerStatus::Rejected.into(), reason: "Wrong quantity".into(), reason_code: None,
+        }),
+        notify_supplier: true,
+        approval_note: String::new(),
+    };
+    let confirmed = Confirmation::read(&request, actor).unwrap();
+    let result = IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.ends_with("/reject") {
+            assert_eq!(serde_json::from_str::<serde_json::Value>(body.unwrap()).unwrap(),
+                json!({"notify_supplier":true,"note":"Wrong quantity","reason_code":"OTH"}));
+            return (StatusCode::OK, r#"{"id":73,"approval":"rejected","approvalNote":"Wrong quantity","response":{"status":"NOT_SENT","error":"not_peppol"}}"#.into());
         }
         reply(path, body)
-    }, open(&db, &input, true, Some(accept(&view, actor)))).await.unwrap();
-    assert_eq!(result.state(), State::Changed);
-    assert!(result.allowed.is_empty());
-    assert_eq!(
-        result.history[0].answer.as_ref().unwrap().status(),
-        api::AnswerStatus::Rejected
-    );
-    let page = service::list_received(
-        &db,
-        &api::ListReceivedDocumentsRequest {
-            profile_name: PROFILE.into(),
-            channel: CHANNEL.into(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(page.documents[0].answer_summary, result.summary);
+    }, open(&db, &input, true, Some(confirmed))).await.unwrap();
+    assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Rejected);
+    assert_eq!(result.history.len(), 1);
+    assert_eq!(result.history[0].delivery(), api::AnswerDelivery::NotPeppol);
+    assert!(result.can_decide);
 }
 
 #[sqlx::test(migrations = false)]
@@ -680,7 +721,11 @@ async fn startup_adds_the_answer_journal_and_indexes_to_existing_modules(pool: P
 
 #[sqlx::test(migrations = false)]
 async fn portal_history_and_approval_fail_independently(pool: PgPool) {
-    let (db, _, input) = fixture(&pool).await;
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(reply, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        open(&db, &input, true, Some(accept(&view, actor))).await.unwrap()
+    }).await;
     let history = IPOSTAR_TRANSPORT.scope(|path, body| {
         assert!(body.is_none());
         match path {
@@ -692,7 +737,7 @@ async fn portal_history_and_approval_fail_independently(pool: PgPool) {
         }
     }, open(&db, &input, true, None)).await.unwrap();
     assert_eq!(history.state(), State::Forbidden);
-    assert_eq!(history.history_read(), HistoryRead::Complete);
+    assert_eq!(history.history_read(), HistoryRead::Incomplete);
     assert!(history.allowed.is_empty());
     assert_eq!(history.history.len(), 1);
     let decision = IPOSTAR_TRANSPORT.scope(|path, body| {
@@ -705,14 +750,6 @@ async fn portal_history_and_approval_fail_independently(pool: PgPool) {
     assert_eq!(decision.state(), State::LimitedHistory);
     assert_eq!(decision.history, history.history);
     assert_eq!(decision.allowed, [api::AnswerStatus::Paid as i32]);
-}
-
-fn portal_row(id: u64, created_at: Timestamp, answer: Answer, delivery: AnswerDelivery) -> HistoryItem {
-    HistoryItem {
-        answer,
-        created_at,
-        receipt: Receipt { id: std::num::NonZeroU64::new(id), ..Receipt::new(delivery) },
-    }
 }
 
 fn manual_sent() -> history::Resolution {
@@ -730,18 +767,11 @@ fn provider_clock_cannot_hide_an_open_attempt() {
     let actor = Uuid::new_v4();
     let first = journal.reserve(actor, draft(Received));
     let created = journal.entries[0].created_at;
-    let sent = portal_row(7, created, draft(Received), AnswerDelivery::Sent);
-    assert!(journal.finish(first, Outcome { decision: None, receipt: sent.receipt }));
+    assert!(journal.finish(first, Outcome { decision: None, receipt: Receipt::new(AnswerDelivery::Sent) }));
     let lost = journal.reserve(actor, draft(InProcess));
-    let later = journal.entries[1].created_at + jiff::SignedDuration::from_secs(60);
-    assert_eq!(journal.reconcile(vec![
-        portal_row(7, later, draft(Received), AnswerDelivery::Sent),
-    ], false), HistoryRead::Complete);
-    assert_eq!(journal.entries[0].created_at, created);
-    assert_eq!(journal.entries[1].attempt, Some(lost));
     // An older saved journal may already have the attempts out of order.
     journal.entries.reverse();
-    let view = journal.view(created, Some(Uuid::new_v4()), State::Current, true).unwrap();
+    let view = journal.view(Some(created), Some(Uuid::new_v4()), State::Current, true).unwrap();
     assert!(view.can_resolve && view.allowed.is_empty());
     assert_eq!(view.summary.unwrap().latest.unwrap().delivery(), api::AnswerDelivery::Unknown);
     assert_eq!(journal.unresolved(), Some(lost));
@@ -749,49 +779,8 @@ fn provider_clock_cannot_hide_an_open_attempt() {
     assert!(journal.unresolved().is_none() && journal.allows(Accepted));
 }
 
-#[test]
-fn later_identical_portal_answers_remain_separate() {
-    for (status, reason) in [(Disputed, AnswerReason::Price), (Paid, AnswerReason::PartialPayment)] {
-        let mut journal = Journal::default();
-        let answer = Answer { status, reason_code: Some(reason), reason: Some("First instalment.".into()) };
-        let attempt = journal.reserve(Uuid::new_v4(), answer.clone());
-        assert!(journal.finish(attempt, Outcome { decision: None, receipt: Receipt::new(AnswerDelivery::Sent) }));
-        let at = journal.entries[0].created_at;
-        let later = at + jiff::SignedDuration::from_secs(3600);
-        for _ in 0..2 {
-            assert_eq!(journal.reconcile(vec![
-                portal_row(9, later, answer.clone(), AnswerDelivery::Sent),
-                portal_row(8, at, answer.clone(), AnswerDelivery::Sent),
-            ], false), HistoryRead::Complete);
-            assert_eq!(journal.entries.len(), 2);
-            assert_eq!(journal.entries[0].receipt.id.unwrap().get(), 8);
-            assert_eq!(journal.entries[1].attempt, None);
-            assert_eq!(journal.entries[1].receipt.id.unwrap().get(), 9);
-        }
-    }
-}
-
-#[test]
-fn a_portal_receipt_updates_a_manual_finding_without_erasing_it() {
-    for delivery in [AnswerDelivery::Queued, AnswerDelivery::Failed] {
-        let mut journal = Journal::default();
-        journal.reserve(Uuid::new_v4(), draft(Received));
-        let at = journal.entries[0].created_at;
-        let finding = manual_sent();
-        journal.resolve(finding.clone()).unwrap();
-        assert_eq!(journal.reconcile(vec![
-            portal_row(7, at, draft(Received), delivery),
-            portal_row(8, at, draft(InProcess), AnswerDelivery::Sent),
-        ], false), HistoryRead::Complete);
-        assert_eq!(journal.entries.len(), 2);
-        assert_eq!(journal.entries[0].receipt.delivery, delivery);
-        assert_eq!(journal.entries[0].resolution.as_ref(), Some(&finding));
-        assert_eq!(journal.entries[1].answer.status, InProcess);
-    }
-}
-
 #[sqlx::test(migrations = false)]
-async fn conflicting_history_keeps_independent_portal_rows(pool: PgPool) {
+async fn unverified_history_cannot_change_a_saved_answer(pool: PgPool) {
     let (db, actor, input) = fixture(&pool).await;
     let view = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
     let sent = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, Some(accept(&view, actor)))).await.unwrap();
@@ -809,11 +798,10 @@ async fn conflicting_history_keeps_independent_portal_rows(pool: PgPool) {
         }, open(&db, &input, true, None)).await.unwrap();
         assert_eq!(read.state(), State::LimitedHistory);
         assert_eq!(read.history_read(), HistoryRead::Incomplete);
-        assert_eq!(read.history.len(), 2);
-        assert!(read.history.iter().any(|entry| entry.provider_id == "89"));
-        assert!(read.allowed.is_empty());
+        assert_eq!(read.history, sent.history);
+        assert_eq!(read.allowed, [api::AnswerStatus::Paid as i32]);
     }
-    assert_eq!(Invoice::load(&db, &input).await.unwrap().journal.entries.len(), 2);
+    assert_eq!(Invoice::load(&db, &input).await.unwrap().journal.entries.len(), 1);
 }
 
 fn failed_history<const HTTP: u16>(path: &str, body: Option<&str>) -> (StatusCode, String) {
