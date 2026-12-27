@@ -664,12 +664,10 @@ pub(crate) async fn send_document(
         return Ok(unsent(check));
     };
     let mut billing = None;
-    let mut submission_balance = None;
     let call = async {
         let mut reply = provider.send(&metadata, &submission, key, deadline).await;
         if reply.sandbox == sandbox {
             billing = reply.billing.take();
-            submission_balance = postman::account::amount(reply.submission_balance.take(), &mut false);
         }
         postman::initial(reply, sandbox)
     };
@@ -692,6 +690,7 @@ pub(crate) async fn send_document(
         actor,
         FinishDelivery {
             id,
+            billing: billing.as_ref(),
             status: outcome.status,
             http_status: outcome.http_status,
             response: &outcome.response,
@@ -715,8 +714,6 @@ pub(crate) async fn send_document(
         check: Some(check),
         delivery: Some(delivery),
         archive_id,
-        billing,
-        submission_balance,
     })
 }
 

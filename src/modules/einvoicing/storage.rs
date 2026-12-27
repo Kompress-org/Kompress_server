@@ -996,6 +996,7 @@ pub(crate) async fn begin_delivery(
 
 /// What a pending send came to.
 pub(crate) struct FinishDelivery<'a> {
+    pub billing: Option<&'a digital_postman::SubmissionBilling>,
     pub id: i64,
     pub status: DeliveryStatus,
     pub http_status: i32,
@@ -1025,6 +1026,7 @@ pub(crate) async fn finish_delivery(
                    AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
                    AND old.status IN ('rejected', 'tested')
              ) THEN 'rejected' ELSE $2 END,
+             route = CASE WHEN $8::jsonb IS NULL THEN d.route ELSE jsonb_set(d.route, '{billing}', $8) END,
              http_status = $3, response = $4, provider_document_id = $5
          WHERE d.id = $1 AND d.status = 'pending' RETURNING status",
     )
@@ -1034,6 +1036,7 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
     .bind(duplicate).bind(Protocol::Ipostar.as_str())
+    .bind(delivery.billing.map(sqlx::types::Json))
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -1235,6 +1238,7 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    billing: Option<serde_json::Value>,
     channel_name: String,
     channel_table: i64,
     schema_id: i64,
@@ -1311,7 +1315,7 @@ pub(super) async fn delivery_page(
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
-                archive_id, delivery.created_at,
+                delivery.route->'billing' AS billing, archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -1360,6 +1364,7 @@ pub(super) async fn delivery_page(
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
+                billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
                     && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {
                     row.draft_kinds.0.into_iter().map(i32::from).collect()

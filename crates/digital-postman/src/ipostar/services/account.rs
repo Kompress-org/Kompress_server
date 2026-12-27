@@ -41,7 +41,7 @@ pub struct AccountEntry {
 }
 
 /// Uninterpreted provider input. Never calculate with a currencyless token.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ReportedAmount {
     pub literal: String,
     pub currency: Option<String>,
@@ -236,7 +236,7 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
                 | "consumption"
                 | "consumptioncents" => {
                     let literal = text().unwrap_or_else(|| input.to_owned());
-                    if literal.parse::<serde_json::Number>().is_ok() {
+                    if literal.len() <= 128 && literal.parse::<serde_json::Number>().is_ok() {
                         numbers.push((name, literal));
                         true
                     } else {
@@ -284,4 +284,46 @@ fn decode(section: AccountSection, body: &str) -> AccountPage {
     }
     page.entries.sort_by_key(|row| std::cmp::Reverse(row.at));
     page
+}
+
+/// Only keep recognized billing facts. The submission answer can carry
+/// account data, including an opaque plan label, but never a raw response.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SubmissionBilling {
+    pub plan: Option<String>,
+    pub price: Option<ReportedAmount>,
+    pub balance: Option<ReportedAmount>,
+    pub used: Option<u64>,
+    pub remaining: Option<u64>,
+    pub replayed: bool,
+}
+
+pub(crate) fn submission_billing(body: &str, replayed: bool) -> Option<SubmissionBilling> {
+    let mut fields = serde_json::from_str::<Row>(body).ok()?;
+    let billing = fields.remove("billing");
+    let label = |raw: &Box<RawValue>| {
+        serde_json::from_str::<String>(raw.get()).ok()
+            .filter(|text| !text.trim().is_empty() && text.len() <= 256 && !text.contains('\0'))
+    };
+    let mut plan = billing.as_ref().and_then(label);
+    if let Some(raw) = billing && let Ok(details) = serde_json::from_str::<Row>(raw.get()) {
+        for (name, value) in details {
+            fields.entry(name).or_insert(value);
+        }
+    }
+    plan = plan.or_else(|| fields.get("plan").and_then(label));
+    // Keep number tokens exactly as written, even when currency is absent.
+    fields.remove("items");
+    fields.remove("account");
+    let input = serde_json::to_string(&fields).ok()?;
+    let entry = decode(AccountSection::Credit, &input).entries.pop()?;
+    let price = entry.price;
+    if plan.is_none() && price.is_none() && entry.balance.is_none()
+        && entry.used.is_none() && entry.remaining.is_none()
+    {
+        return None;
+    }
+    Some(SubmissionBilling {
+        plan, price, balance: entry.balance, used: entry.used, remaining: entry.remaining, replayed,
+    })
 }

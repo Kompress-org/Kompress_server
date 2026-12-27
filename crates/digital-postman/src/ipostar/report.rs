@@ -244,19 +244,12 @@ impl Response {
             && answer
                 .extra
                 .iter()
-                .all(|(name, value)| safe_context(name, value))
+                .all(|(name, value)| matches!(name.as_str(), "billing" | "balanceCents") || safe_context(name, value))
             && warnings.iter().all(|finding| finding.0.flag == Flag::Warning)
             && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
-            outcome.billing = answer.extra.get("billing").and_then(Value::as_str).map(str::to_owned);
-            if let Some(balance) = answer.extra.get("balanceCents").and_then(Value::as_i64) {
-                outcome.submission_balance = Some(crate::ReportedAmount {
-                    literal: balance.to_string(),
-                    currency: answer.extra.get("currency").and_then(Value::as_str).map(str::to_owned),
-                    cents: true,
-                });
-            }
+            outcome.billing = super::services::submission_billing(&self.body, self.replayed);
             outcome.response = if self.replayed {
                 format!("QUEUED (Idempotent-Replayed){details}")
             } else {

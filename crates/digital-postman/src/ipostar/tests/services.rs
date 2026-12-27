@@ -161,8 +161,25 @@ fn submission_balance_keeps_the_providers_units() {
         replayed: false,
         retry_after: None,
     }.outcome("FA-2026-0007");
-    assert_eq!(outcome.billing.as_deref(), Some("bundle"));
-    let balance = outcome.submission_balance.unwrap();
+    let billing = outcome.billing.unwrap();
+    assert_eq!(billing.plan.as_deref(), Some("bundle"));
+    let balance = billing.balance.unwrap();
     assert!(balance.currency.is_none() && balance.cents);
     assert_eq!(balance.literal, "9700");
+}
+
+#[test]
+fn malformed_billing_cannot_change_acceptance_or_invent_a_price() {
+    for billing in ["null", "false", r#"{"price":{},"status":"unknown"}"#, "[]"] {
+        let reply = Response {
+            status: reqwest::StatusCode::ACCEPTED,
+            body: format!(r#"{{"id":7,"invoiceRef":"X","status":"QUEUED","sandbox":false,"billing":{billing},"balanceCents":9700}}"#),
+            replayed: false,
+            retry_after: None,
+        }.outcome("X");
+        assert_eq!(reply.status, DeliveryStatus::Accepted);
+        let facts = reply.billing.unwrap();
+        assert!(facts.price.is_none());
+        assert_eq!(facts.balance.unwrap().literal, "9700");
+    }
 }

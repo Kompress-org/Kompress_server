@@ -5,7 +5,7 @@ use digital_postman::Provider;
 use tonic::Status;
 
 pub(in crate::modules::einvoicing) struct Current {
-    schema: i64,
+    pub(super) schema: i64,
     pub(super) channel: Channel,
     profile: String,
 }

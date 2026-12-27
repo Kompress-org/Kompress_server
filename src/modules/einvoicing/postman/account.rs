@@ -5,7 +5,7 @@ use common::proto::kompress::einvoicing::{self as api, account_amount::Value};
 use digital_postman::{AccountSection, ReportedAmount};
 use tonic::Status;
 
-pub(in crate::modules::einvoicing) fn amount(input: Option<ReportedAmount>, incomplete: &mut bool) -> Option<api::AccountAmount> {
+fn amount(input: Option<ReportedAmount>, incomplete: &mut bool) -> Option<api::AccountAmount> {
     let input = input?;
     let value = if let Some(currency) = input.currency {
         let money = parse_decimal_exact(&input.literal)
@@ -30,6 +30,19 @@ pub(in crate::modules::einvoicing) fn amount(input: Option<ReportedAmount>, inco
         }
     };
     Some(api::AccountAmount { value: Some(value) })
+}
+
+pub(in crate::modules::einvoicing) fn submission(value: serde_json::Value) -> Option<api::SubmissionBilling> {
+    let entry = serde_json::from_value::<digital_postman::SubmissionBilling>(value).ok()?;
+    let mut incomplete = false;
+    Some(api::SubmissionBilling {
+        plan: entry.plan,
+        price: amount(entry.price, &mut incomplete),
+        balance: amount(entry.balance, &mut incomplete),
+        used: entry.used,
+        remaining: entry.remaining,
+        replayed: entry.replayed,
+    })
 }
 
 pub(in crate::modules::einvoicing) async fn page(
@@ -86,10 +99,21 @@ pub(in crate::modules::einvoicing) async fn page(
     if incomplete {
         tracing::warn!(fields=?page.fields, "Partial postman account answer");
     }
-    Ok(api::AccountPage {
-        entries,
-        incomplete,
-    })
+    let mut result = api::AccountPage { entries, incomplete, ..Default::default() };
+    if section == AccountSection::Credit {
+        let last = sqlx::query_as::<_, (serde_json::Value, jiff_sqlx::Timestamp)>(
+            "SELECT route->'billing', created_at FROM einvoicing_deliveries
+             WHERE schema_id = $1 AND channel_id = $2 AND route->'billing'->>'balance' IS NOT NULL
+               AND route->'billing'->>'replayed' = 'false'
+             ORDER BY id DESC LIMIT 1",
+        ).bind(current.schema).bind(current.channel.id).fetch_optional(db.pool()).await
+            .map_err(crate::error::database)?;
+        if let Some((value, at)) = last && let Some(billing) = submission(value) {
+            result.last_submission_balance = billing.balance;
+            result.last_submitted_at = Some(at.to_jiff().to_string());
+        }
+    }
+    Ok(result)
 }
 
 pub(in crate::modules::einvoicing) async fn set_threshold(

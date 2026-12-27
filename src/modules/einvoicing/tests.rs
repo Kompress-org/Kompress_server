@@ -1410,6 +1410,7 @@ pub(super) mod database {
         assert!(pending.issues.iter().any(|issue| issue.path == CHANNEL
             && issue.message == crate::i18n::text("server-delivery-unresolved")));
         let failed = |id| storage::FinishDelivery {
+            billing: None,
             id, status: storage::DeliveryStatus::Failed, http_status: 0, response: "", provider_document_id: "",
         };
         storage::finish_delivery(&db, PROFILE, None, failed(first.id)).await.unwrap();
@@ -1508,6 +1509,7 @@ pub(super) mod database {
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
         storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+            billing: None,
             id: first.id, status: storage::DeliveryStatus::Failed,
             http_status: 0, response: "", provider_document_id: "",
         }).await.unwrap();
@@ -1518,6 +1520,7 @@ pub(super) mod database {
         assert!(retry.retry);
         assert_eq!(first.key, retry.key);
         storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+            billing: None,
             id: retry.id, status: storage::DeliveryStatus::Submitted,
             http_status: 202, response: "", provider_document_id: "27",
         }).await.unwrap();
@@ -1781,6 +1784,7 @@ pub(super) mod database {
             assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-waiting");
         }
         storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+            billing: None,
             id: reservation.id, status: storage::DeliveryStatus::Rejected, http_status: 400,
             response: "Refused", provider_document_id: "",
         }).await.unwrap();
@@ -3196,6 +3200,7 @@ pub(super) mod database {
         let credit = request(api::DraftKind::CreditNote);
         assert!(create(&credit).await.is_err());
         storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+            billing: None,
             id: delivery.id, status: storage::DeliveryStatus::Accepted, http_status: 200,
             response: "OK", provider_document_id: "issued",
         }).await.unwrap();
@@ -3798,6 +3803,7 @@ pub(super) mod database {
         storage::finish_delivery(
             &db, PROFILE, Some(writer.actor),
             storage::FinishDelivery {
+                billing: None,
                 id: pending,
                 status: storage::DeliveryStatus::Rejected,
                 http_status: 400,

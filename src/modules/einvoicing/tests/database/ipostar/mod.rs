@@ -425,6 +425,8 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
                 (StatusCode::ACCEPTED, serde_json::json!({
                     "id": number.parse::<u64>().unwrap(), "invoiceRef": number,
                     "status": "QUEUED", "sandbox": true,
+                    "billing": {"plan":"bundle","priceCents":4,"used":3,"remaining":7,"currency":"EUR"},
+                    "balanceCents": 9700,
                 }).to_string())
             }
             _ => panic!("Unexpected request {path}"),
@@ -460,6 +462,13 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
         let delivery = sent.delivery.unwrap();
         assert_eq!(delivery.status(), api::DeliveryStatus::Submitted, "{code}: {}", delivery.response);
         assert_eq!(delivery.provider_document_id, code);
+        let billing = delivery.billing.unwrap();
+        assert_eq!(billing.plan.as_deref(), Some("bundle"));
+        assert_eq!((billing.used, billing.remaining), (Some(3), Some(7)));
+        let Some(api::account_amount::Value::Money(price)) = billing.price.unwrap().value else { panic!() };
+        assert_eq!(price.amount, "0.04");
+        let Some(api::account_amount::Value::Money(balance)) = billing.balance.unwrap().value else { panic!() };
+        assert_eq!(balance.amount, "97.00");
         let route: serde_json::Value = sqlx::query_scalar("SELECT route FROM einvoicing_deliveries WHERE id = $1")
             .bind(delivery.id).fetch_one(&pool).await.unwrap();
         let layout = layouts.iter().find(|layout| layout.type_codes.iter().any(|c| c == code));
@@ -510,6 +519,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         };
         let first = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
         storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+            billing: None,
             id: first.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "27",
         }).await.unwrap();
         let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls, false);
@@ -592,6 +602,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 let real = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, real.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    billing: None,
                     id: real.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "29",
                 }).await.unwrap();
                 let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None, false).await;
@@ -607,6 +618,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 let next = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, next.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    billing: None,
                     id: next.id, status: Unconfirmed, http_status: 409, response: "Conflict", provider_document_id: provider_id,
                 }).await.unwrap();
                 let latest = history().await.unwrap().remove(0);
@@ -628,6 +640,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,
     }).await.unwrap().unwrap();
     storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+        billing: None,
         id: pending.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "30",
     }).await.unwrap();
     let history = || service::list_deliveries(&db, PROFILE, CHANNEL, doc.id);
