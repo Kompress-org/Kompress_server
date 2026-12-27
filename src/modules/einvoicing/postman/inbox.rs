@@ -144,6 +144,7 @@ pub(in crate::modules::einvoicing) async fn receive(
         channel,
         provider,
         sandbox,
+        fetch,
     };
     let mut seen = std::collections::BTreeSet::new();
     loop {
@@ -342,6 +343,7 @@ struct Inbox<'a> {
     channel: &'a Channel,
     provider: Provider<'a>,
     sandbox: Option<bool>,
+    fetch: Fetch,
 }
 
 impl Inbox<'_> {
@@ -363,7 +365,11 @@ impl Inbox<'_> {
             Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => {
-                response.failures.push(failed(changed().message().into()));
+                // A normal receive can leave this to the other worker. A switch
+                // must not assume that worker will finish before disconnection.
+                if self.fetch == Fetch::BeforeSwitch {
+                    response.failures.push(failed(crate::i18n::text("server-postman-waiting")));
+                }
                 return;
             }
             Err(error) => {
