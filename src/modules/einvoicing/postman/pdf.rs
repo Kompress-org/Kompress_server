@@ -75,6 +75,20 @@ pub(in crate::modules::einvoicing) async fn get(
     })
 }
 
+pub(in crate::modules::einvoicing) async fn envelope(
+    db: &DatabaseContext,
+    input: &api::GetReceivedDocumentRequest,
+) -> Result<api::ReceivedEnvelope, Status> {
+    let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
+    if !channel.protocol.postman().capabilities().received_envelope {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-envelope-unsupported"));
+    }
+    let (remote, _) = receipt(db, schema, &channel, input.id).await?;
+    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
+    let xml = provider.received_envelope(&remote).await.map_err(provider_failed)?;
+    Ok(api::ReceivedEnvelope { xml })
+}
+
 pub(in crate::modules::einvoicing) async fn downloads(
     db: &DatabaseContext,
     input: &api::GetReceivedDocumentRequest,

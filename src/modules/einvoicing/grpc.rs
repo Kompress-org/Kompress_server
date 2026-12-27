@@ -377,6 +377,14 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(postman::current::lookup(&self.db_pool, &role, input).await?))
     }
 
+    async fn get_received_envelope(
+        &self, request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedEnvelope>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        Ok(Response::new(postman::pdf::envelope(&self.db_pool, input).await?))
+    }
+
     async fn get_download_history(
         &self, request: Request<GetReceivedDocumentRequest>,
     ) -> Result<Response<DownloadHistory>, Status> {

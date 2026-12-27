@@ -1012,6 +1012,7 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
             "/api/v1/invoices/82/xml" => "<Invoice/>",
             "/api/v1/invoices/82/pdf" => "%PDF-1.7 sent",
             "/api/v1/inbox/73/pdf" => "%PDF-1.7 received",
+            "/api/v1/inbox/73/sbd" => "<StandardBusinessDocument/>",
             _ => panic!("Unexpected request {path}"),
         };
         (reqwest::StatusCode::OK, reply.into())
@@ -1049,6 +1050,9 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     let original = api::GetDeliveryXmlRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), delivery_id: delivery,
     };
+    let envelope = api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id: inbox };
+    let denied = server.get_received_envelope(user_request(actor, envelope.clone())).await.unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
     let denied = server.get_delivery_xml(user_request(actor, original.clone())).await.unwrap_err();
     assert_eq!(denied.code(), tonic::Code::PermissionDenied);
     for request in [&input, &sent] {
@@ -1061,6 +1065,8 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     let xml = server.get_delivery_xml(user_request(actor, original)).await.unwrap().into_inner();
     assert_eq!(xml.xml, "<Invoice/>");
     digital_postman::IPOSTAR_TRANSPORT.scope(historical, async {
+        let file = server.get_received_envelope(user_request(actor, envelope)).await.unwrap().into_inner();
+        assert_eq!(file.xml, "<StandardBusinessDocument/>");
         for (request, expected) in [(input.clone(), "%PDF-1.7 received"), (sent.clone(), "%PDF-1.7 sent")] {
             let file = server.get_invoice_pdf(user_request(actor, request)).await.unwrap().into_inner();
             assert_eq!(file.pdf, expected.as_bytes());

@@ -183,6 +183,11 @@ impl Ipostar<'_> {
         change.into_outgoing()
     }
 
+    pub(crate) async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
+        let url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        Ok(self.request(url, Request::Xml).await?.body)
+    }
+
     pub(crate) async fn outgoing_xml(&self, id: &str) -> Result<String, Failure> {
         let url = self.url(&["invoices", provider_id(id)?, "xml"]);
         Ok(self.request(url, Request::Xml).await?.body)

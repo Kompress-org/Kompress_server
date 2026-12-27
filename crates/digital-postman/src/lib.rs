@@ -41,6 +41,7 @@ pub struct Capabilities {
     pub durable_cursor: bool,
     pub outgoing_status: bool,
     pub evidence: bool,
+    pub received_envelope: bool,
     pub invoice_answers: bool,
     pub invoice_warnings: bool,
     pub pdf: bool,
@@ -63,6 +64,7 @@ impl Kind {
                 durable_cursor: false,
                 outgoing_status: false,
                 evidence: false,
+                received_envelope: false,
                 invoice_answers: false,
                 invoice_warnings: false,
                 pdf: false,
@@ -79,6 +81,7 @@ impl Kind {
                 durable_cursor: true,
                 outgoing_status: true,
                 evidence: true,
+                received_envelope: true,
                 invoice_answers: true,
                 invoice_warnings: true,
                 pdf: true,
@@ -415,6 +418,10 @@ impl<'a> Provider<'a> {
 
     pub async fn status(&self, id: &str) -> Result<Outgoing, Failure> {
         self.native()?.status(id).await
+    }
+
+    pub async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
+        self.native()?.received_envelope(id).await
     }
 
     pub async fn outgoing_xml(&self, id: &str) -> Result<String, Failure> {

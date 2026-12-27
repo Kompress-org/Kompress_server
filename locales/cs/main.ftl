@@ -3553,3 +3553,4 @@ server-postman-unsupported = Poskytovatel tuto operaci nepodporuje
 server-postman-invalid-api-key = Neplatný klíč API
 server-postman-missing-api-key = Je vyžadován firemní klíč REST API
 server-postman-selection-limit = Lze vybrat nejvýše 64 aktivních připojení.
+server-postman-envelope-unsupported = Tento digitální pošťák neposkytuje původní obálku.

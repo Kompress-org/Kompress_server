@@ -3553,3 +3553,4 @@ server-postman-unsupported = A szolgáltató nem támogatja ezt a műveletet
 server-postman-invalid-api-key = Érvénytelen API kulcs
 server-postman-missing-api-key = A vállalat REST API kulcsa szükséges
 server-postman-selection-limit = Legfeljebb 64 aktív kapcsolat választható ki.
+server-postman-envelope-unsupported = Ez a digitális postás nem biztosítja az eredeti borítékot.
