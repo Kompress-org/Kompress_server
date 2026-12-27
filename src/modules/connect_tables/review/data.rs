@@ -69,6 +69,7 @@ pub(super) struct Filter {
     pub id: Option<i64>,
     pub ids: Vec<i64>,
     pub tests: Vec<(i64, Vec<Cell>)>,
+    pub filled: Vec<i64>,
     pub empty: Option<i64>,
     pub include_retired: bool,
     pub page: Option<(i64, usize)>,
@@ -129,6 +130,14 @@ impl Filter {
                 ));
             }
         }
+        for id in self.filled {
+            let column = relation.column(id)?;
+            let name = quote(&column.physical_name);
+            sql.push_str(&format!(" AND r.{name} IS NOT NULL"));
+            if matches!(Storage::of(&column.field_type), Some(Storage::Text)) {
+                sql.push_str(&format!(" AND r.{name} <> ''"));
+            }
+        }
         if let Some(id) = self.empty {
             sql.push_str(&format!(
                 " AND r.{} IS NULL",
@@ -180,6 +189,7 @@ struct QueryKey {
     table: i64,
     id: Option<i64>,
     tests: Vec<(i64, Vec<CellKey>)>,
+    filled: Vec<i64>,
     empty: Option<i64>,
     include_retired: bool,
     page: Option<(i64, usize)>,
@@ -394,6 +404,7 @@ impl<'a> Store<'a> {
         let pure_id = filter.id.filter(|_| {
             filter.ids.is_empty()
                 && filter.tests.is_empty()
+                && filter.filled.is_empty()
                 && filter.empty.is_none()
                 && filter.page.is_none()
         });
@@ -411,6 +422,7 @@ impl<'a> Store<'a> {
                 .iter()
                 .map(|(col, values)| (*col, values.iter().map(CellKey::from_cell).collect()))
                 .collect(),
+            filled: filter.filled.clone(),
             empty: filter.empty,
             include_retired: filter.include_retired,
             page: filter.page,

@@ -140,7 +140,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
+        let mut doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
@@ -166,6 +166,13 @@ impl Plan {
         let mut numbers = HashMap::new();
         let mut earlier = HashMap::new();
         for group in &scope.definition.groups {
+            if group.each_of.is_some() {
+                let taken = plan.taken.as_mut().ok_or_else(invalid)?;
+                if taken.keep_group(&previous, need(&scope.definition.source)?, &root, group)? {
+                    continue;
+                }
+                doc.load_linked(store, &root, group).await?;
+            }
             let path = doc.source_path(&root, group);
             if plan.taken.is_some() {
                 let mut per_target: Vec<(i64, Vec<i64>)> = group
@@ -272,7 +279,7 @@ impl Plan {
             }
         }
         if let Some(taken) = &plan.taken {
-            plan.tracking_changed = previous.rows != taken.rows;
+            plan.tracking_changed = previous.rows != taken.rows || previous.inputs != taken.inputs;
             plan.removals = previous.removals(taken, &scope.definition)?;
             return Ok(plan);
         }

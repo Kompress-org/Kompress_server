@@ -18,13 +18,13 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
     }
-    if def.follow && def.groups[0].each.is_some() {
+    if def.follow && def.groups[0].each.is_some() && def.groups[0].each_of.is_none() {
         return Err(invalid());
     }
     let mut changes = Changes::default();
     let mut scope = Scope {
         catalog,
-        source: source.id,
+        source,
         current: source,
         through: &[],
         target: 0,
@@ -32,6 +32,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         asks: HashMap::new(),
         in_initial: false,
         each: false,
+        each_of: false,
     };
     scope.conditions(&def.conditions)?;
     for date in &def.year_dates {
@@ -45,6 +46,18 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             return Err(invalid());
         }
         let mut parent = source.id;
+        if let Some(link) = &group.each_of {
+            if !def.follow || group.each.is_none() || !group.through.is_empty()
+                || group.link_back.is_some() || group.can_leave_out
+            {
+                return Err(invalid());
+            }
+            let column = catalog.column(link, source.id)?;
+            if column.field_type.link_target().is_none() {
+                return Err(problem("server-connect-type", &link.name));
+            }
+            parent = column.linked_table_id.ok_or_else(|| problem("server-connect-type", &link.name))?;
+        }
         let mut path = HashSet::from([source.id]);
         for link in super::super::row_path(group).rev() {
             let table = require(&link.table)?.id;
@@ -74,6 +87,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         scope.current = current;
         scope.through = &group.through;
         scope.each = group.each.is_some();
+        scope.each_of = group.each_of.is_some();
         scope.asks.clear();
         let main = group
             .targets

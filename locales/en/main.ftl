@@ -3484,6 +3484,7 @@ server-connect-review-condition = This record does not meet the conditions of th
 server-connect-review-stale = The review has changed. Check the current values and allow it again.
 server-connect-review-linked = This row is already linked. Select another row.
 server-connect-review-duplicate = Several rows match the same remembered choice. Remove the duplicates.
+server-connect-nothing-to-divide = There is nothing in { $table } to divide this amount by. Fill it in first.
 server-connect-review-calculation = Check the numbers. The result is too large or the divisor is zero.
 server-row-lock-source = Make this change in the source table { $table }.
 server-connect-after-send = Leave this value unchanged. The program sets it after the document in { $table } is sent.

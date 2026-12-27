@@ -8,6 +8,7 @@ use super::invalid;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Role {
     Existing,
+    Input,
     LinkBack,
     Remember,
 }
@@ -37,6 +38,9 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
         f(Reference::Column(date), Role::Existing)?;
     }
     for group in &mut def.groups {
+        if group.each_of.is_some() {
+            column(&mut group.each_of, source, Role::Input, f)?;
+        }
         for link in group.each.iter_mut().chain(&mut group.through) {
             f(Reference::Column(link), Role::Existing)?;
         }
@@ -92,7 +96,7 @@ fn conditions(
     f: &mut Visitor<'_>,
 ) -> Result<(), Status> {
     for item in items {
-        column(&mut item.column, source, Role::Existing, f)?;
+        column(&mut item.column, source, Role::Input, f)?;
     }
     Ok(())
 }
@@ -127,7 +131,11 @@ fn pairs(
 fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Result<(), Status> {
     conditions(&mut expr.only_when, source, f)?;
     match expr.kind.as_mut().ok_or_else(invalid)? {
-        Kind::Source(column) => f(Reference::Column(column), Role::Existing)?,
+        Kind::Source(column) => f(Reference::Column(column), Role::Input)?,
+        Kind::Share(share) => {
+            column(&mut share.amount, source, Role::Input, f)?;
+            f(Reference::Column(share.by.as_mut().ok_or_else(invalid)?), Role::Existing)?;
+        }
         Kind::Multiply(op) | Kind::Divide(op) => {
             value(op.left.as_deref_mut().ok_or_else(invalid)?, source, f)?;
             value(op.right.as_deref_mut().ok_or_else(invalid)?, source, f)?;
@@ -166,7 +174,7 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
                 value(initial, source, f)?;
             }
         }
-        Kind::Row(_) | Kind::Fixed(_) | Kind::Today(_) | Kind::ThisRecord(_) => {}
+        Kind::Row(_) | Kind::Fixed(_) | Kind::Today(_) | Kind::ThisRecord(_) | Kind::SourceRecord(_) => {}
     }
     Ok(())
 }

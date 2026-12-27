@@ -111,8 +111,10 @@ impl Capability for ConnectTablesCapability {
              WHERE c.definition @> '{\"follow\":true}'
                AND (c.source_id = t.table_id OR EXISTS (
                    SELECT 1 FROM jsonb_array_elements(c.definition->'groups') g
-                   WHERE (g #>> '{each,table,id}')::bigint = t.table_id
-                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(g->'through') p WHERE (p #>> '{table,id}')::bigint = t.table_id)
+                   WHERE g->>'each_of' IS NULL AND (
+                       (g #>> '{each,table,id}')::bigint = t.table_id
+                       OR EXISTS (SELECT 1 FROM jsonb_array_elements(g->'through') p WHERE (p #>> '{table,id}')::bigint = t.table_id)
+                   )
                ))",
         )
         .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
