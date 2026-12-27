@@ -103,6 +103,7 @@ impl Change {
         tx: &mut Transaction<'_, Postgres>,
         lookup_only: bool,
         unchanged_linked_values: BTreeSet<String>,
+        period_date: Option<(i64, &Cell)>,
     ) -> Result<Vec<Self>, Status> {
         self.local = Local::Done(unchanged_linked_values);
         self.lookup_only = lookup_only;
@@ -125,6 +126,17 @@ impl Change {
         }
         if recorded {
             changes.push(self);
+        } else if let Some((schema, cell)) = period_date
+            && matches!(&self.changed, Changed::Columns(columns) if !columns.is_empty())
+        {
+            // An override or source pin can change without changing a stored value.
+            let date = match cell {
+                Cell::Empty => None,
+                Cell::Temporal(value) => Some(value.parse::<jiff::civil::Date>().map_err(internal)?),
+                _ => return Err(internal("Expected a date in the period column")),
+            };
+            crate::capabilities::for_schema_on(&mut **tx, schema).await?.period_guard()?
+                .ensure_dates_mutable(tx, schema, &BTreeSet::from([date])).await?;
         }
         Ok(changes)
     }

@@ -400,7 +400,10 @@ impl StoredRow<'_> {
         lookup_only: bool,
     ) -> Result<(Vec<live_results::Change>, TouchedTargets), Status> {
         let schema = self.row.schema;
-        let changes = change.saved(tx, lookup_only, self.unchanged_linked_values()).await?;
+        let period_date = schema.lifecycle.closed_period_date_column.as_ref().and_then(|column| {
+            Some((schema.table.schema_id, self.row.existing?.data.get(column)?))
+        });
+        let changes = change.saved(tx, lookup_only, self.unchanged_linked_values(), period_date).await?;
         let balances = if !schema.deferred.is_empty() {
             self.reconcile_scripts(tx, &schema.table.schema_name).await?
         } else {
