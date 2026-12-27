@@ -206,6 +206,13 @@ impl Ipostar<'_> {
                 PdfSource::Auto => unreachable!(),
             },
         );
+        #[cfg(feature = "test-transport")]
+        if let Ok((status, body)) = super::IPOSTAR_TRANSPORT.try_with(|respond| respond(url.path(), None)) {
+            if status != StatusCode::OK {
+                return Err(Failure::http(status, None, None, None));
+            }
+            return self.pdf_bytes(source, body.into_bytes());
+        }
         let mut secret =
             HeaderValue::from_str(self.api_key).map_err(|_| Failure::account_mismatch())?;
         secret.set_sensitive(true);
@@ -234,7 +241,13 @@ impl Ipostar<'_> {
         {
             return Err(Failure::invalid_response());
         }
-        let bytes = bounded_bytes(response, PDF_LIMIT).await?;
+        self.pdf_bytes(source, bounded_bytes(response, PDF_LIMIT).await?)
+    }
+
+    fn pdf_bytes(&self, source: PdfSource, bytes: Vec<u8>) -> Result<Pdf, Failure> {
+        if bytes.len() > PDF_LIMIT {
+            return Err(Failure::too_large());
+        }
         if !bytes.starts_with(b"%PDF-")
             || bytes
                 .windows(self.api_key.len())

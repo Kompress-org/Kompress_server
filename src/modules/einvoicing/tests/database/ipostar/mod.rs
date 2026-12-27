@@ -860,7 +860,34 @@ fn user_request<T>(actor: Uuid, input: T) -> tonic::Request<T> {
 async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPool) {
     use api::einvoicing_server::Einvoicing;
     use crate::auth::rbac;
+    fn historical(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
+            "/api/v1/invoices/82/xml" => "<Invoice/>",
+            "/api/v1/invoices/82/pdf" => "%PDF-1.7 sent",
+            "/api/v1/inbox/73/pdf" => "%PDF-1.7 received",
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
     let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let inbox: i64 = sqlx::query_scalar(
+        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, receiver, received_by)
+         VALUES ($1, $2, '73', '{}', '<Invoice/>', $3, $4, $5) RETURNING id",
+    ).bind(schema).bind(channel.id).bind(sha256_hex(b"<Invoice/>"))
+        .bind(&channel.participant_id).bind(actor).fetch_one(&pool).await.unwrap();
+    let delivery: i64 = sqlx::query_scalar(
+        "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
+             idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, sandbox)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', '{}', 'tested', $4, '82', '<Invoice/>', true)
+         RETURNING id",
+    ).bind(schema).bind(channel.id).bind(channel.table_id).bind(sha256_hex(b"<Invoice/>"))
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = TRUE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
     let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
     let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
@@ -868,15 +895,24 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
     let input = api::GetInvoicePdfRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), source: api::PdfSource::Auto.into(),
-        document: Some(api::get_invoice_pdf_request::Document::InboxId(123)),
+        document: Some(api::get_invoice_pdf_request::Document::InboxId(inbox)),
     };
-    let error = server.get_invoice_pdf(user_request(actor, input.clone())).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    let sent = api::GetInvoicePdfRequest {
+        document: Some(api::get_invoice_pdf_request::Document::DeliveryId(delivery)), ..input.clone()
+    };
+    for request in [&input, &sent] {
+        let error = server.get_invoice_pdf(user_request(actor, request.clone())).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    }
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::NotFound);
+    digital_postman::IPOSTAR_TRANSPORT.scope(historical, async {
+        for (request, expected) in [(input, "%PDF-1.7 received"), (sent, "%PDF-1.7 sent")] {
+            let file = server.get_invoice_pdf(user_request(actor, request)).await.unwrap().into_inner();
+            assert_eq!(file.pdf, expected.as_bytes());
+        }
+    }).await;
 }
 
 #[sqlx::test(migrations = false)]
