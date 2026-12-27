@@ -107,7 +107,7 @@ pub(in crate::modules::einvoicing) async fn lookup(
             let xml = current.issued(db, role, *id).await?;
             routing::participants(&xml::parse(&xml)?)
                 .map_err(|_| {
-                    Status::invalid_argument("Check the electronic addresses on this invoice.")
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-addresses")
                 })?
                 .1
         }
@@ -115,10 +115,10 @@ pub(in crate::modules::einvoicing) async fn lookup(
     let (provider, _) = current.provider(db).await?;
     let answer = provider.participant(&id).await.map_err(|error| {
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
-            Status::invalid_argument("Enter a Peppol ID or Slovak tax number.")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-lookup-id")
         } else if error.retryable || error.kind == digital_postman::FailureKind::InvalidResponse {
             let mut error = error;
-            error.message = format!("The recipient’s status is unknown. Please try again later. ({})", error.message);
+            error.message = crate::i18n::text_args("server-postman-lookup-unknown", &[("detail", error.message)]);
             super::super::provider_status(error)
         } else {
             provider_failed(error)

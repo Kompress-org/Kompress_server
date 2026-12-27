@@ -30,7 +30,7 @@ fn postman_advice_keeps_codes_translation_and_retry_delay() {
         assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-7d4b1e8a3c62");
         assert!(status.message().contains("RATE_LIMIT"));
         if http == 429 {
-            assert!(status.message().contains("37 seconds"));
+            assert!(status.message().contains("37 s"));
         }
     }
     let status = super::provider_failed(failure(403, "NO_SEND_PLAN"));

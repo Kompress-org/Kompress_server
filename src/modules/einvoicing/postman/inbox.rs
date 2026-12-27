@@ -175,8 +175,8 @@ pub(in crate::modules::einvoicing) async fn receive(
                         Err(error) => {
                             let stop = matches!(error.http_status, 401 | 403 | 429) || error.retryable;
                             if stop || response.warning_notice.is_empty() {
-                                response.warning_notice = format!("Some invoice warnings could not be read. {}",
-                                    provider_failed(error).message());
+                                response.warning_notice = crate::i18n::text_args("server-postman-warnings",
+                                    &[("detail", provider_failed(error).message().into())]);
                             }
                             if stop {
                                 break;

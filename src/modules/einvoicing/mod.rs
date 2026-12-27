@@ -104,7 +104,7 @@ fn credential_missing(name: &str) -> tonic::Status {
 fn retry_message(message: String, seconds: Option<u64>) -> String {
     match seconds {
         Some(seconds) => crate::i18n::text_args("server-postman-retry", &[
-            ("message", message), ("seconds", seconds.to_string()),
+            ("detail", message), ("seconds", seconds.to_string()),
         ]),
         None => message,
     }
@@ -114,18 +114,18 @@ fn retry_message(message: String, seconds: Option<u64>) -> String {
 /// original diagnostic, translation metadata, retry status and wait time.
 fn provider_failed(mut failure: digital_postman::Failure) -> tonic::Status {
     let advice = match failure.http_status {
-        401 => Some("The postman rejected the key. Ask a manager to reconnect it."),
-        402 => Some("Credit has run out. Top up the account before sending."),
-        403 => Some("The provider denied access. Ask the account owner to check the key’s permissions and plan."),
-        404 => Some("The postman could not find this document. Check the selected file and account permissions."),
-        429 => Some("The provider’s limit was reached. Wait before trying again."),
-        500..=599 => Some("The postman is unavailable. Try again later."),
-        _ if failure.kind == digital_postman::FailureKind::InvalidResponse => Some("The postman returned an unreadable answer. Try again later."),
-        _ if failure.kind == digital_postman::FailureKind::Unavailable => Some("The postman did not answer. Check the connection and try again."),
+        401 => Some("server-postman-unauthorized"),
+        402 => Some("server-postman-no-credit"),
+        403 => Some("server-postman-denied"),
+        404 => Some("server-postman-missing"),
+        429 => Some("server-postman-rate-limit"),
+        500..=599 => Some("server-postman-unavailable"),
+        _ if failure.kind == digital_postman::FailureKind::InvalidResponse => Some("server-postman-unreadable"),
+        _ if failure.kind == digital_postman::FailureKind::Unavailable => Some("server-postman-no-response"),
         _ => None,
     };
-    if let Some(message) = advice {
-        failure.message = format!("{message} ({})", failure.message);
+    if let Some(key) = advice {
+        failure.message = crate::i18n::text_args(key, &[("detail", failure.message)]);
     }
     provider_status(failure)
 }
@@ -142,7 +142,7 @@ fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
             tonic::Code::FailedPrecondition
         },
         "server-template-7d4b1e8a3c62",
-        &[("v0", retry_message(failure.message, failure.retry_after_seconds))],
+        &[("detail", retry_message(failure.message, failure.retry_after_seconds))],
     )
 }
 

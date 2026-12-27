@@ -1272,12 +1272,13 @@ fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, prov
         // Only explain the saved diagnostic. It never determines the delivery state.
         let code = response.strip_prefix("HTTP 403: ").unwrap_or(&response).split_whitespace().next();
         let advice = match (http, code) {
-            (402, _) => "Credit has run out. Top up the account before sending.",
-            (403, Some("NO_SEND_PLAN")) => "Your plan does not allow sending. Ask the account owner to enable it.",
-            (403, Some("NOT_AUTHORIZED_PARTICIPANT")) => "This key cannot send for this participant. Check the sender’s Peppol ID and the key’s permissions.",
-            _ => "The provider denied sending. Ask the account owner to check the key’s permissions and plan.",
+            (402, _) => "server-postman-no-credit",
+            (403, Some("NO_SEND_PLAN")) => "server-postman-plan",
+            (403, Some("NOT_AUTHORIZED_PARTICIPANT")) => "server-postman-participant",
+            _ => "server-postman-send-denied",
         };
-        return if response.is_empty() { advice.into() } else { format!("{advice} ({response})") };
+        let detail = if response.is_empty() { format!("HTTP {http}") } else { response };
+        return crate::i18n::text_args(advice, &[("detail", detail)]);
     }
     if status == DeliveryStatus::Rejected && protocol == Protocol::Ipostar && http == 409 && !provider_id.is_empty() {
         crate::i18n::text("server-postman-number-taken")
