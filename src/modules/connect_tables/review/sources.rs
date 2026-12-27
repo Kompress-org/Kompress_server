@@ -24,7 +24,7 @@ struct Track {
 pub(super) struct Document {
     pub summary: api::Source,
     waits_in_later_year: bool,
-    // (row, table) to the link columns that point at the root in this profile.
+    // (row, table) to the link columns of this connection that point at the root.
     root_links: BTreeMap<(i64, i64), BTreeSet<i64>>,
     linked: Vec<Record>,
     children: BTreeMap<Vec<i64>, Vec<Record>>,
@@ -154,10 +154,23 @@ impl Document {
             .unwrap_or(api::RowState::Waiting)
     }
 
-    pub fn linked_main(&self, group: &api::Group) -> Option<(i64, i64)> {
-        let (&(row, table), columns) = self.root_links.first_key_value()?;
-        (self.root_links.len() == 1 && columns.contains(&group.link_back.as_ref()?.id))
-            .then_some((table, row))
+    // The one active row this group has already taken. With several, nobody knows which one.
+    pub async fn linked_main(&self, store: &mut Store<'_>, group: &api::Group) -> Result<Option<Record>> {
+        let Some(back) = &group.link_back else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (&(row, table), columns) in &self.root_links {
+            if !columns.contains(&back.id) {
+                continue;
+            }
+            if let Some(record) = store.get_by_id(table, row, false).await?
+                && found.replace(record).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(found)
     }
 
     async fn list_records(&mut self, store: &mut Store<'_>) -> Result<()> {
@@ -360,7 +373,10 @@ impl Scope {
                 }
                 continue;
             }
-            if track.path.is_empty() && !self.definition.follow {
+            let own = groups.iter().any(|g| {
+                g.each.is_none() && g.link_back.as_ref().is_some_and(|back| back.id == track.back.id)
+            });
+            if own && !self.definition.follow {
                 let table = need(&track.back.table)?.id;
                 let sql = format!("SELECT id FROM ({links}) links WHERE source_id = $1");
                 for row in sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))

@@ -262,8 +262,7 @@ impl Plan {
                     if state == api::RowState::Waiting && row.choice() != api::Choice::LeaveOut {
                         earlier = eval.rows;
                     } else if state == api::RowState::Linked
-                        && let Some((table, id)) = doc.linked_main(group)
-                        && let Some(main) = eval.store.get_by_id(table, id, false).await?
+                        && let Some(main) = doc.linked_main(eval.store, group).await?
                     {
                         // Only the stored links decide which rows an already taken group supplies.
                         eval.answer = &empty;

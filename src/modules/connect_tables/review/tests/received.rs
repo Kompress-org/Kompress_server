@@ -406,6 +406,8 @@ async fn requested_sources_show_only_readable_bills_and_offer_unlinked_vat(pool:
     .unwrap();
     let active = sources(&f, vec![partial.source]).await.unwrap();
     assert_eq!(active.sources[0].records, [some.records[0].clone()]);
+    let continued = f.preview(&partial).await.unwrap();
+    assert!(target(&continued, "rate").needs_choice);
 
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = 'data:*'")
         .execute(db)
