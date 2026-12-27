@@ -18,7 +18,9 @@ use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
-use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
+use crate::tables_data::{
+    operations::{row_batch::TransactionScope, row_lifecycle}, row_locks::FreezeState, write_transaction,
+};
 use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 pub(super) mod draft;
@@ -256,7 +258,9 @@ async fn prepare(
     let root = &template.scopes[0];
     let mut follows = false;
     let event = crate::capabilities::contracts::RecordEvent::Prepare { pool: db.pool(), today, follows: &mut follows };
-    crate::capabilities::registry().record_event(tx, root.table_id, record_id, event).await?;
+    crate::capabilities::registry().record_event(
+        &mut TransactionScope::Borrowed(tx), root.table_id, record_id, event,
+    ).await?;
     let freeze_state = match operation {
         Operation::Check(actor) if !follows => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id, follows).await?.1,

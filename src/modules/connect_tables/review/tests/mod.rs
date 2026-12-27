@@ -1,3 +1,4 @@
+mod chain;
 mod fixture;
 mod nested;
 mod outgoing;

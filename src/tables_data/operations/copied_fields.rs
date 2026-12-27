@@ -811,7 +811,7 @@ async fn run_attempt(
     let mut effects = ledger_review::Effects::new(role, None);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-        false, &[], None, Some(actor), Some(&mut tx),
+        false, &[], None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
     super::live_results::settle(&mut tx, Some(actor)).await?;

@@ -8,7 +8,7 @@ use crate::search::{
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use super::post_table_data::TransactionScope;
+use super::row_batch::TransactionScope;
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
 
@@ -30,19 +30,18 @@ pub async fn delete_table_data(
 
 /// Deletes inside a `RowBatch` transaction. The batch sets the isolation
 /// level, runs `rows_written` for the options, commits and notifies the indexer.
-pub(super) async fn delete_row_in_transaction(
+pub(super) fn delete_row_in_transaction(
     db_pool: &PgPool,
-    transaction: &mut Transaction<'_, Postgres>,
+    transaction: TransactionScope<'_, '_>,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor: uuid::Uuid,
     options: crate::capabilities::RowOptions,
     purpose: DeletePurpose,
-) -> Result<DeleteTableDataResponse, Status> {
+) -> impl Future<Output = Result<DeleteTableDataResponse, Status>> {
     Box::pin(delete_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), purpose,
     ))
-    .await
 }
 
 async fn delete_table_data_attempt(
@@ -70,7 +69,7 @@ pub(super) async fn remove_extra(
     indexer: &mpsc::Sender<IndexCommand>, actor: uuid::Uuid,
 ) -> Result<(), Status> {
     let result = Box::pin(delete_table_data_attempt_with_transaction(
-        pool, request, indexer, Some(actor), Some(tx), None, DeletePurpose::Restore,
+        pool, request, indexer, Some(actor), Some(TransactionScope::Borrowed(tx)), None, DeletePurpose::Restore,
     )).await?;
     if !result.success {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-stale"));
@@ -83,7 +82,7 @@ async fn delete_table_data_attempt_with_transaction(
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
-    external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    external_transaction: Option<TransactionScope<'_, '_>>,
     capability_options: Option<crate::capabilities::RowOptions>,
     purpose: DeletePurpose,
 ) -> Result<DeleteTableDataResponse, Status> {
@@ -112,7 +111,7 @@ async fn delete_table_data_attempt_with_transaction(
 
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
-        Some(transaction) => TransactionScope::Borrowed(transaction),
+        Some(transaction) => transaction,
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let mut tx = transaction.as_mut();
@@ -210,9 +209,10 @@ async fn delete_table_data_attempt_with_transaction(
         actor: actor_id,
         indexer: indexer_tx,
     };
-    Box::pin(crate::capabilities::registry().record_event(
-        &mut tx, resolved.table_definition_id, request.record_id, event,
-    )).await?;
+    crate::capabilities::registry().record_event(
+        &mut transaction, resolved.table_definition_id, request.record_id, event,
+    ).await?;
+    let mut tx = transaction.as_mut();
     let owners = crate::tables_data::row_locks::guard_owner_on_delete(
         &mut tx,
         &source,
@@ -419,10 +419,11 @@ async fn delete_table_data_attempt_with_transaction(
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }
         results.events(
-            tx, touched_ledger_targets, (resolved.table_definition_id, request.record_id),
+            &mut transaction, touched_ledger_targets, (resolved.table_definition_id, request.record_id),
             db_pool, actor_id, indexer_tx,
         ).await?;
     }
+    let mut tx = transaction.as_mut();
     // Retain suspended values in any snapshot taken above, and until the sums
     // that counted the row under them have dropped it. Then release this live
     // consumer's temporary pins as part of the same transaction.

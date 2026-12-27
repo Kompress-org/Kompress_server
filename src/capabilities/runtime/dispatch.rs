@@ -2723,7 +2723,7 @@ impl Module {
 
     pub(crate) async fn record_event(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
+        tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,
         table: i64,
         row: i64,
         event: &mut RecordEvent<'_>,

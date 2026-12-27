@@ -72,7 +72,17 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) async fn row(
+    // Keep the largest module future out of every phase that runs row hooks.
+    pub(crate) fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_>,
+    ) -> impl Future<Output = Result<Vec<ModuleWriteOutput>, Status>> {
+        Box::pin(self.run_row(tx, phase, context))
+    }
+
+    async fn run_row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
@@ -117,17 +127,20 @@ impl CapabilityRegistry {
         Ok(inputs)
     }
 
-    pub(crate) async fn record_event(
+    // Boxed once here, so a save keeps only a pointer while its linked saves run.
+    pub(crate) fn record_event(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
+        tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,
         table: i64,
         row: i64,
         mut event: RecordEvent<'_>,
-    ) -> Result<(), Status> {
-        for entry in &self.entries {
-            entry.record_event(tx, table, row, &mut event).await?;
-        }
-        Ok(())
+    ) -> impl Future<Output = Result<(), Status>> {
+        Box::pin(async move {
+            for entry in &self.entries {
+                entry.record_event(tx, table, row, &mut event).await?;
+            }
+            Ok(())
+        })
     }
 
     /// The rows among `ids` that a module of the profile holds as they are.

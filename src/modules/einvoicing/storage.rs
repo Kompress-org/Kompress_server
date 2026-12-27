@@ -9,7 +9,7 @@ use tonic::Status;
 
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::db::DatabaseContext;
-use crate::tables_data::operations::row_lifecycle;
+use crate::tables_data::operations::{row_batch::TransactionScope, row_lifecycle};
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
@@ -980,7 +980,9 @@ pub(super) async fn settle_submission(
             };
             let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(crate::error::database)?;
             let event = crate::capabilities::contracts::RecordEvent::Sealed { pool: db.pool(), at };
-            let pending = match crate::capabilities::registry().record_event(&mut savepoint, table, record, event).await {
+            let posted = crate::capabilities::registry()
+                .record_event(&mut TransactionScope::Borrowed(&mut savepoint), table, record, event).await;
+            let pending = match posted {
                 Ok(()) => {
                     savepoint.commit().await.map_err(crate::error::database)?;
                     false

@@ -12,7 +12,7 @@ use crate::{
         operations::{
             delete_table_data::DeletePurpose,
             post_table_data::{IncomingRow, TransactionalInsert},
-            row_batch::{MappedLinks, RowBatch},
+            row_batch::{MappedLinks, RowBatch, TransactionScope},
         },
     },
 };
@@ -23,29 +23,26 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 impl Plan {
-    pub(super) async fn apply_nested(
+    pub(super) fn apply_nested<'a>(
         self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        pool: &sqlx::PgPool,
-        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        tx: &'a mut TransactionScope<'_, '_>,
+        pool: &'a sqlx::PgPool,
+        indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
         scope: &sources::Scope,
         actor: Uuid,
-        preferences: &UserTablePreferences,
-        relations: &mut HashMap<i64, Arc<Relation>>,
-    ) -> Result<()> {
-        let nested = sqlx::Acquire::begin(&mut *tx).await.map_err(crate::error::database)?;
-        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
-        let mut batch = RowBatch::in_transaction(pool, indexer, options, nested);
-        self.apply(
-            &mut batch,
-            scope.schema,
-            &scope.definition,
-            actor,
-            preferences,
-            relations,
-        )
-        .await?;
-        batch.commit_nested().await
+        preferences: UserTablePreferences,
+        mut relations: HashMap<i64, Arc<Relation>>,
+        path: BTreeMap<i64, i64>,
+    ) -> futures::future::BoxFuture<'a, Result<HashMap<i64, Arc<Relation>>>> {
+        let schema = scope.schema;
+        let definition = scope.definition.clone();
+        Box::pin(tx.nested(pool, indexer, move |mut batch| {
+            let apply = Box::pin(async move {
+                self.apply(&mut batch, schema, &definition, actor, &preferences, &mut relations).await?;
+                Ok((batch.finish_nested().await?, relations))
+            });
+            Box::pin(taken::FOLLOWING.scope(path, apply))
+        }))
     }
 
     pub async fn apply(

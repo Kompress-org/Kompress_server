@@ -176,7 +176,7 @@ pub(crate) async fn run_locked(
     let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
-        options, Some(actor), Some(&mut tx),
+        options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
     if !effects.required { return Err(stale()) }

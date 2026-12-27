@@ -6,8 +6,10 @@ mod exchange_rate;
 mod link_conditions;
 mod storage;
 
+pub(super) use evaluation::ScriptTimings;
 pub(super) use exchange_rate::RateInput;
 pub(crate) use storage::ImportChanges;
+pub(super) use storage::PendingFinish;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;

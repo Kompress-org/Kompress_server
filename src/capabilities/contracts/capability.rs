@@ -398,7 +398,7 @@ pub(crate) trait Capability {
 
     async fn record_event(
         &self,
-        _tx: &mut Transaction<'_, Postgres>,
+        _tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,
         _table: i64,
         _row: i64,
         _event: &mut super::RecordEvent<'_>,

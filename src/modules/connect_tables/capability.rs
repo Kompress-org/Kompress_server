@@ -120,14 +120,14 @@ impl Capability for ConnectTablesCapability {
         .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
     }
 
-    async fn record_event(
+    fn record_event(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
+        tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,
         table: i64,
         row: i64,
         event: &mut crate::capabilities::contracts::RecordEvent<'_>,
-    ) -> Result<(), Status> {
-        super::review::record_event(tx, table, row, event).await
+    ) -> impl Future<Output = Result<(), Status>> {
+        super::review::record_event(tx, table, row, event)
     }
 
     async fn column_restrictions(
