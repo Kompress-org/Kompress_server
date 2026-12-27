@@ -6,7 +6,7 @@ The profile's received invoice or credit note mapping writes ordinary rows to `r
 
 Each new provider ID on a channel gets its own receipt, import and archive entry, even when the XML is identical. Importing the same file by hand also creates a new record.
 
-**Received** and the review beside **Allow** show a warning when another live record has the same seller and document number. Kompress compares the seller’s electronic address and scheme. It ignores case and spaces around the number. The date and amount can differ. Use **Open record** in the warning to compare the other document. You can still continue. Both records show the warning, which disappears on the next read after the other record is deleted.
+**Received** and the review beside **Allow** show a warning when another live record has the same seller and document number. Kompress compares the seller’s electronic address, its scheme and the document number. It ignores case and surrounding spaces in all three fields. A blank field prevents a match. The date and amount can differ. Use **Open record** in the warning to compare the other document. You can still continue. Both records show the warning, which disappears on the next read after the other record is deleted.
 
 If you installed an earlier preset, open **Management → Admin → General**. Select **Global** under **Profiles** and `received_invoices` under **Tables**. Choose **Table settings → Columns**. Under **Unique together**, choose **Remove** for the group containing **Seller electronic address scheme**, **Seller electronic address**, **Number** and **Issue date**, then choose **Save** in that section. Until you do this, the old group can still reject the import. Use **Import again** on each affected receipt after removing the group.
 

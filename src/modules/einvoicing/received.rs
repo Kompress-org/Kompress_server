@@ -77,27 +77,40 @@ pub(super) async fn warnings(
         Some(id) => readable(connection, role, id).await?,
         None => false,
     };
-    // Compare the entire live table, including other channels and manual
-    // imports. Only the rows for which we return warnings are paginated.
+    // Fetch the page by primary key, then match the whole page in one pass.
+    // The uncorrelated EXISTS guards skip import and inbox reads on empty sets.
     let relation = source.read_sql();
     let sql = format!(
-        "SELECT doc.id, other.id, other.{number}, {total}, receipt.received_at
-         FROM {relation} doc JOIN {relation} other
-           ON other.id <> doc.id AND NOT other.deleted
-          AND other.{seller} = doc.{seller} AND other.{scheme} = doc.{scheme}
-          AND lower(btrim(other.{number})) = lower(btrim(doc.{number}))
-         LEFT JOIN (
+        "WITH page AS MATERIALIZED (
+             SELECT id, NULLIF(lower(btrim({scheme})), '') AS scheme,
+                    NULLIF(lower(btrim({seller})), '') AS seller,
+                    NULLIF(lower(btrim({number})), '') AS number
+             FROM {relation}
+             WHERE id = ANY($1) AND NOT deleted
+         ), matches (source_id, record_id, number, amount, currency) AS MATERIALIZED (
+             SELECT page.id, other.id, other.{number}, {total}
+             FROM page JOIN {relation} other
+               ON lower(btrim(other.{scheme})) = page.scheme
+              AND lower(btrim(other.{seller})) = page.seller
+              AND lower(btrim(other.{number})) = page.number
+             WHERE NOT other.deleted AND other.id <> page.id
+         ), imports AS MATERIALIZED (
+             SELECT id, record_id FROM xml_imports
+             WHERE $3 AND table_id = $2 AND schema_id = $4
+               AND EXISTS (SELECT 1 FROM matches)
+               AND record_id IN (SELECT record_id FROM matches)
+         ), receipts AS MATERIALIZED (
              SELECT kept.record_id, inbox.received_at
-             FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
-             WHERE $3 AND kept.table_id = $2 AND inbox.schema_id = kept.schema_id
-         ) receipt ON receipt.record_id = other.id
-         WHERE doc.id = ANY($1) AND NOT doc.deleted AND btrim(doc.{number}) <> ''
-           AND doc.{seller} <> '' AND doc.{scheme} <> ''
-         ORDER BY doc.id, other.id DESC"
+             FROM imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
+             WHERE inbox.schema_id = $4 AND EXISTS (SELECT 1 FROM imports)
+         )
+         SELECT doc.source_id, doc.record_id, doc.number, doc.amount, doc.currency, receipt.received_at
+         FROM matches doc LEFT JOIN receipts receipt ON receipt.record_id = doc.record_id
+         ORDER BY doc.source_id, doc.record_id DESC"
     );
     type Match = (i64, i64, String, Option<rust_decimal::Decimal>, Option<String>, Option<jiff_sqlx::Timestamp>);
     let rows = sqlx::query_as::<_, Match>(sqlx::AssertSqlSafe(sql))
-        .bind(ids).bind(table).bind(show_date)
+        .bind(ids).bind(table).bind(show_date).bind(source.schema_id)
         .fetch_all(connection).await.map_err(crate::error::database)?;
     Ok(rows.into_iter().map(|(id, record_id, number, amount, currency, received)| {
         let total = amount.zip(currency)

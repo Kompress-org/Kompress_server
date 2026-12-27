@@ -71,21 +71,21 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     tx.commit().await.unwrap();
     let (indexer, _rx) = tokio::sync::mpsc::channel(64);
     let f = Fixture { api: ReviewService { db, indexer }, actor };
-    let invoice = async |number: &str, scheme: &str| {
+    let invoice = async |number: &str, seller: &str, scheme: &str| {
         f.insert("global", "received_invoices", &[
-            ("Number", text(number)), ("Seller electronic address", text("2020123456")),
+            ("Number", text(number)), ("Seller electronic address", text(seller)),
             ("Seller electronic address scheme", text(scheme)), ("Currency code", text("EUR")),
             ("Type code", text("380")), ("Tax inclusive total", outgoing::money("10.50")),
         ]).await
     };
     let review = api::ReviewRequest {
-        profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "0245").await,
+        profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "SK2020123456", "VAT").await,
         answers: vec![],
     };
-    invoice("Ab-7", "0088").await;
+    invoice("Ab-7", "SK2020123456", "0088").await;
     let first = f.preview(&review).await.unwrap();
     assert!(first.complete && first.warnings.is_empty());
-    let other = invoice("  aB-7  ", "0245").await;
+    let other = invoice("  aB-7  ", " sk2020123456 ", " vat ").await;
     let next = f.preview(&review).await.unwrap();
     assert!(next.complete);
     assert_eq!(next.digest, first.digest);
@@ -95,6 +95,12 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     assert_eq!(doc.record_id, other);
     assert!(doc.received_at.is_none());
     assert_eq!(doc.total.as_ref().unwrap().amount, "10.50");
+    for (seller, scheme) in [("   ", "VAT"), ("SK2020123456", "   ")] {
+        let source = invoice("Ab-7", seller, scheme).await;
+        invoice("Ab-7", seller, scheme).await;
+        let blank = api::ReviewRequest { source, ..review.clone() };
+        assert!(f.preview(&blank).await.unwrap().warnings.is_empty());
+    }
     assert_eq!(f.allow(&review, &next).await.unwrap().rows.len(), 1);
 }
 
