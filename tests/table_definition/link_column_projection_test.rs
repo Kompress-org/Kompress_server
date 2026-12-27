@@ -30,6 +30,7 @@ async fn pool() -> DatabaseContext {
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
+        link_conditions: Vec::new(),
         link_mode: 0,
         name: name.to_string(),
         field_type: field_type.to_string(),

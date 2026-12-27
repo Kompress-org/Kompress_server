@@ -932,6 +932,7 @@ mod tests {
             required: false,
             unique: false,
             boolean_ledger: 0,
+            link_conditions: Vec::new(),
             linked_value: None,
             row_currency: None,
             ledger_postings: Vec::new(),

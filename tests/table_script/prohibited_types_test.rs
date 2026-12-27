@@ -146,6 +146,7 @@ async fn test_reject_bigint_target_column() {
         "bigint_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -163,6 +164,7 @@ async fn test_reject_bigint_target_column() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -217,6 +219,7 @@ async fn test_reject_date_target_column() {
         "date_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -234,6 +237,7 @@ async fn test_reject_date_target_column() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -288,6 +292,7 @@ async fn test_reject_timestamptz_target_column() {
         "timestamp_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -305,6 +310,7 @@ async fn test_reject_timestamptz_target_column() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -359,6 +365,7 @@ async fn test_reject_text_in_mathematical_operations() {
         "text_math_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -376,6 +383,7 @@ async fn test_reject_text_in_mathematical_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -393,6 +401,7 @@ async fn test_reject_text_in_mathematical_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -449,6 +458,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
         "boolean_math_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -466,6 +476,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -483,6 +494,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -539,6 +551,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
         "bigint_math_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -556,6 +569,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -612,6 +626,7 @@ async fn test_allow_valid_script_with_allowed_types() {
         "allowed_types_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -629,6 +644,7 @@ async fn test_allow_valid_script_with_allowed_types() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -646,6 +662,7 @@ async fn test_allow_valid_script_with_allowed_types() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -663,6 +680,7 @@ async fn test_allow_valid_script_with_allowed_types() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -718,6 +736,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
         "math_allowed_table",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -735,6 +754,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -752,6 +772,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -826,6 +847,7 @@ async fn test_script_without_table_links_should_fail() {
         "table_a",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -843,6 +865,7 @@ async fn test_script_without_table_links_should_fail() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -868,6 +891,7 @@ async fn test_script_without_table_links_should_fail() {
         schema_id,
         "table_b",
         vec![ColumnDefinition {
+            link_conditions: Vec::new(),
             link_mode: 0,
             linked_value: None,
             row_currency: None,
@@ -923,6 +947,7 @@ async fn test_script_with_table_links_should_succeed() {
         "linked_table_a",
         vec![
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -940,6 +965,7 @@ async fn test_script_with_table_links_should_succeed() {
                 currency: String::new(),
             },
             ColumnDefinition {
+                link_conditions: Vec::new(),
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
@@ -965,6 +991,7 @@ async fn test_script_with_table_links_should_succeed() {
         schema_id,
         "linked_table_b",
         vec![ColumnDefinition {
+            link_conditions: Vec::new(),
             link_mode: 0,
             linked_value: None,
             row_currency: None,

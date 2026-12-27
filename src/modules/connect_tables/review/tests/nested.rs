@@ -358,18 +358,7 @@ fn follow_header(def: &mut api::Connection) {
 }
 
 async fn entries(f: &Fixture, target: &api::Target) -> Vec<(Cell, Cell)> {
-    let mut tx = f.api.db.begin().await.unwrap();
-    let mut store = data::Store::new(&mut tx, crate::auth::rbac::SUPERADMIN);
-    let rows = store
-        .rows(
-            target.table.as_ref().unwrap().id,
-            data::Filter {
-                page: Some((0, 10)),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    let rows = f.records(target.table.as_ref().unwrap().id, 10).await;
     rows.iter()
         .map(|row| {
             let read = |i: usize| row.read(target.pairs[i].column.as_ref().unwrap()).unwrap();

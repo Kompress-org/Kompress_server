@@ -3,7 +3,7 @@ use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, 
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::HashMap;
 
-fn money(amount: &str) -> Cell {
+pub(super) fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
 }
 

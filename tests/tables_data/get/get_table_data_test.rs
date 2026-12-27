@@ -75,6 +75,7 @@ async fn table_definition(
             table_name: table_name.clone(),
             columns: vec![
                 TableColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     child_reference: None,
@@ -92,6 +93,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     child_reference: None,
@@ -109,6 +111,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     child_reference: None,
@@ -126,6 +129,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    link_conditions: Vec::new(),
                     link_mode: 0,
                     linked_value: None,
                     child_reference: None,
