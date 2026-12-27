@@ -10,6 +10,7 @@
 //! The document itself comes from the XML module. Ready setups ship as
 //! profile blueprints in `presets/`.
 
+mod answers;
 pub(crate) mod archive;
 mod blueprint;
 mod capability;

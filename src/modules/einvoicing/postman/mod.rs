@@ -26,6 +26,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     if capabilities.outgoing_status {
         supported.push(Track);
     }
+    if capabilities.invoice_answers {
+        supported.push(InvoiceAnswers);
+    }
     if capabilities.evidence {
         supported.extend([Evidence, Receipt]);
     }
@@ -167,6 +170,17 @@ pub(super) async fn connect<'a>(
     channel: &'a Channel,
 ) -> Result<(Provider<'a>, Option<bool>), Status> {
     require_active(channel)?;
+    authenticate(db, profile, schema, channel, provider_failed).await
+}
+
+/// Historical documents still belong to the receiving account.
+pub(super) async fn authenticate<'a>(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &'a Channel,
+    account_error: fn(digital_postman::Failure) -> Status,
+) -> Result<(Provider<'a>, Option<bool>), Status> {
     let provider = connector(channel)?;
     if provider.kind() != Kind::Ipostar {
         return Ok((provider, None));
@@ -174,7 +188,7 @@ pub(super) async fn connect<'a>(
     let account = provider
         .account(&channel.participant_id)
         .await
-        .map_err(provider_failed)?;
+        .map_err(account_error)?;
     let sandbox = account.sandbox.ok_or_else(wrong_account)?;
     if !account
         .participant_id

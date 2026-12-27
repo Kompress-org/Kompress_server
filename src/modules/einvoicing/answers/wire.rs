@@ -1,0 +1,193 @@
+use super::{
+    history::{Entry, Journal},
+    invalid, rules,
+};
+use crate::modules::einvoicing::postman;
+use common::proto::kompress::einvoicing as api;
+use digital_postman::{Approval, answers::*};
+use jiff::Timestamp;
+use tonic::Status;
+use uuid::Uuid;
+
+fn read_status(value: i32) -> Result<AnswerStatus, Status> {
+    Ok(
+        match api::AnswerStatus::try_from(value).map_err(|_| invalid())? {
+            api::AnswerStatus::Received => AnswerStatus::Received,
+            api::AnswerStatus::InProcess => AnswerStatus::InProcess,
+            api::AnswerStatus::Disputed => AnswerStatus::Disputed,
+            api::AnswerStatus::ConditionallyAccepted => AnswerStatus::ConditionallyAccepted,
+            api::AnswerStatus::Rejected => AnswerStatus::Rejected,
+            api::AnswerStatus::Accepted => AnswerStatus::Accepted,
+            api::AnswerStatus::Paid => AnswerStatus::Paid,
+            api::AnswerStatus::Unspecified => return Err(invalid()),
+        },
+    )
+}
+
+fn read_reason(value: i32) -> Result<AnswerReason, Status> {
+    Ok(
+        match api::AnswerReason::try_from(value).map_err(|_| invalid())? {
+            api::AnswerReason::NoIssue => AnswerReason::NoIssue,
+            api::AnswerReason::Reference => AnswerReason::Reference,
+            api::AnswerReason::LegalInformation => AnswerReason::LegalInformation,
+            api::AnswerReason::UnknownRecipient => AnswerReason::UnknownRecipient,
+            api::AnswerReason::Quality => AnswerReason::Quality,
+            api::AnswerReason::Delivery => AnswerReason::Delivery,
+            api::AnswerReason::Price => AnswerReason::Price,
+            api::AnswerReason::Quantity => AnswerReason::Quantity,
+            api::AnswerReason::Items => AnswerReason::Items,
+            api::AnswerReason::PaymentTerms => AnswerReason::PaymentTerms,
+            api::AnswerReason::PartialPayment => AnswerReason::PartialPayment,
+            api::AnswerReason::UnrecognizedTransaction => AnswerReason::UnrecognizedTransaction,
+            api::AnswerReason::FinanceTerms => AnswerReason::FinanceTerms,
+            api::AnswerReason::Other => AnswerReason::Other,
+            api::AnswerReason::Unspecified => return Err(invalid()),
+        },
+    )
+}
+
+pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
+    let answer = Answer {
+        status: read_status(value.status)?,
+        reason_code: value.reason_code.map(read_reason).transpose()?,
+        reason: (!value.reason.trim().is_empty()).then(|| value.reason.clone()),
+    };
+    if !rules::valid(&answer) {
+        return Err(invalid());
+    }
+    Ok(answer)
+}
+
+fn status(value: AnswerStatus) -> i32 {
+    let code = match value {
+        AnswerStatus::Received => api::AnswerStatus::Received,
+        AnswerStatus::InProcess => api::AnswerStatus::InProcess,
+        AnswerStatus::Disputed => api::AnswerStatus::Disputed,
+        AnswerStatus::ConditionallyAccepted => api::AnswerStatus::ConditionallyAccepted,
+        AnswerStatus::Rejected => api::AnswerStatus::Rejected,
+        AnswerStatus::Accepted => api::AnswerStatus::Accepted,
+        AnswerStatus::Paid => api::AnswerStatus::Paid,
+    };
+    code.into()
+}
+
+fn reason(value: AnswerReason) -> i32 {
+    let code = match value {
+        AnswerReason::NoIssue => api::AnswerReason::NoIssue,
+        AnswerReason::Reference => api::AnswerReason::Reference,
+        AnswerReason::LegalInformation => api::AnswerReason::LegalInformation,
+        AnswerReason::UnknownRecipient => api::AnswerReason::UnknownRecipient,
+        AnswerReason::Quality => api::AnswerReason::Quality,
+        AnswerReason::Delivery => api::AnswerReason::Delivery,
+        AnswerReason::Price => api::AnswerReason::Price,
+        AnswerReason::Quantity => api::AnswerReason::Quantity,
+        AnswerReason::Items => api::AnswerReason::Items,
+        AnswerReason::PaymentTerms => api::AnswerReason::PaymentTerms,
+        AnswerReason::PartialPayment => api::AnswerReason::PartialPayment,
+        AnswerReason::UnrecognizedTransaction => api::AnswerReason::UnrecognizedTransaction,
+        AnswerReason::FinanceTerms => api::AnswerReason::FinanceTerms,
+        AnswerReason::Other => api::AnswerReason::Other,
+    };
+    code.into()
+}
+
+fn delivery(value: AnswerDelivery) -> i32 {
+    let code = match value {
+        AnswerDelivery::Sent => api::AnswerDelivery::Sent,
+        AnswerDelivery::Queued => api::AnswerDelivery::Queued,
+        AnswerDelivery::Sandbox => api::AnswerDelivery::Sandbox,
+        AnswerDelivery::Failed => api::AnswerDelivery::Failed,
+        AnswerDelivery::NotSupported => api::AnswerDelivery::NotSupported,
+        AnswerDelivery::NotPeppol => api::AnswerDelivery::NotPeppol,
+        AnswerDelivery::Unavailable => api::AnswerDelivery::Unavailable,
+        AnswerDelivery::NotSent => api::AnswerDelivery::NotSent,
+        AnswerDelivery::Unknown => api::AnswerDelivery::Unknown,
+        AnswerDelivery::Forbidden => api::AnswerDelivery::Forbidden,
+        AnswerDelivery::Invalid => api::AnswerDelivery::Invalid,
+        AnswerDelivery::Conflict => api::AnswerDelivery::Conflict,
+        AnswerDelivery::BadRequest => api::AnswerDelivery::BadRequest,
+        AnswerDelivery::RateLimited => api::AnswerDelivery::RateLimited,
+        AnswerDelivery::Unauthorized => api::AnswerDelivery::Unauthorized,
+        AnswerDelivery::NotFound => api::AnswerDelivery::NotFound,
+    };
+    code.into()
+}
+
+pub(super) fn approval(value: Option<Approval>) -> api::ProviderApproval {
+    match value {
+        Some(Approval::Approved) => api::ProviderApproval::Approved,
+        Some(Approval::Rejected) => api::ProviderApproval::Rejected,
+        Some(Approval::Pending) => api::ProviderApproval::Pending,
+        None => api::ProviderApproval::Unspecified,
+    }
+}
+
+fn decision(value: &Decision) -> api::InvoiceDecision {
+    api::InvoiceDecision {
+        approval: approval(value.approval).into(),
+        decided_at: value
+            .approval_at
+            .map(|at| at.to_string())
+            .unwrap_or_default(),
+        decided_by: value.approval_by.clone().unwrap_or_default(),
+        note: value.approval_note.clone().unwrap_or_default(),
+    }
+}
+
+impl Entry {
+    fn to_proto(&self) -> api::InvoiceAnswerEntry {
+        api::InvoiceAnswerEntry {
+            answer: Some(api::InvoiceAnswer {
+                status: status(self.answer.status),
+                reason_code: self.answer.reason_code.map(reason),
+                reason: self.answer.reason.clone().unwrap_or_default(),
+            }),
+            created_at: self.created_at.to_string(),
+            delivery: delivery(self.receipt.delivery),
+            provider_id: self.receipt.id.map(|id| id.to_string()).unwrap_or_default(),
+            message_id: self.receipt.message_id.clone().unwrap_or_default(),
+            saved_decision: self.saved_decision.as_ref().map(decision),
+            retry_after_seconds: self.receipt.retry_after,
+        }
+    }
+}
+
+impl Journal {
+    pub fn summary(&self, received: Timestamp) -> Result<api::InvoiceAnswerSummary, Status> {
+        Ok(api::InvoiceAnswerSummary {
+            latest: self.entries.last().map(Entry::to_proto),
+            answer_by: if self.entries.iter().any(Entry::communicated) {
+                String::new()
+            } else {
+                rules::answer_by(received)?.to_string()
+            },
+            environment: postman::environment(self.sandbox).into(),
+        })
+    }
+
+    pub fn view(
+        &self,
+        received: Timestamp,
+        revision: Option<Uuid>,
+        state: api::AnswerViewState,
+        may_answer: bool,
+    ) -> Result<api::InvoiceAnswers, Status> {
+        let fresh = matches!(
+            state,
+            api::AnswerViewState::Current | api::AnswerViewState::Changed
+        );
+        let allowed = rules::ALL
+            .into_iter()
+            .filter(|&next| may_answer && fresh && revision.is_some() && self.allows(next))
+            .map(status)
+            .collect();
+        Ok(api::InvoiceAnswers {
+            summary: Some(self.summary(received)?),
+            decision: Some(decision(&self.decision)),
+            history: self.entries.iter().map(Entry::to_proto).collect(),
+            allowed,
+            revision: revision.map(|id| id.to_string()).unwrap_or_default(),
+            state: state.into(),
+        })
+    }
+}

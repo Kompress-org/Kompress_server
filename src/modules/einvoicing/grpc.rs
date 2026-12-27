@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, local_validation, postman, presets, providers, received, service, storage};
+use super::{answers, archive, local_validation, postman, presets, providers, received, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -329,6 +329,32 @@ impl Einvoicing for EinvoicingService {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         storage::report_links(&self.db_pool, &role, &mut result.documents).await?;
         Ok(Response::new(result))
+    }
+
+    async fn get_invoice_answers(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let may_answer = match self.authorize_inbox(&request, &input.profile_name, action::IMPORT).await {
+            Ok(_) => true,
+            Err(status) if status.code() == tonic::Code::PermissionDenied => false,
+            Err(status) => return Err(status),
+        };
+        Ok(Response::new(answers::open(&self.db_pool, input, may_answer, None).await?))
+    }
+
+    async fn send_invoice_answer(
+        &self,
+        request: Request<SendInvoiceAnswerRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
+        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
+        let confirmed = answers::Confirmation::read(input, actor)?;
+        Ok(Response::new(answers::open(&self.db_pool, document, true, Some(confirmed)).await?))
     }
 
     async fn import_received_again(

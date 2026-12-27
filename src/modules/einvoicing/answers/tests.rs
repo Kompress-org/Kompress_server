@@ -1,0 +1,568 @@
+use super::{history::Journal, *};
+use crate::auth::{jwt::Claims, rbac};
+use crate::modules::einvoicing::{
+    grpc::EinvoicingService,
+    service, storage,
+    tests::database::{CHANNEL, build_preset},
+};
+use crate::modules::xml::tests::database::{PROFILE, setup};
+use api::einvoicing_server::Einvoicing;
+use digital_postman::{
+    Approval, IPOSTAR_TRANSPORT,
+    answers::{AnswerReason, AnswerStatus::*, Decision, HistoryItem},
+};
+use jiff::civil::date;
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use tonic::Request;
+
+fn draft(status: digital_postman::answers::AnswerStatus) -> Answer {
+    Answer {
+        status,
+        reason_code: None,
+        reason: None,
+    }
+}
+
+#[test]
+fn every_first_and_next_answer() {
+    let empty = Journal::default();
+    for first in rules::ALL {
+        assert!(empty.allows(first));
+    }
+    for (previous, expected) in [
+        (
+            Received,
+            vec![
+                InProcess,
+                Disputed,
+                ConditionallyAccepted,
+                Rejected,
+                Accepted,
+                Paid,
+            ],
+        ),
+        (
+            InProcess,
+            vec![Disputed, ConditionallyAccepted, Rejected, Accepted, Paid],
+        ),
+        (
+            Disputed,
+            vec![Disputed, ConditionallyAccepted, Rejected, Accepted, Paid],
+        ),
+        (ConditionallyAccepted, vec![Rejected, Accepted, Paid]),
+        (Rejected, vec![]),
+        (Accepted, vec![Paid]),
+        (Paid, vec![]),
+    ] {
+        let allowed: Vec<_> = rules::ALL
+            .into_iter()
+            .filter(|next| rules::may_follow(&draft(previous), *next))
+            .collect();
+        assert_eq!(allowed, expected);
+    }
+    let partial = Answer {
+        status: Paid,
+        reason_code: Some(AnswerReason::PartialPayment),
+        reason: Some("First instalment paid.".into()),
+    };
+    assert!(rules::may_follow(&partial, Paid));
+    assert!(!rules::may_follow(&partial, Accepted));
+}
+
+#[test]
+fn reasons_and_partial_payment_are_validated_at_the_boundary() {
+    for status in rules::ALL {
+        let required = matches!(status, Rejected | Disputed | ConditionallyAccepted);
+        let mut answer = draft(status);
+        assert_eq!(rules::valid(&answer), !required);
+        answer.reason = Some("Please check the price.".into());
+        assert_eq!(rules::valid(&answer), !required);
+        answer.reason_code = Some(AnswerReason::Price);
+        answer.reason = None;
+        assert!(rules::valid(&answer));
+        answer.reason_code = Some(AnswerReason::PartialPayment);
+        assert!(!rules::valid(&answer));
+        answer.reason = Some("   ".into());
+        assert!(!rules::valid(&answer));
+        answer.reason = Some("First instalment paid.".into());
+        assert_eq!(rules::valid(&answer), status == Paid);
+    }
+    for code in [0, 99] {
+        assert!(
+            wire::read(&api::InvoiceAnswer {
+                status: code,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            wire::read(&api::InvoiceAnswer {
+                status: api::AnswerStatus::Paid.into(),
+                reason_code: Some(code),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn first_answer_skips_weekends() {
+    for (received, expected) in [
+        ("2026-12-24T11:00:00Z", date(2026, 12, 29)),
+        ("2026-12-24T23:30:00Z", date(2026, 12, 30)),
+        ("2026-12-26T11:00:00Z", date(2026, 12, 30)),
+        ("2026-12-30T11:00:00Z", date(2027, 1, 4)),
+    ] {
+        assert_eq!(
+            rules::answer_by(received.parse().unwrap()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn unknown_and_queued_block_until_history_confirms_dispatch() {
+    let mut journal = Journal::default();
+    journal.reserve(Uuid::new_v4(), draft(Accepted));
+    let now = Timestamp::now();
+    let row = |id, delivery| HistoryItem {
+        answer: draft(Accepted),
+        created_at: now,
+        receipt: Receipt {
+            id: std::num::NonZeroU64::new(id),
+            ..Receipt::new(delivery)
+        },
+    };
+    journal.reconcile(vec![]).unwrap();
+    assert!(!journal.allows(Accepted));
+    assert!(!journal.allows(Paid));
+    assert!(
+        journal
+            .clone()
+            .reconcile(vec![
+                row(7, AnswerDelivery::Sent),
+                row(8, AnswerDelivery::Sent)
+            ])
+            .is_err()
+    );
+    journal
+        .reconcile(vec![row(7, AnswerDelivery::Queued)])
+        .unwrap();
+    assert!(!journal.allows(Paid));
+    journal
+        .reconcile(vec![row(7, AnswerDelivery::Sent)])
+        .unwrap();
+    journal.reconcile(vec![]).unwrap();
+    assert_eq!(journal.entries.len(), 1);
+    assert!(!journal.allows(Accepted));
+    assert!(journal.allows(Paid));
+    assert!(journal.summary(now).unwrap().answer_by.is_empty());
+}
+
+#[test]
+fn saved_rejection_is_distinct_from_an_unsupported_supplier() {
+    let mut journal = Journal::default();
+    let attempt = journal.reserve(
+        Uuid::new_v4(),
+        Answer {
+            reason_code: Some(AnswerReason::Price),
+            ..draft(Rejected)
+        },
+    );
+    assert!(journal.finish(
+        attempt,
+        Outcome {
+            decision: Some(Decision {
+                approval: Some(Approval::Rejected),
+                ..Default::default()
+            }),
+            receipt: Receipt::new(AnswerDelivery::NotSupported),
+        }
+    ));
+    assert!(journal.rejected());
+    assert!(journal.allows(Accepted));
+    let view = journal
+        .view(Timestamp::now(), Some(Uuid::new_v4()), State::Current, true)
+        .unwrap();
+    assert_eq!(
+        view.history[0].delivery(),
+        api::AnswerDelivery::NotSupported
+    );
+    assert_eq!(
+        view.decision.unwrap().approval(),
+        api::ProviderApproval::Rejected
+    );
+    assert!(!view.summary.unwrap().answer_by.is_empty());
+}
+
+#[test]
+fn sandbox_cannot_report_a_live_dispatch() {
+    let mut journal = Journal {
+        sandbox: Some(true),
+        ..Default::default()
+    };
+    let attempt = journal.reserve(Uuid::new_v4(), draft(Accepted));
+    journal.finish(
+        attempt,
+        Outcome {
+            decision: None,
+            receipt: Receipt::new(AnswerDelivery::Sent),
+        },
+    );
+    assert_eq!(journal.entries[0].receipt.delivery, AnswerDelivery::Sandbox);
+    assert!(journal.allows(Paid));
+    assert!(!journal.allows(Rejected));
+    assert_eq!(
+        journal.summary(Timestamp::now()).unwrap().environment(),
+        api::ProviderEnvironment::Sandbox
+    );
+}
+
+async fn fixture(pool: &PgPool) -> (DatabaseContext, Uuid, api::GetReceivedDocumentRequest) {
+    let (db, writer) = setup(pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    service::put_channel(
+        &db,
+        api::Channel {
+            name: CHANNEL.into(),
+            profile_name: PROFILE.into(),
+            format: "Peppol BIS Billing 3.0 (SK eFaktúra 2027)".into(),
+            mapping: "Peppol invoice".into(),
+            protocol: api::Protocol::Ipostar.into(),
+            participant_id: "0245:2020654321".into(),
+            credentials: [("api_key".into(), "ipk_answer_fixture".into())].into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut c = db.acquire().await.unwrap();
+    let schema = service::require_enabled(&mut c, PROFILE).await.unwrap();
+    let channel = storage::load_channel(&mut c, schema, CHANNEL)
+        .await
+        .unwrap();
+    storage::keep_received(
+        &mut c,
+        storage::NewReceived {
+            schema_id: schema,
+            channel_id: channel.id,
+            actor: writer.actor,
+            receiver: &channel.participant_id,
+            provider_document_id: "73",
+            metadata: &json!({}),
+            xml: "<Invoice/>",
+        },
+    )
+    .await
+    .unwrap();
+    let id = sqlx::query_scalar("UPDATE e_inbox SET settled_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND channel_id = $2 RETURNING id")
+        .bind(schema).bind(channel.id).fetch_one(&mut *c).await.unwrap();
+    drop(c);
+    (
+        db,
+        writer.actor,
+        api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id,
+        },
+    )
+}
+
+fn reply(path: &str, body: Option<&str>) -> (StatusCode, String) {
+    let response = match path {
+        "/api/v1/account" => json!({"dic":"2020654321","sandbox":false}),
+        "/api/v1/inbox/73/responses" => json!([]),
+        "/api/v1/inbox/73" => json!({"id":73,"approval":"pending"}),
+        "/api/v1/inbox/73/approve" => {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body.unwrap()).unwrap(),
+                json!({"notify_supplier":true})
+            );
+            json!({"id":73,"approval":"approved","response":{"status":"SENT","id":88}})
+        }
+        _ => panic!("unexpected route {path}"),
+    };
+    (StatusCode::OK, response.to_string())
+}
+
+fn accept(view: &api::InvoiceAnswers, actor: Uuid) -> Confirmation {
+    Confirmation {
+        actor,
+        revision: view.revision.parse().unwrap(),
+        answer: draft(Accepted),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn previous_postman_keeps_its_own_answers(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE WHERE name = $1")
+        .bind(CHANNEL)
+        .execute(&pool)
+        .await
+        .unwrap();
+    service::put_channel(
+        &db,
+        api::Channel {
+            profile_name: PROFILE.into(),
+            name: "Current".into(),
+            protocol: api::Protocol::Ipostar.into(),
+            format: "Peppol BIS Billing 3.0 (SK eFaktúra 2027)".into(),
+            mapping: "Peppol invoice".into(),
+            participant_id: "0245:1234567890".into(),
+            credentials: [("api_key".into(), "ipk_other_fixture".into())].into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    IPOSTAR_TRANSPORT
+        .scope(reply, async {
+            let view = open(&db, &input, true, None).await.unwrap();
+            let other = api::GetReceivedDocumentRequest {
+                channel: "Current".into(),
+                ..input.clone()
+            };
+            assert!(open(&db, &other, true, None).await.is_err());
+            let result = open(&db, &input, true, Some(accept(&view, actor)))
+                .await
+                .unwrap();
+            assert_eq!(result.history[0].delivery(), api::AnswerDelivery::Sent);
+            assert_eq!(result.allowed, vec![api::AnswerStatus::Paid as i32]);
+        })
+        .await;
+    let saved = IPOSTAR_TRANSPORT
+        .scope(
+            |_, _| (StatusCode::FORBIDDEN, "{}".into()),
+            open(&db, &input, true, None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.state(), State::Forbidden);
+    assert!(saved.allowed.is_empty());
+    assert_eq!(saved.history.len(), 1);
+    assert_eq!(saved.history[0].provider_id, "88");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_changed_decision_or_conflict_never_falls_back(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    let view = IPOSTAR_TRANSPORT
+        .scope(reply, open(&db, &input, true, None))
+        .await
+        .unwrap();
+    let changed = IPOSTAR_TRANSPORT
+        .scope(
+            |path, body| {
+                assert!(body.is_none());
+                if path == "/api/v1/inbox/73" {
+                    return (StatusCode::OK, r#"{"id":73,"approval":null}"#.into());
+                }
+                reply(path, body)
+            },
+            open(&db, &input, true, Some(accept(&view, actor))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.state(), State::Changed);
+    assert!(changed.history.is_empty());
+    let latest = IPOSTAR_TRANSPORT
+        .scope(reply, open(&db, &input, true, None))
+        .await
+        .unwrap();
+    let conflict = IPOSTAR_TRANSPORT
+        .scope(
+            |path, body| {
+                if path.ends_with("/approve") {
+                    return (StatusCode::CONFLICT, "{}".into());
+                }
+                reply(path, body)
+            },
+            open(&db, &input, true, Some(accept(&latest, actor))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict.state(), State::Changed);
+    assert_eq!(
+        conflict.history[0].delivery(),
+        api::AnswerDelivery::Conflict
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn lost_result_is_durable_and_an_empty_history_does_not_unlock_it(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    let view = IPOSTAR_TRANSPORT
+        .scope(reply, open(&db, &input, true, None))
+        .await
+        .unwrap();
+    let uncertain = IPOSTAR_TRANSPORT
+        .scope(
+            |path, body| {
+                if path.ends_with("/approve") {
+                    return (StatusCode::BAD_GATEWAY, "".into());
+                }
+                reply(path, body)
+            },
+            open(&db, &input, true, Some(accept(&view, actor))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        uncertain.history[0].delivery(),
+        api::AnswerDelivery::Unknown
+    );
+    assert!(uncertain.allowed.is_empty());
+    let repeat = IPOSTAR_TRANSPORT
+        .scope(
+            |path, body| {
+                assert!(body.is_none());
+                reply(path, body)
+            },
+            open(&db, &input, true, Some(accept(&uncertain, actor))),
+        )
+        .await;
+    assert_eq!(repeat.unwrap_err().code(), Code::InvalidArgument);
+    let reconciled = IPOSTAR_TRANSPORT.scope(|path,body| {
+        assert!(body.is_none());
+        if path.ends_with("/responses") {
+            return (StatusCode::OK, json!([{"id":88,"status":"SENT","response_code":"AP","created_at": Timestamp::now()}]).to_string());
+        }
+        reply(path, body)
+    }, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(reconciled.history.len(), 1);
+    assert_eq!(reconciled.allowed, vec![api::AnswerStatus::Paid as i32]);
+}
+
+fn request<T>(actor: Uuid, data: T) -> Request<T> {
+    let mut request = Request::new(data);
+    request.extensions_mut().insert(Claims {
+        sub: actor,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn inbox_read_alone_cannot_answer(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('answerreader', 'data', FALSE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET role = 'answerreader' WHERE id = $1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let object =
+        rbac::resolve_table_object(&pool, PROFILE, crate::modules::einvoicing::RECEIVED_TABLE)
+            .await
+            .unwrap()
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('answerreader', $1, $2)",
+    )
+    .bind(object)
+    .bind(rbac::action::READ)
+    .execute(&pool)
+    .await
+    .unwrap();
+    if rbac::init_rbac(&pool).await.is_err() {
+        rbac::reload(&pool).await.unwrap();
+    }
+    let service = EinvoicingService {
+        db_pool: db,
+        indexer_tx: tokio::sync::mpsc::channel(1).0,
+    };
+    IPOSTAR_TRANSPORT
+        .scope(reply, async {
+            let view = service
+                .get_invoice_answers(request(actor, input.clone()))
+                .await
+                .unwrap()
+                .into_inner();
+            assert!(view.allowed.is_empty());
+            let send = api::SendInvoiceAnswerRequest {
+                document: Some(input),
+                revision: view.revision,
+                answer: Some(api::InvoiceAnswer {
+                    status: api::AnswerStatus::Accepted.into(),
+                    ..Default::default()
+                }),
+            };
+            let error = service
+                .send_invoice_answer(request(actor, send))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), Code::PermissionDenied);
+        })
+        .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_one_confirmation_can_reserve_the_same_revision(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT
+        .scope(reply, open(&db, &input, true, None))
+        .await
+        .unwrap();
+    let mut first = Invoice::load(&db, &input).await.unwrap();
+    let mut second = Invoice::load(&db, &input).await.unwrap();
+    let mut left = first.journal.clone();
+    let mut right = second.journal.clone();
+    left.reserve(actor, draft(Accepted));
+    right.reserve(actor, draft(Received));
+    first.replace(&db, PROFILE, left).await.unwrap();
+    assert_eq!(
+        second
+            .replace(&db, PROFILE, right)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Aborted
+    );
+    let held = Invoice::load(&db, &input).await.unwrap();
+    assert_eq!(held.journal.entries.len(), 1);
+    assert!(!held.journal.allows(Received));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_portal_answer_supersedes_an_open_confirmation(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    let view = IPOSTAR_TRANSPORT
+        .scope(reply, open(&db, &input, true, None))
+        .await
+        .unwrap();
+    let result = IPOSTAR_TRANSPORT.scope(|path, body| {
+        assert!(body.is_none());
+        if path.ends_with("/responses") {
+            return (StatusCode::OK, json!([{"id":89,"status":"SENT","response_code":"RE","reason_code":"REF","created_at":"2026-12-01T10:00:00Z"}]).to_string());
+        }
+        reply(path, body)
+    }, open(&db, &input, true, Some(accept(&view, actor)))).await.unwrap();
+    assert_eq!(result.state(), State::Changed);
+    assert!(result.allowed.is_empty());
+    assert_eq!(
+        result.history[0].answer.as_ref().unwrap().status(),
+        api::AnswerStatus::Rejected
+    );
+    let page = service::list_received(
+        &db,
+        &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.documents[0].answer_summary, result.summary);
+}

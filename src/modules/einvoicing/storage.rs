@@ -1284,7 +1284,7 @@ pub(super) async fn lock_receiver(
     expected: &Channel,
 ) -> Result<(), Status> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND channel.id = $2 AND NOT channel.disabled FOR SHARE OF channel"
+        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND channel.id = $2 FOR SHARE OF channel"
     )))
     .bind(schema_id).bind(expected.id)
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
@@ -1451,6 +1451,9 @@ const RECEIVED_COLUMNS: &str =
     "id, provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id,
      (SELECT table_id FROM xml_imports WHERE xml_imports.id = import_id) AS imported_table,
+     (SELECT protocol FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_protocol,
+     (SELECT sandbox FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_sandbox,
+     (SELECT journal FROM einvoicing_invoice_answers WHERE inbox_id = e_inbox.id) AS journal,
      import_error,
      archive_id, received_at, settled_at IS NOT NULL AS settled";
 
@@ -1476,6 +1479,7 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         xml_bytes: row.get("xml_bytes"),
         archive_id: row.get("archive_id"),
         received_at: received_at.to_jiff().to_string(),
+        answer_summary: super::answers::summary(row, received_at.to_jiff())?,
         settled: row.get("settled"),
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
