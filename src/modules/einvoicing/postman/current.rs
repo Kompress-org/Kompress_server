@@ -48,6 +48,11 @@ impl Current {
         Ok(provider)
     }
 
+    pub(in crate::modules::einvoicing) async fn authorize_reader(&self, db: &DatabaseContext, role: &str) -> Result<(), Status> {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        rbac::authorize_catalogue_read_on(&mut connection, role, self.channel.table_id).await
+    }
+
     // Render the configured layout without checking, freezing or reserving a send.
     pub(in crate::modules::einvoicing) async fn issued(
         &self,

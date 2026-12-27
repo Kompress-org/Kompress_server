@@ -10,6 +10,7 @@ use super::storage::{self, Channel};
 use super::{provider_failed, service};
 use crate::db::DatabaseContext;
 
+pub(super) mod account;
 pub(super) mod current;
 pub(super) mod inbox;
 pub(super) mod routing;
@@ -27,6 +28,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     let mut supported = vec![Send, Receive, Validate];
     if capabilities.participant_lookup {
         supported.push(ParticipantLookup);
+    }
+    if capabilities.credit {
+        supported.push(Credit);
     }
     if capabilities.pdf {
         supported.push(Pdf);

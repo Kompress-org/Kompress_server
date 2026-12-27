@@ -878,3 +878,22 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_postman_managers_can_set_the_threshold(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    let (db, actor) = profile(&pool).await;
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let invalid = api::SetNotifyThresholdRequest { account: None, pct: Some(101) };
+    let error = server.set_notify_threshold(user_request(actor, invalid.clone())).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2").bind(rbac::SUPERADMIN).bind(actor).execute(&pool).await.unwrap();
+    let error = server.set_notify_threshold(user_request(actor, invalid)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
