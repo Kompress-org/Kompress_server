@@ -45,6 +45,9 @@ fn omit_defaults(value: &mut Value) {
             if object.contains_key("name") {
                 object.remove("id");
             }
+            if object.get("lock_empty") == Some(&Value::Bool(false)) {
+                object.remove("lock_empty");
+            }
             object.remove("profile");
             object.remove("revision");
             object.retain(|_, v| !v.is_null());

@@ -537,6 +537,8 @@ async fn exercise(pool: PgPool) {
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
+    assert!(edit(&f, fields["order"], source, &[(fields["date"], Cell::Empty.to_proto().into())]).await.is_err());
+    assert!(edit(&f, fields["line"], first, &[(fields["quantity"], Cell::Decimal(dec!(4)).to_proto().into())]).await.is_err());
     let later = Cell::Temporal("2026-12-02".into());
     edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
     edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.unwrap();
@@ -1076,4 +1078,85 @@ async fn parcels(pool: PgPool) {
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-cycle");
     assert_eq!(get(&f, "cards", card).await.data["Issued"], "0");
     assert_eq!(get(&f, "orders", order).await.data["State"], "s");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn followed_dates_and_named_exceptions(pool: PgPool) {
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    setup::tests::import(&db, YEAR, include_str!("dates.json").into(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(256);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let flag = "Prijima eFakturu";
+    let buyer = f.insert(YEAR, "adresar", &[("Name", text("Buyer"))]).await;
+    let order = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("10")), ("Odberatel", link(buyer))]).await;
+    let tracked = async |name: &str| {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT r.target_table, r.target_id FROM table_connection_reviews r
+             JOIN table_connections c ON c.id = r.connection_id WHERE c.name = $1 AND r.source_id = $2",
+        ).bind(name).bind(order).fetch_optional(&f.api.db).await.unwrap()
+    };
+    let (_, posting) = tracked("Stav podľa dátumov").await.unwrap();
+    let state = async |expected: &str| {
+        assert_eq!(get(&f, "Zakazka", order).await.data["Stav"], expected);
+        assert_eq!(tracked("Drafts").await.is_some(), matches!(expected, "k" | "fs"));
+    };
+    let day = Cell::Temporal("2031-06-02".into());
+    let set = async |key: &str, value: Cell| {
+        edit(&f, "Zakazka", order, &[(key, value.to_proto().into())]).await
+    };
+    let choose = async |value: &str| {
+        edit(&f, "Fakturacia", posting, &[("Stav", CellWrite::manual(text(value).to_proto()))]).await
+    };
+    state("e").await;
+    let dates = ["Datum_potvrdenia", "Datum_dodania", "Datum_vystavenia", "Datum_splatnosti"];
+    for field in dates.into_iter().chain(["C.Faktury"]) {
+        let value = if field == "C.Faktury" { text("22") } else { day.clone() };
+        assert!(edit(&f, "Fakturacia", posting, &[(field, value.to_proto().into())]).await.is_err());
+    }
+    assert!(choose("s").await.is_err());
+    assert!(choose("Odoslané").await.is_err());
+    assert!(choose("Fakturovať bez eFaktúry").await.unwrap_err().message().contains(dates[1]));
+    for (field, expected) in dates.into_iter().zip(["p", "v", "v"]) {
+        set(field, day.clone()).await.unwrap();
+        state(expected).await;
+    }
+    assert!(set(dates[3], day.clone()).await.unwrap_err().message().contains("C.Faktury"));
+    state("v").await;
+    set("C.Faktury", text("22")).await.unwrap();
+    set(dates[3], day.clone()).await.unwrap();
+    state("k").await;
+    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
+    state("k").await;
+    edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
+    state("f").await;
+    assert!(set("C.Faktury", Cell::Empty).await.is_err());
+    choose("Zrušiť").await.unwrap();
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Stav"], "Zrušiť");
+    set(dates[3], Cell::Empty).await.unwrap();
+    state("s").await;
+    edit(&f, "Fakturacia", posting, &[("Stav", CellWrite::automatic())]).await.unwrap();
+    state("v").await;
+    for (field, expected) in dates[..3].iter().rev().zip(["v", "p", "e"]) {
+        set(field, Cell::Empty).await.unwrap();
+        state(expected).await;
+        assert!(edit(&f, "Fakturacia", posting, &[(*field, day.to_proto().into())]).await.is_err());
+    }
+    let mut all = dates.map(|key| (key, CellWrite::from(day.to_proto()))).to_vec();
+    all.push((flag, CellWrite::manual(Cell::Boolean(true).to_proto())));
+    edit(&f, "Zakazka", order, &all).await.unwrap();
+    state("k").await;
+    let (_, debt) = tracked("Debts").await.unwrap();
+    f.insert(YEAR, "payments", &[("Debt", link(debt))]).await;
+    assert!(set(dates[3], Cell::Empty).await.is_err());
+    state("k").await;
+    let (table, draft) = tracked("Drafts").await.unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    record_event(&mut tx, table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
+        pool: f.api.db.pool(), at: jiff::Timestamp::now(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    state("fs").await;
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Stav"], "Odoslané");
 }

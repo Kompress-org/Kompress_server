@@ -364,7 +364,7 @@ pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
-    Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks),
+    Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks, &'a [String]),
     Restore {
         owner_review: Option<(i64, i64)>,
         version: i64,
@@ -436,7 +436,7 @@ async fn prepare_put(
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut parsed = match purpose {
-        UpdatePurpose::Mapped(data, _) => table_def.mapped_changes(data.clone())?,
+        UpdatePurpose::Mapped(data, _, keep_empty) => table_def.mapped_changes(data.clone(), keep_empty)?,
         _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
@@ -604,7 +604,7 @@ async fn prepare_put(
         // checks and projection writes, without asking for a second confirmation.
         let mut accepted;
         let effects = if !links.is_empty()
-            && matches!(purpose, UpdatePurpose::Mapped(_, super::row_batch::MappedLinks::AcceptedAtSource))
+            && matches!(purpose, UpdatePurpose::Mapped(_, super::row_batch::MappedLinks::AcceptedAtSource, _))
         {
             accepted = super::ledger_review::Effects::new(crate::auth::rbac::SUPERADMIN, Some((table_def.id, record_id)));
             Some(&mut accepted)

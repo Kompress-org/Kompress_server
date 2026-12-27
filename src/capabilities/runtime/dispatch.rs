@@ -2722,6 +2722,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn reserved_postings(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        match self {
+            Self::Accounting(module) => module.reserved_postings(connection, schema).await,
+            Self::ExchangeRates(module) => module.reserved_postings(connection, schema).await,
+            Self::DocumentsTypst(module) => module.reserved_postings(connection, schema).await,
+            Self::DocumentsText(module) => module.reserved_postings(connection, schema).await,
+            Self::FinancialReports(module) => module.reserved_postings(connection, schema).await,
+            Self::PostingTemplates(module) => module.reserved_postings(connection, schema).await,
+            Self::CarryManual(module) => module.reserved_postings(connection, schema).await,
+            Self::CarryAccounts(module) => module.reserved_postings(connection, schema).await,
+            Self::LegalArchive(module) => module.reserved_postings(connection, schema).await,
+            Self::ConnectTables(module) => module.reserved_postings(connection, schema).await,
+            Self::Xml(module) => module.reserved_postings(connection, schema).await,
+            Self::Einvoicing(module) => module.reserved_postings(connection, schema).await,
+            Self::Eshop(module) => module.reserved_postings(connection, schema).await,
+            Self::BankReconciliation(module) => module.reserved_postings(connection, schema).await,
+            Self::SingleEntryAccounting(module) => module.reserved_postings(connection, schema).await,
+            Self::Sales(module) => module.reserved_postings(connection, schema).await,
+            Self::Companies(module) => module.reserved_postings(connection, schema).await,
+            Self::CompanyDirectory(module) => module.reserved_postings(connection, schema).await,
+            Self::InventoryValuation(module) => module.reserved_postings(connection, schema).await,
+            Self::Pricing(module) => module.reserved_postings(connection, schema).await,
+        }
+    }
+
     pub(crate) async fn column_lock_source(
         &self,
         connection: &mut PgConnection,

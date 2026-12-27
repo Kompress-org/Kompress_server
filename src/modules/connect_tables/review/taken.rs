@@ -145,11 +145,13 @@ impl Line {
                 continue;
             }
             let value = fit(value, relation.column(column.id)?)?;
-            if supplied && !value.is_empty() {
+            let locked = supplied && (pair.lock_empty || !value.is_empty());
+            if locked {
                 self.locked.insert(column.id);
             }
             if let Some(row) = old {
                 if value.is_empty()
+                    && !locked
                     && !reset
                     && !prior.is_some_and(|p| p.locked.contains(&column.id))
                 {
@@ -157,11 +159,11 @@ impl Line {
                 }
                 // Taking over an automatic value still changes its mode, even at the same amount.
                 if row.read(column)?.same_value(&value)
-                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == !value.is_empty()
+                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == locked
                 {
                     continue;
                 }
-            } else if value.is_empty() {
+            } else if value.is_empty() && !pair.lock_empty {
                 continue;
             }
             values.insert(column.id, value);
@@ -784,6 +786,16 @@ async fn prepare_or_seal(
                     let table = need(&target.table)?;
                     let relation = store.relation(table.id).await?;
                     let mut values = seal_values(target, &relation)?;
+                    // The guard compares stored options. The ordinary row writer accepts public names.
+                    for (id, value) in &mut values {
+                        if let Cell::Text(stored) = value
+                            && let Some(alias) = sqlx::query_scalar::<_, String>(
+                                "SELECT display_alias FROM column_option_value_aliases WHERE column_id = $1 AND canonical_value = $2",
+                            ).bind(*id).bind(&*stored).fetch_optional(&mut *store.db).await.map_err(database)?
+                        {
+                            *stored = alias;
+                        }
+                    }
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
@@ -819,6 +831,7 @@ async fn prepare_or_seal(
                             table: table.clone(),
                             row: Some(id),
                             values: values.clone(),
+                            keep_empty: Vec::new(),
                         });
                     }
                 }

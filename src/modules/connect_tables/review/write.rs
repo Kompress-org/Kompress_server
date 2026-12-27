@@ -68,6 +68,7 @@ impl Plan {
                 loaded.as_slice()
             };
             let mut data = HashMap::new();
+            let mut keep_empty = Vec::new();
             for (id, mut value) in edit.values {
                 let col = fields.iter().find(|c| c.id == id).ok_or_else(invalid)?;
                 if let Some(local) = value.link_id().filter(|id| *id < 0) {
@@ -76,6 +77,9 @@ impl Plan {
                         .get((-1 - local) as usize)
                         .ok_or_else(invalid)?;
                     value = link(created.row);
+                }
+                if value.is_empty() && edit.keep_empty.contains(&id) {
+                    keep_empty.push(col.physical_name.clone());
                 }
                 data.insert(col.physical_name.clone(), value);
             }
@@ -108,6 +112,7 @@ impl Plan {
                         },
                         PhysicalRow::from_storage(data),
                         links,
+                        &keep_empty,
                         actor,
                         &preferences.timezone,
                         Some(&preferences.phone_country),

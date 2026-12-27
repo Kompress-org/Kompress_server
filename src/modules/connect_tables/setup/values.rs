@@ -190,6 +190,9 @@ impl Scope<'_> {
             }
             let mut ids = HashSet::new();
             for pair in &item.pairs {
+                if pair.lock_empty {
+                    return Err(invalid());
+                }
                 let column = self.catalog.column(require(&pair.column)?, table)?;
                 if !ids.insert(column.id) {
                     return Err(invalid());

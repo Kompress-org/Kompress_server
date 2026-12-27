@@ -142,6 +142,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
                 let mut fields = Vec::new();
                 for pair in &memory.keys {
+                    if pair.lock_empty {
+                        return Err(invalid());
+                    }
                     let c = require(&pair.column)?;
                     let expected = if owner.id == 0 {
                         None
@@ -167,6 +170,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     return Err(problem("server-connect-reference", &c.display_name));
                 }
                 let value = require(&pair.value)?;
+                if pair.lock_empty && !(def.follow && target.can_create && matches!(value.kind, Some(Kind::Source(_)))) {
+                    return Err(invalid());
+                }
                 scope.value(value, Some(&Type::from(c)), &c.display_name)?;
                 if target.can_create && catalog.owner_links.contains(&c.id)
                     && points_into(value, &document)
@@ -196,6 +202,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     sealed.insert(date.id);
                 }
                 for pair in &target.on_seal {
+                    if pair.lock_empty {
+                        return Err(invalid());
+                    }
                     let c = catalog.column(require(&pair.column)?, table.id)?;
                     let value = require(&pair.value)?;
                     if !sealed.insert(c.id) || !matches!(value.kind, Some(Kind::Fixed(_))) || !value.only_when.is_empty() {
