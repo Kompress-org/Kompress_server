@@ -1577,7 +1577,9 @@ pub(super) mod database {
         drop(connection);
         let mut page = Page {
             items: vec![InboxItem {
-                warnings: None,
+                warnings: Some(vec![digital_postman::InvoiceWarning {
+                    code: digital_postman::WarningCode::IbanChanged, message: "Verify …5671".into(),
+                }]),
                 id: "73".into(), approval: Some(Approval::Approved), updated_at: Some(jiff::Timestamp::now()),
             }],
             next_cursor: Some("first".into()), has_more: false,
@@ -1593,6 +1595,7 @@ pub(super) mod database {
         page.next_cursor = Some("second".into());
         page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
         page.items[0].approval = Some(Approval::Pending);
+        page.items[0].warnings = Some(vec![]);
         checkpoint(&db, schema, &channel, Some("first"), &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
@@ -1600,6 +1603,10 @@ pub(super) mod database {
         assert_eq!(received.documents.len(), 1);
         let document = &received.documents[0];
         assert_eq!(document.provider_approval(), api::ProviderApproval::Approved);
+        use common::proto::kompress::common::{record_warning::Kind, provider_warning::Code};
+        let Some(Kind::ProviderWarning(warning)) = &document.warnings[0].kind else { panic!() };
+        assert_eq!(warning.code(), Code::IbanChanged);
+        assert_eq!(warning.message, "Verify …5671");
         assert_eq!(document.record_id, None);
         assert_eq!(document.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
     }
@@ -3163,7 +3170,7 @@ pub(super) mod database {
             assert_ne!(doc.record_id, other.record_id);
             assert_ne!(doc.archive_id, other.archive_id);
             assert_eq!(doc.warnings.len(), 1);
-            let Kind::SimilarDocument(warning) = doc.warnings[0].kind.as_ref().unwrap();
+            let Kind::SimilarDocument(warning) = doc.warnings[0].kind.as_ref().unwrap() else { panic!() };
             assert_eq!(Some(warning.record_id), other.record_id);
             assert_eq!(warning.table_name, RECEIVED);
             assert_eq!(warning.received_at.as_ref(), Some(&other.received_at));

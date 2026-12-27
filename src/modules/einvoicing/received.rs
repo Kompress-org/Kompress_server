@@ -31,6 +31,24 @@ async fn readable(connection: &mut PgConnection, role: &str, table: i64) -> Resu
     }
 }
 
+pub(super) fn provider_warnings(metadata: &serde_json::Value) -> Vec<RecordWarning> {
+    use common::proto::kompress::common::{ProviderWarning, provider_warning::Code};
+    use digital_postman::{InvoiceWarning, WarningCode};
+    metadata["invoiceWarnings"].as_array().into_iter().flatten()
+        .filter_map(|row| serde_json::from_value::<InvoiceWarning>(row.clone()).ok())
+        .map(|warning| {
+            let (code, unknown_code) = match warning.code {
+                WarningCode::IbanChanged => (Code::IbanChanged, String::new()),
+                WarningCode::NewSupplier => (Code::NewSupplier, String::new()),
+                WarningCode::SenderMismatch => (Code::SenderMismatch, String::new()),
+                WarningCode::Unknown(value) => (Code::Unknown, value),
+            };
+            RecordWarning { kind: Some(record_warning::Kind::ProviderWarning(ProviderWarning {
+                code: code.into(), message: warning.message, unknown_code,
+            })) }
+        }).collect()
+}
+
 /// Both received mappings write to the same header table. Use the mapping's
 /// column identities so changing a column's display name does not change a match.
 pub(super) async fn warnings(
@@ -77,6 +95,19 @@ pub(super) async fn warnings(
         Some(id) => readable(connection, role, id).await?,
         None => false,
     };
+    let mut warnings = Vec::new();
+    if show_date {
+        let rows = sqlx::query_as::<_, (i64, serde_json::Value)>(
+            "SELECT kept.record_id, inbox.metadata
+             FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
+             WHERE kept.schema_id = $1 AND inbox.schema_id = $1 AND kept.table_id = $2
+               AND kept.record_id = ANY($3) AND inbox.metadata ? 'invoiceWarnings'",
+        ).bind(source.schema_id).bind(table).bind(ids)
+        .fetch_all(&mut *connection).await.map_err(crate::error::database)?;
+        for (id, metadata) in rows {
+            warnings.extend(provider_warnings(&metadata).into_iter().map(|warning| (id, warning)));
+        }
+    }
     // Fetch the page by primary key, then match the whole page in one pass.
     // The uncorrelated EXISTS guards skip import and inbox reads on empty sets.
     let relation = source.read_sql();
@@ -112,7 +143,7 @@ pub(super) async fn warnings(
     let rows = sqlx::query_as::<_, Match>(sqlx::AssertSqlSafe(sql))
         .bind(ids).bind(table).bind(show_date).bind(source.schema_id)
         .fetch_all(connection).await.map_err(crate::error::database)?;
-    Ok(rows.into_iter().map(|(id, record_id, number, amount, currency, received)| {
+    warnings.extend(rows.into_iter().map(|(id, record_id, number, amount, currency, received)| {
         let total = amount.zip(currency)
             .and_then(|(value, currency)| money_from_decimal(value, &currency).ok())
             .map(|value| money_to_proto(&value));
@@ -124,5 +155,6 @@ pub(super) async fn warnings(
             total,
         };
         (id, RecordWarning { kind: Some(record_warning::Kind::SimilarDocument(other)) })
-    }).collect())
+    }));
+    Ok(warnings)
 }

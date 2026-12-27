@@ -1538,7 +1538,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
         unfilled_links: Vec::new(),
-        warnings: Vec::new(),
+        warnings: super::received::provider_warnings(&metadata),
     })
 }
 
@@ -1606,7 +1606,11 @@ pub(super) async fn report_links(
         let modules = crate::capabilities::for_table_on(&mut tx, table).await?;
         let mut warnings = modules.record_warnings(&mut tx, role, table, &ids).await?;
         for (index, record) in group {
-            documents[index].warnings = warnings.remove(&record).unwrap_or_default();
+            for warning in warnings.remove(&record).unwrap_or_default() {
+                if !documents[index].warnings.contains(&warning) {
+                    documents[index].warnings.push(warning);
+                }
+            }
         }
     }
     tx.rollback().await.map_err(crate::error::database)

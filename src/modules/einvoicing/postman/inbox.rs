@@ -144,7 +144,7 @@ pub(in crate::modules::einvoicing) async fn receive(
             .await
             .map_err(provider_failed)?;
         for id in waiting {
-            inbox.process(&id, &mut response).await;
+            inbox.process(&id, None, &mut response).await;
         }
         return Ok(response);
     }
@@ -157,12 +157,15 @@ pub(in crate::modules::einvoicing) async fn receive(
     inbox.current().await?;
     // Bound a receive to one durable page. A failed or busy page is replayed
     // from its original cursor, skipping all already-settled XML.
-    let page = provider
+    let mut page = provider
         .inbox(&channel.participant_id, cursor.as_deref())
         .await
         .map_err(provider_failed)?;
-    for item in &page.items {
-        inbox.process(&item.id, &mut response).await;
+    for item in &mut page.items {
+        if item.warnings.is_none() && provider.capabilities().invoice_warnings {
+            item.warnings = provider.invoice_warnings(&item.id).await.ok().flatten();
+        }
+        inbox.process(&item.id, item.warnings.as_deref(), &mut response).await;
     }
     checkpoint(
         db,
@@ -244,12 +247,15 @@ async fn checkpoint_attempt<'a>(
         let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
-                 provider_updated_at = GREATEST(provider_updated_at, $5)
+                 provider_updated_at = GREATEST(provider_updated_at, $5),
+                 metadata = CASE WHEN provider_updated_at > $5 OR $6::jsonb IS NULL THEN metadata
+                                 ELSE jsonb_set(metadata, '{invoiceWarnings}', $6) END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
              RETURNING provider_approval, provider_updated_at",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(approval(item.approval) as i32).bind(at.to_sqlx())
+        .bind(item.warnings.as_ref().map(sqlx::types::Json))
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let Some((approval, updated)) = state else {
             complete = false;
@@ -307,12 +313,12 @@ impl Inbox<'_> {
         tx.rollback().await.map_err(crate::error::internal)
     }
 
-    async fn process(&self, id: &str, response: &mut api::ReceiveDocumentsResponse) {
+    async fn process(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>, response: &mut api::ReceiveDocumentsResponse) {
         let failed = |error| api::ReceiveFailure {
             provider_document_id: id.into(),
             error,
         };
-        match self.take_up(id).await {
+        match self.take_up(id, warnings).await {
             Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => {
@@ -346,18 +352,21 @@ impl Inbox<'_> {
 
     /// Keeps a document unless it is kept, then finishes it unless it is
     /// finished.
-    async fn take_up(&self, id: &str) -> Result<Taken, String> {
+    async fn take_up(&self, id: &str, warnings: Option<&[digital_postman::InvoiceWarning]>) -> Result<Taken, String> {
         let message = |status: Status| status.message().to_string();
         let kept = match self.progress(id).await.map_err(message)? {
             Progress::Settled => return Ok(Taken::Settled),
             Progress::Kept(kept) => kept,
             Progress::New => {
                 self.current().await.map_err(message)?;
-                let (metadata, xml) = self
+                let (mut metadata, xml) = self
                     .provider
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(routing::receive_error)?;
+                if let Some(warnings) = warnings {
+                    metadata["invoiceWarnings"] = serde_json::json!(warnings);
+                }
                 write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml))
                     .await
                     .map_err(message)?;

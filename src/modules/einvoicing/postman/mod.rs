@@ -23,6 +23,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
     let capabilities = protocol.postman().capabilities();
     let mut supported = vec![Send, Receive, Validate];
+    if capabilities.invoice_warnings {
+        supported.push(InvoiceWarnings);
+    }
     if capabilities.outgoing_status {
         supported.push(Track);
     }

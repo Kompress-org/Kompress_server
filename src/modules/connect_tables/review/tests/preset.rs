@@ -91,7 +91,7 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     assert_eq!(next.digest, first.digest);
     assert_eq!(next.warnings.len(), 1);
     let common::proto::kompress::common::record_warning::Kind::SimilarDocument(doc) =
-        next.warnings[0].kind.as_ref().unwrap();
+        next.warnings[0].kind.as_ref().unwrap() else { panic!() };
     assert_eq!(doc.record_id, other);
     assert!(doc.received_at.is_none());
     assert_eq!(doc.total.as_ref().unwrap().amount, "10.50");
