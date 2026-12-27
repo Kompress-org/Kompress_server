@@ -150,6 +150,20 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
         assert!(!preview.warnings.iter().any(|w| matches!(&w.kind, Some(Kind::SimilarDocument(_)))));
         preview
     };
+    let change_path = async |from: &str, to: &str| {
+        let changed = sqlx::query(
+            "UPDATE xml_mapping_nodes node SET path = $3 FROM xml_mappings mapping
+             WHERE mapping.id = node.mapping_id AND mapping.table_id = $1
+               AND mapping.name = 'Peppol invoice (received)' AND node.path = $2",
+        ).bind(table).bind(from).bind(to).execute(&pool).await.unwrap();
+        assert!(changed.rows_affected() > 0);
+    };
+    for path in ["cbc:ID", "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+        "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"] {
+        change_path(path, "cbc:OtherID").await;
+        check_saved().await;
+        change_path("cbc:OtherID", path).await;
+    }
     sqlx::query("UPDATE xml_mappings SET name = 'Incoming UBL' WHERE table_id = $1 AND name = 'Peppol invoice (received)'")
         .bind(table).execute(&pool).await.unwrap();
     check_saved().await;
