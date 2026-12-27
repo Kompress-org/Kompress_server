@@ -5,3 +5,14 @@ CREATE TABLE einvoicing_invoice_answers (
     revision UUID NOT NULL,
     journal JSONB NOT NULL
 );
+
+-- Small receipt fields keep attachments out of paged inbox reads.
+-- NULL supplier_name identifies receipts predating this snapshot.
+ALTER TABLE e_inbox
+    ADD COLUMN supplier_name TEXT,
+    ADD COLUMN invoice_total NUMERIC,
+    ADD COLUMN invoice_currency TEXT,
+    ADD COLUMN xml_bytes BIGINT;
+
+-- Preserve the existing byte count without parsing any historical documents.
+UPDATE e_inbox SET xml_bytes = octet_length(xml) WHERE xml_bytes IS NULL;

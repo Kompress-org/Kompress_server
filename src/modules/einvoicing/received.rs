@@ -3,8 +3,8 @@
 
 use crate::catalog::shared::table_source::{self, quote};
 use common::field_type::FieldType;
-use common::iso_money::{money_from_decimal, money_to_proto};
-use common::proto::kompress::common::{RecordWarning, SimilarDocument, record_warning};
+use common::iso_money::{IsoMoney, money_from_decimal, money_from_strings, money_to_proto};
+use common::proto::kompress::common::{Money, RecordWarning, SimilarDocument, record_warning};
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -15,17 +15,20 @@ pub(super) const CREDIT_NOTE: &str = "urn:oasis:names:specification:ubl:schema:x
 pub(super) const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
 pub(super) const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
 
-/// The supplier's number of a received document, shown in the inbox even
-/// when the document could not be imported.
-pub(super) fn number(xml: &str) -> Option<String> {
-    let document = crate::modules::xml::parse(xml).ok()?;
-    super::ubl::Node(&document).value("ID").ok().map(str::to_owned)
+const SELLER_NAME: &str = "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName";
+const TOTAL: &str = "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount";
+
+#[derive(Default)]
+pub(super) struct Header {
+    pub number: Option<String>,
+    pub supplier: String,
+    pub total: Option<IsoMoney>,
 }
 
-/// Use the supplier and gross total from the original, including when no
-/// import succeeded. A mismatched currency must never relabel the amount.
-pub(super) fn header(xml: &str) -> (String, Option<common::proto::kompress::common::Money>) {
-    let Ok(document) = crate::modules::xml::parse(xml) else { return Default::default() };
+/// Read all three fields together when keeping the original, before an
+/// import can fail. The stored amount keeps the supplier's decimal scale.
+pub(super) fn header(xml: &str) -> Header {
+    let Ok(document) = crate::modules::xml::parse(xml) else { return Header::default() };
     let root = super::ubl::Node(&document);
     let seller = root.one(CAC, "AccountingSupplierParty").and_then(|seller| seller.one(CAC, "Party"))
         .and_then(|party| {
@@ -39,21 +42,34 @@ pub(super) fn header(xml: &str) -> (String, Option<common::proto::kompress::comm
         if root.value("DocumentCurrencyCode").ok()? != currency.as_str() {
             return None;
         }
-        let money = common::iso_money::money_from_strings(currency, amount.text().ok()?).ok()?;
-        Some(money_to_proto(&money))
+        money_from_strings(currency, amount.text().ok()?).ok()
     })();
-    (seller.to_owned(), total)
+    Header {
+        number: root.value("ID").ok().map(str::to_owned),
+        supplier: seller.to_owned(),
+        total,
+    }
+}
+
+pub(super) fn stored_total(amount: Option<rust_decimal::Decimal>, currency: Option<String>) -> Option<Money> {
+    let money = money_from_decimal(amount?, &currency?).ok()?;
+    Some(money_to_proto(&money))
 }
 
 #[test]
 fn original_supplier_and_total_keep_their_currency() {
     let xml = super::tests::database::FULL_INVOICE;
-    let (supplier, amount) = header(&xml.replace(">135.30</cbc:TaxInclusiveAmount>", ">135.3</cbc:TaxInclusiveAmount>"));
-    assert_eq!(supplier, "Seller s.r.o.");
-    let amount = amount.unwrap();
+    let fields = header(&xml.replace(">135.30</cbc:TaxInclusiveAmount>", ">135.3</cbc:TaxInclusiveAmount>"));
+    assert_eq!(fields.number.as_deref(), Some("INV-7"));
+    assert_eq!(fields.supplier, "Seller s.r.o.");
+    let money = fields.total.unwrap();
+    assert_eq!(money.amount().scale(), 1);
+    let amount = stored_total(Some(*money.amount()), Some(money.currency().iso_alpha_code.into())).unwrap();
     assert_eq!((amount.amount.as_str(), amount.currency.as_str()), ("135.30", "EUR"));
-    assert!(header(&xml.replace("TaxInclusiveAmount currencyID=\"EUR\"", "TaxInclusiveAmount currencyID=\"USD\"")).1.is_none());
-    assert_eq!(header("<Invoice/>"), Default::default());
+    assert!(stored_total(Some(*money.amount()), None).is_none());
+    assert!(header(&xml.replace("TaxInclusiveAmount currencyID=\"EUR\"", "TaxInclusiveAmount currencyID=\"USD\"")).total.is_none());
+    let missing = header("<Invoice/>");
+    assert!(missing.number.is_none() && missing.supplier.is_empty() && missing.total.is_none());
 }
 
 /// A reviewer can read the source table without access to the inbox.
@@ -86,7 +102,7 @@ pub(super) fn provider_warnings(metadata: &serde_json::Value) -> Vec<RecordWarni
 /// Older installations have no display columns. Follow the mapping's column
 /// identities even if the person has renamed the fields since importing it.
 pub(super) async fn display_columns(connection: &mut PgConnection, table: i64) -> Result<Vec<i64>, Status> {
-    let paths = ["cbc:ID", "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"];
+    let paths = ["cbc:ID", SELLER_NAME];
     sqlx::query_scalar(
         "SELECT node.column_id
          FROM xml_mappings mapping JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
@@ -95,6 +111,70 @@ pub(super) async fn display_columns(connection: &mut PgConnection, table: i64) -
          ORDER BY array_position($3::text[], node.path)",
     )
     .bind(table).bind(INVOICE_MAPPING).bind(&paths[..])
+    .fetch_all(connection).await.map_err(crate::error::database)
+}
+
+/// Receipts kept before the snapshot was introduced may already have the
+/// two values in an imported record. Read only visible columns, once per table.
+pub(super) async fn imported_headers(
+    connection: &mut PgConnection,
+    role: &str,
+    table: i64,
+    ids: &[i64],
+) -> Result<std::collections::BTreeMap<i64, (String, Option<Money>)>, Status> {
+    let mut headers = std::collections::BTreeMap::new();
+    if ids.is_empty() || !readable(connection, role, table).await? {
+        return Ok(headers);
+    }
+    let fields = mapped_fields(connection, table, &[SELLER_NAME, TOTAL]).await?;
+    if fields.is_empty() {
+        return Ok(headers);
+    }
+    let source = table_source::load(&mut *connection, table).await?;
+    let modules = crate::capabilities::for_table_on(connection, table).await?;
+    let mut seller = "NULL::text".to_owned();
+    let mut total = "NULL::numeric, NULL::text".to_owned();
+    for column in crate::catalog::repo::columns::by_table(&mut *connection, table).await? {
+        let Some((path, _)) = fields.iter().find(|(_, id)| *id == column.id) else { continue };
+        if !modules.column_visible(&crate::capabilities::ColumnPresentationContext {
+            table_name: &source.relation,
+            physical_name: &column.physical_name,
+            public_name: &column.display_name,
+            logical_type: Some(&column.field_type),
+        })? {
+            continue;
+        }
+        let name = quote(&column.physical_name);
+        if path == SELLER_NAME && column.field_type == FieldType::Text {
+            seller = name;
+        } else if path == TOTAL && column.field_type == FieldType::Money
+            && let Some(currency) = &column.currency_column
+        {
+            total = format!("{name}, {}", quote(currency));
+        }
+    }
+    let sql = format!("SELECT id, {seller}, {total} FROM {} WHERE id = ANY($1) AND NOT deleted", source.read_sql());
+    type Row = (i64, Option<String>, Option<rust_decimal::Decimal>, Option<String>);
+    let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
+        .bind(ids).fetch_all(connection).await.map_err(crate::error::database)?;
+    for (id, name, amount, currency) in rows {
+        headers.insert(id, (name.unwrap_or_default(), stored_total(amount, currency)));
+    }
+    Ok(headers)
+}
+
+async fn mapped_fields(
+    connection: &mut PgConnection,
+    table: i64,
+    paths: &[&str],
+) -> Result<Vec<(String, i64)>, Status> {
+    sqlx::query_as(
+        "SELECT node.path, node.column_id
+         FROM xml_mappings mapping JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
+         WHERE mapping.table_id = $1 AND lower(mapping.name) = lower($2)
+           AND node.path = ANY($3) AND node.column_id IS NOT NULL AND node.via_column_id IS NULL",
+    )
+    .bind(table).bind(INVOICE_MAPPING).bind(paths)
     .fetch_all(connection).await.map_err(crate::error::database)
 }
 
@@ -109,15 +189,7 @@ pub(super) async fn warnings(
     const NUMBER: &str = "cbc:ID";
     const SELLER: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID";
     const SCHEME: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID";
-    const TOTAL: &str = "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount";
-    let fields = sqlx::query_as::<_, (String, i64)>(
-        "SELECT node.path, node.column_id
-         FROM xml_mappings mapping JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
-         WHERE mapping.table_id = $1 AND lower(mapping.name) = lower($2)
-           AND node.path = ANY($3) AND node.column_id IS NOT NULL AND node.via_column_id IS NULL",
-    )
-    .bind(table).bind(INVOICE_MAPPING).bind(&[NUMBER, SELLER, SCHEME, TOTAL][..])
-    .fetch_all(&mut *connection).await.map_err(crate::error::database)?;
+    let fields = mapped_fields(connection, table, &[NUMBER, SELLER, SCHEME, TOTAL]).await?;
     if fields.is_empty() || !readable(connection, role, table).await? {
         return Ok(Vec::new());
     }
@@ -200,9 +272,7 @@ pub(super) async fn warnings(
         .bind(ids).bind(table).bind(show_date).bind(source.schema_id)
         .fetch_all(connection).await.map_err(crate::error::database)?;
     warnings.extend(rows.into_iter().map(|(id, record_id, number, amount, currency, received)| {
-        let total = amount.zip(currency)
-            .and_then(|(value, currency)| money_from_decimal(value, &currency).ok())
-            .map(|value| money_to_proto(&value));
+        let total = stored_total(amount, currency);
         let other = SimilarDocument {
             record_id,
             table_name: source.relation.clone(),
@@ -213,4 +283,51 @@ pub(super) async fn warnings(
         (id, RecordWarning { kind: Some(record_warning::Kind::SimilarDocument(other)) })
     }));
     Ok(warnings)
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn received_list_uses_snapshots_and_readable_earlier_imports(pool: sqlx::PgPool) {
+    use super::{service, storage, tests::database::{CHANNEL, FULL_INVOICE, build_preset}};
+    use crate::auth::rbac;
+    use crate::modules::xml::{service as xml, tests::database::{PROFILE, setup}};
+
+    let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    if rbac::init_rbac(&pool).await.is_err() {
+        rbac::reload(&pool).await.unwrap();
+    }
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let mapping = xml::template(&db, PROFILE, INVOICE_MAPPING).await.unwrap();
+    let imported = xml::import(&db, &indexer, &writer, PROFILE, &mapping, FULL_INVOICE).await.unwrap();
+    let import = imported.import.unwrap().id;
+    let mut connection = db.acquire().await.unwrap();
+    for id in ["old", "old_unimported", "new"] {
+        storage::keep_received(&mut connection, storage::NewReceived {
+            schema_id: schema, channel_id: channel.id, provider_document_id: id,
+            actor: writer.actor, receiver: &channel.participant_id, metadata: &serde_json::json!({}),
+            xml: FULL_INVOICE,
+        }).await.unwrap();
+    }
+    // A paged read cannot use the original for any of the three receipts.
+    sqlx::query("UPDATE e_inbox SET xml = '<unreadable/>' WHERE channel_id = $1")
+        .bind(channel.id).execute(&mut *connection).await.unwrap();
+    sqlx::query(
+        "UPDATE e_inbox SET supplier_name = NULL, invoice_total = NULL, invoice_currency = NULL,
+             import_id = CASE WHEN provider_document_id = 'old' THEN $2::bigint END
+         WHERE channel_id = $1 AND provider_document_id <> 'new'",
+    ).bind(channel.id).bind(import).execute(&mut *connection).await.unwrap();
+    let mut page = storage::received_page(&mut connection, storage::History::Channel(channel.id), None, 10).await.unwrap();
+    drop(connection);
+    assert_eq!(page.len(), 3);
+    assert!(page[2].supplier_name.is_empty());
+    storage::report_links(&db, rbac::SUPERADMIN, &mut page).await.unwrap();
+    for doc in [&page[0], &page[2]] {
+        assert_eq!(doc.supplier_name, "Seller s.r.o.");
+        assert_eq!(doc.xml_bytes, FULL_INVOICE.len() as i64);
+        let total = doc.total.as_ref().unwrap();
+        assert_eq!((total.amount.as_str(), total.currency.as_str()), ("135.30", "EUR"));
+    }
+    assert!(page[1].supplier_name.is_empty() && page[1].total.is_none());
 }
