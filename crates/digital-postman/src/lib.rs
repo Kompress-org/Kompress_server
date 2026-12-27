@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
+pub use ipostar::services::*;
 #[cfg(feature = "test-transport")]
 pub use ipostar::IPOSTAR_TRANSPORT;
 pub use validation::{Issue, Severity, ValidationResult};
@@ -39,6 +40,12 @@ pub struct Capabilities {
     pub durable_cursor: bool,
     pub outgoing_status: bool,
     pub evidence: bool,
+    pub invoice_warnings: bool,
+    pub pdf: bool,
+    pub participant_lookup: bool,
+    pub credit: bool,
+    pub notifications: bool,
+    pub sandbox_inbox: bool,
     /// Reuse a key only with identical bytes and within this window from
     /// the first attempt. Reconcile unresolved submissions after expiry.
     pub idempotency_window: SignedDuration,
@@ -53,6 +60,12 @@ impl Kind {
                 durable_cursor: false,
                 outgoing_status: false,
                 evidence: false,
+                invoice_warnings: false,
+                pdf: false,
+                participant_lookup: false,
+                credit: false,
+                notifications: false,
+                sandbox_inbox: false,
                 idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
@@ -61,6 +74,12 @@ impl Kind {
                 durable_cursor: true,
                 outgoing_status: true,
                 evidence: true,
+                invoice_warnings: true,
+                pdf: true,
+                participant_lookup: true,
+                credit: true,
+                notifications: true,
+                sandbox_inbox: true,
                 idempotency_window: SignedDuration::from_hours(30 * 24),
             },
         }
@@ -147,6 +166,7 @@ pub enum Approval {
 
 #[derive(Debug)]
 pub struct InboxItem {
+    pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
     pub approval: Option<Approval>,
     pub updated_at: Option<Timestamp>,

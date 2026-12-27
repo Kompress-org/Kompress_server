@@ -166,10 +166,14 @@ pub(crate) fn inbox_body(bytes: Vec<u8>) -> Result<String, Failure> {
     String::from_utf8(bytes).map_err(|_| Failure::invalid_response())
 }
 
-pub(crate) async fn bounded_body(
+pub(crate) async fn bounded_body(response: reqwest::Response, limit: usize) -> Result<String, Failure> {
+    inbox_body(bounded_bytes(response, limit).await?)
+}
+
+pub(crate) async fn bounded_bytes(
     mut response: reqwest::Response,
     limit: usize,
-) -> Result<String, Failure> {
+) -> Result<Vec<u8>, Failure> {
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
@@ -183,7 +187,7 @@ pub(crate) async fn bounded_body(
         }
         bytes.extend_from_slice(&chunk);
     }
-    inbox_body(bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn contains_nul(value: &Value) -> bool {

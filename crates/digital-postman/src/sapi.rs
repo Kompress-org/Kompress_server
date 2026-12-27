@@ -617,6 +617,7 @@ impl<'a> Sapi<'a> {
                 .filter(|id| !id.is_empty() && !id.contains('\0'))
                 .ok_or_else(Failure::invalid_envelope)?;
             items.push(InboxItem {
+                warnings: None,
                 id,
                 approval: None,
                 updated_at: None,

@@ -1,3 +1,5 @@
+mod services;
+
 use std::time::Duration;
 
 use serde_json::json;
@@ -75,7 +77,9 @@ async fn mock(replies: Vec<Reply>) -> (String, JoinHandle<Vec<String>>) {
             assert!(request.contains("x-api-key: ipk_mock_only\r\n"));
             assert!(!request.lines().next().unwrap().contains(TEST_KEY));
             requests.push(request);
-            let mime = if body.starts_with('<') {
+            let mime = if body.starts_with("%PDF-") {
+                "application/pdf"
+            } else if body.starts_with('<') {
                 "application/xml"
             } else {
                 "application/json"
@@ -390,7 +394,7 @@ async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls()
     assert!(requests[1].contains("cursor=page%2B%2F%3D"));
     assert!(!requests[1].contains("updatedSince"));
     assert!(requests[2].starts_with("GET /api/v1/inbox/15/evidence "));
-    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml "));
+    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml?silentDownload=true "));
     assert!(requests[4].contains("excludeDrafts=true"));
     assert!(requests[6].starts_with("GET /api/v1/invoices/812/evidence/receipt "));
 }

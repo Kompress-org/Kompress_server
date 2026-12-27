@@ -23,7 +23,7 @@ pub(super) fn valid_participant(id: &str) -> bool {
     })
 }
 
-fn provider_id(id: &str) -> Result<&str, Failure> {
+pub(super) fn provider_id(id: &str) -> Result<&str, Failure> {
     let parsed = id
         .parse::<NonZeroU64>()
         .map_err(|_| Failure::invalid_response())?;
@@ -125,6 +125,7 @@ impl Ipostar<'_> {
             #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
             approval: Option<Approval>,
             updated_at: Timestamp,
+            warnings: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -141,6 +142,7 @@ impl Ipostar<'_> {
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
                 approval: document.approval,
+                warnings: super::services::warnings(document.warnings.as_ref()),
                 updated_at: Some(document.updated_at),
             })
             .collect();
@@ -296,7 +298,8 @@ impl Ipostar<'_> {
         if !evidence.receiver_id.eq_ignore_ascii_case(participant) {
             return Err(Failure::account_mismatch());
         }
-        let url = self.url(&["inbox", id, "xml"]);
+        let mut url = self.url(&["inbox", id, "xml"]);
+        url.query_pairs_mut().append_pair("silentDownload", "true");
         let xml = self.request(url, Request::Xml).await?.body;
         let metadata = json!({
             "documentId":id,

@@ -4,6 +4,7 @@
 
 mod report;
 mod sync;
+pub(crate) mod services;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +56,8 @@ enum Request<'a> {
     Get,
     Xml,
     Validate(&'a str),
+    Inject(&'a str),
+    Threshold(u8),
     Submit {
         xml: &'a str,
         key: Uuid,
@@ -118,6 +121,16 @@ impl Pacer {
     }
 }
 
+impl Request<'_> {
+    fn accepts(self, status: StatusCode) -> bool {
+        match self {
+            Self::Inject(_) => status == StatusCode::CREATED,
+            Self::Threshold(_) => status.is_success(),
+            _ => status == StatusCode::OK,
+        }
+    }
+}
+
 impl<'a> Ipostar<'a> {
     pub(super) fn new(api_key: &'a str) -> Result<Self, Failure> {
         if api_key.is_empty()
@@ -150,13 +163,13 @@ impl<'a> Ipostar<'a> {
         #[cfg(feature = "test-transport")]
         if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
             let xml = match action {
-                Request::Validate(xml) | Request::Submit { xml, .. } => Some(xml),
+                Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } => Some(xml),
                 _ => None,
             };
             respond(url.path(), xml)
         }) {
             let result = Response { status, body, replayed: false, retry_after: None };
-            if !matches!(action, Request::Submit { .. }) && status != StatusCode::OK {
+            if !matches!(action, Request::Submit { .. }) && !action.accepts(status) {
                 return Err(result.failure());
             }
             return Ok(result);
@@ -173,6 +186,7 @@ impl<'a> Ipostar<'a> {
         secret.set_sensitive(true);
         let method = match action {
             Request::Get | Request::Xml => Method::GET,
+            Request::Threshold(_) => Method::PUT,
             _ => Method::POST,
         };
         let mut request = client()
@@ -181,7 +195,7 @@ impl<'a> Ipostar<'a> {
             .timeout(REQUEST_TIMEOUT);
         let xml_response = matches!(action, Request::Xml);
         let submission = matches!(action, Request::Submit { .. });
-        if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
+        if let Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } = action {
             if xml.len() > LIMITS.bytes || xml.trim().is_empty() || xml.contains('\0') {
                 return Err(Failure::local(
                     "Invalid XML input or size exceeds iPoštár limit",
@@ -190,6 +204,10 @@ impl<'a> Ipostar<'a> {
             request = request
                 .header(CONTENT_TYPE, "application/xml")
                 .body(xml.to_owned());
+        }
+        if let Request::Threshold(pct) = action {
+            request = request.header(CONTENT_TYPE, "application/json")
+                .body(serde_json::json!({"pct": pct}).to_string());
         }
         if let Request::Submit { key, .. } = action {
             request = request.header("Idempotency-Key", key.to_string());
@@ -246,7 +264,7 @@ impl<'a> Ipostar<'a> {
             replayed,
             retry_after,
         };
-        if !submission && status != StatusCode::OK {
+        if !submission && !action.accepts(status) {
             return Err(result.failure());
         }
         Ok(result)

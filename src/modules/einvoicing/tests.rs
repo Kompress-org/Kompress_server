@@ -1562,6 +1562,7 @@ pub(super) mod database {
         drop(connection);
         let mut page = Page {
             items: vec![InboxItem {
+                warnings: None,
                 id: "73".into(), approval: Some(Approval::Approved), updated_at: Some(jiff::Timestamp::now()),
             }],
             next_cursor: Some("first".into()), has_more: false,

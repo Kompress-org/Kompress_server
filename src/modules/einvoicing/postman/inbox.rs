@@ -102,6 +102,7 @@ fn next_cursor<'a>(
 fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
     let mut page = Page {
         items: vec![InboxItem {
+            warnings: None,
             id: "4".into(),
             approval: Some(Approval::Pending),
             updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
