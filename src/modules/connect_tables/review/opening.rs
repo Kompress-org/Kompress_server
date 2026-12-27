@@ -230,7 +230,7 @@ impl Opening {
                 number: number.clone(),
                 goods: text(&read(&o.goods)?)?,
                 batch: text(&read(&o.batch)?)?,
-                quantity: format_decimal(after),
+                quantity: format_decimal(&after),
                 ..Default::default()
             };
             let mut plan = Plan::default();
@@ -267,7 +267,7 @@ impl Opening {
                     OpeningCorrect
                 }
                 .into();
-                line.previous_quantity = format_decimal(before);
+                line.previous_quantity = format_decimal(&before);
                 line.previous_cost = Some(money_to_proto(&previous_cost));
                 id = Some(saved.receipt.id);
             } else {
