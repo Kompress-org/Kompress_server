@@ -5,7 +5,7 @@ use common::proto::kompress::einvoicing::{self as api, account_amount::Value};
 use digital_postman::{AccountSection, ReportedAmount};
 use tonic::Status;
 
-fn amount(input: Option<ReportedAmount>, incomplete: &mut bool) -> Option<api::AccountAmount> {
+pub(in crate::modules::einvoicing) fn amount(input: Option<ReportedAmount>, incomplete: &mut bool) -> Option<api::AccountAmount> {
     let input = input?;
     let value = if let Some(currency) = input.currency {
         let money = parse_decimal_exact(&input.literal)

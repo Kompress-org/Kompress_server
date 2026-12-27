@@ -150,3 +150,17 @@ async fn sandbox_injection_requires_verified_sandbox_and_created() {
     assert!(requests[2].starts_with("POST /api/v1/sandbox/inbox "));
     assert!(requests[2].ends_with("<CreditNote/>"));
 }
+
+#[test]
+fn submission_balance_keeps_the_providers_units() {
+    let outcome = Response {
+        status: reqwest::StatusCode::ACCEPTED,
+        body: r#"{"id":1234,"status":"QUEUED","invoiceRef":"FA-2026-0007","sandbox":false,"billing":"bundle","balanceCents":9700}"#.into(),
+        replayed: false,
+        retry_after: None,
+    }.outcome("FA-2026-0007");
+    assert_eq!(outcome.billing.as_deref(), Some("bundle"));
+    let balance = outcome.submission_balance.unwrap();
+    assert!(balance.currency.is_none() && balance.cents);
+    assert_eq!(balance.literal, "9700");
+}

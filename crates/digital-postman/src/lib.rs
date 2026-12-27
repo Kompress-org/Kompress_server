@@ -122,6 +122,8 @@ pub enum DeliveryStatus {
 
 #[derive(Debug)]
 pub struct Outcome {
+    pub billing: Option<String>,
+    pub submission_balance: Option<ReportedAmount>,
     pub status: DeliveryStatus,
     pub http_status: i32,
     pub provider_document_id: String,
@@ -137,6 +139,8 @@ impl Outcome {
         Self {
             status,
             http_status,
+            billing: None,
+            submission_balance: None,
             response,
             provider_document_id: String::new(),
             sandbox: None,

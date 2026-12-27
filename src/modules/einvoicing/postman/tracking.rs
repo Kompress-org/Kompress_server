@@ -631,6 +631,8 @@ mod tests {
 
     fn accepted(sandbox: bool) -> digital_postman::Outcome {
         digital_postman::Outcome {
+            billing: None,
+            submission_balance: None,
             status: digital_postman::DeliveryStatus::Accepted,
             http_status: 202,
             provider_document_id: "27".into(),

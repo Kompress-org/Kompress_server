@@ -249,6 +249,14 @@ impl Response {
             && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
+            outcome.billing = answer.extra.get("billing").and_then(Value::as_str).map(str::to_owned);
+            if let Some(balance) = answer.extra.get("balanceCents").and_then(Value::as_i64) {
+                outcome.submission_balance = Some(crate::ReportedAmount {
+                    literal: balance.to_string(),
+                    currency: answer.extra.get("currency").and_then(Value::as_str).map(str::to_owned),
+                    cents: true,
+                });
+            }
             outcome.response = if self.replayed {
                 format!("QUEUED (Idempotent-Replayed){details}")
             } else {

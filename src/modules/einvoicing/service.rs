@@ -597,7 +597,7 @@ pub(crate) async fn send_document(
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
     storage::retry_pending(db, &request.profile_name).await;
-    let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
+    let unsent = |check| api::SendDocumentResponse { check: Some(check), ..Default::default() };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let prepared = prepare_send(db, &mut tx, request, today).await?;
     let mut check = prepared.response();
@@ -663,8 +663,15 @@ pub(crate) async fn send_document(
     let Some(storage::Reservation { id, key, retry }) = reservation else {
         return Ok(unsent(check));
     };
+    let mut billing = None;
+    let mut submission_balance = None;
     let call = async {
-        postman::initial(provider.send(&metadata, &submission, key, deadline).await, sandbox)
+        let mut reply = provider.send(&metadata, &submission, key, deadline).await;
+        if reply.sandbox == sandbox {
+            billing = reply.billing.take();
+            submission_balance = postman::account::amount(reply.submission_balance.take(), &mut false);
+        }
+        postman::initial(reply, sandbox)
     };
     let mut outcome = tokio::time::timeout_at(deadline, call).await.unwrap_or_else(|_| transport::Outcome {
         status: DeliveryStatus::Failed,
@@ -708,6 +715,8 @@ pub(crate) async fn send_document(
         check: Some(check),
         delivery: Some(delivery),
         archive_id,
+        billing,
+        submission_balance,
     })
 }
 
