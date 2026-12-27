@@ -38,6 +38,7 @@ pub(in crate::modules::einvoicing) async fn page(
     input: &api::GetAccountPageRequest,
 ) -> Result<api::AccountPage, Status> {
     let section = match input.section() {
+        api::AccountSection::Notifications => AccountSection::Notifications,
         api::AccountSection::Credit => AccountSection::Credit,
         api::AccountSection::Monthly => AccountSection::Monthly,
         api::AccountSection::Movements => AccountSection::Movements,
@@ -45,7 +46,10 @@ pub(in crate::modules::einvoicing) async fn page(
             return Err(Status::invalid_argument("Choose an account section."));
         }
     };
-    let capability = api::ProviderCapability::Credit;
+    let capability = match section {
+        AccountSection::Notifications => api::ProviderCapability::Notifications,
+        _ => api::ProviderCapability::Credit,
+    };
     let current = Current::load(db, input.account.as_ref(), capability).await?;
     if !rbac::may_manage_area(role, rbac::area::TABLE)? {
         current.authorize_reader(db, role).await?;

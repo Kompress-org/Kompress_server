@@ -29,6 +29,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     if capabilities.participant_lookup {
         supported.push(ParticipantLookup);
     }
+    if capabilities.notifications {
+        supported.push(Notifications);
+    }
     if capabilities.credit {
         supported.push(Credit);
     }
