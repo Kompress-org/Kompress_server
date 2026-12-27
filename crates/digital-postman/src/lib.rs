@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
+pub use ipostar::answers;
 #[cfg(feature = "test-transport")]
 pub use ipostar::IPOSTAR_TRANSPORT;
 pub use validation::{Issue, Severity, ValidationResult};
@@ -39,6 +40,7 @@ pub struct Capabilities {
     pub durable_cursor: bool,
     pub outgoing_status: bool,
     pub evidence: bool,
+    pub invoice_answers: bool,
     /// Reuse a key only with identical bytes and within this window from
     /// the first attempt. Reconcile unresolved submissions after expiry.
     pub idempotency_window: SignedDuration,
@@ -53,6 +55,7 @@ impl Kind {
                 durable_cursor: false,
                 outgoing_status: false,
                 evidence: false,
+                invoice_answers: false,
                 idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
@@ -61,6 +64,7 @@ impl Kind {
                 durable_cursor: true,
                 outgoing_status: true,
                 evidence: true,
+                invoice_answers: true,
                 idempotency_window: SignedDuration::from_hours(30 * 24),
             },
         }

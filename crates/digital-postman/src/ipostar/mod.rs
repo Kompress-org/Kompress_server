@@ -2,6 +2,7 @@
 //! The Agent API has different authentication, dispatch and acknowledgement
 //! semantics and is never selected by inspecting or retrying a request.
 
+pub mod answers;
 mod report;
 mod sync;
 #[cfg(test)]
@@ -54,6 +55,7 @@ fn object<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Failure> {
 enum Request<'a> {
     Get,
     Xml,
+    Answer(&'a str),
     Validate(&'a str),
     Submit {
         xml: &'a str,
@@ -151,12 +153,13 @@ impl<'a> Ipostar<'a> {
         if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
             let xml = match action {
                 Request::Validate(xml) | Request::Submit { xml, .. } => Some(xml),
+                Request::Answer(body) => Some(body),
                 _ => None,
             };
             respond(url.path(), xml)
         }) {
             let result = Response { status, body, replayed: false, retry_after: None };
-            if !matches!(action, Request::Submit { .. }) && status != StatusCode::OK {
+            if !matches!(action, Request::Submit { .. } | Request::Answer(_)) && status != StatusCode::OK {
                 return Err(result.failure());
             }
             return Ok(result);
@@ -180,7 +183,7 @@ impl<'a> Ipostar<'a> {
             .header("X-API-Key", secret)
             .timeout(REQUEST_TIMEOUT);
         let xml_response = matches!(action, Request::Xml);
-        let submission = matches!(action, Request::Submit { .. });
+        let submission = matches!(action, Request::Submit { .. } | Request::Answer(_));
         if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
             if xml.len() > LIMITS.bytes || xml.trim().is_empty() || xml.contains('\0') {
                 return Err(Failure::local(
@@ -190,6 +193,9 @@ impl<'a> Ipostar<'a> {
             request = request
                 .header(CONTENT_TYPE, "application/xml")
                 .body(xml.to_owned());
+        }
+        if let Request::Answer(body) = action {
+            request = request.header(CONTENT_TYPE, "application/json").body(body.to_owned());
         }
         if let Request::Submit { key, .. } = action {
             request = request.header("Idempotency-Key", key.to_string());

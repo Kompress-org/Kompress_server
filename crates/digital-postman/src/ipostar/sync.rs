@@ -23,7 +23,7 @@ pub(super) fn valid_participant(id: &str) -> bool {
     })
 }
 
-fn provider_id(id: &str) -> Result<&str, Failure> {
+pub(super) fn provider_id(id: &str) -> Result<&str, Failure> {
     let parsed = id
         .parse::<NonZeroU64>()
         .map_err(|_| Failure::invalid_response())?;
