@@ -21,6 +21,8 @@ use sqlx::{PgConnection, types::Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+pub(super) type SharedRows = BTreeMap<(i64, i64), (String, BTreeSet<i64>)>;
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Taken {
     pub source: i64,
@@ -223,6 +225,7 @@ impl Taken {
         db: &mut PgConnection,
         connection: i64,
         definition: &api::Connection,
+        only: Option<(&str, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let mut store = Store::with_relations(
@@ -248,6 +251,7 @@ impl Taken {
                             continue;
                         };
                         if (!sealed && !self.created.contains(&(target.key.clone(), row)))
+                            || only.is_some_and(|id| id != (target.key.as_str(), row))
                             || !seen.insert(row)
                         {
                             continue;
@@ -293,16 +297,23 @@ impl Taken {
         &self,
         next: &Self,
         definition: &api::Connection,
+        shared: &mut SharedRows,
     ) -> Result<Vec<(api::Table, i64)>> {
         let mut removed = vec![];
         for group in definition.groups.iter().rev() {
             for t in group.targets.iter().rev().filter(|t| t.can_create) {
-                for id in self.rows.iter().filter_map(|r| r.targets.get(&t.key)) {
+                for line in &self.rows {
+                    let Some(id) = line.targets.get(&t.key) else { continue };
                     if self.created.contains(&(t.key.clone(), *id))
                         && !next.rows.iter().any(|r| r.targets.get(&t.key) == Some(id))
                     {
                         let item = (need(&t.table)?.clone(), *id);
                         if !removed.contains(&item) {
+                            if t.key != group.main && !t.find.is_empty() {
+                                let locks = t.pairs.iter().filter_map(|p| p.column.as_ref().map(|c| c.id))
+                                    .filter(|id| line.locked.contains(id)).collect();
+                                shared.insert((item.0.id, *id), (t.key.clone(), locks));
+                            }
                             removed.push(item);
                         }
                     }
@@ -346,7 +357,7 @@ impl Taken {
             RETURNING connection_id")
             .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
             .fetch_one(&mut *db).await.map_err(database)?;
-        self.lock(db, connection, definition, relations).await
+        self.lock(db, connection, definition, None, relations).await
     }
 }
 
@@ -555,7 +566,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     store.lock(need(&def.source)?.id, source).await?;
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
-                         WHERE r.connection_id = $1 AND r.source_id = $2",
+                         WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
                     )
                     .bind(connection)
                     .bind(source)
@@ -671,7 +682,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
     let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
         "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
-         WHERE r.target_table = $1 AND r.target_id = $2 FOR SHARE OF c",
+         WHERE r.target_table = $1 AND r.target_id = $2 FOR SHARE OF c FOR UPDATE OF r",
     )
     .bind(table)
     .bind(row)
@@ -791,7 +802,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             unlock(tx, connection, taken.source).await?;
             plan.apply_nested(tx, pool, &indexer, &scope, taken.actor, &preferences, &mut relations)
                 .await?;
-            taken.lock(tx, connection, &scope.definition, &mut relations).await?;
+            taken.lock(tx, connection, &scope.definition, None, &mut relations).await?;
         }
     }
     Ok(())
@@ -840,7 +851,7 @@ async fn sync(
         deleting,
         refresh_dates: today.is_some(),
     };
-    let plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
+    let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
     let mut relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
@@ -853,6 +864,28 @@ async fn sync(
         ));
     }
     unlock(tx, connection, source).await?;
+    for (&(table, row), (key, locks)) in &plan.shared {
+        let next: Option<Json<Taken>> = sqlx::query_scalar(
+            "SELECT taken FROM table_connection_reviews
+             WHERE connection_id = $1 AND source_id <> $2 AND taken @> $3
+             ORDER BY source_id LIMIT 1 FOR UPDATE",
+        )
+        .bind(connection).bind(source).bind(serde_json::json!({"rows": [{"targets": {(key.as_str()): row}}]}))
+        .fetch_optional(&mut **tx).await.map_err(database)?;
+        let Some(Json(mut owner)) = next else { continue };
+        let target = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+        row_locks::guard_row_mutation(tx, target.schema_id, table, row, &[], row_locks::RowMutationKind::Delete).await?;
+        let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table).await?;
+        row_locks::guard_stored_owners(tx, &target, table, &policy, row).await?;
+        owner.created.insert((key.clone(), row));
+        for line in owner.rows.iter_mut().filter(|l| l.targets.get(key) == Some(&row)) {
+            line.locked.extend(locks);
+        }
+        sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE connection_id = $1 AND source_id = $2")
+            .bind(connection).bind(owner.source).bind(Json(&owner)).execute(&mut **tx).await.map_err(database)?;
+        owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), &mut relations).await?;
+        plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
+    }
     if plan.taken.is_none() {
         sqlx::query(
             "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",

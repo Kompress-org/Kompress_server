@@ -26,7 +26,7 @@ async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
     .unwrap()
 }
 
-async fn edit(
+pub(super) async fn edit(
     f: &Fixture,
     table: &str,
     id: i64,
@@ -53,7 +53,7 @@ async fn edit(
     .await
 }
 
-async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
+pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     let old = get(f, table, id).await;
     tables_data::operations::delete_table_data::delete_table_data(
         &f.api.db,
