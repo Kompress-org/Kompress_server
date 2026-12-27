@@ -1238,6 +1238,24 @@ async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool
     let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
         server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap();
     assert_eq!(result.into_inner().registered, Some(false));
+    let invalid = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
+        server.lookup_participant(lookup(Target::ParticipantId("2020x".into())))).await.unwrap_err();
+    assert_eq!(invalid.message(), crate::i18n::text("server-postman-lookup-id"));
+    let incomplete = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.contains("/participants/") {
+            return (reqwest::StatusCode::OK, "{}".into());
+        }
+        directory(path, body)
+    }, server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap_err();
+    assert_eq!(incomplete.message(), crate::i18n::text("server-postman-invalid-response"));
+    let outage = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.contains("/participants/") {
+            return (reqwest::StatusCode::SERVICE_UNAVAILABLE, "{}".into());
+        }
+        directory(path, body)
+    }, server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap_err();
+    assert_eq!(outage.code(), tonic::Code::Unavailable);
+    assert!(outage.message().contains("try again later"));
 }
 
 #[sqlx::test(migrations = false)]

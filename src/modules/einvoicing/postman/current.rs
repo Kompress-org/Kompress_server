@@ -116,7 +116,9 @@ pub(in crate::modules::einvoicing) async fn lookup(
     let answer = provider.participant(&id).await.map_err(|error| {
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-lookup-id")
-        } else if error.retryable || error.kind == digital_postman::FailureKind::InvalidResponse {
+        } else if error.kind == digital_postman::FailureKind::InvalidResponse {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-invalid-response")
+        } else if error.retryable && error.http_status != 429 {
             let mut error = error;
             error.message = crate::i18n::text_args("server-postman-lookup-unknown", &[("detail", error.message)]);
             super::super::provider_status(error)
