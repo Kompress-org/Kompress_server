@@ -1,7 +1,7 @@
 //! A cursor belongs to one pinned account. Commit its page together with the
 //! verifications it schedules so one unavailable invoice cannot hold up others.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use digital_postman::{MlsStatus, Outgoing, TransferStatus};
 use jiff::Timestamp;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tonic::Status;
 
+use super::poll::Backoff;
 use super::{
     Channel, DatabaseContext, Protocol, Summary, changed, provider_failed, service, storage,
     transport,
@@ -69,9 +70,28 @@ pub(super) fn include(bytes: &[u8], summary: &mut Summary) -> Result<(), Status>
     Ok(())
 }
 
-pub(super) async fn collect(db: &DatabaseContext, profiles: &[String]) -> sqlx::Result<()> {
-    let accounts = sqlx::query_as::<_, (String, String, i64, Option<String>)>(
-        "SELECT s.name, c.name, c.id, c.outgoing_cursor
+#[derive(Clone, Copy)]
+enum Stage {
+    Account,
+    Listing,
+}
+
+#[derive(Default)]
+pub(super) struct Accounts(HashMap<i64, (Backoff, Stage)>);
+
+impl Accounts {
+    // A revoked key would fail again for every delivery. An unavailable
+    // change list, on the other hand, need not prevent ordinary detail reads.
+    pub(super) fn blocked(&self, id: i64, revision: Timestamp) -> bool {
+        matches!(self.0.get(&id), Some((retry, Stage::Account)) if retry.revision == revision)
+    }
+}
+
+pub(super) async fn collect(
+    db: &DatabaseContext, profiles: &[String], failures: &mut Accounts,
+) -> sqlx::Result<()> {
+    let accounts = sqlx::query_as::<_, (String, String, i64, Option<String>, jiff_sqlx::Timestamp)>(
+        "SELECT s.name, c.name, c.id, c.outgoing_cursor, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON c.schema_id = s.id
          WHERE s.name = ANY($1) AND c.protocol = $2
            AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
@@ -82,27 +102,48 @@ pub(super) async fn collect(db: &DatabaseContext, profiles: &[String]) -> sqlx::
     .bind(Protocol::Ipostar.as_str())
     .fetch_all(db.pool())
     .await?;
-    for (profile, name, id, cursor) in accounts {
-        if let Err(error) = pages(db, &profile, &name, id, cursor).await {
+    let mut previous = std::mem::take(&mut failures.0);
+    for (profile, name, id, cursor, revision) in accounts {
+        let revision = revision.to_jiff();
+        let last = previous.remove(&id).filter(|(retry, _)| retry.revision == revision);
+        if let Some((retry, stage)) = last && retry.waiting(Timestamp::now()) {
+            failures.0.insert(id, (retry, stage));
+            continue;
+        }
+        if let Err((stage, error)) = refresh(db, &profile, &name, id, cursor).await {
+            let retry = Backoff::failed(last.map(|(retry, _)| retry), revision, Timestamp::now());
+            failures.0.insert(id, (retry, stage));
             tracing::warn!(id, code = ?error.code(), "Could not synchronize outgoing iPoštár changes");
         }
     }
     Ok(())
 }
 
-async fn pages(
+async fn refresh(
     db: &DatabaseContext,
     profile: &str,
     name: &str,
     id: i64,
+    cursor: Option<String>,
+) -> Result<(), (Stage, Status)> {
+    let account = |error| (Stage::Account, error);
+    let (schema, channel) = service::load_channel(db, profile, name).await.map_err(account)?;
+    if channel.id != id || !channel.protocol.postman().capabilities().outgoing_status {
+        return Err(account(changed()));
+    }
+    let (provider, sandbox) = super::super::authenticate(db, profile, schema, &channel).await.map_err(account)?;
+    let sandbox = sandbox.ok_or_else(|| account(changed()))?;
+    pages(db, schema, &channel, &provider, sandbox, cursor).await.map_err(|error| (Stage::Listing, error))
+}
+
+async fn pages(
+    db: &DatabaseContext,
+    schema: i64,
+    channel: &Channel,
+    provider: &digital_postman::Provider<'_>,
+    sandbox: bool,
     mut cursor: Option<String>,
 ) -> Result<(), Status> {
-    let (schema, channel) = service::load_channel(db, profile, name).await?;
-    if channel.id != id || !channel.protocol.postman().capabilities().outgoing_status {
-        return Err(changed());
-    }
-    let (provider, sandbox) = super::super::authenticate(db, profile, schema, &channel).await?;
-    let sandbox = sandbox.ok_or_else(changed)?;
     let mut seen = HashSet::new();
     // Bound a catch-up pass so other accounts and queued transfers get a turn.
     // The connector paces every request, including the next page, and obeys 429.
@@ -152,7 +193,7 @@ async fn pages(
         checkpoint(
             db,
             schema,
-            &channel,
+            channel,
             sandbox,
             cursor.as_deref(),
             page.next_cursor.as_deref(),

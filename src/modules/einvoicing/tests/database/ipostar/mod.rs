@@ -1338,20 +1338,54 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
     ).bind(id).fetch_one(&pool).await.unwrap();
 
     // A provider ID alone cannot establish that this is our invoice.
+    let mut schedule = Default::default();
     IPOSTAR_TRANSPORT.scope(|path, body| {
         if path.ends_with("/xml") {
             return (reqwest::StatusCode::OK, "<Other/>".into());
         }
         reply(path, body)
-    }, postman::poll(&db, &mut Default::default(), true)).await.unwrap();
+    }, postman::poll(&db, &mut schedule, true)).await.unwrap();
     assert_eq!(snapshot().await, ("out-2".into(), true, 0));
-    // A new worker recovers the outstanding check without replaying the page.
-    IPOSTAR_TRANSPORT.scope(reply, postman::poll(&db, &mut Default::default(), false)).await.unwrap();
-    assert_eq!(snapshot().await, ("out-2".into(), false, RecordDelivery::ReceiverRefused as i32));
+    IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry verification"),
+        postman::poll(&db, &mut schedule, false)).await.unwrap();
+
+    // A new worker sees a revoked key. One failed account probe defers the
+    // pending verification as well as the feed, without forgetting either.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBES: AtomicUsize = AtomicUsize::new(0);
+    let mut restarted = Default::default();
+    IPOSTAR_TRANSPORT.scope(|path, _| {
+        assert_eq!(path, "/api/v1/account");
+        PROBES.fetch_add(1, Ordering::SeqCst);
+        (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+    IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry the revoked key"),
+        postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-2".into(), true, 0));
+
+    sqlx::query("UPDATE einvoicing_channels SET credentials = $2, updated_at = clock_timestamp() WHERE id = $1")
+        .bind(channel.id).bind(serde_json::json!({"api_key":"replacement"})).execute(&pool).await.unwrap();
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path == "/api/v1/invoices" {
+            return (reqwest::StatusCode::OK, r#"{"items":[],"nextCursor":"out-3","hasMore":false}"#.into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-3".into(), false, RecordDelivery::ReceiverRefused as i32));
+    // A successful collection returns this account to its normal schedule.
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path == "/api/v1/invoices" {
+            return (reqwest::StatusCode::OK, r#"{"items":[],"nextCursor":"out-4","hasMore":false}"#.into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
+
     // The change was consumed. The detail still reports the December 1 acceptance.
     let stale = IPOSTAR_TRANSPORT.scope(reply, postman::sync(&db, PROFILE, id)).await.unwrap_err();
     assert_eq!(stale.code(), tonic::Code::Aborted);
-    assert_eq!(snapshot().await, ("out-2".into(), false, RecordDelivery::ReceiverRefused as i32));
+    assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
     let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
         profile_name: PROFILE.into(), delivery_id: id,
     }).await.unwrap();
