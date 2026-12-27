@@ -612,7 +612,30 @@ fn validate_declaration_references(
         }
     }
     let mut aliased = HashSet::new();
-    // Alias validation needs the complete stored vocabulary.
+    for (name, aliases) in &table.option_aliases {
+        if created.column(table, name).is_none() || !aliased.insert(canonical_alias(name)) {
+            return Err(unknown("option_aliases", name));
+        }
+        let mut values = HashSet::new();
+        let mut displays = HashSet::new();
+        for alias in aliases {
+            if alias.canonical_value.trim().is_empty()
+                || alias.display_alias.trim().is_empty()
+                || !values.insert(alias.canonical_value.clone())
+                || !displays.insert(canonical_alias(&alias.display_alias))
+            {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-extra-73aaf223edda",
+                    &[
+                        ("v0", format!("{}", table.name)),
+                        ("v1", format!("{}", name)),
+                    ],
+                ));
+            }
+        }
+    }
+    let mut validated = HashSet::new();
     for validation in &table.validations {
         if created.column(table, &validation.column).is_none() {
             return Err(crate::i18n::status_args(
@@ -3441,13 +3464,6 @@ async fn restore_declared_settings(
         )
         .await?;
     }
-    for (name, aliases) in &table.option_aliases {
-        let (_, physical) = physical_column(tx, table_id, name).await?;
-        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
-            tx, table_id, &physical, aliases,
-        )
-        .await?;
-    }
     for validation in &table.validations {
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
@@ -3456,29 +3472,12 @@ async fn restore_declared_settings(
         .await?;
     }
     for (name, aliases) in &table.option_aliases {
-        if created.column(table, name).is_none() || !aliased.insert(canonical_alias(name)) {
-            return Err(unknown("option_aliases", name));
-        }
-        let mut values = HashSet::new();
-        let mut displays = HashSet::new();
-        for alias in aliases {
-            if alias.canonical_value.trim().is_empty()
-                || alias.display_alias.trim().is_empty()
-                || !values.insert(alias.canonical_value.clone())
-                || !displays.insert(canonical_alias(&alias.display_alias))
-            {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-extra-73aaf223edda",
-                    &[
-                        ("v0", format!("{}", table.name)),
-                        ("v1", format!("{}", name)),
-                    ],
-                ));
-            }
-        }
+        let (_, physical) = physical_column(tx, table_id, name).await?;
+        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
+            tx, table_id, &physical, aliases,
+        )
+        .await?;
     }
-    let mut validated = HashSet::new();
     if !table.qr_input_config.is_default() {
         crate::table_definition::qr_input_config::restore_qr_input_config_in_tx(
             tx,
