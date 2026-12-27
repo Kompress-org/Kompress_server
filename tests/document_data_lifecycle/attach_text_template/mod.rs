@@ -1,5 +1,6 @@
 use super::*;
 use common::field_type::FieldType::{self, Date, Link, Money, Numeric, Text};
+use common::proto::kompress::{document_data as docs, table_definition as td};
 use common::proto::kompress::document_data::{
     Document, PrepareDocumentRequest, TextTemplateAttachment, TextTemplateList,
     document_data_service_server::DocumentDataService,
@@ -479,6 +480,146 @@ async fn both_invoice_files_print_existing_orders_2508_and_2509_exactly() {
 }
 
 const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items }}";
+
+#[tokio::test]
+#[serial_test::serial]
+async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_again() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    let template = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let first = f.open(&template, order).await.unwrap();
+    f.issue(&first).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template.clone()
+    }).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let revision = docs::DocumentRevisionRequest {
+        profile_name: f.profile.clone(), document_id: first.document_id, expected_version_number: first.version_number,
+    };
+    let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(revision.clone()), apply_template_version_id: None,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    let printed = service.get_document_output(f.request(revision)).await.unwrap().into_inner();
+    assert_eq!(printed.content, b"2508");
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let next = f.insert("Zakazka", &[("Number", text("2509"))]).await;
+    let preview = f.open(&template, next).await.unwrap();
+    assert_eq!(preview.template_version_id, template.template_version_id);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reader_can_open_and_refresh_the_first_preview_but_cannot_issue_it() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action <> 'read'")
+        .execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let first = f.open(&template, order).await.unwrap();
+    f.insert("Tovar", &[("Name", text("Book")), ("Order", link(order))]).await;
+    let revised = f.open(&template, order).await.unwrap();
+    assert_eq!(first.document_id, revised.document_id);
+    assert!(revised.version_number > first.version_number);
+    assert!(revised.data_json.contains("Book"));
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let error = service.finalize_document(f.request(docs::FinalizeDocumentRequest {
+        revision: Some(docs::DocumentRevisionRequest {
+            profile_name: f.profile.clone(), document_id: revised.document_id, expected_version_number: revised.version_number,
+        }),
+        ..Default::default()
+    })).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen() {
+    let f = Fixture::new().await;
+    f.table("Company", &[("Name", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Firma", Link("Company".into()))]).await;
+    f.table("Stock", &[("Tovar", Text)]).await;
+    let projected = |name: &str, link: &str, target: &str| vec![
+        ColumnDefinition { name: link.into(), field_type: Link(target.into()).to_string(), ..Default::default() },
+        ColumnDefinition {
+            name: name.into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: link.into(), source_column: name.into(), mode: td::LinkMode::Lookup as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    let mut goods = projected("Tovar", "C.Karty", "Stock");
+    goods.push(ColumnDefinition { name: "Order".into(), field_type: Link("Zakazka".into()).to_string(), ..Default::default() });
+    for (table, columns) in [("Zakazka", projected("Firma", "Customer", "Buyer")), ("Tovar", goods)] {
+        post_table_definition(&f.db, PostTableDefinitionRequest {
+            profile_name: f.profile.clone(), table_name: table.into(), row_display_columns: vec![columns[1].name.clone()],
+            columns, ..Default::default()
+        }).await.unwrap();
+    }
+    let company = f.insert("Company", &[("Name", text("ABC"))]).await;
+    let buyer = f.insert("Buyer", &[("Name", text("Shop")), ("Firma", link(company))]).await;
+    let product = f.insert("Stock", &[("Tovar", text("Book"))]).await;
+    let order = f.insert("Zakazka", &[("Customer", link(buyer))]).await;
+    f.insert("Tovar", &[("Order", link(order)), ("C.Karty", link(product))]).await;
+    let template = f.template("invoice", "{{ Zakazka.Firma }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
+        vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Stock")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    assert_eq!(f.open(&template, order).await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action = 'deny_read'")
+        .execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let first = f.open(&template, order).await.unwrap();
+    let stock = first.source_records.iter().find(|source| source.table_name == "Stock").unwrap();
+    edit_source(&f.db, stock, "Tovar", "Paper").await;
+    let updated = f.open(&template, order).await.unwrap();
+    assert!(updated.version_number > first.version_number);
+    f.issue(&updated).await.unwrap();
+    edit_source(&f.db, stock, "Tovar", "Pen").await;
+    assert_eq!(f.output(&updated).await, format!("{company} Paper").as_bytes());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_the_plan() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("First", Link("Zakazka".into())), ("Second", Link("Zakazka".into()))]).await;
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    f.insert("Tovar", &[("Name", text("Book")), ("Second", link(order))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Second")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    test_support::set_single_column_alias(&f.db, test_support::SingleColumnAliasChange {
+        profile_name: f.profile.clone(), table_name: "Tovar".into(),
+        old_column_name: "Second".into(), new_column_name: "Order".into(),
+    }).await.unwrap();
+    let preview = f.open(&template, order).await.unwrap();
+    assert!(preview.data_json.contains("Book"));
+    let exported = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![],
+    }).await.unwrap();
+    let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    let templates = &mut blueprint["profile"]["documents_text"];
+    assert_eq!(templates["templates"][0]["source_code"], LINES);
+    let link = &mut templates["enabled_templates"][0]["existing_tables"]["lists"][0]["parent_link"];
+    assert_eq!(*link, "Order");
+    *link = json!("First");
+    let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: f.profile.clone(), blueprint_json: blueprint.to_string(), keep_existing_tables: vec![],
+    }).await.unwrap();
+    assert!(!plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("/enabled-template/invoice")));
+}
 
 #[tokio::test]
 #[serial_test::serial]

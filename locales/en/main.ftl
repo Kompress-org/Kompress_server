@@ -636,6 +636,7 @@ server-22104cfc3a60 = Document and version IDs must be positive
 server-57d4f5dfa7bf = Source records must have positive IDs and must not contain duplicates
 server-a62a418b41b5 = Document sources must belong to the document profile or a shared table
 server-document-input-table = The table { $table } is not available in this profile.
+server-document-setup-differs = This profile uses a different template version, table, list link or closing rule.
 server-document-input-field = The field { $field } does not belong to the table { $table }.
 server-document-list-link = For the list { $list }, choose a column in { $table } that links to its parent. The column { $column } cannot be used.
 server-document-collection-limit = Collection { $collection } exceeds the limit of { $limit } rows per parent.

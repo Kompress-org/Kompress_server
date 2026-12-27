@@ -113,10 +113,11 @@ async fn apply_invoice_template_table_attempt(
                         saved.lists.push(list.clone());
                     }
                 }
+                let links = super::repo::stored_lists(&mut tx, schema, &saved).await?;
                 sqlx::query(
                     "UPDATE active_templates SET applied_template_version_id = $3, existing_tables = $4
                      WHERE schema_id = $1 AND template_id = $2",
-                ).bind(schema).bind(template.template_id).bind(template.version_id).bind(sqlx::types::Json(saved))
+                ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
                     .execute(&mut *tx).await.map_err(crate::error::database)?;
             } else {
                 super::repo::ensure_enabled_template(
@@ -435,6 +436,15 @@ async fn bind_existing_tables(
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
         }
         let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::database)?;
+        // A live projected value is shorthand for its link and source column.
+        // Follow that link so the source is authorized, reviewed and frozen too.
+        let lookups = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id
+             FROM table_definition_link_projections p
+             JOIN table_definition_links l ON l.column_id = p.link_column_id
+             WHERE l.source_table_id = $1 AND p.mode = $2",
+        ).bind(table).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+            .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
         for field in scope.fields {
             let parts = common::typst_contract::path_segments(&field)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -452,7 +462,10 @@ async fn bind_existing_tables(
             if route.len() + 1 != relative.len() {
                 return Err(invalid());
             }
-            let source = route.get(1);
+            let (column, source) = match lookups.iter().find(|row| row.0 == column) {
+                Some(&(_, link, table, column)) if route.len() == 1 => (link, Some(SourceColumn { table, column })),
+                _ => (column, route.get(1).copied()),
+            };
             persist_binding(tx, &ResolvedTemplateBinding {
                 schema_id: schema, version_id: version, field_path: &field, ordinal,
                 table_id: table, column_id: column, module_role: None,

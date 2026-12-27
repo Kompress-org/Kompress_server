@@ -815,7 +815,7 @@ async fn load_template_contracts(
     }
     let query = r#"SELECT enabled.template_id, template.template_name, template.input_table_name, version.source_code,
                   version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name,
-                  enabled.existing_tables
+                  enabled.applied_template_version_id
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
@@ -845,7 +845,7 @@ async fn load_template_contracts(
             template_source_sha256: template.source_sha256.clone(),
             root_table: row.get("table_name"),
             input_table_name: template.input_table_name.clone(),
-            existing_tables: row.get::<Option<sqlx::types::Json<_>>, _>("existing_tables").map(|tables| tables.0),
+            existing_tables: repo::attachment(tx, schema_id, row.get("applied_template_version_id")).await?,
         });
         if !templates.iter().any(|existing: &TemplateContract| {
             existing.name == template.name && existing.source_sha256 == template.source_sha256
@@ -943,18 +943,7 @@ async fn plan_document_configuration(
     operations: &mut Vec<BlueprintStep<DocumentOperation>>,
     format: DocumentFormat,
 ) -> Result<(), Status> {
-    let has_table = if let Some(schema_id) = schema_id {
-        sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
-            schema_id,
-            crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
-        )
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
-    } else {
-        false
-    };
-    let existing_bindings = if has_table {
-        let schema_id = schema_id.expect("existing profile");
+    let (templates, enabled_templates, existing_bindings) = if let Some(schema_id) = schema_id {
         let table_ids = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema_id)
             .await
             .map_err(crate::error::internal)?;
@@ -965,9 +954,8 @@ async fn plan_document_configuration(
             format,
         )
         .await?
-        .2
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new(), Vec::new())
     };
     for binding in &existing_bindings {
         if blueprint
@@ -998,19 +986,10 @@ async fn plan_document_configuration(
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-24ac6c3d3fe0"))
     };
     for enabled in &blueprint.enabled_templates {
-        let existing = if has_table {
-            sqlx::query!(
-                r#"SELECT enabled.template_id, root.table_name, enabled.input_table_name, version.source_sha256,
-                        version.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>" FROM active_templates enabled
-                 JOIN table_definitions root ON root.id = enabled.root_table_definition_id
-                 JOIN doc_versions version ON version.id = enabled.applied_template_version_id
-                 WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))"#,
-                &enabled.template_name,
-                schema_id,
-            ).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
-        } else {
-            None
-        };
+        let existing = enabled_templates.iter().find(|saved| {
+            common::alias::canonical_table_name(&saved.template_name)
+                == common::alias::canonical_table_name(&enabled.template_name)
+        });
         let resource = format!(
             "profile/{target}/enabled-template/{}",
             enabled.template_name
@@ -1018,12 +997,7 @@ async fn plan_document_configuration(
         if let Some(row) = existing {
             let expected = template(&enabled.template_name, &enabled.template_source_sha256)?;
             operations.push(
-                if super::issue::read(tx, schema_id.expect("existing profile"), row.template_id).await? == enabled.issue_closure
-                    && row.table_name == enabled.root_table
-                    && row.input_table_name == enabled.input_table_name
-                    && row.source_sha256 == enabled.template_source_sha256
-                    && row.pdf_layout.as_ref().map(|value| &value.0) == expected.pdf_layout.as_ref()
-                {
+                if row == enabled && templates.contains(&expected) {
                     BlueprintStep::Reuse {
                         resource,
                         detail: "identical template version and table family are enabled".into(),
@@ -1031,7 +1005,7 @@ async fn plan_document_configuration(
                 } else {
                     BlueprintStep::Conflict {
                         resource,
-                        detail: "enabled template version, table family or closing rule differs".into(),
+                        detail: crate::i18n::text("server-document-setup-differs"),
                     }
                 },
             );

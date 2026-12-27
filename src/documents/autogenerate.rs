@@ -539,8 +539,6 @@ pub(super) async fn open_attachment(
     root: i64,
     snapshot: Option<repo::DocumentDataSnapshotRow>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
-    use crate::auth::rbac;
-
     // A detached template loses its bindings. When reattached, an old draft
     // may have no mapping of its own.
     let mut version = request.expected_template_version_id;
@@ -554,16 +552,12 @@ pub(super) async fn open_attachment(
     }
     let plan = load_plan(tx, profile.schema_id, version, root, MoneyOutput::Text).await?;
     authorize_plan(tx, role, &plan).await?;
+    // This is the automatic preview normally produced by a row save. Only
+    // issuing or explicitly editing a document requires an update grant.
     if let Some(head) = snapshot {
-        match rbac::authorize_catalogue_on(tx, role, root, rbac::action::UPDATE).await {
-            Ok(()) => (),
-            Err(error) if error.code() == tonic::Code::PermissionDenied => return Ok(head),
-            Err(error) => return Err(error.into()),
-        }
         let (data, sources) = prepare_data(tx, &plan, request.record_id).await?;
         return update_draft(tx, profile, &head, version, data, sources, actor).await;
     }
-    rbac::authorize_catalogue_on(tx, role, root, rbac::action::UPDATE).await?;
     create_draft(tx, profile, &plan, version, request.record_id, actor).await
 }
 

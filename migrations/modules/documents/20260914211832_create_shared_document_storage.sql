@@ -6,7 +6,7 @@ CREATE TABLE active_templates (
     template_name TEXT NOT NULL,
     input_table_name TEXT NOT NULL,
     root_table_definition_id BIGINT NOT NULL,
-    -- For existing tables, keep the chosen parent link per list with the template.
+    -- For existing tables, keep each list's path and parent link column ID.
     existing_tables JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),

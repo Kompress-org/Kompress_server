@@ -216,7 +216,18 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let actor = actor(&request);
         let RefreshDocumentDraftRequest { revision, apply_template_version_id } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        let snapshot = self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        let snapshot = match self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await {
+            Ok(snapshot) => snapshot,
+            // Opening an issue also asks for a possible working draft. Once detached,
+            // even a pending draft has no live inputs. Keep the last issued edition.
+            Err(error) if apply_template_version_id.is_none() && error.code() == tonic::Code::FailedPrecondition => {
+                let Some(issue) = repo::detached_issue(&self.db_pool, &request.profile_name, request.document_id)
+                    .await.map_err(repo::status)? else { return Err(error) };
+                let document = self.visible_document(&role, &request.profile_name, Some(issue)).await?;
+                return Ok(Response::new(GetDocumentResponse { document }));
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(version) = apply_template_version_id {
             self.require_attachment_sources(&role, &snapshot, version).await?;
         }

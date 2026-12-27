@@ -580,6 +580,24 @@ pub async fn get_latest_snapshot_for_run(
     get_snapshot_version_for_run(db, profile, run, None).await
 }
 
+pub(super) async fn detached_issue(
+    db: &PgPool,
+    profile: &str,
+    run: i64,
+) -> Result<Option<DocumentDataSnapshotRow>> {
+    let Some(mut issue) = get_latest_snapshot_for_run(db, profile, run).await?
+        .filter(|snapshot| snapshot.state == DocumentState::Finalized)
+    else { return Ok(None) };
+    let bound: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
+    ).bind(issue.schema_id).bind(issue.template_version_id).fetch_one(db).await?;
+    if bound {
+        return Ok(None);
+    }
+    issue.history.retain(|edition| edition.finalized);
+    Ok(Some(issue))
+}
+
 pub async fn get_snapshot_version_for_run(
     db: &PgPool,
     profile: &str,
@@ -953,16 +971,62 @@ pub(super) async fn linked_path(
     Ok(route)
 }
 
+// Keep catalog identities inside the profile. The desktop, profile copies and
+// blueprints need the current public names, never another profile's IDs.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredList {
+    collection_path: String,
+    link_column_id: i64,
+}
+
+pub(super) async fn stored_lists(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    tables: &TextTemplateAttachment,
+) -> Result<sqlx::types::Json<Vec<StoredList>>, Status> {
+    let mut links = Vec::with_capacity(tables.lists.len());
+    for list in &tables.lists {
+        let link_column_id = sqlx::query_scalar(
+            "SELECT c.id FROM table_definition_columns c
+             JOIN table_definitions t ON t.id = c.table_definition_id
+             JOIN table_definition_links l ON l.column_id = c.id
+             WHERE t.schema_id = $1 AND t.table_name = $2 AND c.display_name = $3
+               AND NOT t.deleted AND c.child_link_column_id IS NULL",
+        ).bind(schema).bind(&list.table_name).bind(&list.parent_link)
+            .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"))?;
+        links.push(StoredList { collection_path: list.collection_path.clone(), link_column_id });
+    }
+    Ok(sqlx::types::Json(links))
+}
+
 pub(super) async fn attachment(
     connection: &mut sqlx::PgConnection,
     schema: i64,
     version: i64,
 ) -> Result<Option<TextTemplateAttachment>, Status> {
-    sqlx::query_scalar::<_, sqlx::types::Json<TextTemplateAttachment>>(
-        "SELECT a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
+    let Some((root_table, sqlx::types::Json(stored))) = sqlx::query_as::<_, (String, sqlx::types::Json<Vec<StoredList>>)>(
+        "SELECT a.input_table_name, a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
          WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
-    ).bind(schema).bind(version).fetch_optional(connection).await
-        .map(|value| value.map(|tables| tables.0)).map_err(crate::error::database)
+    ).bind(schema).bind(version).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
+    else { return Ok(None) };
+    let mut lists = Vec::with_capacity(stored.len());
+    if !stored.is_empty() {
+        let ids = stored.iter().map(|list| list.link_column_id).collect::<Vec<_>>();
+        let names = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT c.id, t.table_name, c.display_name FROM table_definition_columns c
+             JOIN table_definitions t ON t.id = c.table_definition_id
+             WHERE t.schema_id = $1 AND NOT t.deleted AND c.id = ANY($2)",
+        ).bind(schema).bind(&ids).fetch_all(connection).await.map_err(crate::error::database)?;
+        for list in stored {
+            let (_, table, link) = names.iter().find(|row| row.0 == list.link_column_id)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c490d938d980"))?;
+            lists.push(common::proto::kompress::document_data::TextTemplateList {
+                collection_path: list.collection_path, table_name: table.clone(), parent_link: link.clone(),
+            });
+        }
+    }
+    Ok(Some(TextTemplateAttachment { root_table, lists }))
 }
 
 pub(crate) async fn store_template_binding(
@@ -1068,12 +1132,16 @@ pub(crate) async fn ensure_enabled_template(
         }
         return Ok(());
     }
+    let links = match existing_tables {
+        Some(tables) => Some(stored_lists(tx, schema_id, tables).await?),
+        None => None,
+    };
     sqlx::query(
         "INSERT INTO active_templates
            (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id, existing_tables)
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name)
-        .bind(root_table_id).bind(schema_id).bind(existing_tables.map(sqlx::types::Json))
+        .bind(root_table_id).bind(schema_id).bind(links)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

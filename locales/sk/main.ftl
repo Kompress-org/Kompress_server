@@ -636,6 +636,7 @@ server-22104cfc3a60 = Identifikátory dokumentu a verzie musia byť kladné
 server-57d4f5dfa7bf = Zdrojové záznamy musia mať kladné identifikátory a nesmú obsahovať duplicity
 server-a62a418b41b5 = Zdroje dokumentu musia patriť do profilu dokumentu alebo zdieľanej tabuľky
 server-document-input-table = Tabuľka { $table } nie je dostupná v tomto profile.
+server-document-setup-differs = Tento profil používa inú verziu šablóny, inú tabuľku, iný odkaz zoznamu alebo iné pravidlo uzavretia záznamu.
 server-document-input-field = Pole { $field } nepatrí do tabuľky { $table }.
 server-document-list-link = Pre zoznam { $list } vyberte v tabuľke { $table } stĺpec s odkazom na nadradený záznam. Stĺpec { $column } sa nedá použiť.
 server-document-collection-limit = Zoznam { $collection } prekračuje limit { $limit } riadkov na jeden nadradený záznam.
