@@ -366,6 +366,19 @@ impl Einvoicing for EinvoicingService {
         Ok(response)
     }
 
+    async fn add_sandbox_invoice(
+        &self, request: Request<AddSandboxInvoiceRequest>,
+    ) -> Result<Response<SandboxReceipt>, Status> {
+        let input = request.get_ref();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        if !rbac::may_manage_area(&role, rbac::area::TABLE)? {
+            let profile = &input.account.as_ref().ok_or_else(postman::changed)?.profile_name;
+            self.authorize_inbox(&request, profile, action::IMPORT).await?;
+            self.authorize_inbox(&request, profile, action::READ).await?;
+        }
+        Ok(Response::new(postman::sandbox::add(&self.db_pool, &role, input).await?))
+    }
+
     async fn get_account_page(
         &self, request: Request<GetAccountPageRequest>,
     ) -> Result<Response<AccountPage>, Status> {

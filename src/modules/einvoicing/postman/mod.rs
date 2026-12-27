@@ -15,6 +15,7 @@ pub(super) mod current;
 pub(super) mod inbox;
 pub(super) mod routing;
 pub(super) mod pdf;
+pub(super) mod sandbox;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 
@@ -28,6 +29,9 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     let mut supported = vec![Send, Receive, Validate];
     if capabilities.participant_lookup {
         supported.push(ParticipantLookup);
+    }
+    if capabilities.sandbox_inbox {
+        supported.push(SandboxInbox);
     }
     if capabilities.notifications {
         supported.push(Notifications);
@@ -281,6 +285,11 @@ mod tests {
 
     #[test]
     fn providers_advertise_only_supported_operations() {
+        use api::ProviderCapability::*;
+        for feature in [InvoiceWarnings, Pdf, ParticipantLookup, Credit, Notifications, SandboxInbox] {
+            assert!(capabilities(Protocol::Ipostar).contains(&(feature as i32)));
+            assert!(!capabilities(Protocol::SapiSk).contains(&(feature as i32)));
+        }
         let track = api::ProviderCapability::Track as i32;
         assert!(!capabilities(Protocol::SapiSk).contains(&track));
         assert!(capabilities(Protocol::Ipostar).contains(&track));

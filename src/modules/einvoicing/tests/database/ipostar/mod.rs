@@ -897,3 +897,23 @@ async fn only_postman_managers_can_set_the_threshold(pool: sqlx::PgPool) {
     let error = server.set_notify_threshold(user_request(actor, invalid)).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
+
+#[sqlx::test(migrations = false)]
+async fn live_account_refuses_injection_before_any_post(pool: sqlx::PgPool) {
+    fn production(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert_eq!(path, "/api/v1/account");
+        assert!(body.is_none());
+        (reqwest::StatusCode::OK, r#"{"dic":"1234567890","sandbox":false}"#.into())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let input = api::AddSandboxInvoiceRequest {
+        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
+        source: Some(api::add_sandbox_invoice_request::Source::Xml(super::EXPECTED.into())),
+    };
+    let error = digital_postman::IPOSTAR_TRANSPORT.scope(production,
+        postman::sandbox::add(&db, "accountant", &input)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("sandbox"));
+}

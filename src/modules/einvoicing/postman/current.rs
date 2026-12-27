@@ -6,7 +6,7 @@ use tonic::Status;
 
 pub(in crate::modules::einvoicing) struct Current {
     schema: i64,
-    channel: Channel,
+    pub(super) channel: Channel,
     profile: String,
 }
 
