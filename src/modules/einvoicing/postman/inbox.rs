@@ -439,6 +439,15 @@ struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
+    // Keep the XML row insertion future out of the switch, receive and retry futures.
+    fn import<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'static, Postgres>,
+        claimed: &'a storage::Claimed,
+    ) -> futures::future::BoxFuture<'a, Result<xml::service::KeptImport, Status>> {
+        Box::pin(import(self.db, tx, self.indexer, self.writer, self.profile, self.schema_id, claimed))
+    }
+
     /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
@@ -471,7 +480,7 @@ impl Settlement<'_> {
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
-                let imported = import(self.db, &mut tx, self.indexer, self.writer, self.profile, self.schema_id, &claimed).await?;
+                let imported = self.import(&mut tx, &claimed).await?;
                 (Some(imported.import_id), imported.error, imported.pending)
             }
             Err(error) => (None, error, None),
@@ -499,24 +508,21 @@ impl Settlement<'_> {
     }
 }
 
-// Keep the XML row insertion future out of the switch, receive and retry futures.
-fn import<'a>(
-    db: &'a DatabaseContext,
-    tx: &'a mut Transaction<'static, Postgres>,
-    indexer: &'a mpsc::Sender<IndexCommand>,
-    writer: &'a xml::Writer,
-    profile: &'a str,
+async fn import(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'static, Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    profile: &str,
     schema: i64,
-    claimed: &'a storage::Claimed,
-) -> futures::future::BoxFuture<'a, Result<xml::service::KeptImport, Status>> {
-    Box::pin(async move {
-        let template = xml::service::template_for(&mut *tx, schema, received::INVOICE_MAPPING, &claimed.xml).await?;
-        let mut imported = xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await?;
-        if imported.rejection == Some(tonic::Code::AlreadyExists) {
-            imported.error = crate::i18n::text("server-27d1d4b6dceb");
-        }
-        Ok(imported)
-    })
+    claimed: &storage::Claimed,
+) -> Result<xml::service::KeptImport, Status> {
+    let template = xml::service::template_for(&mut *tx, schema, received::INVOICE_MAPPING, &claimed.xml).await?;
+    let mut imported = xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await?;
+    if imported.rejection == Some(tonic::Code::AlreadyExists) {
+        imported.error = crate::i18n::text("server-27d1d4b6dceb");
+    }
+    Ok(imported)
 }
 
 pub(in crate::modules::einvoicing) async fn import_again(
@@ -540,7 +546,7 @@ pub(in crate::modules::einvoicing) async fn import_again(
             return Err(changed());
         }
         belongs(&claimed).map_err(Status::failed_precondition)?;
-        let imported = import(db, &mut tx, indexer, writer, profile, schema, &claimed).await?;
+        let imported = settlement.import(&mut tx, &claimed).await?;
         storage::replace_import(&mut tx, request.id, imported.import_id, &imported.error).await?;
         let document = storage::received_summary(&mut tx, &channel, request.id).await?;
         write_transaction::commit(tx, Some(writer.actor)).await?;
