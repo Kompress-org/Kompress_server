@@ -3237,6 +3237,7 @@ server-postman-ipostar = Copy the company API key (ipk_…) from Prepojenie s ER
 server-postman-config = Use the fixed iPoštár endpoint without custom headers. Enter your Peppol ID before enabling the channel.
 server-postman-document-limit = The document is { $bytes } bytes and has { $lines } lines. The provider accepts at most { $mb } MB and { $max } lines.
 server-postman-retry = { $message } Wait { $seconds } seconds before trying again.
+server-postman-choose = Choose one digital postman before sending or receiving invoices.
 server-postman-disabled = Only the current digital postman can send or receive new invoices.
 server-postman-duplicate = A digital postman already has this name.
 server-postman-waiting = Some invoices could not be collected from the previous postman.

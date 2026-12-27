@@ -3237,6 +3237,7 @@ server-postman-ipostar = V účtu iPoštár v části Prepojenie s ERP zkopíruj
 server-postman-config = Použijte výchozí adresu iPoštára bez vlastních hlaviček. Před zapnutím kanálu zadejte své Peppol ID.
 server-postman-document-limit = Doklad má { $bytes } bajtů a počet položek je { $lines }. Poskytovatel přijímá nejvýše { $mb } MB a { $max } položek.
 server-postman-retry = { $message } Zkuste to znovu za { $seconds } sekund.
+server-postman-choose = Před odesíláním nebo přijímáním faktur vyberte jednoho digitálního pošťáka.
 server-postman-disabled = Nové faktury může odesílat a přijímat pouze aktuální digitální pošťák.
 server-postman-duplicate = Digitální pošťák s tímto názvem již existuje.
 server-postman-waiting = Od původního pošťáka se nepodařilo převzít všechny faktury.

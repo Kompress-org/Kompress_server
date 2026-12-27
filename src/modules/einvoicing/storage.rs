@@ -648,6 +648,9 @@ impl DeliveryStatus {
 pub(super) async fn require_current(connection: &mut PgConnection, channel: &Channel) -> Result<(), Status> {
     super::postman::require_active(channel)?;
     let ids = active_ids(connection).await?;
+    if ids.len() > 1 {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-choose"));
+    }
     if ids != [channel.id] {
         return Err(super::postman::changed());
     }

@@ -239,14 +239,12 @@ impl Einvoicing for EinvoicingService {
         if selection.change == Change::Rename {
             return Ok(Response::new(service::rename(&self.db_pool, &channel, &selection).await?));
         }
-        let writer = if selection.fetch_waiting() {
-            Some(self.authorize_import(&request, &channel.profile_name).await.map_err(|_| service::waiting_failed())?)
-        } else {
-            None
+        let profile = channel.profile_name.clone();
+        let authorize = async {
+            let writer = self.authorize_import(&request, &profile).await?;
+            Ok((&self.indexer_tx, writer))
         };
-        let (saved, test) = service::connect_channel(
-            &self.db_pool, channel, selection, writer.as_ref().map(|writer| (&self.indexer_tx, writer)),
-        ).await?;
+        let (saved, test) = service::connect_channel(&self.db_pool, channel, selection, authorize).await?;
         let mut response = Response::new(saved);
         let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
         report.set_sensitive(true);

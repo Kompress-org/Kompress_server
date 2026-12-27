@@ -110,7 +110,7 @@ impl Selection {
         })
     }
 
-    pub(super) fn fetch_waiting(&self) -> bool {
+    fn fetch_waiting(&self) -> bool {
         self.waiting == Waiting::Fetch && self.expected.iter().any(|id| *id != self.target)
     }
 
@@ -156,16 +156,19 @@ pub(super) fn waiting_failed() -> Status {
 
 /// No database connection is held across provider calls. Commit only if both
 /// the selected account and the accounts we just drained are still the same.
-pub(super) async fn connect_channel(
+pub(super) async fn connect_channel<'a>(
     db: &DatabaseContext,
     mut input: api::Channel,
     selection: Selection,
-    inbox: Option<(&mpsc::Sender<IndexCommand>, &xml::Writer)>,
+    authorize: impl Future<Output = Result<(&'a mpsc::Sender<IndexCommand>, xml::Writer), Status>>,
 ) -> Result<(api::Channel, api::TestChannelResponse), Status> {
     let (schema, channels) = {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         let schema = require_enabled(&mut connection, &input.profile_name).await?;
         let channels = selection.snapshot(&mut connection, schema).await?;
+        if selection.change == Change::Connect && storage::find_channel(&mut connection, schema, &input.name).await?.is_some() {
+            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-postman-duplicate"));
+        }
         (schema, channels)
     };
     let previous = channels.iter().find(|c| c.id == selection.target);
@@ -208,23 +211,26 @@ pub(super) async fn connect_channel(
         return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-postman-profile"));
     }
     if selection.fetch_waiting() {
-        let (indexer, writer) = inbox.ok_or_else(waiting_failed)?;
+        if let Some(old) = previous && old.protocol == Protocol::Ipostar {
+            let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+            postman::check_environment(&mut connection, schema, old.id, result.environment()).await?;
+        }
+        let (indexer, writer) = authorize.await?;
         for old in channels.iter().filter(|c| selection.expected.contains(&c.id) && c.id != selection.target) {
-            let mut cursors = std::collections::BTreeSet::new();
-            loop {
-                let cursor = sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
-                ).bind(schema).bind(old.id).fetch_one(db.pool()).await.map_err(|_| waiting_failed())?;
-                if !cursors.insert(cursor) {
-                    return Err(waiting_failed());
+            let page = postman::inbox::receive(
+                db, indexer, &writer, &input.profile_name, schema, old, postman::inbox::Fetch::BeforeSwitch,
+            ).await;
+            match page {
+                Ok(page) if page.failures.is_empty() && !page.has_more => {}
+                Err(error) if !matches!(error.code(), tonic::Code::Unavailable | tonic::Code::FailedPrecondition) => {
+                    return Err(error);
                 }
-                let page = postman::inbox::receive(db, indexer, writer, &input.profile_name, schema, old)
-                    .await.map_err(|_| waiting_failed())?;
-                if !page.failures.is_empty() {
+                _ => {
+                    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+                    if selection.snapshot(&mut connection, schema).await? != channels {
+                        return Err(postman::changed());
+                    }
                     return Err(waiting_failed());
-                }
-                if !page.has_more {
-                    break;
                 }
             }
         }
@@ -354,7 +360,7 @@ impl Prepared {
     }
 
     fn can_send(&self) -> bool {
-        self.checked.can_send() && !self.already_sent && !self.channel.disabled
+        self.checked.can_send() && !self.already_sent
     }
 
     fn response(&self) -> api::CheckDocumentResponse {
@@ -384,13 +390,6 @@ impl Prepared {
         if self.delivery.state == RecordDelivery::Refused && self.delivery.document_sha256 != response.xml_sha256 {
             response.delivery_state = RecordDelivery::None.into();
         }
-        if self.channel.disabled {
-            response.issues.push(Issue {
-                severity: Severity::Error,
-                path: self.channel.name.clone(),
-                message: crate::i18n::text("server-postman-disabled"),
-            }.to_proto());
-        }
         response
     }
 }
@@ -412,13 +411,19 @@ async fn prepare(
     today: Date,
 ) -> Result<Prepared, Status> {
     let schema_id = require_enabled(tx, profile).await?;
-    if operation == Operation::Send {
+    if operation != Operation::Preview {
         storage::lock_channel(tx, schema_id, channel_name).await?;
     }
     let channel = storage::load_channel(tx, schema_id, channel_name).await?;
-    if operation == Operation::Send {
-        storage::require_current(tx, &channel).await?;
-    }
+    // Preview can still show the XML. Recheck under the channel lock before
+    // freezing the invoice or reserving a submission.
+    let selection_issue = match storage::require_current(tx, &channel).await {
+        Ok(()) => None,
+        Err(error) if operation == Operation::Preview && error.code() == tonic::Code::FailedPrecondition => {
+            Some(Issue { severity: Severity::Error, path: channel.name.clone(), message: error.message().into() })
+        }
+        Err(error) => return Err(error),
+    };
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
     let mut follows = false;
@@ -450,6 +455,7 @@ async fn prepare(
             break;
         };
     }
+    checked.issues.extend(selection_issue);
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {
@@ -877,7 +883,7 @@ pub(crate) async fn receive_documents(
             "receiving needs the channel's participant id",
         ));
     }
-    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel).await
+    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Page).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than

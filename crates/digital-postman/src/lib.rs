@@ -340,7 +340,7 @@ impl<'a> Provider<'a> {
 
     /// Collect the transient SAPI listing before acknowledgements mutate it.
     /// Durable feeds require the caller to checkpoint each page instead.
-    pub async fn waiting(&self, participant: &str) -> Result<Vec<String>, Failure> {
+    pub async fn waiting(&self, participant: &str) -> Result<Page<String>, Failure> {
         if self.capabilities().durable_cursor {
             return Err(Failure::unsupported());
         }
@@ -354,7 +354,7 @@ impl<'a> Provider<'a> {
                 break;
             }
         }
-        Ok(ids)
+        Ok(Page { items: ids, has_more: token.is_some(), next_cursor: token })
     }
 
     /// Return the provider's routing metadata and original UTF-8 XML, without

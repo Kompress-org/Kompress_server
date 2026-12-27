@@ -1620,6 +1620,33 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn ambiguous_postman_check_leaves_the_invoice_open(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
+        let channel = outgoing_sapi_channel("https://sender.invalid/sapi".into());
+        service::put_channel(&db, channel.clone()).await.unwrap();
+        service::put_channel(&db, api::Channel { name: "Other".into(), disabled: true, ..channel }).await.unwrap();
+        let (schema, saved) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        sqlx::query("UPDATE einvoicing_channels SET disabled = FALSE WHERE schema_id = $1")
+            .bind(schema).execute(&pool).await.unwrap();
+        let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id };
+        let check = || local_gate::fixture_check(&db, &request, Some(writer.actor), date(2027, 1, 10));
+        let blocked = check().await.unwrap();
+        assert!(!blocked.can_send);
+        assert_eq!(blocked.freeze_state(), RowFreezeState::Open);
+        assert!(blocked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-postman-choose")));
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3)",
+        ).bind(schema).bind(saved.table_id).bind(record_id).fetch_one(&pool).await.unwrap());
+        sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE WHERE schema_id = $1 AND id <> $2")
+            .bind(schema).bind(saved.id).execute(&pool).await.unwrap();
+        let ready = check().await.unwrap();
+        assert!(ready.can_send);
+        assert_eq!(ready.freeze_state(), RowFreezeState::Frozen);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn send_reserves_while_unlock_waits_for_the_source(pool: sqlx::PgPool) {
         use std::time::Duration;
 
@@ -2101,6 +2128,86 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
         }).await.unwrap();
         assert!(page.documents.is_empty());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn sapi_receive_reports_more_and_switch_collects_the_remaining_batches(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::grpc::{Change, Waiting};
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let (endpoint, seen) = sapi_stub(Box::new(|request, before| {
+            if request.path != "/sapi/document/receive" {
+                return access_point(request, before);
+            }
+            if request.query.split('&').any(|pair| pair == "limit=1") {
+                return (200, r#"{"documents":[]}"#.into());
+            }
+            let acknowledged = before.iter().filter(|item| item.path.ends_with("/acknowledge")).count();
+            let page = request.query.split('&').find_map(|pair| pair.strip_prefix("pageToken="))
+                .map(|value| value.parse::<usize>().unwrap()).unwrap_or(0);
+            let mut body = serde_json::json!({"documents": []});
+            if page == 0 && acknowledged < 3 {
+                body["documents"] = serde_json::json!([listed(&format!("in-{}", acknowledged + 1))]);
+            }
+            // Two batches end on a nonempty continuation. After acknowledging
+            // each batch only a fresh listing can find the next invoice.
+            if acknowledged < 2 {
+                body["nextPageToken"] = (page + 1).to_string().into();
+            }
+            (200, body.to_string())
+        })).await;
+        let mut receiver = outgoing_sapi_channel(endpoint.clone());
+        receiver.participant_id = "0245:2020654321".into();
+        service::put_channel(&db, receiver).await.unwrap();
+        let (schema, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+        let first = receive_documents(&db, writer.actor, &request).await.unwrap();
+        assert!(first.has_more && first.failures.is_empty());
+        assert_eq!(first.documents.len(), 1);
+        let mut next = outgoing_sapi_channel(endpoint);
+        next.name = "Next".into();
+        let selection = service::Selection {
+            change: Change::Connect, target: 0, expected: vec![old.id], waiting: Waiting::Fetch,
+        };
+        let (indexer, _rx) = mpsc::channel(64);
+        service::connect_channel(&db, next, selection, async { Ok((&indexer, writer)) }).await.unwrap();
+        let kept = sqlx::query_scalar::<_, String>(
+            "SELECT provider_document_id FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND settled_at IS NOT NULL ORDER BY id",
+        ).bind(schema).bind(old.id).fetch_all(&pool).await.unwrap();
+        assert_eq!(kept, ["in-1", "in-2", "in-3"]);
+        assert_eq!(seen.lock().unwrap().iter().filter(|item| item.path.ends_with("/acknowledge")).count(), 3);
+        assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1.disabled);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn stalled_sapi_listing_keeps_the_old_postman_until_confirmed(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::grpc::{Change, Waiting};
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let (endpoint, _) = sapi_stub(Box::new(|request, before| {
+            if request.path != "/sapi/document/receive" {
+                return access_point(request, before);
+            }
+            let token = before.len().to_string();
+            (200, serde_json::json!({"documents": [], "nextPageToken": token}).to_string())
+        })).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint.clone())).await.unwrap();
+        let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let mut next = outgoing_sapi_channel(endpoint);
+        next.name = "Next".into();
+        let switch = |waiting| service::Selection {
+            change: Change::Connect, target: 0, expected: vec![old.id], waiting,
+        };
+        let (indexer, _rx) = mpsc::channel(64);
+        let error = service::connect_channel(&db, next.clone(), switch(Waiting::Fetch), async {
+            Ok((&indexer, writer))
+        }).await.unwrap_err();
+        assert!(error.metadata().contains_key("kompress-inbox-pending"));
+        assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1 == old);
+        service::connect_channel(&db, next, switch(Waiting::SwitchAnyway), async {
+            panic!("Confirmed switch must not fetch again")
+        }).await.unwrap();
+        assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1.disabled);
     }
 
     /// The bundled preset speaks SAPI-SK: pick an access point, fill in its

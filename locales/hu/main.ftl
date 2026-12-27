@@ -3237,6 +3237,7 @@ server-postman-ipostar = Másolja ki a vállalati API kulcsot (ipk_…) az iPoš
 server-postman-config = Használja az iPoštár alapértelmezett címét egyéni fejlécek nélkül. Bekapcsolás előtt adja meg a Peppol azonosítóját.
 server-postman-document-limit = A bizonylat mérete { $bytes } bájt, a tételek száma { $lines }. A szolgáltató legfeljebb { $mb } MB méretű és { $max } tételes bizonylatot fogad el.
 server-postman-retry = { $message } Próbálja újra { $seconds } másodperc múlva.
+server-postman-choose = Számlák küldése vagy fogadása előtt válasszon egy digitális postást.
 server-postman-disabled = Csak a jelenlegi digitális postás küldhet és fogadhat új számlákat.
 server-postman-duplicate = Már van ilyen nevű digitális postás.
 server-postman-waiting = Nem sikerült minden számlát letölteni a korábbi postástól.
