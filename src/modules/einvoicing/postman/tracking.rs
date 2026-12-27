@@ -50,19 +50,21 @@ impl Summary {
             Sending => self.transfer != Queued,
             Sent | Failed | Issued => self.transfer == previous.transfer,
         };
-        // A detail response can lag behind a refusal from the change feed.
-        // Do not undo it unless the provider identifies a later observation.
-        let keeps_refusal = previous.mls != Some(MlsStatus::Rejected)
-            || self.mls == previous.mls
-            || self.provider_updated_at > previous.provider_updated_at
-            || self.mls_at > previous.mls_at;
+        // A detail response can lag behind the change feed. A dated acceptance
+        // alone cannot establish that it came after an undated refusal.
+        let saved_at = previous.provider_updated_at.max(previous.mls_at);
+        if previous.mls == Some(MlsStatus::Rejected) && self.mls != previous.mls {
+            let incoming = self.mls_at.or(self.provider_updated_at);
+            if !saved_at.zip(incoming).is_some_and(|(saved, next)| next > saved) {
+                return false;
+            }
+        }
         valid_transfer
-            && keeps_refusal
-            && self.provider_updated_at >= previous.provider_updated_at
-            && (self.mls_at >= previous.mls_at
-                || (self.mls_at.is_none() && self.provider_updated_at > previous.provider_updated_at
-                    && self.provider_updated_at > previous.mls_at))
             && (previous.mls.is_none() || self.mls.is_some())
+            && self.provider_updated_at.zip(previous.provider_updated_at).is_none_or(|(new, old)| new >= old)
+            && self.mls_at.zip(previous.mls_at).is_none_or(|(new, old)| new >= old)
+            && (self.provider_updated_at.max(self.mls_at) >= saved_at
+                || (self.transfer == previous.transfer && self.mls == previous.mls))
     }
 
     fn to_proto(self) -> api::DeliveryTracking {
@@ -542,13 +544,15 @@ async fn save_observation(
         Some((id, bytes)) => {
             let mut last = Summary::read(&bytes)?;
             // A final state in the submission response is still unverified.
-            // The detail endpoint need not supply the change feed's timestamp.
-            if report.summary.provider_updated_at.is_none() {
-                report.summary.provider_updated_at = last.provider_updated_at;
-            }
             let initial = status == DeliveryStatus::Submitted && last.status() != DeliveryStatus::Submitted;
             if last.sandbox != report.summary.sandbox || (!initial && !report.summary.follows(&last)) {
                 return Err(changed());
+            }
+            // A detail refresh can supply evidence without a new status time.
+            // Retain the known dates only for the same state, after ordering it.
+            if report.summary.transfer == last.transfer && report.summary.mls == last.mls {
+                report.summary.provider_updated_at = report.summary.provider_updated_at.or(last.provider_updated_at);
+                report.summary.mls_at = report.summary.mls_at.or(last.mls_at);
             }
             // Keep the matched pair together if this refresh could not get it.
             if (last.evidence_sha256.is_some() && report.summary.evidence_sha256.is_none())
@@ -791,6 +795,29 @@ mod tests {
     }
 
     #[test]
+    fn older_detail_acceptance_cannot_reverse_a_late_refusal_without_mls_time() {
+        let early = "2026-12-01T10:00:00Z".parse::<Timestamp>().unwrap();
+        let refusal = "2026-12-03T10:00:00Z".parse::<Timestamp>().unwrap();
+        let later = "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap();
+        let mut saved = test_report(TransferStatus::Sent, false, Some(MlsStatus::Rejected)).summary;
+        saved.provider_updated_at = Some(refusal);
+        let mut detail = test_report(TransferStatus::Sent, false, Some(MlsStatus::Accepted)).summary;
+        detail.mls_at = Some(early);
+        assert!(!detail.follows(&saved));
+        detail.provider_updated_at = Some(later);
+        assert!(!detail.follows(&saved));
+        detail.provider_updated_at = None;
+        detail.mls_at = Some(refusal);
+        assert!(!detail.follows(&saved));
+        detail.mls_at = Some(later);
+        assert!(detail.follows(&saved));
+        saved.mls_at = Some(later);
+        detail.mls_at = None;
+        detail.provider_updated_at = Some(later);
+        assert!(!detail.follows(&saved));
+    }
+
+    #[test]
     fn mls_rejection_preserves_transfer_and_receipt_integrity() {
         let mut sent = initial(accepted(false), Some(false)).tracking.unwrap();
         sent.transfer = TransferStatus::Sent;
@@ -807,7 +834,7 @@ mod tests {
         sent.mls = Some(MlsStatus::Accepted);
         assert!(!sent.follows(&updated));
         sent.provider_updated_at = Some(Timestamp::now());
-        assert!(sent.follows(&updated));
+        assert!(!sent.follows(&updated));
         let view = updated.to_proto();
         assert_eq!(view.transfer(), api::TransferStatus::Sent);
         assert_eq!(view.mls(), api::MlsStatus::Rejected);

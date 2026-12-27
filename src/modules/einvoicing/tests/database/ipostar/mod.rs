@@ -1303,12 +1303,14 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
         let reply = match path {
             "/api/v1/account" => r#"{"dic":"2020123456","sandbox":false}"#,
             "/api/v1/invoices" => r#"{"items":[
+                {"id":812,"updated_at":"2026-11-19T10:00:02Z","status":"SENT"},
                 {"id":812,"updated_at":"2026-12-01T10:00:02Z","status":"SENT","mls_status":"ACCEPTED"},
-                {"id":999,"updated_at":"2026-12-15T10:00:02Z","status":"SENT"},
-                {"id":812,"updated_at":"2026-12-27T10:00:02Z","status":"SENT","mls_status":"REJECTED","mls_reason":"Wrong order"}
+                {"id":999,"updated_at":"2026-12-02T10:00:02Z","status":"SENT"},
+                {"id":812,"updated_at":"2026-12-03T10:00:02Z","status":"SENT","mls_status":"REJECTED","mls_reason":"Wrong order"}
             ],"nextCursor":"out-2","hasMore":false}"#,
             "/api/v1/invoices/812/xml" => super::FULL_INVOICE,
-            "/api/v1/invoices/812" => r#"{"id":812,"invoice_ref":"INV-7","status":"SENT","sandbox":false}"#,
+            "/api/v1/invoices/812" => r#"{"id":812,"invoice_ref":"INV-7","status":"SENT","sandbox":false,
+                "mls_status":"ACCEPTED","mls_at":"2026-12-01T10:00:02Z"}"#,
             "/api/v1/invoices/812/evidence" => r#"{"id":812,"direction":"outbound","simulated":false,
                 "sender_id":"0245:2020123456","receiver_id":"0245:2020654321","receipt":{"received":true}}"#,
             _ => panic!("Unexpected request {path}"),
@@ -1346,9 +1348,14 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
     // A new worker recovers the outstanding check without replaying the page.
     IPOSTAR_TRANSPORT.scope(reply, postman::poll(&db, &mut Default::default(), false)).await.unwrap();
     assert_eq!(snapshot().await, ("out-2".into(), false, RecordDelivery::ReceiverRefused as i32));
+    // The change was consumed. The detail still reports the December 1 acceptance.
+    let stale = IPOSTAR_TRANSPORT.scope(reply, postman::sync(&db, PROFILE, id)).await.unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    assert_eq!(snapshot().await, ("out-2".into(), false, RecordDelivery::ReceiverRefused as i32));
     let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
         profile_name: PROFILE.into(), delivery_id: id,
     }).await.unwrap();
     assert_eq!(evidence.history[0].mls(), api::MlsStatus::Rejected);
+    assert!(evidence.history[0].mls_at.is_empty());
     assert_eq!(evidence.history[0].mls_reason, "Wrong order");
 }
