@@ -3552,3 +3552,4 @@ server-postman-too-large = A szolgáltató válasza meghaladja a méretkorlátot
 server-postman-unsupported = A szolgáltató nem támogatja ezt a műveletet
 server-postman-invalid-api-key = Érvénytelen API kulcs
 server-postman-missing-api-key = A vállalat REST API kulcsa szükséges
+server-postman-selection-limit = Legfeljebb 64 aktív kapcsolat választható ki.

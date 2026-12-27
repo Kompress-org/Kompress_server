@@ -539,7 +539,7 @@ pub(super) async fn accounts(
         let ids = rows.iter().filter(|row| row.get::<bool, _>("previous"))
             .map(|row| row.get::<i64, _>("id")).collect::<Vec<_>>();
         // There is no activation date. Report the first documented use, and
-        // count only when an administrator opens the previous accounts.
+        // count only when a person opens the previous accounts.
         let totals = sqlx::query(
             "SELECT channel_id, MIN(first_use) AS first_document, SUM(sent)::bigint AS sent, SUM(received)::bigint AS received
              FROM (
@@ -563,6 +563,8 @@ pub(super) async fn accounts(
         let account = api::ChannelAccount {
             id,
             environment: super::postman::environment(row.get("sandbox")).into(),
+            may_lookup_participant: false,
+            may_read_account: false,
             first_document: summary.map(|row| row.get::<jiff_sqlx::Timestamp, _>("first_document").to_jiff().to_string()).unwrap_or_default(),
             until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
             sent: (history && previous).then(|| summary.map(|row| row.get("sent")).unwrap_or(0)),

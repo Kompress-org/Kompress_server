@@ -216,11 +216,23 @@ impl Einvoicing for EinvoicingService {
         let profile = &request.get_ref().profile_name;
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut tx, profile).await?;
-        let history = role == rbac::SUPERADMIN && request.get_ref().include_history;
-        let channels = storage::accounts(&mut tx, schema, history).await?.into_iter()
-            .map(|(channel, account)| ListedChannel {
-                channel: Some(channel.to_proto(profile)), account: Some(account),
-            }).collect();
+        let mut entries = storage::accounts(&mut tx, schema, request.get_ref().include_history).await?;
+        for (channel, account) in &mut entries {
+            let features = channel.protocol.postman().capabilities();
+            if !channel.disabled && (features.credit || features.notifications) {
+                account.may_read_account = rbac::may_manage_area(&role, rbac::area::TABLE)?
+                    || rbac::authorize_catalogue_read_on(&mut tx, &role, channel.table_id).await.is_ok();
+            }
+        }
+        tx.rollback().await.map_err(crate::error::internal)?;
+        let mut channels = Vec::with_capacity(entries.len());
+        for (channel, mut account) in entries {
+            if !channel.disabled && channel.protocol.postman().capabilities().participant_lookup {
+                // Use the very same root update and layout read grants as LookupParticipant.
+                account.may_lookup_participant = self.authorize_document(&request, profile, &channel.name).await.is_ok();
+            }
+            channels.push(ListedChannel { channel: Some(channel.to_proto(profile)), account: Some(account) });
+        }
         Ok(Response::new(ListChannelsResponse { channels }))
     }
 

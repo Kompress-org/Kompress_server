@@ -3552,3 +3552,4 @@ server-postman-too-large = Odpoveď poskytovateľa prekračuje povolenú veľkos
 server-postman-unsupported = Poskytovateľ túto operáciu nepodporuje
 server-postman-invalid-api-key = Neplatný kľúč API
 server-postman-missing-api-key = Vyžaduje sa firemný kľúč REST API
+server-postman-selection-limit = Možno vybrať najviac 64 aktívnych pripojení.

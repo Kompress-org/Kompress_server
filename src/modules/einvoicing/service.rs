@@ -102,6 +102,10 @@ impl Selection {
         let waiting = WaitingPolicy::try_from(input.waiting).map_err(|_| postman::changed())?;
         let target = input.target_id;
         let mut expected = input.expected_active_ids;
+        // A single account is normal. Allow a small set of older active accounts.
+        if expected.len() > 64 {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-selection-limit"));
+        }
         expected.sort_unstable();
         if change == ChannelChange::Unspecified || waiting == WaitingPolicy::Unspecified
             || target < 0 || (change == ChannelChange::Connect) != (target == 0)

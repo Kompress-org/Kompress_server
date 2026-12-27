@@ -3552,3 +3552,4 @@ server-postman-too-large = Provider response exceeds the size limit
 server-postman-unsupported = Unsupported provider operation
 server-postman-invalid-api-key = Invalid API key
 server-postman-missing-api-key = A company REST API key is required
+server-postman-selection-limit = At most 64 active connections can be selected.

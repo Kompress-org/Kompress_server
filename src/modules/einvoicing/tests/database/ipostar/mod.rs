@@ -895,6 +895,9 @@ async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool
         invalid.get_mut().selection.as_mut().unwrap().waiting = value;
         assert_eq!(server.put_channel(invalid).await.unwrap_err().code(), tonic::Code::Aborted);
     }
+    let mut oversized = connect();
+    oversized.get_mut().selection.as_mut().unwrap().expected_active_ids = (1..=65).rev().collect();
+    assert_eq!(server.put_channel(oversized).await.unwrap_err().code(), tonic::Code::InvalidArgument);
     let missing = digital_postman::IPOSTAR_TRANSPORT.scope(|path, _| {
         assert_eq!(path, "/api/v1/account");
         (reqwest::StatusCode::OK, r#"{"sandbox":true}"#.into())
@@ -916,6 +919,7 @@ async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool
     let account = current.account.as_ref().unwrap();
     assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
     assert!(account.id > 0 && account.sent.is_none());
+    assert!(account.may_lookup_participant && account.may_read_account);
     assert_eq!(server.put_channel(connect()).await.unwrap_err().code(), tonic::Code::Aborted);
     let rename = api::PutChannelRequest {
         channel: Some(api::Channel { name: "Sales".into(), ..saved }),
@@ -927,6 +931,22 @@ async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool
     let response = server.put_channel(user_request(actor, rename)).await.unwrap().into_inner();
     let Some(Outcome::Saved(api::SavedChannel { channel: Some(renamed), test: None })) = response.outcome else { panic!() };
     assert_eq!(renamed.name, "Sales");
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let access = async || {
+        let response = server.list_channels(user_request(actor, api::ListChannelsRequest {
+            profile_name: PROFILE.into(), include_history: false,
+        })).await.unwrap().into_inner();
+        response.channels.into_iter().find_map(|row| row.account.filter(|a| a.id == account.id)).unwrap()
+    };
+    let restricted = access().await;
+    assert!(!restricted.may_read_account && !restricted.may_lookup_participant);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let reader = access().await;
+    assert!(reader.may_read_account && !reader.may_lookup_participant);
 }
 
 #[sqlx::test(migrations = false)]
@@ -971,7 +991,10 @@ async fn delivery_cursors_and_account_history_are_response_fields(pool: sqlx::Pg
     assert_eq!(history(false).await.sent, None);
     assert_eq!(history(true).await.sent, Some(51));
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
-    assert_eq!(history(true).await.sent, None);
+    let previous = history(true).await;
+    assert_eq!(previous.sent, Some(51));
+    assert_eq!(previous.received, Some(0));
+    assert!(!previous.first_document.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
