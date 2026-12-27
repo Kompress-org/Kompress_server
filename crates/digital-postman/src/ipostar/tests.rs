@@ -468,6 +468,19 @@ async fn discovery_never_reads_documents_or_authorizes_empty_routing() {
 }
 
 #[tokio::test]
+async fn only_discovery_allows_an_absent_peppol_id() {
+    let account = r#"{"name":"Example","sandbox":true}"#;
+    let (url, requests) = mock(vec![json(account), json(account)]).await;
+    let provider = test_provider(&url);
+    let result = provider.test("").await.unwrap();
+    assert!(result.participant_id.is_empty());
+    assert_eq!(result.company_name, "Example");
+    assert_eq!(result.sandbox, Some(true));
+    assert_eq!(provider.test(COMPANY).await.unwrap_err().kind, FailureKind::AccountMismatch);
+    assert_eq!(requests.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn verifies_evidence_id_and_distinguishes_unknown_receipt_from_refusal() {
     let (url,requests)=mock(vec![
         json(EVIDENCE),

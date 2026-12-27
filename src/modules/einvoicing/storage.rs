@@ -339,7 +339,7 @@ pub(crate) async fn save_channel(
         })
         .collect::<BTreeMap<_, _>>();
     if protocol == Protocol::Ipostar && !credentials["api_key"].is_empty() {
-        digital_postman::Provider::ipostar(&credentials["api_key"]).map_err(super::provider_failed)?;
+        digital_postman::Provider::ipostar(&credentials["api_key"]).map_err(|_| super::postman::invalid_key())?;
     }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO einvoicing_channels

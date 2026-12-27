@@ -50,28 +50,28 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
 
 ## Set up iPoštár
 
-1. Open **E-invoicing** with permission to manage the shared tables.
-   Apply the SK eFaktúra preset if you need the tables, format and XML
-   mapping. Edit its unused **eFaktúra** channel or choose **Add channel**.
-2. Select **iPoštár** under **Access point**. The ready-made channel
-   chooses the format and mapping from the document type.
-   The endpoint is fixed at `https://ipostar.app/api/v1`. Custom endpoints
-   and headers are disabled for this connector.
-3. Generate an account REST key (`ipk_…`) in the iPoštár customer zone
-   under **Prepojenie s ERP**. Enter it in the API key field. An Agent API
-   key (`agk_…`) uses a different protocol and cannot be used here.
-4. Leave **Enable this channel** unchecked and choose **Save and test
-   connection**. If the Peppol ID is blank, the test only looks up the
-   account and environment. Verify the returned company, participant and
-   sandbox or production status against the account overview.
-5. Choose **Use Peppol ID** or enter the company's participant ID,
-   usually `0245:<DIČ>`, and test again. This test also checks inbox access.
-   A restricted key can have a readable account and no inbox access.
-   A successful test sends no invoice and does not establish that the
-   account can send.
-6. Enable the channel and save it when ready. Use **Receive now** to
-   start the [inbox sync](receiving_invoices.md). Select **Send**
-   only when ready to submit the full invoice.
+1. Open **E-invoicing → Digital Postman** with permission to manage shared
+   tables. Apply the SK eFaktúra setup if it is missing. The **eFaktúra**
+   channel uses iPoštár by default and selects the format and XML mapping
+   by document type. Use **Advanced → Add channel** for a separate account.
+2. In the iPoštár customer zone under **Prepojenie s ERP**, generate a
+   company REST key (`ipk_…`). Paste it into **API key** and choose **Connect**.
+   An Agent API key (`agk_…`) uses a different protocol.
+3. Kompress saves the key, checks the account, saves the Peppol ID and
+   checks inbox access. If no ID is available, enter the ID from the
+   account overview and try again. iPoštár must confirm the same ID before
+   exchange. A restricted key may lack inbox access. The test sends no
+   invoice and does not establish that the account can send.
+4. Verify the company, Peppol ID and **Sandbox** or **Production** badge.
+   Choose **Turn on**. Production requires confirmation because invoices
+   sent there are real. Use **Received → Receive now** for
+   [inbox sync](receiving_invoices.md) and **To send** to check and send.
+
+Use the switch to turn the channel off or on again. Use the channel menu
+to change the key or test the connection. The server keeps the key when
+correcting an unused channel's Peppol ID. Changing provider or endpoint
+clears stored credentials. The iPoštár address is fixed at
+`https://ipostar.app/api/v1` and custom headers are disabled.
 
 Start with a sandbox account and synthetic invoices. The
 [iPoštár sandbox](https://ipostar.app/vyvojari) simulates transfer to your
@@ -82,9 +82,9 @@ channels.
 
 ### Send an invoice for two chairs to your own sandbox inbox
 
-Under **E-invoicing → Ready-made setups**, select **Apply** for
+Under **E-invoicing → Digital Postman → Ready-made setups**, select **Apply** for
 [`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
-once. Configure **eFaktúra** as above and confirm **Sandbox (simulated)**.
+once. Configure **eFaktúra** as above and confirm **Sandbox**.
 You can also [enable local checks](peppol_validation.md#set-up-and-test-in-kompress).
 Use **Record → New row** and **Save** in this order. The link picker uses
 saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO

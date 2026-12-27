@@ -49,6 +49,10 @@ pub(super) fn endpoint(protocol: Protocol, input: &api::Channel) -> Result<&str,
     Ok(IPOSTAR_ENDPOINT)
 }
 
+pub(super) fn invalid_key() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-postman-key")
+}
+
 pub(super) fn changed() -> Status {
     crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-postman-changed"))
 }
@@ -103,7 +107,13 @@ pub(super) async fn test(
     let test = connector(channel)?
         .test(&channel.participant_id)
         .await
-        .map_err(provider_failed)?;
+        .map_err(|failure| {
+            if channel.protocol == Protocol::Ipostar && failure.http_status == 401 {
+                invalid_key()
+            } else {
+                provider_failed(failure)
+            }
+        })?;
     if channel.protocol == Protocol::Ipostar {
         let pinned = sqlx::query_scalar::<_, Option<bool>>(
             "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",

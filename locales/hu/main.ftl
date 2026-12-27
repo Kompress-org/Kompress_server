@@ -3240,6 +3240,7 @@ server-postman-retry = { $message } Próbálja újra { $seconds } másodperc mú
 server-postman-disabled = A csatorna ki van kapcsolva. A dokumentumok cseréjéhez kapcsolja be.
 server-postman-route = A korábbi küldések megőrzéséhez hozzon létre új csatornát az új célhoz.
 server-postman-changed = A csatorna vagy a szinkronizálás állapota megváltozott. Frissítse az adatokat, majd próbálja újra.
+server-postman-key = Érvénytelen API kulcs. Másolja ki a vállalati kulcsot az iPoštár felületéről, majd próbálja újra.
 server-postman-account = A szolgáltató nem igazolta a fiók, a környezet vagy a dokumentum azonosságát. Ellenőrizze az API kulcsot és a Peppol azonosítót.
 server-postman-cursor = A szolgáltató nem adott meg érvényes adatot a szinkronizálás folytatásához. Próbálja újra a fogadást.
 server-postman-evidence = A tárolt kézbesítési igazolás sérült.

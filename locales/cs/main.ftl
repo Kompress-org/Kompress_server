@@ -3240,6 +3240,7 @@ server-postman-retry = { $message } Zkuste to znovu za { $seconds } sekund.
 server-postman-disabled = Kanál je vypnutý. Před výměnou dokladů ho zapněte.
 server-postman-route = Pro nový cíl vytvořte nový kanál, aby se zachovala dosavadní odeslání.
 server-postman-changed = Kanál nebo stav synchronizace se změnil. Obnovte údaje a zkuste to znovu.
+server-postman-key = Neplatný klíč API. Zkopírujte firemní klíč ze služby iPoštár a zkuste to znovu.
 server-postman-account = Poskytovatel nepotvrdil shodu účtu, prostředí nebo dokladu. Zkontrolujte klíč API a Peppol ID.
 server-postman-cursor = Poskytovatel nevrátil platný údaj pro pokračování synchronizace. Zkuste příjem znovu.
 server-postman-evidence = Uložené potvrzení o doručení neprošlo kontrolou integrity.

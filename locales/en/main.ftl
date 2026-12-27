@@ -3240,6 +3240,7 @@ server-postman-retry = { $message } Wait { $seconds } seconds before trying agai
 server-postman-disabled = This channel is disabled. Enable it before exchanging documents.
 server-postman-route = Create a new channel for this destination to preserve the existing deliveries.
 server-postman-changed = The channel or synchronization state changed. Refresh and try again.
+server-postman-key = Invalid API key. Copy the company key from iPoštár and try again.
 server-postman-account = The provider could not confirm the same account, environment or document. Check your API key and Peppol ID.
 server-postman-cursor = The provider did not return a usable synchronization cursor. Try receiving again.
 server-postman-evidence = The stored delivery evidence failed its integrity check.
