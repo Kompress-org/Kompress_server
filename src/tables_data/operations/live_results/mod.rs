@@ -183,13 +183,17 @@ pub(crate) async fn unlock(
     let mut released = Vec::new();
     for (table, ids) in groups {
         let ids = ids.into_iter().collect::<Vec<_>>();
+        // A column lock does not capture LOOKUPs. Keep enforcing its named
+        // columns, but resume the rest when a temporary freeze ends. Sales
+        // and period suspensions still have their own entries in $holds.
         let rows: Vec<i64> = sqlx::query_scalar(
             "SELECT row_id FROM table_row_lookup_suspensions h
              WHERE table_definition_id = $1 AND row_id = ANY($2)
                AND (lookup_values -> '$holds' <@ $3)
                AND EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = h.schema_id)
                AND NOT EXISTS (SELECT 1 FROM table_row_locks l
-                               WHERE l.schema_id = h.schema_id AND l.table_definition_id = $1 AND l.row_id = h.row_id)
+                               WHERE l.schema_id = h.schema_id AND l.table_definition_id = $1 AND l.row_id = h.row_id
+                                 AND l.lock_level <> 'columns')
              ORDER BY row_id FOR UPDATE",
         ).bind(table).bind(&ids).bind(serde_json::json!([row_locks::LookupHold::Manual]))
             .fetch_all(&mut **tx).await.map_err(internal)?;
