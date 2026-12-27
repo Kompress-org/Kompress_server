@@ -43,30 +43,6 @@ impl Summary {
         }
     }
 
-    fn follows(&self, previous: &Self) -> bool {
-        use TransferStatus::*;
-        let valid_transfer = match previous.transfer {
-            Queued => true,
-            Sending => self.transfer != Queued,
-            Sent | Failed | Issued => self.transfer == previous.transfer,
-        };
-        // A detail response can lag behind the change feed. A dated acceptance
-        // alone cannot establish that it came after an undated refusal.
-        let saved_at = previous.provider_updated_at.max(previous.mls_at);
-        if previous.mls == Some(MlsStatus::Rejected) && self.mls != previous.mls {
-            let incoming = self.mls_at.or(self.provider_updated_at);
-            if !saved_at.zip(incoming).is_some_and(|(saved, next)| next > saved) {
-                return false;
-            }
-        }
-        valid_transfer
-            && (previous.mls.is_none() || self.mls.is_some())
-            && self.provider_updated_at.zip(previous.provider_updated_at).is_none_or(|(new, old)| new >= old)
-            && self.mls_at.zip(previous.mls_at).is_none_or(|(new, old)| new >= old)
-            && (self.provider_updated_at.max(self.mls_at) >= saved_at
-                || (self.transfer == previous.transfer && self.mls == previous.mls))
-    }
-
     fn to_proto(self) -> api::DeliveryTracking {
         let transfer = match self.transfer {
             TransferStatus::Queued => api::TransferStatus::Queued,
@@ -472,7 +448,7 @@ pub(in crate::modules::einvoicing) async fn sync(
         return Err(damaged());
     }
 
-    let mut report = verify_submission(
+    let report = verify_submission(
         db,
         profile,
         schema,
@@ -482,10 +458,9 @@ pub(in crate::modules::einvoicing) async fn sync(
     )
     .await?;
 
-    if let Some(bytes) = &target.pending_change {
-        changes::include(bytes, &mut report.summary)?;
-    }
-    if let Some(status) = apply_report(db, profile, delivery, schema, &channel, target.previous, report).await? {
+    if let Some(status) = apply_report(
+        db, profile, delivery, schema, &channel, target.previous, target.pending_change.as_deref(), report,
+    ).await? {
         storage::settle_submission(db, profile, None, delivery, status).await;
     }
     // A concurrent page may already have scheduled a different observation.
@@ -509,6 +484,7 @@ async fn apply_report(
     schema: i64,
     channel: &Channel,
     previous: Option<i64>,
+    pending: Option<&[u8]>,
     report: Report,
 ) -> Result<Option<DeliveryStatus>, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
@@ -516,8 +492,7 @@ async fn apply_report(
         return Err(changed());
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
-    let status = report.status();
-    let observed = save_observation(&mut tx, schema, delivery, previous, report).await?;
+    let (observed, status) = save_observation(&mut tx, schema, delivery, previous, pending, report).await?;
     let settled = status != DeliveryStatus::Submitted && sqlx::query(
         "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
     ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
@@ -534,8 +509,9 @@ async fn save_observation(
     schema: i64,
     delivery: i64,
     previous: Option<i64>,
+    pending: Option<&[u8]>,
     mut report: Report,
-) -> Result<bool, Status> {
+) -> Result<(bool, DeliveryStatus), Status> {
     let (status, latest) = lock_latest(connection, schema, delivery).await?;
     if latest.as_ref().map(|(id, _)| *id) != previous {
         return Err(changed());
@@ -545,15 +521,10 @@ async fn save_observation(
             let mut last = Summary::read(&bytes)?;
             // A final state in the submission response is still unverified.
             let initial = status == DeliveryStatus::Submitted && last.status() != DeliveryStatus::Submitted;
-            if last.sandbox != report.summary.sandbox || (!initial && !report.summary.follows(&last)) {
+            if last.sandbox != report.summary.sandbox {
                 return Err(changed());
             }
-            // A detail refresh can supply evidence without a new status time.
-            // Retain the known dates only for the same state, after ordering it.
-            if report.summary.transfer == last.transfer && report.summary.mls == last.mls {
-                report.summary.provider_updated_at = report.summary.provider_updated_at.or(last.provider_updated_at);
-                report.summary.mls_at = report.summary.mls_at.or(last.mls_at);
-            }
+            changes::include((!initial).then_some(&last), pending, &mut report.summary)?;
             // Keep the matched pair together if this refresh could not get it.
             if (last.evidence_sha256.is_some() && report.summary.evidence_sha256.is_none())
                 || (last.receipt_sha256.is_some() && report.summary.receipt_sha256.is_none())
@@ -571,7 +542,10 @@ async fn save_observation(
             last.provider_updated_at = report.summary.provider_updated_at;
             (last == report.summary).then_some(id)
         }
-        None => None,
+        None => {
+            changes::include(None, pending, &mut report.summary)?;
+            None
+        }
     };
     if let Some(id) = unchanged {
         // A poll with identical evidence does not duplicate receipt blobs.
@@ -584,7 +558,7 @@ async fn save_observation(
     } else {
         report.save(connection, delivery).await?;
     }
-    Ok(unchanged.is_none())
+    Ok((unchanged.is_none(), report.status()))
 }
 
 pub(in crate::modules::einvoicing) async fn evidence(
@@ -639,7 +613,7 @@ pub(in crate::modules::einvoicing) async fn apply_test_transfer(
         report.summary.receipt_sha256 = digest(&report.receipt);
         report.summary.receipt_received = Some(true);
     }
-    apply_report(db, profile, delivery, schema, channel, previous.map(|(id, _)| id), report).await.unwrap()
+    apply_report(db, profile, delivery, schema, channel, previous.map(|(id, _)| id), None, report).await.unwrap()
 }
 
 #[cfg(test)]
@@ -795,26 +769,99 @@ mod tests {
     }
 
     #[test]
+    fn forward_delivery_news_survives_missing_times_and_clock_skew() {
+        use TransferStatus::*;
+        let listed = "2026-12-01T10:00:05Z".parse::<Timestamp>().unwrap();
+        let earlier = "2026-12-01T10:00:02Z".parse::<Timestamp>().unwrap();
+        let mut saved = test_report(Sent, false, None).summary;
+        saved.provider_updated_at = Some(listed);
+
+        let mut failed = test_report(Failed, false, None).summary;
+        failed.failure = Some("Unknown recipient".into());
+        changes::include(Some(&saved), None, &mut failed).unwrap();
+        assert_eq!(failed.transfer, Failed);
+        assert_eq!(failed.failure.as_deref(), Some("Unknown recipient"));
+
+        for previous in [None, Some(MlsStatus::Accepted)] {
+            saved.mls = previous;
+            saved.mls_at = previous.map(|_| listed);
+            for mls_at in [None, Some(earlier)] {
+                let mut detail = test_report(Sent, false, Some(MlsStatus::Rejected)).summary;
+                detail.mls_at = mls_at;
+                changes::include(Some(&saved), None, &mut detail).unwrap();
+                assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+                assert_eq!(detail.mls_reason.as_deref(), Some("Receiver refused"));
+                assert_eq!(detail.mls_at, mls_at);
+            }
+        }
+
+        let mut saved = test_report(Sent, false, Some(MlsStatus::Accepted)).summary;
+        saved.mls_at = Some(listed);
+        let mut refused = test_report(Sent, false, Some(MlsStatus::Rejected)).summary;
+        refused.mls_at = Some(earlier);
+        changes::include(Some(&saved), None, &mut refused).unwrap();
+        changes::include(Some(&refused), None, &mut saved).unwrap();
+        assert_eq!(saved.mls, Some(MlsStatus::Rejected));
+
+        let mut queued = test_report(Queued, false, None).summary;
+        queued.provider_updated_at = Some(listed);
+        let mut sent = test_report(Sent, false, Some(MlsStatus::Accepted)).summary;
+        changes::include(Some(&queued), None, &mut sent).unwrap();
+        assert_eq!(sent.transfer, Sent);
+        assert_eq!(sent.mls, Some(MlsStatus::Accepted));
+    }
+
+    #[test]
+    fn stale_transfer_details_are_ignored_without_losing_new_mls_information() {
+        use TransferStatus::*;
+        let saved_at = "2026-12-01T10:00:05Z".parse::<Timestamp>().unwrap();
+        let later = "2026-12-01T10:00:06Z".parse::<Timestamp>().unwrap();
+        for (old, back) in [(Failed, Sent), (Sent, Queued), (Sending, Queued)] {
+            let mut saved = test_report(old, false, None).summary;
+            saved.provider_updated_at = Some(saved_at);
+            for time in [None, Some(saved_at), Some(later)] {
+                let mut detail = test_report(back, false, Some(MlsStatus::Rejected)).summary;
+                detail.provider_updated_at = time;
+                changes::include(Some(&saved), None, &mut detail).unwrap();
+                assert_eq!(detail.transfer, if time == Some(later) { back } else { old });
+                assert_eq!(detail.failure.is_some(), old == Failed && time != Some(later));
+                assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+            }
+        }
+    }
+
+    #[test]
     fn older_detail_acceptance_cannot_reverse_a_late_refusal_without_mls_time() {
         let early = "2026-12-01T10:00:00Z".parse::<Timestamp>().unwrap();
         let refusal = "2026-12-03T10:00:00Z".parse::<Timestamp>().unwrap();
         let later = "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap();
         let mut saved = test_report(TransferStatus::Sent, false, Some(MlsStatus::Rejected)).summary;
         saved.provider_updated_at = Some(refusal);
-        let mut detail = test_report(TransferStatus::Sent, false, Some(MlsStatus::Accepted)).summary;
-        detail.mls_at = Some(early);
-        assert!(!detail.follows(&saved));
-        detail.provider_updated_at = Some(later);
-        assert!(!detail.follows(&saved));
-        detail.provider_updated_at = None;
-        detail.mls_at = Some(refusal);
-        assert!(!detail.follows(&saved));
-        detail.mls_at = Some(later);
-        assert!(detail.follows(&saved));
+        for (mls, updated, accepted) in [
+            (Some(early), None, false),
+            (Some(early), Some(later), false),
+            (Some(refusal), None, false),
+            (Some(later), None, true),
+            (None, Some(later), true),
+        ] {
+            let mut detail = test_report(TransferStatus::Sent, false, Some(MlsStatus::Accepted)).summary;
+            detail.mls_at = mls;
+            detail.provider_updated_at = updated;
+            changes::include(Some(&saved), None, &mut detail).unwrap();
+            assert_eq!(detail.mls, Some(if accepted { MlsStatus::Accepted } else { MlsStatus::Rejected }));
+            if !accepted {
+                assert_eq!(detail.mls_at, None);
+                assert_eq!(detail.mls_reason, saved.mls_reason);
+                assert_eq!(detail.provider_updated_at, Some(refusal));
+            }
+        }
         saved.mls_at = Some(later);
-        detail.mls_at = None;
-        detail.provider_updated_at = Some(later);
-        assert!(!detail.follows(&saved));
+        for updated in [None, Some(later), Some(later + jiff::SignedDuration::from_secs(1))] {
+            let mut detail = test_report(TransferStatus::Sent, false, None).summary;
+            detail.provider_updated_at = updated;
+            changes::include(Some(&saved), None, &mut detail).unwrap();
+            assert_eq!(detail.mls.is_none(), updated.is_some_and(|at| at > later));
+        }
     }
 
     #[test]
@@ -829,12 +876,14 @@ mod tests {
         assert!(sent.verify("changed", b"<receipt/>").is_err());
         let mut updated = Summary::read(&serde_json::to_vec(&sent).unwrap()).unwrap();
         updated.mls = Some(MlsStatus::Rejected);
-        assert!(updated.follows(&sent));
-        assert!(!sent.follows(&updated));
-        sent.mls = Some(MlsStatus::Accepted);
-        assert!(!sent.follows(&updated));
-        sent.provider_updated_at = Some(Timestamp::now());
-        assert!(!sent.follows(&updated));
+        changes::include(Some(&sent), None, &mut updated).unwrap();
+        for (mls, at) in [(None, None), (Some(MlsStatus::Accepted), None),
+            (Some(MlsStatus::Accepted), Some(Timestamp::now()))] {
+            let mut detail = test_report(TransferStatus::Sent, false, mls).summary;
+            detail.provider_updated_at = at;
+            changes::include(Some(&updated), None, &mut detail).unwrap();
+            assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+        }
         let view = updated.to_proto();
         assert_eq!(view.transfer(), api::TransferStatus::Sent);
         assert_eq!(view.mls(), api::MlsStatus::Rejected);

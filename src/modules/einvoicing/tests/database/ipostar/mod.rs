@@ -1401,12 +1401,13 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
     assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
 
     // The change was consumed. The detail still reports the December 1 acceptance.
-    let stale = IPOSTAR_TRANSPORT.scope(reply, postman::sync(&db, PROFILE, id)).await.unwrap_err();
-    assert_eq!(stale.code(), tonic::Code::Aborted);
+    let refreshed = IPOSTAR_TRANSPORT.scope(reply, postman::sync(&db, PROFILE, id)).await.unwrap();
+    assert_eq!(refreshed.tracking.unwrap().mls(), api::MlsStatus::Rejected);
     assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
     let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
         profile_name: PROFILE.into(), delivery_id: id,
     }).await.unwrap();
+    assert_eq!(evidence.history.len(), 1);
     assert_eq!(evidence.history[0].mls(), api::MlsStatus::Rejected);
     assert!(evidence.history[0].mls_at.is_empty());
     assert_eq!(evidence.history[0].mls_reason, "Wrong order");

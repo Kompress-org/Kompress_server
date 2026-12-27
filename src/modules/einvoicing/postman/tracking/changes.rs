@@ -15,13 +15,27 @@ use super::{
     transport,
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Change {
-    updated: Timestamp,
+    updated: Option<Timestamp>,
     transfer: TransferStatus,
+    failure: Option<String>,
     mls: Option<MlsStatus>,
     reason: Option<String>,
     mls_at: Option<Timestamp>,
+}
+
+impl From<&Summary> for Change {
+    fn from(summary: &Summary) -> Self {
+        Self {
+            updated: summary.provider_updated_at,
+            transfer: summary.transfer,
+            failure: summary.failure.clone(),
+            mls: summary.mls,
+            reason: summary.mls_reason.clone(),
+            mls_at: summary.mls_at,
+        }
+    }
 }
 
 impl Change {
@@ -29,44 +43,84 @@ impl Change {
         serde_json::from_slice(bytes).map_err(|_| super::damaged())
     }
 
-    fn observed(&self, summary: &Summary) -> bool {
-        summary
-            .provider_updated_at
-            .is_some_and(|at| at > self.updated)
-            || (self.transfer == summary.transfer
-                && self.mls == summary.mls
-                && self.reason == summary.mls_reason
-                && self.mls_at == summary.mls_at)
+    // The transfer and the recipient's MLS are independent. Detail can bring
+    // either one forward with no time, or with a different provider's clock.
+    // Only undo a known result when the incoming event itself proves it is later.
+    fn merge(&mut self, next: Self) {
+        use TransferStatus::*;
+        let saved_at = self.updated.max(self.mls_at);
+        let later = |at| saved_at.zip(at).is_some_and(|(saved, new)| new > saved);
+        let transfer_back = match self.transfer {
+            Queued => false,
+            Sending => next.transfer == Queued,
+            Sent => !matches!(next.transfer, Sent | Failed),
+            Failed | Issued => next.transfer != self.transfer,
+        };
+        let mls_back = (self.mls.is_some() && next.mls.is_none())
+            || (self.mls == Some(MlsStatus::Rejected) && next.mls != self.mls);
+        let keep_transfer = transfer_back && !later(next.updated);
+        let keep_mls = mls_back && !later(next.mls_at.or(next.updated));
+        let changed = (!keep_transfer && self.transfer != next.transfer)
+            || (!keep_mls && self.mls != next.mls);
+
+        if !keep_transfer {
+            if self.transfer != next.transfer || self.failure.is_none()
+                || (next.failure.is_some() && next.updated >= self.updated)
+            {
+                self.failure = next.failure;
+            }
+            self.transfer = next.transfer;
+        }
+        if !keep_mls {
+            if self.mls != next.mls {
+                self.mls = next.mls;
+                self.reason = next.reason;
+                self.mls_at = next.mls_at;
+            } else {
+                if self.reason.is_none() || (next.reason.is_some()
+                    && next.mls_at.or(next.updated) >= self.mls_at.or(self.updated))
+                {
+                    self.reason = next.reason;
+                }
+                self.mls_at = self.mls_at.max(next.mls_at);
+            }
+        }
+        // Remember the latest known time even if a new rejection carries
+        // an earlier MLS time. A replay of the old acceptance must stay stale.
+        if changed {
+            self.updated = saved_at.max(next.updated);
+        } else if !keep_transfer && !keep_mls {
+            self.updated = self.updated.max(next.updated);
+        }
     }
 }
 
-// Called only after checking the account, original XML and current transfer.
-// The list can already contain the MLS while the detail still lacks it.
-pub(super) fn include(bytes: &[u8], summary: &mut Summary) -> Result<(), Status> {
-    let change = Change::read(bytes)?;
-    if summary
-        .provider_updated_at
-        .is_some_and(|at| at > change.updated)
-        || summary
-            .mls_at
-            .is_some_and(|at| at > change.mls_at.unwrap_or(change.updated))
-    {
-        return Ok(());
-    }
-    if change.mls.is_some() {
-        if change.transfer != summary.transfer {
-            return Err(changed());
+// Apply the saved state, verified listing and detail in that order. Never
+// assign the listing's timestamp to a detail before comparing the two.
+pub(super) fn include(
+    previous: Option<&Summary>,
+    pending: Option<&[u8]>,
+    detail: &mut Summary,
+) -> Result<(), Status> {
+    let listed = pending.map(Change::read).transpose()?;
+    let mut state = match (previous, listed) {
+        (Some(previous), listed) => {
+            let mut state = Change::from(previous);
+            if let Some(listed) = listed {
+                state.merge(listed);
+            }
+            state
         }
-        let same = summary.mls == change.mls;
-        summary.mls = change.mls;
-        if change.reason.is_some() || !same {
-            summary.mls_reason = change.reason;
-        }
-        if change.mls_at.is_some() || !same {
-            summary.mls_at = change.mls_at;
-        }
-        summary.provider_updated_at = Some(change.updated);
-    }
+        (None, Some(listed)) => listed,
+        (None, None) => return Ok(()),
+    };
+    state.merge(Change::from(&*detail));
+    detail.transfer = state.transfer;
+    detail.failure = state.failure;
+    detail.mls = state.mls;
+    detail.mls_reason = state.reason;
+    detail.mls_at = state.mls_at;
+    detail.provider_updated_at = state.updated;
     Ok(())
 }
 
@@ -161,10 +215,11 @@ async fn pages(
         if seen.contains(&page.next_cursor) {
             return Err(changed());
         }
-        let mut changes = BTreeMap::new();
+        let mut changes = BTreeMap::<String, Change>::new();
         for Outgoing {
             id,
             status,
+            error,
             mls_status,
             mls_reason,
             mls_at,
@@ -179,16 +234,19 @@ async fn pages(
                 return Err(super::wrong_account());
             }
             // The provider returns updates in chronological order, including repeats.
-            changes.insert(
-                id,
-                Change {
-                    updated: updated_at.ok_or_else(changed)?,
-                    transfer: status,
-                    mls: mls_status,
-                    reason: mls_reason.map(transport::truncate),
-                    mls_at,
-                },
-            );
+            let change = Change {
+                updated: Some(updated_at.ok_or_else(changed)?),
+                transfer: status,
+                failure: error.map(transport::truncate),
+                mls: mls_status,
+                reason: mls_reason.map(transport::truncate),
+                mls_at,
+            };
+            if let Some(earlier) = changes.get_mut(&id) {
+                earlier.merge(change);
+            } else {
+                changes.insert(id, change);
+            }
         }
         checkpoint(
             db,
@@ -242,20 +300,22 @@ async fn checkpoint(
         .bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     for row in rows {
-        let change = &changes[row.get::<&str, _>("provider_document_id")];
-        let pending = row.get::<Option<Vec<u8>>, _>("pending_change");
-        if let Some(bytes) = pending {
-            if Change::read(&bytes)?.updated > change.updated {
+        let mut change = changes[row.get::<&str, _>("provider_document_id")].clone();
+        if let Some(bytes) = row.get::<Option<Vec<u8>>, _>("pending_change") {
+            let mut pending = Change::read(&bytes)?;
+            pending.merge(change);
+            change = pending;
+        } else if let Some(bytes) = row.get::<Option<Vec<u8>>, _>("summary") {
+            let saved = Change::from(&Summary::read(&bytes)?);
+            let mut merged = saved.clone();
+            merged.merge(change.clone());
+            if merged == saved {
                 continue;
             }
-        } else if let Some(bytes) = row.get::<Option<Vec<u8>>, _>("summary")
-            && change.observed(&Summary::read(&bytes)?)
-        {
-            continue;
         }
         sqlx::query("UPDATE einvoicing_deliveries SET pending_change = $2 WHERE id = $1")
             .bind(row.get::<i64, _>("id"))
-            .bind(serde_json::to_vec(change).map_err(crate::error::internal)?)
+            .bind(serde_json::to_vec(&change).map_err(crate::error::internal)?)
             .execute(&mut *tx)
             .await
             .map_err(crate::error::database)?;
