@@ -354,8 +354,8 @@ impl Scope {
             }
         }
         // Intermediate rows supply parent values but only mapped rows can be left out.
-        let rows = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten());
-        let (tables, ids): (Vec<_>, Vec<_>) = rows.clone().map(|row| (row.table, row.id)).unzip();
+        let rows: Vec<&Record> = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten()).collect();
+        let (tables, ids): (Vec<_>, Vec<_>) = rows.iter().map(|row| (row.table, row.id)).unzip();
         let left_out: BTreeMap<(i64, i64), String> = sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT l.source_table_id, l.source_row_id, s.name
              FROM connect_tables_left_out l
