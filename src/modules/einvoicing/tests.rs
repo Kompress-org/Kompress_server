@@ -3224,15 +3224,11 @@ pub(super) mod database {
             kept.problems
         );
         let ids = inserted(&credit_note);
-        assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
+        let header = row(RECEIVED, ids[RECEIVED][0]).await;
+        assert_eq!(header["Type code"], "381");
+        assert!(!header["Due date"].is_empty());
         let line = row("received_lines", ids["received_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
-        let payment = row(
-            "received_accounts",
-            ids["received_accounts"][0],
-        )
-        .await;
-        assert!(!payment["Due date"].is_empty());
 
         // Peppol wants every amount in the document currency.
         let mixed = FULL_INVOICE
