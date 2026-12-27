@@ -1583,7 +1583,7 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
 
 const RECEIVED_COLUMNS: &str =
     "id, (SELECT name FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS channel_name,
-     provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+     provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, xml,
      (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id,
      (SELECT table_id FROM xml_imports WHERE xml_imports.id = import_id) AS imported_table,
      (SELECT protocol FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_protocol,
@@ -1597,7 +1597,11 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
     let provider_updated_at: Option<jiff_sqlx::Timestamp> = row.get("provider_updated_at");
+    let xml: &str = row.get("xml");
+    let (supplier_name, total) = super::received::header(xml);
     Ok(api::ReceivedDocument {
+        supplier_name,
+        total,
         id: row.get("id"),
         channel: row.get("channel_name"),
         provider_document_id: row.get("provider_document_id"),
@@ -1611,7 +1615,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         sender_participant_id: field("senderParticipantId"),
         receiver_participant_id: field("receiverParticipantId"),
         xml_sha256: row.get("xml_sha256"),
-        xml_bytes: row.get("xml_bytes"),
+        xml_bytes: xml.len() as i64,
         archive_id: row.get("archive_id"),
         received_at: received_at.to_jiff().to_string(),
         answer_summary: super::answers::summary(row, received_at.to_jiff())?,
@@ -1627,14 +1631,13 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
 // together, even on a full page of receipts.
 async fn current_documents(
     connection: &mut PgConnection,
-    rows: &[sqlx::postgres::PgRow],
+    rows: Vec<(Option<i64>, api::ReceivedDocument)>,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let mut documents = Vec::with_capacity(rows.len());
     let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
-    for row in rows {
-        let document = received_document(row)?;
-        if let Some(record) = document.record_id {
-            groups.entry(row.get("imported_table")).or_default().push((documents.len(), record));
+    for (table, document) in rows {
+        if let (Some(table), Some(record)) = (table, document.record_id) {
+            groups.entry(table).or_default().push((documents.len(), record));
         }
         documents.push(document);
     }
@@ -1711,7 +1714,7 @@ pub(super) async fn received_summary(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(current_documents(connection, &[row]).await?.remove(0))
+    Ok(current_documents(connection, vec![(row.get("imported_table"), received_document(&row)?)]).await?.remove(0))
 }
 
 /// Up to `limit` received documents older than `before_id` (any when None),
@@ -1728,8 +1731,16 @@ pub(super) async fn received_page(
         query.push(" AND id < ").push_bind(id);
     }
     query.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
-    let rows = query.build().fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    current_documents(connection, &rows).await
+    // Stream the originals. A page may contain many multi-megabyte attachments.
+    use futures::TryStreamExt;
+    let mut summaries = Vec::new();
+    {
+        let mut rows = query.build().fetch(&mut *connection);
+        while let Some(row) = rows.try_next().await.map_err(crate::error::database)? {
+            summaries.push((row.get("imported_table"), received_document(&row)?));
+        }
+    }
+    current_documents(connection, summaries).await
 }
 
 /// One received document and its XML.
@@ -1739,7 +1750,7 @@ pub(crate) async fn received_with_xml(
     id: i64,
 ) -> Result<Option<api::GetReceivedDocumentResponse>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS}, xml FROM e_inbox WHERE channel_id = $1 AND id = $2"
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)
@@ -1747,7 +1758,7 @@ pub(crate) async fn received_with_xml(
     .await
     .map_err(crate::error::internal)?;
     let Some(row) = row else { return Ok(None) };
-    let document = current_documents(connection, std::slice::from_ref(&row)).await?.remove(0);
+    let document = current_documents(connection, vec![(row.get("imported_table"), received_document(&row)?)]).await?.remove(0);
     let xml: String = row.get("xml");
     verify_xml(&xml, &document.xml_sha256)?;
     let evidence_json = if channel.protocol == Protocol::Ipostar {

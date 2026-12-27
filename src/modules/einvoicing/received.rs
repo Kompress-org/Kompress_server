@@ -22,6 +22,40 @@ pub(super) fn number(xml: &str) -> Option<String> {
     super::ubl::Node(&document).value("ID").ok().map(str::to_owned)
 }
 
+/// Use the supplier and gross total from the original, including when no
+/// import succeeded. A mismatched currency must never relabel the amount.
+pub(super) fn header(xml: &str) -> (String, Option<common::proto::kompress::common::Money>) {
+    let Ok(document) = crate::modules::xml::parse(xml) else { return Default::default() };
+    let root = super::ubl::Node(&document);
+    let seller = root.one(CAC, "AccountingSupplierParty").and_then(|seller| seller.one(CAC, "Party"))
+        .and_then(|party| {
+            party.one(CAC, "PartyLegalEntity").and_then(|entity| entity.value("RegistrationName"))
+                .or_else(|_| party.one(CAC, "PartyName").and_then(|name| name.value("Name")))
+        }).unwrap_or_default();
+    let total = (|| {
+        let amount = root.one(CAC, "LegalMonetaryTotal").ok()?.one(CBC, "TaxInclusiveAmount").ok()?;
+        let (_, currency) = amount.0.attributes.iter()
+            .find(|(name, _)| name.namespace.is_none() && name.local == "currencyID")?;
+        if root.value("DocumentCurrencyCode").ok()? != currency.as_str() {
+            return None;
+        }
+        let money = common::iso_money::money_from_strings(currency, amount.text().ok()?).ok()?;
+        Some(money_to_proto(&money))
+    })();
+    (seller.to_owned(), total)
+}
+
+#[test]
+fn original_supplier_and_total_keep_their_currency() {
+    let xml = super::tests::database::FULL_INVOICE;
+    let (supplier, amount) = header(&xml.replace(">135.30</cbc:TaxInclusiveAmount>", ">135.3</cbc:TaxInclusiveAmount>"));
+    assert_eq!(supplier, "Seller s.r.o.");
+    let amount = amount.unwrap();
+    assert_eq!((amount.amount.as_str(), amount.currency.as_str()), ("135.30", "EUR"));
+    assert!(header(&xml.replace("TaxInclusiveAmount currencyID=\"EUR\"", "TaxInclusiveAmount currencyID=\"USD\"")).1.is_none());
+    assert_eq!(header("<Invoice/>"), Default::default());
+}
+
 /// A reviewer can read the source table without access to the inbox.
 async fn readable(connection: &mut PgConnection, role: &str, table: i64) -> Result<bool, Status> {
     match crate::auth::rbac::authorize_catalogue_read_on(connection, role, table).await {
