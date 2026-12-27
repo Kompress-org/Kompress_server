@@ -504,11 +504,24 @@ impl<'a> Store<'a> {
         .ok_or_else(missing)
     }
 
+    pub async fn linked_record(&mut self, table: i64, row: i64) -> Result<Option<api::LinkedRecord>> {
+        // Retired rows still count towards ownership but stay out of the list.
+        if self.get_by_id(table, row, false).await?.is_none() {
+            return Ok(None);
+        }
+        let name = self.relation(table).await?.source.relation.clone();
+        Ok(Some(api::LinkedRecord {
+            table: Some(api::Table { id: table, name, global: false }),
+            row,
+            display: self.label(table, row).await?,
+        }))
+    }
+
     pub async fn label(&mut self, table: i64, id: i64) -> Result<String> {
         if let Some(label) = self.labels.get(&(table, id)) {
             return Ok(label.clone());
         }
-        if self.checked_labels.insert(table) {
+        if !self.checked_labels.contains(&table) {
             let mut pending = vec![table];
             for _ in 0..link_paths::MAX_DEPTH {
                 let targets: Vec<i64> = sqlx::query_scalar(
@@ -529,6 +542,7 @@ impl<'a> Store<'a> {
                 }
                 pending = targets;
             }
+            self.checked_labels.insert(table);
         }
         let relation = self.relation(table).await?;
         let mut labels = link_paths::label_rows(

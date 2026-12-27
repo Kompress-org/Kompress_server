@@ -24,6 +24,8 @@ struct Track {
 pub(super) struct Document {
     pub summary: api::Source,
     waits_in_later_year: bool,
+    // (row, table) to the link columns of this connection that point at the root.
+    root_links: BTreeMap<(i64, i64), BTreeSet<i64>>,
     linked: Vec<Record>,
     children: BTreeMap<Vec<i64>, Vec<Record>>,
     states: BTreeMap<(i64, i64), api::RowState>,
@@ -150,6 +152,37 @@ impl Document {
             .get(&(row.table, row.id))
             .copied()
             .unwrap_or(api::RowState::Waiting)
+    }
+
+    // The one active row this group has already taken. With several, nobody knows which one.
+    pub async fn linked_main(&self, store: &mut Store<'_>, group: &api::Group) -> Result<Option<Record>> {
+        let Some(back) = &group.link_back else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (&(row, table), columns) in &self.root_links {
+            if !columns.contains(&back.id) {
+                continue;
+            }
+            if let Some(record) = store.get_by_id(table, row, false).await?
+                && found.replace(record).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(found)
+    }
+
+    async fn list_records(&mut self, store: &mut Store<'_>) -> Result<()> {
+        for &(row, table) in self.root_links.keys() {
+            match store.linked_record(table, row).await {
+                Ok(Some(record)) => self.summary.records.push(record),
+                Ok(None) => {}
+                Err(error) if error.code() == Code::PermissionDenied => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     pub fn check_owner(&self) -> Result<()> {
@@ -340,6 +373,20 @@ impl Scope {
                 }
                 continue;
             }
+            let own = groups.iter().any(|g| {
+                g.each.is_none() && g.link_back.as_ref().is_some_and(|back| back.id == track.back.id)
+            });
+            if own && !self.definition.follow {
+                let table = need(&track.back.table)?.id;
+                let sql = format!("SELECT id FROM ({links}) links WHERE source_id = $1");
+                for row in sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))
+                    .bind(root.id).fetch_all(&mut *store.db).await.map_err(database)?
+                {
+                    doc.root_links.entry((row, table)).or_default().insert(track.back.id);
+                    doc.states.insert((root.table, root.id), api::RowState::Linked);
+                }
+                continue;
+            }
             let rows = doc.path_rows(root, track.path.iter());
             if rows.is_empty() {
                 continue;
@@ -428,18 +475,24 @@ impl Scope {
         store: &mut Store<'_>,
         request: &api::SourcesRequest,
     ) -> Result<api::Sources> {
-        let limit = if request.limit <= 0 {
+        let by_id = !request.ids.is_empty();
+        let limit = if request.ids.len() > 500 {
+            return Err(invalid());
+        } else if by_id {
+            request.ids.len()
+        } else if request.limit <= 0 {
             100
         } else {
             request.limit.min(500) as usize
         };
         let mut out = api::Sources::default();
-        let mut before = request.before;
+        let mut before = if by_id { 0 } else { request.before };
         loop {
             let page = store
                 .rows(
                     need(&self.definition.source)?.id,
                     Filter {
+                        ids: request.ids.clone(),
                         tests: self.conditions.clone(),
                         filled: self.filled.clone(),
                         page: Some((before, limit + 1)),
@@ -449,7 +502,12 @@ impl Scope {
                 .await?;
             for root in &page {
                 before = root.id;
-                let doc = self.document(store, root, true, None).await?;
+                let mut doc = self.document(store, root, true, None).await?;
+                if by_id {
+                    doc.list_records(store).await?;
+                    out.sources.push(doc.summary);
+                    continue;
+                }
                 let row = doc.summary;
                 if request.waiting_only
                     && (doc.waits_in_later_year

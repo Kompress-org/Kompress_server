@@ -4,6 +4,8 @@ Select **Receive now** to collect invoices from the current [digital postman](ei
 
 The profile's received invoice or credit note mapping writes ordinary rows to `received_invoices` and its linked tables. Choose **Open record** to see the imported invoice or **Original XML** to see what the provider sent. The original is automatically archived even if the import fails.
 
+Under **In your tables**, the received list shows which invoices still need review, how many parts are already linked or left out, and a link to the bill when you can open it. If you linked a bill by hand, choose **Finish** to review the remaining rows, including any VAT rows already on that bill. Nothing changes until you allow the review. **Answer to the supplier** shows what was communicated to the supplier. Answering does not change your tables.
+
 Each new provider ID on a channel gets its own receipt, import and archive entry, even when the XML is identical. Importing the same file by hand also creates a new record.
 
 **Received** and the review beside **Allow** show a warning when another live record has the same seller and document number. Kompress compares the seller’s electronic address, its scheme and the document number. It ignores case and surrounding spaces in all three fields. A blank field prevents a match. The date and amount can differ. Use **Open record** in the warning to compare the other document. You can still continue. Both records show the warning, which disappears on the next read after the other record is deleted.
