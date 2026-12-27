@@ -2784,6 +2784,7 @@ server-period-date-column = Vyberte sloupec s datem z tabulky tohoto profilu.
 server-period-provider = Pro ochranu řádků v uzavřených obdobích zapněte v tomto profilu účetnictví.
 server-period-date-remove = Před odstraněním sloupce s datem zrušte pravidlo pro uzavřená období.
 server-period-row-closed = Období od { $start } do { $end } je uzavřené. Zadejte datum v otevřeném období nebo uzavřené období znovu otevřete.
+server-period-row-year-closed = Účetní rok od { $start } do { $end } je uzavřený. Před přidáním, změnou nebo odstraněním řádku ho znovu otevřete.
 server-lifecycle-policy-invalid = Neplatná politika životního cyklu: { $detail }
 server-lifecycle-policy-review = Tato tabulka má nekompatibilní nastavení záznamů. Požádejte správce, aby zkontroloval nastavení uvedená v protokolu serveru.
 server-owner-link = Vyberte přímý odkaz mezi uživatelskými tabulkami ve stejném profilu nebo mezi dvěma globálními uživatelskými tabulkami.

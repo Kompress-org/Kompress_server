@@ -1243,18 +1243,24 @@ async fn ensure_profile_date_mutable(
             }
         }
         DateChange::Table(dates) => {
-            for (_, _, start, end, status) in periods {
+            for (_, financial_year_id, start, end, status) in periods {
                 if status != PeriodStatus::Closed {
                     continue;
                 }
                 let (start, end) = (start.to_jiff(), end.to_jiff());
-                if dates.contains(&None) || dates.range(Some(start)..=Some(end)).next().is_some() {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition,
-                        "server-period-row-closed",
-                        &[("start", start.to_string()), ("end", end.to_string())],
-                    ));
-                }
+                let message = if financial_year_id.is_none() {
+                    // Closing the profile's year protects even movements dated outside it.
+                    "server-period-row-year-closed"
+                } else if dates.contains(&None) || dates.range(Some(start)..=Some(end)).next().is_some() {
+                    "server-period-row-closed"
+                } else {
+                    continue;
+                };
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    message,
+                    &[("start", start.to_string()), ("end", end.to_string())],
+                ));
             }
         }
     }

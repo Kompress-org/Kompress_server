@@ -2784,6 +2784,7 @@ server-period-date-column = Válasszon dátumoszlopot a profil egyik táblájáb
 server-period-provider = A lezárt időszakok sorainak védelméhez kapcsolja be a könyvelést ebben a profilban.
 server-period-date-remove = A dátumoszlop eltávolítása előtt törölje a lezárt időszakokra vonatkozó szabályt.
 server-period-row-closed = A(z) { $start } és { $end } közötti időszak le van zárva. Adjon meg egy nyitott időszakba eső dátumot, vagy nyissa meg újra a lezárt időszakot.
+server-period-row-year-closed = A { $start } és { $end } közötti üzleti év le van zárva. Sor hozzáadása, módosítása vagy törlése előtt nyissa meg újra az üzleti évet.
 server-lifecycle-policy-invalid = Érvénytelen életciklus-szabály: { $detail }
 server-lifecycle-policy-review = A tábla rekordbeállításai nem kompatibilisek. Kérje meg a rendszergazdát, hogy ellenőrizze a kiszolgáló naplójában jelzett beállításokat.
 server-owner-link = Válasszon közvetlen hivatkozást egy profilon belüli két felhasználói tábla vagy két globális felhasználói tábla között.
