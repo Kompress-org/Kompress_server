@@ -895,9 +895,10 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     let delivery: i64 = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
              idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, sandbox)
-         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', '{}', 'tested', $4, '82', '<Invoice/>', true)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', $5, 'tested', $4, '82', '<Invoice/>', true)
          RETURNING id",
     ).bind(schema).bind(channel.id).bind(channel.table_id).bind(sha256_hex(b"<Invoice/>"))
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id}))
         .fetch_one(&pool).await.unwrap();
     sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = TRUE WHERE id = $1")
         .bind(channel.id).execute(&pool).await.unwrap();
@@ -921,10 +922,36 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     digital_postman::IPOSTAR_TRANSPORT.scope(historical, async {
-        for (request, expected) in [(input, "%PDF-1.7 received"), (sent, "%PDF-1.7 sent")] {
+        for (request, expected) in [(input.clone(), "%PDF-1.7 received"), (sent.clone(), "%PDF-1.7 sent")] {
             let file = server.get_invoice_pdf(user_request(actor, request)).await.unwrap().into_inner();
             assert_eq!(file.pdf, expected.as_bytes());
         }
+    }).await;
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        for field in ["protocol", "endpoint", "participant_id"] {
+            let route = serde_json::json!({
+                "protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id,
+                (field): "foreign",
+            });
+            sqlx::query("UPDATE einvoicing_deliveries SET route = $1 WHERE id = $2")
+                .bind(route).bind(delivery).execute(&pool).await.unwrap();
+            let error = server.get_invoice_pdf(user_request(actor, sent.clone())).await.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        }
+        sqlx::query("UPDATE e_inbox SET receiver = '0245:1111111111' WHERE id = $1")
+            .bind(inbox).execute(&pool).await.unwrap();
+        let history = api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id: inbox };
+        let error = server.get_download_history(user_request(actor, history.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        let error = server.get_invoice_pdf(user_request(actor, input.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+
+        sqlx::query("UPDATE einvoicing_channels SET protocol = 'sapi_sk', credentials = '{}' WHERE id = $1")
+            .bind(channel.id).execute(&pool).await.unwrap();
+        let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
+        assert!(error.message().contains("does not provide PDFs"));
+        let error = server.get_download_history(user_request(actor, history)).await.unwrap_err();
+        assert!(error.message().contains("does not provide download history"));
     }).await;
 }
 
@@ -1007,4 +1034,102 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     let record = document.record_id.unwrap();
     let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
     assert_eq!(review[&record], document.warnings);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool) {
+    use api::{einvoicing_server::Einvoicing, lookup_participant_request::Target};
+    use crate::auth::rbac;
+    fn directory(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
+            "/api/v1/participants/2020123456" => r#"{"peppolId":"0245:2020123456","registered":false,
+                "receivesInvoices":false,"checkedAt":"2026-12-05T18:00:00Z"}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "ipk_mock_only").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    let lookup = |target| user_request(actor, api::LookupParticipantRequest {
+        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
+        target: Some(target),
+    });
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        for target in [Target::ParticipantId("2020123456".into()), Target::IssuedRecord(1)] {
+            let error = server.lookup_participant(lookup(target)).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::PermissionDenied);
+        }
+    }).await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'update')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
+        server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap();
+    assert_eq!(result.into_inner().registered, Some(false));
+}
+
+#[sqlx::test(migrations = false)]
+async fn receive_finishes_the_page_before_limited_warning_details(pool: sqlx::PgPool) {
+    use reqwest::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static XML: AtomicUsize = AtomicUsize::new(0);
+
+    fn reply(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#.to_owned(),
+            "/api/v1/inbox" => r#"{"documents":[
+                {"id":73,"updated_at":"2026-12-01T10:00:00Z"},
+                {"id":74,"updated_at":"2026-12-01T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-01T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"first"}"#.to_owned(),
+            "/api/v1/inbox/73/evidence" | "/api/v1/inbox/74/evidence" | "/api/v1/inbox/75/evidence" =>
+                r#"{"direction":"inbound","sender_id":"0245:2020123456","receiver_id":"0245:2020654321","simulated":true}"#.to_owned(),
+            "/api/v1/inbox/73/xml" | "/api/v1/inbox/74/xml" | "/api/v1/inbox/75/xml" => {
+                let n = XML.fetch_add(1, Ordering::SeqCst);
+                super::FULL_INVOICE.replace("INV-7", &format!("INV-{n}"))
+            }
+            "/api/v1/inbox/73" => {
+                assert_eq!(XML.load(Ordering::SeqCst), 3);
+                r#"{"id":73,"warnings":[{"code":"new_supplier","message":"New"}]}"#.to_owned()
+            }
+            "/api/v1/inbox/74" => return (StatusCode::FORBIDDEN, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        };
+        (StatusCode::OK, body)
+    }
+    fn limited(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/account" => reply(path, None),
+            "/api/v1/inbox" => (StatusCode::OK, r#"{"documents":[
+                {"id":74,"updated_at":"2026-12-02T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-02T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"second"}"#.into()),
+            "/api/v1/inbox/74" => (StatusCode::TOO_MANY_REQUESTS, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        }
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:2020654321", "ipk_mock_only").await;
+    let input = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+    let receive = || receive_documents(&db, actor, &input);
+    let first = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive()).await.unwrap();
+    assert_eq!(first.documents.len(), 3);
+    assert_eq!(first.documents[0].warnings.len(), 1);
+    assert!(first.warning_notice.contains("403") && first.failures.is_empty() && !first.has_more);
+    let second = digital_postman::IPOSTAR_TRANSPORT.scope(limited, receive()).await.unwrap();
+    assert!(second.warning_notice.contains("429") && second.failures.is_empty() && !second.has_more);
+    assert!(second.documents.is_empty());
 }

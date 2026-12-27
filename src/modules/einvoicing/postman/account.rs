@@ -99,7 +99,7 @@ pub(in crate::modules::einvoicing) async fn page(
     if incomplete {
         tracing::warn!(fields=?page.fields, "Partial postman account answer");
     }
-    let mut result = api::AccountPage { entries, incomplete, ..Default::default() };
+    let mut result = api::AccountPage { entries, incomplete, has_more: page.has_more, ..Default::default() };
     if section == AccountSection::Credit {
         let last = sqlx::query_as::<_, (serde_json::Value, jiff_sqlx::Timestamp)>(
             "SELECT route->'billing', created_at FROM einvoicing_deliveries

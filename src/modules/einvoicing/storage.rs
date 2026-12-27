@@ -1268,16 +1268,39 @@ struct DeliveryRow {
 }
 
 fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
-    if protocol == Protocol::Ipostar && http == 402 {
-        return "Credit has run out. Top up the account before sending.".into();
-    }
-    if protocol == Protocol::Ipostar && http == 403 {
-        return "The provider denied sending. Check the key’s permissions, sender, plan and credit.".into();
+    if protocol.postman().capabilities().credit && matches!(http, 402 | 403) {
+        // Only explain the saved diagnostic. It never determines the delivery state.
+        let code = response.strip_prefix("HTTP 403: ").unwrap_or(&response).split_whitespace().next();
+        let advice = match (http, code) {
+            (402, _) => "Credit has run out. Top up the account before sending.",
+            (403, Some("NO_SEND_PLAN")) => "Your plan does not allow sending. Ask the account owner to enable it.",
+            (403, Some("NOT_AUTHORIZED_PARTICIPANT")) => "This key cannot send for this participant. Check the sender’s Peppol ID and the key’s permissions.",
+            _ => "The provider denied sending. Ask the account owner to check the key’s permissions and plan.",
+        };
+        return if response.is_empty() { advice.into() } else { format!("{advice} ({response})") };
     }
     if status == DeliveryStatus::Rejected && protocol == Protocol::Ipostar && http == 409 && !provider_id.is_empty() {
         crate::i18n::text("server-postman-number-taken")
     } else {
         response
+    }
+}
+
+#[test]
+fn credit_guidance_retains_the_original_refusal_and_delay() {
+    let explain = |protocol, status, message: &str| {
+        delivery_response(DeliveryStatus::Rejected, protocol, status, "", message.into())
+    };
+    for (http, reason, advice) in [
+        (402, "HTTP 402 Payment Required", "Top up"),
+        (403, "HTTP 403: NO_SEND_PLAN", "enable"),
+        (403, "HTTP 403: NOT_AUTHORIZED_PARTICIPANT", "Peppol ID"),
+        (403, "HTTP 403 Forbidden", "permissions"),
+    ] {
+        let saved = super::retry_message(reason.into(), Some(30));
+        let shown = explain(Protocol::Ipostar, http, &saved);
+        assert!(shown.contains(advice) && shown.contains(&saved), "{shown}");
+        assert_eq!(explain(Protocol::SapiSk, http, &saved), saved);
     }
 }
 

@@ -117,9 +117,9 @@ pub(in crate::modules::einvoicing) async fn lookup(
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
             Status::invalid_argument("Enter a Peppol ID or Slovak tax number.")
         } else if error.retryable || error.kind == digital_postman::FailureKind::InvalidResponse {
-            Status::failed_precondition(
-                "The recipient’s status is unknown. Please try again later.",
-            )
+            let mut error = error;
+            error.message = format!("The recipient’s status is unknown. Please try again later. ({})", error.message);
+            super::super::provider_status(error)
         } else {
             provider_failed(error)
         }

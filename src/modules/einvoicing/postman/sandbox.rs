@@ -66,12 +66,17 @@ pub(in crate::modules::einvoicing) async fn add(
             400 | 413 => Status::invalid_argument(
                 "Choose a UBL invoice or credit note up to 5 MB. Check the supplier’s electronic address.",
             ),
-            429 => Status::resource_exhausted(
-                "Try again later. A sandbox accepts up to 500 test documents per day.",
-            ),
+            429 => {
+                let mut error = error;
+                error.message = format!("A sandbox accepts up to 500 test documents per day. ({})", error.message);
+                super::super::provider_status(error)
+            }
             _ if error.kind == FailureKind::Configuration => sandbox_only(),
-            _ if matches!(error.kind, FailureKind::Unavailable | FailureKind::InvalidResponse) =>
-                Status::failed_precondition("The postman did not confirm the test. Choose Receive now before trying again."),
+            _ if matches!(error.kind, FailureKind::Unavailable | FailureKind::InvalidResponse) => {
+                let mut error = error;
+                error.message = format!("The postman did not confirm the test. Choose Receive now before trying again. ({})", error.message);
+                super::super::provider_status(error)
+            }
             _ => provider_failed(error),
         }
     })?;

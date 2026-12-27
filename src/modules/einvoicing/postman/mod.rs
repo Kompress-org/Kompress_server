@@ -201,8 +201,10 @@ pub(super) async fn probe(channel: &Channel) -> Result<api::TestChannelResponse,
                 && failure.kind == digital_postman::FailureKind::AccountMismatch
                 && !channel.participant_id.is_empty() {
                 crate::i18n::status(Code::FailedPrecondition, "server-postman-id")
-            } else {
+            } else if channel.protocol.postman().capabilities().credit {
                 provider_failed(failure)
+            } else {
+                super::provider_status(failure)
             }
         })?;
     Ok(api::TestChannelResponse {
