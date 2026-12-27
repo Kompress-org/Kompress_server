@@ -1,4 +1,4 @@
-use super::{Reply, json, mock, test_provider};
+use super::{Reply, json as response, mock, test_provider};
 use crate::{Approval, Kind, answers::*};
 use serde_json::json;
 
@@ -13,8 +13,8 @@ fn answer(status: AnswerStatus) -> Answer {
 #[tokio::test]
 async fn approval_and_response_are_exclusive() {
     let (url, calls) = mock(vec![
-        json(r#"{"id":1234,"approval":"approved","approvalBy":"majiteľ (API)","approvalAt":"2026-11-30T09:15:00Z","approvalNote":null,"response":{"status":"QUEUED"}}"#),
-        json(r#"{"id":1235,"approval":"rejected","response":{"status":"SENT","id":88,"message_id":"7f3c…","message":"Odpoveď dodávateľovi cez Peppol je odoslaná."}}"#),
+        response(r#"{"id":1234,"approval":"approved","approvalBy":"majiteľ (API)","approvalAt":"2026-11-30T09:15:00Z","approvalNote":null,"response":{"status":"QUEUED"}}"#),
+        response(r#"{"id":1235,"approval":"rejected","response":{"status":"SENT","id":88,"message_id":"7f3c…","message":"Odpoveď dodávateľovi cez Peppol je odoslaná."}}"#),
         Reply(202, "", r#"{"status":"SENT"}"#),
         Reply(202, "", r#"{"status":"SANDBOX"}"#),
     ]).await;
@@ -88,11 +88,11 @@ async fn approval_and_response_are_exclusive() {
 async fn saved_approval_survives_unsent_notification() {
     use AnswerDelivery::*;
     let (url, calls) = mock(vec![
-        json(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"not_supported"}}"#),
-        json(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"not_peppol"}}"#),
-        json(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"unavailable"}}"#),
-        json(r#"{"id":1,"approval":"approved","response":{"status":"FAILED"}}"#),
-        json(r#"{"id":1,"approval":"approved","response":{"status":"unexpected"}}"#),
+        response(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"not_supported"}}"#),
+        response(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"not_peppol"}}"#),
+        response(r#"{"id":1,"approval":"approved","response":{"status":"NOT_SENT","error":"unavailable"}}"#),
+        response(r#"{"id":1,"approval":"approved","response":{"status":"FAILED"}}"#),
+        response(r#"{"id":1,"approval":"approved","response":{"status":"unexpected"}}"#),
     ]).await;
     for expected in [NotSupported, NotPeppol, Unavailable, Failed, Unknown] {
         let outcome = test_provider(&url)
@@ -145,11 +145,11 @@ async fn silent_decision_and_complete_history_only() {
     assert!(Kind::Ipostar.capabilities().invoice_answers);
     // History fixture is an assumption, not a published example.
     let (url, calls) = mock(vec![
-        json(r#"{"id":7,"approval":"pending"}"#),
-        json(r#"{"responses":[{"id":88,"response_code":"RE","reason_code":"REF","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]}"#),
-        json(r#"{"responses":[],"hasMore":true}"#),
-        json(r#"{"responses":[{"id":88,"status":"SENT"}]}"#),
-        json(r#"{"id":8,"approval":"pending"}"#),
+        response(r#"{"id":7,"approval":"pending"}"#),
+        response(r#"{"responses":[{"id":88,"response_code":"RE","reason_code":"REF","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]}"#),
+        response(r#"{"responses":[],"hasMore":true}"#),
+        response(r#"{"responses":[{"id":88,"status":"SENT"}]}"#),
+        response(r#"{"id":8,"approval":"pending"}"#),
     ]).await;
     let provider = test_provider(&url);
     assert_eq!(
