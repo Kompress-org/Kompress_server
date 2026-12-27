@@ -499,6 +499,7 @@ async fn row_state(
 
 /// A final option is reserved to the operation which actually issues the document.
 /// The permission exists only while polling that one posting in its transaction.
+#[derive(PartialEq, Eq)]
 pub(crate) struct FinalPosting {
     pub root: (i64, i64),
     pub writer: (i64, i64),
@@ -508,6 +509,7 @@ pub(crate) struct FinalPosting {
 
 tokio::task_local! {
     pub(crate) static FINAL_POSTING: FinalPosting;
+    pub(crate) static ACCEPTED_POSTINGS: Vec<FinalPosting>;
 }
 
 pub(crate) async fn seal_after_posting(
@@ -525,7 +527,7 @@ pub(crate) async fn seal_after_posting(
         lock_level: RowLockLevel::Sealed,
         locked_columns: Vec::new(),
         locked_by: (!actor.is_nil()).then_some(actor),
-        reason: crate::i18n::text("server-document-closed"),
+        reason: crate::i18n::text("server-record-closed"),
     }).await?;
     record_seal(tx, &source, table, row).await
 }

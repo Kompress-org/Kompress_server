@@ -42,14 +42,7 @@
                     "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_potvrdenia"}}},
                     "lock_empty": true
                   },
-                  {
-                    "column": {"name": "Prijima eFakturu"},
-                    "value": {
-                      "kind": {
-                        "First": {"values": [{"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Prijima eFakturu"}}}, {"kind": {"Fixed": {"kind": {"Boolean": true}}}}]}
-                      }
-                    }
-                  },
+                  {"column": {"name": "Prijima eFakturu"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Prijima eFakturu"}}}, "lock_empty": true},
                   {"column": {"name": "C.Faktury"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}}, "lock_empty": true}
                 ]
               }
@@ -59,6 +52,7 @@
       },
       {
         "name": "Drafts",
+        "seal_source": true,
         "source": {"name": "Zakazka"},
         "follow": true,
         "conditions": [{"column": {"name": "Stav"}, "values": ["k"]}],
@@ -146,13 +140,13 @@
         {
           "column": "Stav",
           "enforcement": "overridable",
-          "script": "(if (has-var? \"Datum_dodania\") (if (and (has-var? \"Datum_vystavenia\") (has-var? \"Datum_splatnosti\")) (if (steel_get_column \"Prijima eFakturu\") \"k\" \"f\") \"v\") (if (has-var? \"Datum_potvrdenia\") \"p\" \"e\"))",
+          "script": "(if (has-var? \"Datum_dodania\") (if (and (has-var? \"Datum_vystavenia\") (has-var? \"Datum_splatnosti\")) (if (has-var? \"Prijima eFakturu\") (if (steel_get_column \"Prijima eFakturu\") \"k\" \"f\") \"k\") \"v\") (if (has-var? \"Datum_potvrdenia\") \"p\" \"e\"))",
           "description": "Dátumy na zákazke určia stav. Ručná voľba platí až do obnovenia automatického výpočtu."
         },
         {
           "column": "Datumy_zakazky",
-          "script": "(if (member (steel_get_column \"Stav\") (list \"k\" \"f\")) (if (has-var? \"Datum_dodania\") (if (has-var? \"Datum_vystavenia\") (if (has-var? \"Datum_splatnosti\") (if (has-var? \"C.Faktury\") \"ano\" \"Chýba C.Faktury\") \"Chýba Datum_splatnosti\") \"Chýba Datum_vystavenia\") \"Chýba Datum_dodania\") \"ano\")",
-          "description": "Pri fakturácii treba vyplniť dátum dodania, vystavenia a splatnosti aj číslo faktúry. Pri chybe sa zobrazí prvé prázdne pole."
+          "script": "(if (member (steel_get_column \"Stav\") (list \"k\" \"f\")) (if (has-var? \"Datum_dodania\") (if (has-var? \"Datum_vystavenia\") (if (has-var? \"Datum_splatnosti\") (if (has-var? \"C.Faktury\") (if (string=? (trim (steel_get_column \"C.Faktury\")) \"\") \"Chýba C.Faktury\" \"ano\") \"Chýba C.Faktury\") \"Chýba Datum_splatnosti\") \"Chýba Datum_vystavenia\") \"Chýba Datum_dodania\") \"ano\")",
+          "description": "V tabuľke Zakazka vyplňte dátum dodania (Datum_dodania), vystavenia (Datum_vystavenia), splatnosti (Datum_splatnosti) a číslo faktúry (C.Faktury). Samotné medzery nestačia."
         }
       ],
       "validations": [

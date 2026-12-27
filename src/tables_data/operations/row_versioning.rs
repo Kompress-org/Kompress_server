@@ -730,6 +730,57 @@ pub async fn row_has_lookup_references(
         .is_empty())
 }
 
+/// On a refused delete, identify a live reference only if the caller can read both records.
+pub(super) async fn lookup_refusal(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: &PgPool,
+    target: &ResolvedTable,
+    row: i64,
+    actor: Option<Uuid>,
+) -> Result<Status, Status> {
+    let generic = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-has-lookup-references");
+    let Some(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+        .bind(actor).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+    else { return Ok(generic()) };
+    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    let ids = std::iter::once(target.table_definition_id)
+        .chain(links.iter().map(|link| link.source_table_id)).collect::<Vec<_>>();
+    let visible = crate::auth::rbac::guard::readable_table_definitions(pool, &role, &ids).await?;
+    if !visible.contains(&target.table_definition_id) {
+        return Ok(generic());
+    }
+    for link in links {
+        if link.mode != common::proto::kompress::table_definition::LinkMode::Lookup
+            || !visible.contains(&link.source_table_id)
+        {
+            continue;
+        }
+        let sql = format!("SELECT id FROM {} WHERE {} = $1 AND NOT deleted ORDER BY id LIMIT 1",
+            link.read_source, quote(&link.link_column));
+        let Some(id) = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(row).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        else { continue };
+        let Some(table) = crate::catalog::repo::tables::name_by_id(&mut **tx, link.source_table_id)
+            .await.map_err(crate::error::database)?
+        else { continue };
+        // A linked caption could expose a third table that the caller cannot read.
+        let linked = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_definitions t
+             JOIN table_definition_columns c ON c.table_definition_id = t.id AND c.display_name = ANY(t.row_display_columns)
+             JOIN table_definition_links l ON l.column_id = c.id WHERE t.id = $1)",
+        ).bind(target.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+        let label = if linked {
+            format!("#{row}")
+        } else {
+            crate::catalog::shared::link_paths::row_label(tx, target.table_definition_id, row).await?
+        };
+        return Ok(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-row-held-by-record", &[
+            ("target", target.table_name.clone()), ("label", label), ("table", table), ("id", id.to_string()),
+        ]));
+    }
+    Ok(generic())
+}
+
 pub async fn row_version_has_references(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,

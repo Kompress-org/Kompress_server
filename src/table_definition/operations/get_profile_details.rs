@@ -388,13 +388,32 @@ pub async fn get_profile_details(
     let writers = sqlx::query_as::<_, (i64, String, bool)>(
         "SELECT source.id, target.field_type, EXISTS(
             SELECT 1 FROM table_scripts s WHERE s.table_definitions_id = source.table_definition_id
-              AND s.target_column = source.physical_name AND s.enforcement = 'overridable')
+              AND s.target_column = source.physical_name AND s.enforcement = $2)
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          WHERE posting.date_column_id IS NOT NULL AND source.table_definition_id = ANY($1)
            AND target.table_definition_id = ANY($1)",
+    ).bind(&visible_table_ids).bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
+        .fetch_all(db_pool).await.map_err(crate::error::internal)?;
+    // Only the labels for states already public on the target cross the visibility boundary.
+    let labels = sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT target.id, target.field_type, alias.canonical_value, alias.display_alias
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         JOIN column_option_value_aliases alias ON alias.column_id = posting.source_column_id
+         WHERE posting.date_column_id IS NOT NULL AND target.table_definition_id = ANY($1)
+           AND NOT EXISTS (SELECT 1 FROM table_definition_ledger_postings other
+                           WHERE other.target_column_id = target.id AND other.source_column_id <> posting.source_column_id)",
     ).bind(&visible_table_ids).fetch_all(db_pool).await.map_err(crate::error::internal)?;
+    let mut enum_labels = HashMap::<_, HashMap<_, _>>::new();
+    for (column, field, state, label) in labels {
+        let field = crate::table_definition::models::decode_field_type(&field, "field_type")
+            .map_err(crate::error::internal)?;
+        if field.enum_ledger_options().is_some_and(|options| options.position(&state).is_some()) {
+            enum_labels.entry(column).or_default().insert(state, label);
+        }
+    }
     let mut posting_options = HashMap::<_, Vec<_>>::new();
     let mut overridable_writers = std::collections::HashSet::new();
     for (writer, target, overridable) in writers {
@@ -619,6 +638,7 @@ pub async fn get_profile_details(
                             },
                             overridable_script: overridable_writers.contains(&column_id),
                             posting_options: posting_options.remove(&column_id).unwrap_or_default(),
+                            enum_labels: enum_labels.remove(&column_id).unwrap_or_default(),
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {

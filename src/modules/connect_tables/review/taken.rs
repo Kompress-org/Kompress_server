@@ -786,19 +786,23 @@ async fn prepare_or_seal(
                 .await?.ok_or_else(missing)?;
             let mut earlier = std::collections::HashMap::new();
             let mut document = Document::default();
+            let mut accepted = Vec::new();
             for group in &scope.definition.groups {
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
                     let table = need(&target.table)?;
                     let relation = store.relation(table.id).await?;
-                    let mut values = seal_values(target, &relation)?;
+                    let stored = seal_values(target, &relation)?;
+                    let mut values = stored.clone();
                     // The guard compares stored options. The ordinary row writer accepts public names.
+                    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
+                        &mut *store.db, table.id,
+                    ).await?;
                     for (id, value) in &mut values {
                         if let Cell::Text(stored) = value
-                            && let Some(alias) = sqlx::query_scalar::<_, String>(
-                                "SELECT display_alias FROM column_option_value_aliases WHERE column_id = $1 AND canonical_value = $2",
-                            ).bind(*id).bind(&*stored).fetch_optional(&mut *store.db).await.map_err(database)?
+                            && let Some(alias) = aliases.get(&relation.column(*id)?.display_name)
+                                .and_then(|names| names.get(stored))
                         {
-                            *stored = alias;
+                            stored.clone_from(alias);
                         }
                     }
                     if let Some(c) = &target.seal_date {
@@ -832,6 +836,14 @@ async fn prepare_or_seal(
                             }
                             id
                         };
+                        for (&column, value) in &stored {
+                            if let Cell::Text(value) = value {
+                                accepted.push(row_lifecycle::FinalPosting {
+                                    root: (root.table, root.id), writer: (table.id, id),
+                                    column, value: value.clone(),
+                                });
+                            }
+                        }
                         plan.edits.push(plan::Edit {
                             table: table.clone(),
                             row: Some(id),
@@ -853,8 +865,9 @@ async fn prepare_or_seal(
                 .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             unlock(tx, connection, taken.source).await?;
-            relations = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
-                FOLLOWING.try_with(Clone::clone).unwrap_or_default()).await?;
+            let write = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
+                FOLLOWING.try_with(Clone::clone).unwrap_or_default());
+            relations = row_lifecycle::ACCEPTED_POSTINGS.scope(accepted, write).await?;
             taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
             if scope.definition.seal_source {
                 row_lifecycle::seal_after_posting(

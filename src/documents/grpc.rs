@@ -417,10 +417,12 @@ impl DocumentDataServiceImpl {
                     .get(&snapshot.id)
                     .copied();
                 let closure = if snapshot.state == repo::DocumentState::Draft {
-                    let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
-                    let action = super::issue::action(&mut tx, &snapshot, false).await?;
-                    tx.commit().await.map_err(crate::error::database)?;
-                    action.map(|action| action.rule)
+                    // The preview is advisory. Issue always rechecks the rule in its own transaction.
+                    match self.db_pool.begin().await {
+                        Ok(mut tx) => super::issue::action(&mut tx, &snapshot, false)
+                            .await.ok().flatten().map(|action| action.rule),
+                        Err(_) => None,
+                    }
                 } else {
                     None
                 };

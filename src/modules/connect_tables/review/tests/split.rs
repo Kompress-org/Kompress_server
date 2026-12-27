@@ -363,10 +363,7 @@ async fn follow(pool: PgPool) {
         [money("10.50"), money("12.30"), money("5.00")]
     );
     let refusal = delete(&f, "review_weights", a).await.unwrap_err();
-    assert_eq!(
-        refusal.message(),
-        crate::i18n::text("server-row-has-lookup-references")
-    );
+    assert!(refusal.message().contains("review_shares"), "{refusal}");
     edit(
         &f,
         "review_weights",

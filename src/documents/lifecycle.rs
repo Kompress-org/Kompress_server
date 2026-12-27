@@ -157,7 +157,16 @@ pub(crate) async fn copy(
             *target_root,
         )
         .await?;
-        if let Some(rule) = super::issue::read(tx, context.source_schema_id, row.template_id).await? {
+        let writer = sqlx::query_scalar::<_, i64>(
+            "SELECT c.table_definition_id FROM active_templates a
+             JOIN doc_issue_rules r ON r.enabled_id = a.id
+             JOIN table_definition_columns c ON c.id = r.posting_column_id
+             WHERE a.schema_id = $1 AND a.template_id = $2",
+        ).bind(context.source_schema_id).bind(row.template_id)
+            .fetch_optional(&mut **tx).await.map_err(crate::error::database)?;
+        if writer.is_some_and(|id| context.table_id_map.contains_key(&id))
+            && let Some(rule) = super::issue::read(tx, context.source_schema_id, row.template_id).await?
+        {
             super::issue::set(tx, context.target_schema_id, row.template_id, Some(&rule)).await?;
         }
         super::blueprint::copy_bindings(tx, context, version).await?;
