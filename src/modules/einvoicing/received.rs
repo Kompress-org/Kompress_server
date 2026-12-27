@@ -189,35 +189,15 @@ pub(super) async fn warnings(
     const NUMBER: &str = "cbc:ID";
     const SELLER: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID";
     const SCHEME: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID";
-    let fields = mapped_fields(connection, table, &[NUMBER, SELLER, SCHEME, TOTAL]).await?;
-    if fields.is_empty() || !readable(connection, role, table).await? {
-        return Ok(Vec::new());
-    }
-    let columns = crate::catalog::repo::columns::by_table(&mut *connection, table).await?;
-    let column = |path: &str, kind: FieldType| {
-        let (_, id) = fields.iter().find(|(key, _)| key == path)?;
-        columns.iter().find(|c| c.id == *id && c.field_type == kind)
-    };
-    let text = |path: &str| column(path, FieldType::Text).map(|c| quote(&c.physical_name));
-    let (Some(number), Some(seller), Some(scheme)) = (text(NUMBER), text(SELLER), text(SCHEME)) else {
-        return Ok(Vec::new());
-    };
-    let total = if let Some(amount) = column(TOTAL, FieldType::Money)
-        && let Some(currency) = &amount.currency_column
-    {
-        format!("other.{}, other.{}", quote(&amount.physical_name), quote(currency))
-    } else {
-        "NULL::numeric, NULL::text".to_owned()
-    };
     let source = table_source::load(&mut *connection, table).await?;
     let inbox = crate::catalog::repo::tables::id_in_schema(&mut *connection, source.schema_id, super::RECEIVED_TABLE)
         .await.map_err(crate::error::database)?;
-    let show_date = match inbox {
+    let can_read_inbox = match inbox {
         Some(id) => readable(connection, role, id).await?,
         None => false,
     };
     let mut warnings = Vec::new();
-    if show_date {
+    if can_read_inbox {
         let rows = sqlx::query(
             "SELECT kept.record_id, inbox.metadata, inbox.provider_approval, answers.journal
              FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
@@ -236,6 +216,27 @@ pub(super) async fn warnings(
             }
         }
     }
+    // Only the comparison with other invoices depends on the current XML mapping.
+    let fields = mapped_fields(connection, table, &[NUMBER, SELLER, SCHEME, TOTAL]).await?;
+    if fields.is_empty() || !readable(connection, role, table).await? {
+        return Ok(warnings);
+    }
+    let columns = crate::catalog::repo::columns::by_table(&mut *connection, table).await?;
+    let column = |path: &str, kind: FieldType| {
+        let (_, id) = fields.iter().find(|(key, _)| key == path)?;
+        columns.iter().find(|c| c.id == *id && c.field_type == kind)
+    };
+    let text = |path: &str| column(path, FieldType::Text).map(|c| quote(&c.physical_name));
+    let (Some(number), Some(seller), Some(scheme)) = (text(NUMBER), text(SELLER), text(SCHEME)) else {
+        return Ok(warnings);
+    };
+    let total = if let Some(amount) = column(TOTAL, FieldType::Money)
+        && let Some(currency) = &amount.currency_column
+    {
+        format!("other.{}, other.{}", quote(&amount.physical_name), quote(currency))
+    } else {
+        "NULL::numeric, NULL::text".to_owned()
+    };
     // Fetch the page by primary key, then match the whole page in one pass.
     // The uncorrelated EXISTS guards skip import and inbox reads on empty sets.
     let relation = source.read_sql();
@@ -269,7 +270,7 @@ pub(super) async fn warnings(
     );
     type Match = (i64, i64, String, Option<rust_decimal::Decimal>, Option<String>, Option<jiff_sqlx::Timestamp>);
     let rows = sqlx::query_as::<_, Match>(sqlx::AssertSqlSafe(sql))
-        .bind(ids).bind(table).bind(show_date).bind(source.schema_id)
+        .bind(ids).bind(table).bind(can_read_inbox).bind(source.schema_id)
         .fetch_all(connection).await.map_err(crate::error::database)?;
     warnings.extend(rows.into_iter().map(|(id, record_id, number, amount, currency, received)| {
         let total = stored_total(amount, currency);

@@ -1029,11 +1029,26 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     assert_eq!(next.message, "Keep me");
     let table = crate::modules::xml::service::template(&db, PROFILE, received::INVOICE_MAPPING)
         .await.unwrap().scopes[0].table_id;
-    let mut tx = db.begin().await.unwrap();
-    let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
     let record = document.record_id.unwrap();
-    let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
-    assert_eq!(review[&record], document.warnings);
+    let check_saved = async || {
+        let mut page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+        }).await.unwrap();
+        storage::report_links(&db, rbac::SUPERADMIN, &mut page.documents).await.unwrap();
+        assert_eq!(page.documents[0].warnings, document.warnings);
+        let mut tx = db.begin().await.unwrap();
+        let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
+        let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
+        assert_eq!(review[&record], document.warnings);
+    };
+    check_saved().await;
+    let renamed = "Incoming UBL";
+    let changed = sqlx::query("UPDATE xml_mappings SET name = $3 WHERE table_id = $1 AND name = $2")
+        .bind(table).bind(received::INVOICE_MAPPING).bind(renamed).execute(&pool).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    check_saved().await;
+    crate::modules::xml::service::delete_mapping(&db, PROFILE, renamed).await.unwrap();
+    check_saved().await;
 }
 
 #[sqlx::test(migrations = false)]
