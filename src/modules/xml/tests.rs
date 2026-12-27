@@ -1310,6 +1310,56 @@ pub(crate) mod database {
         assert!(!xml.contains("Excluded"));
     }
 
+    /// Two years link to one global table, each from its own table of the same name.
+    #[sqlx::test(migrations = false)]
+    async fn an_import_ignores_links_from_other_profiles(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml"]).await;
+        let (indexer, _receiver) = mpsc::channel(64);
+        let create = async |profile: &str, table: &str, global: bool, column: ColumnDefinition| {
+            crate::table_definition::post_table_definition(
+                &db,
+                PostTableDefinitionRequest {
+                    profile_name: profile.into(),
+                    table_name: table.into(),
+                    global,
+                    columns: vec![column],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let column = |name: &str, field_type: &str| ColumnDefinition {
+            name: name.into(),
+            field_type: field_type.into(),
+            ..Default::default()
+        };
+        create(PROFILE, "bills", true, column("Number", "text")).await;
+        for year in ["year_2025", "year_2026"] {
+            sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(year).execute(&pool).await.unwrap();
+            create(year, "payments", false, column("Bill", "link(bills)")).await;
+        }
+        service::put_mapping(
+            &db,
+            api::XmlMapping {
+                profile_name: PROFILE.into(),
+                name: "Bill".into(),
+                table_name: "bills".into(),
+                root_element: "Bill".into(),
+                nodes: vec![api::XmlMappingNode {
+                    path: "Number".into(),
+                    column: "Number".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let imported = import(&db, &indexer, &writer, "Bill", "<Bill><Number>42</Number></Bill>").await;
+        assert_eq!(outcome(&imported), api::XmlImportOutcome::Exact);
+    }
+
     #[sqlx::test(migrations = false)]
     async fn the_module_must_be_enabled(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;

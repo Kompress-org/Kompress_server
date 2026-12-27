@@ -70,7 +70,7 @@ impl Catalog {
     ) -> Result<&TableInfo, Status> {
         Ok(match self.tables.entry(id) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(load_table(connection, id).await?),
+            Entry::Vacant(entry) => entry.insert(load_table(connection, self.schema_id, id).await?),
         })
     }
 
@@ -91,7 +91,11 @@ impl Catalog {
     }
 }
 
-async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo, Status> {
+async fn load_table(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    id: i64,
+) -> Result<TableInfo, Status> {
     let name: String = sqlx::query_scalar!("SELECT table_name FROM table_definitions WHERE id = $1", id)
         .fetch_one(&mut *connection)
         .await
@@ -131,8 +135,10 @@ async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo,
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
          LEFT JOIN table_definitions target ON target.id = link.linked_table_id
          WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NOT NULL
+             AND (column_meta.scope_schema_id IS NULL OR column_meta.scope_schema_id = $2)
          ORDER BY column_meta.ordinal"#,
         id,
+        schema_id,
     )
     .fetch_all(&mut *connection)
     .await
