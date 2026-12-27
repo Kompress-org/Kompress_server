@@ -18,35 +18,29 @@ pub(in crate::modules::einvoicing) async fn get(
         api::PdfSource::Generated => PdfSource::Generated,
     };
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
-    let (id, direction, query) = match input.document.ok_or_else(changed)? {
-        Document::InboxId(id) => (
-            id,
-            Direction::Incoming,
-            "SELECT provider_document_id, NULL::text FROM e_inbox
-            WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
-        ),
-        Document::DeliveryId(id) => (
-            id,
-            Direction::Outgoing,
-            "SELECT provider_document_id, document_sha256 FROM einvoicing_deliveries
-            WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
-        ),
-    };
-    let (remote, digest) = sqlx::query_as::<_, (String, Option<String>)>(query)
-        .bind(schema)
-        .bind(channel.id)
-        .bind(id)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(crate::error::database)?
-        .filter(|(remote, _)| !remote.is_empty())
-        .ok_or_else(|| Status::not_found("No PDF is available for this invoice."))?;
-    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
-    if !provider.capabilities().pdf {
-        return Err(Status::failed_precondition(
-            "This postman does not provide PDFs.",
-        ));
+    if !channel.protocol.postman().capabilities().pdf {
+        return Err(Status::failed_precondition("This postman does not provide PDFs."));
     }
+    let (remote, digest, direction) = match input.document.ok_or_else(changed)? {
+        Document::InboxId(id) => {
+            let (remote, _) = receipt(db, schema, &channel, id).await?;
+            (remote, None, Direction::Incoming)
+        }
+        Document::DeliveryId(id) => {
+            // Validate the saved destination before disclosing even the remote ID.
+            let (remote, digest) = sqlx::query_as::<_, (String, String)>(
+                "SELECT d.provider_document_id, d.document_sha256
+                 FROM einvoicing_deliveries d
+                 JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
+                 WHERE d.schema_id = $1 AND d.channel_id = $2 AND d.id = $3 AND d.provider_document_id <> ''
+                   AND d.route->>'protocol' = c.protocol AND d.route->>'endpoint' = c.endpoint
+                   AND lower(d.route->>'participant_id') = lower(c.participant_id) AND d.sandbox = c.sandbox",
+            ).bind(schema).bind(channel.id).bind(id).fetch_optional(db.pool()).await
+                .map_err(crate::error::database)?.ok_or_else(super::wrong_account)?;
+            (remote, Some(digest), Direction::Outgoing)
+        }
+    };
+    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
     // A duplicate reference may return the ID of an unrelated submission.
     if direction == Direction::Outgoing {
         let xml = provider
@@ -88,16 +82,11 @@ pub(in crate::modules::einvoicing) async fn downloads(
     input: &api::GetReceivedDocumentRequest,
 ) -> Result<api::DownloadHistory, Status> {
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
-    let (remote, saved) = sqlx::query_as::<_, (String, Option<serde_json::Value>)>(
-        "SELECT provider_document_id, metadata->'downloadState' FROM e_inbox
-         WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
-    ).bind(schema).bind(channel.id).bind(input.id).fetch_optional(db.pool()).await
-        .map_err(crate::error::database)?.ok_or_else(changed)?;
-    let saved: digital_postman::DownloadState = saved.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
-    if !provider.capabilities().download_history {
+    if !channel.protocol.postman().capabilities().download_history {
         return Err(Status::failed_precondition("This postman does not provide download history."));
     }
+    let (remote, saved) = receipt(db, schema, &channel, input.id).await?;
+    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
     let history = provider.download_history(&remote).await.map_err(account_failed)?;
     Ok(api::DownloadHistory {
         read: history.state.read.or(saved.read),
@@ -107,4 +96,19 @@ pub(in crate::modules::einvoicing) async fn downloads(
         }).collect(),
         incomplete: history.incomplete,
     })
+}
+
+async fn receipt(
+    db: &DatabaseContext,
+    schema: i64,
+    channel: &super::Channel,
+    id: i64,
+) -> Result<(String, digital_postman::DownloadState), Status> {
+    let (remote, saved) = sqlx::query_as::<_, (String, Option<serde_json::Value>)>(
+        "SELECT provider_document_id, metadata->'downloadState' FROM e_inbox
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3
+           AND lower(receiver) = lower($4) AND provider_document_id <> ''",
+    ).bind(schema).bind(channel.id).bind(id).bind(&channel.participant_id)
+        .fetch_optional(db.pool()).await.map_err(crate::error::database)?.ok_or_else(super::wrong_account)?;
+    Ok((remote, saved.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()))
 }

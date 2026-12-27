@@ -895,9 +895,10 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
     let delivery: i64 = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
              idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, sandbox)
-         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', '{}', 'tested', $4, '82', '<Invoice/>', true)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', $5, 'tested', $4, '82', '<Invoice/>', true)
          RETURNING id",
     ).bind(schema).bind(channel.id).bind(channel.table_id).bind(sha256_hex(b"<Invoice/>"))
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id}))
         .fetch_one(&pool).await.unwrap();
     sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = TRUE WHERE id = $1")
         .bind(channel.id).execute(&pool).await.unwrap();
@@ -921,10 +922,36 @@ async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPo
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     digital_postman::IPOSTAR_TRANSPORT.scope(historical, async {
-        for (request, expected) in [(input, "%PDF-1.7 received"), (sent, "%PDF-1.7 sent")] {
+        for (request, expected) in [(input.clone(), "%PDF-1.7 received"), (sent.clone(), "%PDF-1.7 sent")] {
             let file = server.get_invoice_pdf(user_request(actor, request)).await.unwrap().into_inner();
             assert_eq!(file.pdf, expected.as_bytes());
         }
+    }).await;
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        for field in ["protocol", "endpoint", "participant_id"] {
+            let route = serde_json::json!({
+                "protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id,
+                (field): "foreign",
+            });
+            sqlx::query("UPDATE einvoicing_deliveries SET route = $1 WHERE id = $2")
+                .bind(route).bind(delivery).execute(&pool).await.unwrap();
+            let error = server.get_invoice_pdf(user_request(actor, sent.clone())).await.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        }
+        sqlx::query("UPDATE e_inbox SET receiver = '0245:1111111111' WHERE id = $1")
+            .bind(inbox).execute(&pool).await.unwrap();
+        let history = api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id: inbox };
+        let error = server.get_download_history(user_request(actor, history.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        let error = server.get_invoice_pdf(user_request(actor, input.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+
+        sqlx::query("UPDATE einvoicing_channels SET protocol = 'sapi_sk', credentials = '{}' WHERE id = $1")
+            .bind(channel.id).execute(&pool).await.unwrap();
+        let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
+        assert!(error.message().contains("does not provide PDFs"));
+        let error = server.get_download_history(user_request(actor, history)).await.unwrap_err();
+        assert!(error.message().contains("does not provide download history"));
     }).await;
 }
 
