@@ -17,6 +17,7 @@ use digital_postman::{
 use jiff::Timestamp;
 use sqlx::Row;
 use store::Invoice;
+use api::InvoiceHistoryRead as HistoryRead;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
@@ -72,7 +73,7 @@ fn failure(error: Failure) -> State {
 impl Invoice {
     fn view(&self, state: State, may_answer: bool) -> Result<api::InvoiceAnswers, Status> {
         let mut view = self.journal.view(self.received, self.revision, state, may_answer)?;
-        view.history_unreadable = self.history_unreadable;
+        view.history_read = self.history_read.into();
         Ok(view)
     }
 
@@ -88,7 +89,7 @@ impl Invoice {
         }
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
-        self.history_unreadable = match provider.invoice_answers(&self.remote).await {
+        self.history_read = match provider.invoice_answers(&self.remote).await {
             Ok(mut history) => {
                 let count = history.items.len();
                 history.items.retain(|row| rules::valid(&row.answer));
@@ -107,13 +108,21 @@ impl Invoice {
                 if partial || inconsistent {
                     tracing::warn!(fields = ?history.fields, "Unrecognized invoice answer history");
                 }
-                partial || inconsistent
+                if partial || inconsistent { HistoryRead::Incomplete } else { HistoryRead::Complete }
             }
-            Err(_) => true,
+            Err(error) if error.http_status == 403 => HistoryRead::Forbidden,
+            Err(_) => HistoryRead::Incomplete,
         };
         next.decision = match provider.invoice_decision(&self.remote).await {
             Ok(decision) => decision,
-            Err(error) => return Ok(failure(error)),
+            Err(error) => {
+                // A failed decision lookup disables writes, but cannot erase
+                // responses that were just read from the portal.
+                if next != self.journal {
+                    self.replace_history(db, profile, next).await?;
+                }
+                return Ok(failure(error));
+            }
         };
         self.replace(db, profile, next).await?;
         Ok(State::Current)
@@ -191,17 +200,16 @@ pub(super) async fn open(
                 AnswerDelivery::Unknown
             }),
         });
-    let conflict = outcome.decision.is_none()
-        && matches!(
-            outcome.receipt.delivery,
-            AnswerDelivery::Conflict | AnswerDelivery::NotSupported
-        );
+    let conflict = outcome.receipt.delivery == AnswerDelivery::Conflict;
+    let reread = conflict || (outcome.decision.is_none()
+        && outcome.receipt.delivery == AnswerDelivery::NotSupported);
     invoice.finish(db, attempt, outcome).await?;
     drop(_sending);
-    if conflict {
+    if reread {
+        let previous = invoice.revision;
         let state = invoice.refresh(db, profile, provider, sandbox).await?;
         return invoice.view(
-            if state == State::Current {
+            if state == State::Current && (conflict || invoice.revision != previous) {
                 State::Changed
             } else {
                 state
@@ -238,7 +246,7 @@ pub(super) async fn resolve(
         .bind(actor).fetch_one(db.pool()).await.map_err(crate::error::database)?;
     let mut next = invoice.journal.clone();
     next.resolve(history::Resolution { actor, name, recorded_at: Timestamp::now(), finding })?;
-    invoice.replace(db, &document.profile_name, next).await?;
-    invoice.history_unreadable = latest.history_unreadable;
+    invoice.replace_history(db, &document.profile_name, next).await?;
+    invoice.history_read = latest.history_read();
     invoice.view(latest.state(), true)
 }

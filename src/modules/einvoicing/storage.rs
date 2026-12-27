@@ -1632,7 +1632,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
             .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
             .unwrap_or(api::ProviderApproval::Unspecified).into(),
         provider_updated_at: provider_updated_at.map(|at| at.to_jiff().to_string()).unwrap_or_default(),
-        document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_else(|| field("documentId")),
+        document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_default(),
         document_type_id: field("documentTypeId"),
         process_id: field("processId"),
         sender_participant_id: field("senderParticipantId"),

@@ -22,9 +22,14 @@ pub(super) struct Invoice {
     pub received: Timestamp,
     pub revision: Option<Uuid>,
     pub journal: Journal,
-    pub history_unreadable: bool,
+    pub history_read: api::InvoiceHistoryRead,
     approval: Option<i32>,
     updated: Option<Timestamp>,
+}
+
+enum Save {
+    WithDecision,
+    HistoryOnly,
 }
 
 impl Invoice {
@@ -82,7 +87,7 @@ impl Invoice {
             received: row.get::<jiff_sqlx::Timestamp, _>("received_at").to_jiff(),
             revision: row.get("revision"),
             journal,
-            history_unreadable: false,
+            history_read: api::InvoiceHistoryRead::Unspecified,
             approval,
             updated: row
                 .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
@@ -95,6 +100,25 @@ impl Invoice {
         db: &DatabaseContext,
         profile: &str,
         journal: Journal,
+    ) -> Result<(), Status> {
+        self.write(db, profile, journal, Save::WithDecision).await
+    }
+
+    pub async fn replace_history(
+        &mut self,
+        db: &DatabaseContext,
+        profile: &str,
+        journal: Journal,
+    ) -> Result<(), Status> {
+        self.write(db, profile, journal, Save::HistoryOnly).await
+    }
+
+    async fn write(
+        &mut self,
+        db: &DatabaseContext,
+        profile: &str,
+        journal: Journal,
+        save: Save,
     ) -> Result<(), Status> {
         let mut tx = db.begin().await.map_err(crate::error::internal)?;
         if service::require_enabled(&mut tx, profile).await? != self.schema {
@@ -116,13 +140,9 @@ impl Invoice {
             || journal != self.journal
             || approval != Some(wire::approval(journal.decision.approval) as i32)
         {
-            let local_finding = self.journal.unresolved().is_some_and(|id| {
-                journal.entries.iter().any(|entry| entry.attempt == Some(id) && entry.resolution.is_some())
-            });
-            if local_finding {
-                self.save_history(&mut tx, journal).await?;
-            } else {
-                self.persist(&mut tx, journal).await?;
+            match save {
+                Save::WithDecision => self.persist(&mut tx, journal).await?,
+                Save::HistoryOnly => self.save_history(&mut tx, journal).await?,
             }
         }
         tx.commit().await.map_err(crate::error::database)

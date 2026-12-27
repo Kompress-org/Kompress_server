@@ -47,13 +47,18 @@ fn read_reason(value: i32) -> Result<AnswerReason, Status> {
 }
 
 pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
-    let answer = Answer {
+    let mut answer = Answer {
         status: read_status(value.status)?,
         reason_code: value.reason_code.map(read_reason).transpose()?,
         reason: (!value.reason.trim().is_empty()).then(|| value.reason.clone()),
     };
     if !rules::valid(&answer) {
         return Err(invalid());
+    }
+    // iPoštár assigns OTH to a sentence without a code. Store this same
+    // pair when matching a lost send, after enforcing explicit choices.
+    if answer.reason.is_some() && answer.reason_code.is_none() {
+        answer.reason_code = Some(AnswerReason::Other);
     }
     Ok(answer)
 }
@@ -196,7 +201,7 @@ impl Journal {
             allowed,
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
-            history_unreadable: false,
+            history_read: api::InvoiceHistoryRead::Unspecified.into(),
             can_resolve: may_answer && self.unresolved().is_some_and(|id| !super::sending::active(id)),
         })
     }

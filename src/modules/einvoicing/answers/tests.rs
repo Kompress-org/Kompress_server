@@ -89,6 +89,13 @@ fn reasons_and_partial_payment_are_validated_at_the_boundary() {
         answer.reason = Some("First instalment paid.".into());
         assert_eq!(rules::valid(&answer), status == Paid);
     }
+    let note = api::InvoiceAnswer {
+        status: api::AnswerStatus::InProcess.into(),
+        reason: "Checking delivery.".into(),
+        ..Default::default()
+    };
+    assert_eq!(wire::read(&note).unwrap().reason_code, Some(AnswerReason::Other));
+    assert!(wire::read(&api::InvoiceAnswer { status: api::AnswerStatus::Disputed.into(), ..note }).is_err());
     for code in [0, 99] {
         assert!(
             wire::read(&api::InvoiceAnswer {
@@ -582,7 +589,7 @@ async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) 
     let (db, actor, input) = fixture(&pool).await;
     IPOSTAR_TRANSPORT.scope(unfamiliar, async {
         let mut view = open(&db, &input, true, None).await.unwrap();
-        assert!(view.history_unreadable);
+        assert_eq!(view.history_read(), HistoryRead::Incomplete);
         for finding in [api::InvoiceAnswerFinding::NotSent, api::InvoiceAnswerFinding::Sent] {
             assert!(view.allowed.contains(&(api::AnswerStatus::Accepted as i32)));
             let lost = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
@@ -600,7 +607,7 @@ async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) 
         }
         assert_eq!(view.allowed, [api::AnswerStatus::Paid as i32]);
         let again = open(&db, &input, true, None).await.unwrap();
-        assert!(again.history_unreadable);
+        assert_eq!(again.history_read(), HistoryRead::Incomplete);
         assert_eq!(again.history, view.history);
     }).await;
 }
@@ -647,4 +654,32 @@ async fn startup_adds_the_answer_journal_and_indexes_to_existing_modules(pool: P
     let retained: String = sqlx::query_scalar("SELECT root_element FROM einvoicing_formats WHERE name = 'Existing format'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(retained, "Invoice");
+}
+
+#[sqlx::test(migrations = false)]
+async fn portal_history_and_approval_fail_independently(pool: PgPool) {
+    let (db, _, input) = fixture(&pool).await;
+    let history = IPOSTAR_TRANSPORT.scope(|path, body| {
+        assert!(body.is_none());
+        match path {
+            "/api/v1/inbox/73/responses" => (StatusCode::OK, json!([{
+                "id":88,"response_code":"AP","status":"SENT","created_at":"2026-12-01T10:00:00Z"
+            }]).to_string()),
+            "/api/v1/inbox/73" => (StatusCode::FORBIDDEN, "{}".into()),
+            _ => reply(path, body),
+        }
+    }, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(history.state(), State::Forbidden);
+    assert_eq!(history.history_read(), HistoryRead::Complete);
+    assert!(history.allowed.is_empty());
+    assert_eq!(history.history.len(), 1);
+    let decision = IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.ends_with("/responses") {
+            return (StatusCode::FORBIDDEN, "{}".into());
+        }
+        reply(path, body)
+    }, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(decision.history_read(), HistoryRead::Forbidden);
+    assert_eq!(decision.history, history.history);
+    assert_eq!(decision.allowed, [api::AnswerStatus::Paid as i32]);
 }
