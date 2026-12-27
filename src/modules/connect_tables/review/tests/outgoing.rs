@@ -183,6 +183,9 @@ async fn exercise(pool: PgPool) {
                 items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
             }
         }
+        if let Some(columns) = t.get_mut("row_display_columns").and_then(serde_json::Value::as_array_mut) {
+            columns.retain(|column| keep.contains(&column.as_str().unwrap()));
+        }
         true
     });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
