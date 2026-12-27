@@ -1515,7 +1515,7 @@ pub(super) async fn claim_again(
         .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
     if received_summary(connection, channel, id).await?.record_id.is_some() {
-        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-27d1d4b6dceb"));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-receipt-imported"));
     }
     Ok(claimed)
 }
@@ -1604,6 +1604,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
         unfilled_links: Vec::new(),
+        warnings: Vec::new(),
     })
 }
 
@@ -1639,7 +1640,7 @@ async fn current_documents(
     Ok(documents)
 }
 
-/// Only disclose missing matches on targets the current reader can see.
+/// Only disclose missing links and related records the current reader can see.
 pub(super) async fn report_links(
     db: &DatabaseContext,
     role: &str,
@@ -1650,18 +1651,31 @@ pub(super) async fn report_links(
     if ids.is_empty() {
         return Ok(());
     }
-    let mut reports = sqlx::query_as::<_, (i64, i64, sqlx::types::Json<Vec<xml::UnfilledLink>>)>(
-        "SELECT inbox.id, kept.record_id, kept.unfilled_links
+    let mut reports = sqlx::query_as::<_, (i64, i64, i64, sqlx::types::Json<Vec<xml::UnfilledLink>>)>(
+        "SELECT inbox.id, kept.table_id, kept.record_id, kept.unfilled_links
          FROM e_inbox inbox JOIN xml_imports kept ON kept.id = inbox.import_id
-         WHERE inbox.id = ANY($1) AND kept.record_id IS NOT NULL AND kept.unfilled_links <> '[]'::jsonb",
+         WHERE inbox.id = ANY($1) AND kept.record_id IS NOT NULL",
     ).bind(ids).fetch_all(db.pool()).await.map_err(crate::error::database)?;
-    xml::restrict_links(db.pool(), role, reports.iter_mut().map(|(_, _, links)| &mut links.0).collect()).await?;
-    for (id, record, links) in reports {
-        if let Some(document) = documents.iter_mut().find(|doc| doc.id == id && doc.record_id == Some(record)) {
+    xml::restrict_links(db.pool(), role, reports.iter_mut().map(|(_, _, _, links)| &mut links.0).collect()).await?;
+    let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
+    for (id, table, record, links) in reports {
+        if let Some((index, document)) = documents.iter_mut().enumerate()
+            .find(|(_, doc)| doc.id == id && doc.record_id == Some(record))
+        {
             document.unfilled_links = links.0.into_iter().map(xml::UnfilledLink::into_proto).collect();
+            groups.entry(table).or_default().push((index, record));
         }
     }
-    Ok(())
+    let mut tx = db.begin().await.map_err(crate::error::database)?;
+    for (table, group) in groups {
+        let ids = group.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let modules = crate::capabilities::for_table_on(&mut tx, table).await?;
+        let mut warnings = modules.record_warnings(&mut tx, role, table, &ids).await?;
+        for (index, record) in group {
+            documents[index].warnings = warnings.remove(&record).unwrap_or_default();
+        }
+    }
+    tx.rollback().await.map_err(crate::error::database)
 }
 
 /// The same summary on settlement as on a list read.

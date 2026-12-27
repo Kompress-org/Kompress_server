@@ -4,6 +4,12 @@ Select **Receive now** to collect invoices from the current [digital postman](ei
 
 The profile's received invoice or credit note mapping writes ordinary rows to `received_invoices` and its linked tables. Choose **Open record** to see the imported invoice or **Original XML** to see what the provider sent. The original is automatically archived even if the import fails.
 
+Each new provider ID on a channel gets its own receipt, import and archive entry, even when the XML is identical. Importing the same file by hand also creates a new record.
+
+**Received** and the review beside **Allow** show a warning when another live record has the same seller and document number. Kompress compares the seller’s electronic address, its scheme and the document number. It ignores case and surrounding spaces in all three fields. A blank field prevents a match. The date and amount can differ. Use **Open record** in the warning to compare the other document. You can still continue. Both records show the warning, which disappears on the next read after the other record is deleted.
+
+If you installed an earlier preset, open **Management → Admin → General**. Select **Global** under **Profiles** and `received_invoices` under **Tables**. Choose **Table settings → Columns**. Under **Unique together**, choose **Remove** for the group containing **Seller electronic address scheme**, **Seller electronic address**, **Number** and **Issue date**, then choose **Save** in that section. Until you do this, the old group can still reject the import. Use **Import again** on each affected receipt after removing the group.
+
 A routing mismatch leaves the XML in the inbox without importing it. If the mapping rejects the document, the reason appears in the inbox and XML import history. The provider's approval state is informational. Receiving creates no journal entry.
 
 The received mappings look up the seller and buyer by electronic address
@@ -14,4 +20,4 @@ inbox shows these fields to readers who have access to the matching table.
 Use **Import again** after fixing an import problem or deleting the imported
 invoice. Kompress checks the saved XML and recipient, then tries the current
 mapping. The original, archive entry and earlier import history stay intact.
-An existing invoice prevents a second import.
+If this receipt already has a live imported record, open that record instead.

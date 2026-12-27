@@ -518,11 +518,7 @@ async fn import(
     claimed: &storage::Claimed,
 ) -> Result<xml::service::KeptImport, Status> {
     let template = xml::service::template_for(&mut *tx, schema, received::INVOICE_MAPPING, &claimed.xml).await?;
-    let mut imported = xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await?;
-    if imported.rejection == Some(tonic::Code::AlreadyExists) {
-        imported.error = crate::i18n::text("server-27d1d4b6dceb");
-    }
-    Ok(imported)
+    xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await
 }
 
 pub(in crate::modules::einvoicing) async fn import_again(
