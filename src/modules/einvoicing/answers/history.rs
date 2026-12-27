@@ -214,10 +214,10 @@ impl Journal {
 
     pub fn rejected(&self) -> bool {
         self.decision.approval == Some(Approval::Rejected)
-            || self
-                .entries
-                .iter()
-                .any(|e| e.communicated() && e.answer.status == AnswerStatus::Rejected)
+            || self.entries.iter().any(|entry| {
+                entry.answer.status == AnswerStatus::Rejected
+                    && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued)
+            })
     }
 }
 

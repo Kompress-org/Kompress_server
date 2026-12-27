@@ -1194,6 +1194,43 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     check_saved().await;
     crate::modules::xml::service::delete_mapping(&db, PROFILE, renamed).await.unwrap();
     check_saved().await;
+
+    // No internal approval. The queued supplier answer alone must warn in review.
+    use crate::modules::einvoicing::answers;
+    let input = api::GetReceivedDocumentRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), id: document.id,
+    };
+    let result = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        match path {
+            "/api/v1/inbox/73/responses" => (reqwest::StatusCode::OK, "[]".into()),
+            "/api/v1/inbox/73" => (reqwest::StatusCode::OK, r#"{"id":73,"approval":null}"#.into()),
+            "/api/v1/inbox/73/response" => {
+                assert!(body.is_some());
+                (reqwest::StatusCode::ACCEPTED, r#"{"id":42,"status":"QUEUED"}"#.into())
+            }
+            _ => reply(path, body),
+        }
+    }, async {
+        let view = answers::open(&db, &input, true, None).await.unwrap();
+        let confirmation = answers::Confirmation::read(&api::SendInvoiceAnswerRequest {
+            document: Some(input.clone()),
+            revision: view.revision,
+            answer: Some(api::InvoiceAnswer {
+                status: api::AnswerStatus::Rejected.into(),
+                reason_code: Some(api::AnswerReason::Price.into()),
+                ..Default::default()
+            }),
+        }, actor).unwrap();
+        answers::open(&db, &input, true, Some(confirmation)).await.unwrap()
+    }).await;
+    assert_eq!(result.history[0].delivery(), api::AnswerDelivery::Queued);
+    assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Unspecified);
+    let mut tx = db.begin().await.unwrap();
+    let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
+    let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
+    let warnings = &review[&record];
+    assert_eq!(warnings.len(), document.warnings.len() + 1);
+    assert!(warnings.iter().any(|warning| matches!(&warning.kind, Some(Kind::RejectedDocument(_)))));
 }
 
 #[sqlx::test(migrations = false)]

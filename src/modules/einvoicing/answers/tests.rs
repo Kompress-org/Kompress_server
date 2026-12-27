@@ -167,6 +167,30 @@ fn unknown_blocks_and_queued_reserves_a_step() {
 }
 
 #[test]
+fn queued_rejection_warns_before_allow_without_claiming_dispatch() {
+    let mut journal = Journal::default();
+    let answer = Answer { reason_code: Some(AnswerReason::Price), ..draft(Rejected) };
+    let attempt = journal.reserve(Uuid::new_v4(), answer.clone());
+    assert!(!journal.rejected());
+    assert!(journal.finish(attempt, Outcome {
+        decision: None,
+        receipt: Receipt { id: std::num::NonZeroU64::new(42), ..Receipt::new(AnswerDelivery::Queued) },
+    }));
+    assert!(journal.rejected());
+    assert!(!journal.entries[0].communicated());
+    let summary = journal.summary(Timestamp::now()).unwrap();
+    assert_eq!(summary.latest.unwrap().delivery(), api::AnswerDelivery::Queued);
+    assert!(!summary.answer_by.is_empty());
+
+    for (delivery, rejected) in [(AnswerDelivery::Failed, false), (AnswerDelivery::Sent, true)] {
+        let mut refreshed = journal.clone();
+        let row = portal_row(42, Timestamp::now(), answer.clone(), delivery);
+        assert_eq!(refreshed.reconcile(vec![row], false), HistoryRead::Complete);
+        assert_eq!(refreshed.rejected(), rejected);
+    }
+}
+
+#[test]
 fn saved_rejection_is_distinct_from_an_unsupported_supplier() {
     let mut journal = Journal::default();
     let attempt = journal.reserve(
