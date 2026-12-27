@@ -1,4 +1,5 @@
 use super::data::{Filter, Record, Store};
+use super::sources::SourcePath;
 use super::*;
 use crate::{
     catalog::shared::{column_mapping::TableColumnMapping, table_source::quote},
@@ -21,9 +22,8 @@ pub(super) type Values = BTreeMap<i64, Cell>;
 
 pub(super) struct Eval<'a, 'db> {
     pub store: &'a mut Store<'db>,
-    pub root: &'a Record,
+    pub path: &'a SourcePath<'a>,
     pub source: &'a Record,
-    pub sources: &'a [Record],
     pub parts: Vec<api::Field>,
     pub answer: &'a api::Answer,
     pub rows: HashMap<String, Cell>,
@@ -297,13 +297,13 @@ impl Eval<'_, '_> {
 
     pub(super) async fn meets(&mut self, conditions: &[api::Condition]) -> Result<bool> {
         let tests = super::sources::conditions(self.store, conditions).await?;
-        Ok(tests.iter().all(|(id, allowed)| {
-            self.root
-                .cells
-                .get(id)
-                .or_else(|| self.source.cells.get(id))
-                .is_some_and(|v| allowed.iter().any(|a| a.same_value(v)))
-        }))
+        for (condition, (_, allowed)) in conditions.iter().zip(tests) {
+            let actual = self.path.read(self.source, need(&condition.column)?)?;
+            if !allowed.iter().any(|value| value.same_value(&actual)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub async fn find(
@@ -334,7 +334,7 @@ impl Eval<'_, '_> {
             }
             let mut filter = Filter::equal(&values);
             if let Some(via) = via {
-                filter.tests.push((via.id, vec![link(self.root.id)]));
+                filter.tests.push((via.id, vec![link(self.path.root.id)]));
             }
             for row in self.store.rows(table, filter).await? {
                 result.rows.insert(row.id, row);
@@ -345,7 +345,7 @@ impl Eval<'_, '_> {
         {
             for row in self
                 .store
-                .rows(table, Filter::linked(via, self.root.id))
+                .rows(table, Filter::linked(via, self.path.root.id))
                 .await?
             {
                 result.rows.insert(row.id, row);
@@ -372,13 +372,7 @@ impl Eval<'_, '_> {
             let cell = match kind {
                 Today(_) => Cell::Temporal(self.store.today.to_string()),
                 ThisRecord(_) => link(self.source.id),
-                Source(c) => {
-                    if need(&c.table)?.id == self.root.table {
-                        self.root.read(c)?
-                    } else {
-                        self.source.read(c)?
-                    }
-                }
+                Source(c) => self.path.read(self.source, c)?,
                 Fixed(v) => {
                     let mapping = if let Some(c) = column {
                         Some(

@@ -1,7 +1,8 @@
+use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
-    sources::Scope,
+    sources::{Document, Scope, SourcePath, ancestor},
     *,
 };
 use crate::{
@@ -40,7 +41,7 @@ pub(super) struct Line {
 
 impl Line {
     // A manually selected address belongs to the draft until its match keys change.
-    pub fn read(group: &api::Group, root: &Record, row: &Record) -> Result<Self> {
+    pub fn read(group: &api::Group, path: &SourcePath<'_>, row: &Record) -> Result<Self> {
         let mut line = Self {
             group: group.key.clone(),
             source: row.id,
@@ -49,12 +50,7 @@ impl Line {
         for target in &group.targets {
             for pair in target.find.iter().flat_map(|m| &m.pairs) {
                 if let Kind::Source(c) = need(&need(&pair.value)?.kind)? {
-                    let source = if need(&c.table)?.id == root.table {
-                        root
-                    } else {
-                        row
-                    };
-                    let value = source.read(c)?;
+                    let value = path.read(row, c)?;
                     let key = value.link_id().map_or(value, link);
                     line.keys
                         .entry(target.key.clone())
@@ -171,12 +167,25 @@ impl Line {
 }
 
 impl Taken {
-    fn includes_source(&self, def: &api::Connection, (table, row): (i64, i64)) -> bool {
-        def.source.as_ref().is_some_and(|t| t.id == table && self.source == row)
-            || def.groups.iter().any(|group| {
-                group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
-                    && self.rows.iter().any(|line| line.group == group.key && line.source == row)
-            })
+    async fn includes_source(&self, store: &mut Store<'_>, def: &api::Connection, (table, row): (i64, i64)) -> Result<bool> {
+        if def.source.as_ref().is_some_and(|t| t.id == table && self.source == row) {
+            return Ok(true);
+        }
+        for group in &def.groups {
+            if group.each.as_ref().and_then(|c| c.table.as_ref()).is_some_and(|t| t.id == table)
+                && self.rows.iter().any(|line| line.group == group.key && line.source == row)
+            {
+                return Ok(true);
+            }
+            for (i, column) in group.through.iter().enumerate() {
+                if need(&column.table)?.id == table
+                    && ancestor(store, row, &group.through[i..], true).await? == Some(self.source)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub async fn last_pick(store: &mut Store<'_>, scope: &Scope, target: &api::Target) -> Result<Option<Record>> {
@@ -502,21 +511,24 @@ pub(in crate::modules::connect_tables) async fn record_event(
                 sources.insert(row);
             } else {
                 let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                for each in def
-                    .groups
-                    .iter()
-                    .filter_map(|g| g.each.as_ref())
-                    .filter(|c| c.table.as_ref().is_some_and(|t| t.id == table))
-                {
-                    if let Some(id) = store.get_by_id(table, row, true).await?.ok_or_else(missing)?.read(each)?.link_id() {
-                        sources.insert(id);
-                    }
-                    let relation = store.relation(table).await?;
-                    if let Some(id) = previous.and_then(|p| {
-                        p.get(&relation.column(each.id).ok()?.physical_name)?
-                            .link_id()
-                    }) {
-                        sources.insert(id);
+                store.set_cache_reads(true);
+                for group in &def.groups {
+                    for (i, column) in row_path(group).enumerate() {
+                        if need(&column.table)?.id != table {
+                            continue;
+                        }
+                        let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
+                        let relation = store.relation(table).await?;
+                        let name = &relation.column(column.id)?.physical_name;
+                        let before = previous.and_then(|p| p.get(name)).and_then(Cell::link_id);
+                        let after = current.read(column)?.link_id();
+                        // The first link may have changed. Both parents still lead
+                        // to their source through the remaining links.
+                        for parent in [before, after].into_iter().flatten() {
+                            if let Some(id) = ancestor(&mut store, parent, &group.through[i..], true).await? {
+                                sources.insert(id);
+                            }
+                        }
                     }
                 }
                 relations = store.into_relations();
@@ -569,7 +581,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
                                 // External edits can refresh live inputs, but their postings still count.
                                 let postings_only = match *origin {
                                     SaveOrigin::Indirect { writer, ledger_columns }
-                                        if !saved.includes_source(&def, writer) => Some(ledger_columns),
+                                        if !saved.includes_source(&mut store, &def, writer).await? => Some(ledger_columns),
                                     _ => None,
                                 };
                                 if postings_only.is_some_and(BTreeSet::is_empty) {
@@ -723,6 +735,7 @@ pub(in crate::modules::connect_tables) async fn record_event(
             let root = store.get_by_id(need(&scope.definition.source)?.id, taken.source, true)
                 .await?.ok_or_else(missing)?;
             let mut earlier = std::collections::HashMap::new();
+            let mut document = Document::default();
             for group in &scope.definition.groups {
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
                     let table = need(&target.table)?;
@@ -731,27 +744,19 @@ pub(in crate::modules::connect_tables) async fn record_event(
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
-                    let children;
-                    let sources = if !target.can_create && let Some(each) = &group.each {
-                        let filter = Filter { include_retired: true, ..Filter::linked(each, root.id) };
-                        children = store.rows(need(&each.table)?.id, filter).await?;
-                        children.as_slice()
+                    let lookup = if !target.can_create {
+                        document.load_path(&mut store, &root, row_path(group), true, None).await?;
+                        Some(document.source_path(&root, group))
                     } else {
-                        std::slice::from_ref(&root)
+                        None
                     };
                     for line in taken.rows.iter_mut().filter(|r| r.group == group.key) {
-                        let id = if target.can_create {
-                            let Some(&id) = line.targets.get(&target.key) else { continue };
-                            if write::revision(store.db, table.id, id).await?.is_none() {
-                                continue;
-                            }
-                            id
-                        } else {
-                            let source = sources.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
+                        let id = if let Some(path) = &lookup {
+                            let source = path.rows.iter().find(|r| r.id == line.source).ok_or_else(missing)?;
                             let mut rows = earlier.clone();
                             rows.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                             let mut eval = Eval {
-                                store: &mut store, root: &root, source, sources, rows,
+                                store: &mut store, path, source, rows,
                                 answer: &api::Answer::default(), numbers: &mut Default::default(),
                                 parts: vec![], defaults: Default::default(), questions: vec![],
                                 missing_result: false, allow_fixed: true,
@@ -759,6 +764,12 @@ pub(in crate::modules::connect_tables) async fn record_event(
                             let found = eval.find(table.id, &target.find, None, &[]).await?;
                             let id = found.agreed().ok_or_else(missing)?.id;
                             line.targets.insert(target.key.clone(), id);
+                            id
+                        } else {
+                            let Some(&id) = line.targets.get(&target.key) else { continue };
+                            if write::revision(store.db, table.id, id).await?.is_none() {
+                                continue;
+                            }
                             id
                         };
                         plan.edits.push(plan::Edit {

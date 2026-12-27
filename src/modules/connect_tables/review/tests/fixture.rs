@@ -23,7 +23,7 @@ pub(super) struct Fixture {
     pub(super) actor: Uuid,
 }
 
-async fn table(db: &DatabaseContext, profile: &str, name: &str, fields: &[(&str, &str)]) {
+pub(super) async fn table(db: &DatabaseContext, profile: &str, name: &str, fields: &[(&str, &str)]) {
     crate::table_definition::post_table_definition(
         db,
         td::PostTableDefinitionRequest {

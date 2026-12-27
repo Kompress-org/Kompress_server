@@ -1,8 +1,9 @@
+use super::super::row_path;
 use super::data::{Filter, Record, Store};
 use super::*;
 use crate::{auth::rbac, error::database, modules::accounting::periods::lifecycle};
 use sqlx::AssertSqlSafe;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Scope {
     pub schema: i64,
@@ -14,7 +15,7 @@ pub(super) struct Scope {
 
 struct Track {
     profile: String,
-    each: Option<api::Column>,
+    path: Vec<api::Column>,
     back: api::Column,
 }
 
@@ -22,19 +23,104 @@ struct Track {
 pub(super) struct Document {
     pub summary: api::Source,
     waits_in_later_year: bool,
-    children: BTreeMap<i64, Vec<Record>>,
+    children: BTreeMap<Vec<i64>, Vec<Record>>,
     states: BTreeMap<(i64, i64), api::RowState>,
 }
 
+pub(super) struct SourcePath<'a> {
+    pub root: &'a Record,
+    pub rows: &'a [Record],
+    parents: Vec<(&'a api::Column, &'a [Record])>,
+}
+
+impl SourcePath<'_> {
+    pub fn read(&self, source: &Record, column: &api::Column) -> Result<Cell> {
+        let table = need(&column.table)?.id;
+        if table == self.root.table {
+            return self.root.read(column);
+        }
+        let mut row = source;
+        for &(link, parents) in &self.parents {
+            if row.table == table {
+                break;
+            }
+            let id = row.read(link)?.link_id().ok_or_else(missing)?;
+            // Store loads each level in row id order.
+            let index = parents.binary_search_by_key(&id, |parent| parent.id).map_err(|_| missing())?;
+            row = &parents[index];
+        }
+        row.read(column)
+    }
+}
+
+pub(super) async fn ancestor(
+    store: &mut Store<'_>,
+    mut id: i64,
+    through: &[api::Column],
+    include_retired: bool,
+) -> Result<Option<i64>> {
+    for link in through {
+        let Some(row) = store.get_by_id(need(&link.table)?.id, id, include_retired).await? else {
+            return Ok(None);
+        };
+        let Some(parent) = row.read(link)?.link_id() else {
+            return Ok(None);
+        };
+        id = parent;
+    }
+    Ok(Some(id))
+}
+
 impl Document {
-    pub fn rows<'a>(&'a self, root: &'a Record, group: &api::Group) -> &'a [Record] {
-        match &group.each {
-            Some(each) => self
-                .children
-                .get(&each.id)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            None => std::slice::from_ref(root),
+    // Cache common prefixes from the root down. A pending delete is still
+    // visible in storage, so exclude it before looking for its children.
+    pub(super) async fn load_path<'a>(
+        &mut self,
+        store: &mut Store<'_>,
+        root: &Record,
+        path: impl DoubleEndedIterator<Item = &'a api::Column>,
+        include_retired: bool,
+        deleting: Option<(i64, i64)>,
+    ) -> Result<Vec<i64>> {
+        let mut key = Vec::new();
+        for column in path.rev() {
+            key.push(column.id);
+            if self.children.contains_key(&key) {
+                continue;
+            }
+            let parents = if key.len() == 1 {
+                std::slice::from_ref(root)
+            } else {
+                self.children[&key[..key.len() - 1]].as_slice()
+            };
+            let table = need(&column.table)?.id;
+            let filter = Filter {
+                tests: vec![(column.id, parents.iter().map(|r| link(r.id)).collect())],
+                include_retired,
+                ..Default::default()
+            };
+            let mut rows = store.rows(table, filter).await?;
+            rows.retain(|row| deleting != Some((table, row.id)));
+            self.children.insert(key.clone(), rows);
+        }
+        Ok(key)
+    }
+
+    pub fn source_path<'a>(&'a self, root: &'a Record, group: &'a api::Group) -> SourcePath<'a> {
+        let rows = self.path_rows(root, row_path(group));
+        // Each link leads to the rows loaded by the remaining path to the root.
+        let parents = row_path(group).take(group.through.len()).enumerate()
+            .map(|(i, link)| (link, self.path_rows(root, group.through[i..].iter())))
+            .collect();
+        SourcePath { root, rows, parents }
+    }
+
+    fn path_rows<'a, 'b>(&'a self, root: &'a Record, path: impl DoubleEndedIterator<Item = &'b api::Column>) -> &'a [Record] {
+        let key: Vec<_> = path.rev().map(|c| c.id).collect();
+        if key.is_empty() {
+            std::slice::from_ref(root)
+        } else {
+            &self.children[&key]
         }
     }
 
@@ -132,7 +218,7 @@ impl Scope {
                 if let Some(back) = &group.link_back {
                     tracks.push(Track {
                         profile: owner.clone(),
-                        each: group.each.clone(),
+                        path: row_path(group).cloned().collect(),
                         back: back.clone(),
                     });
                 }
@@ -180,6 +266,7 @@ impl Scope {
         store: &mut Store<'_>,
         root: &Record,
         include_display: bool,
+        deleting: Option<(i64, i64)>,
     ) -> Result<Document> {
         let mut doc = Document::default();
         doc.summary.id = root.id;
@@ -187,18 +274,12 @@ impl Scope {
             doc.summary.display = store.label(root.table, root.id).await?;
         }
         let groups = &self.definition.groups;
-        for each in groups
-            .iter()
-            .filter_map(|g| g.each.as_ref())
-            .chain(self.tracks.iter()
-                .filter(|t| t.profile == self.definition.profile)
-                .filter_map(|t| t.each.as_ref()))
-        {
-            if !doc.children.contains_key(&each.id) {
-                let filter = Filter { include_retired: self.definition.follow, ..Filter::linked(each, root.id) };
-                let children = store.rows(need(&each.table)?.id, filter).await?;
-                doc.children.insert(each.id, children);
-            }
+        let mut mapped = BTreeSet::new();
+        for group in groups {
+            mapped.insert(doc.load_path(store, root, row_path(group), self.definition.follow, deleting).await?);
+        }
+        for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
+            mapped.insert(doc.load_path(store, root, track.path.iter(), self.definition.follow, deleting).await?);
         }
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.
@@ -206,8 +287,15 @@ impl Scope {
             let links = super::super::linked_sources(store.db, track.back.id).await?;
             if track.profile != self.definition.profile {
                 // Check ownership without loading another profile's records or row counts.
-                let taken: bool = if let Some(each) = &track.each {
-                    let children = super::super::linked_sources(store.db, each.id).await?;
+                let taken: bool = if let Some((each, through)) = track.path.split_first() {
+                    let mut children = super::super::linked_sources(store.db, each.id).await?;
+                    for column in through {
+                        let parents = super::super::linked_sources(store.db, column.id).await?;
+                        children = format!(
+                            "SELECT child.id, parent.source_id FROM ({children}) child
+                             JOIN ({parents}) parent ON parent.id = child.source_id"
+                        );
+                    }
                     let sql = format!(
                         "SELECT EXISTS (SELECT 1 FROM ({children}) child WHERE child.source_id = $1 AND (
                              EXISTS (SELECT 1 FROM ({links}) receipt WHERE receipt.source_id = child.id)
@@ -227,27 +315,22 @@ impl Scope {
                 }
                 continue;
             }
-            let rows = match &track.each {
-                Some(each) => doc.children[&each.id].as_slice(),
-                None => std::slice::from_ref(root),
-            };
+            let rows = doc.path_rows(root, track.path.iter());
             if rows.is_empty() {
                 continue;
             }
             let sql = format!("SELECT DISTINCT source_id FROM ({links}) links WHERE source_id = ANY($1)");
+            let table = rows[0].table;
             let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
             for id in sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))
                 .bind(ids).fetch_all(&mut *store.db).await.map_err(database)?
             {
-                doc.states.insert((rows[0].table, id), api::RowState::Linked);
+                doc.states.insert((table, id), api::RowState::Linked);
             }
         }
-        let mut tables = Vec::new();
-        let mut ids = Vec::new();
-        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
-            tables.push(row.table);
-            ids.push(row.id);
-        }
+        // Intermediate rows supply parent values but only mapped rows can be left out.
+        let rows = std::iter::once(root).chain(mapped.iter().filter_map(|key| doc.children.get(key)).flatten());
+        let (tables, ids): (Vec<_>, Vec<_>) = rows.clone().map(|row| (row.table, row.id)).unzip();
         let left_out: BTreeMap<(i64, i64), String> = sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT l.source_table_id, l.source_row_id, s.name
              FROM connect_tables_left_out l
@@ -263,7 +346,7 @@ impl Scope {
         .into_iter()
         .map(|(table, row, owner)| ((table, row), owner))
         .collect();
-        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
+        for row in rows {
             if let Some(owner) = left_out.get(&(row.table, row.id)) {
                 if *owner != self.definition.profile {
                     doc.summary.taken_by = owner.clone();
@@ -300,7 +383,7 @@ impl Scope {
             .iter()
             .filter(|g| !tracked || g.link_back.is_some() || g.can_leave_out)
         {
-            for row in doc.rows(root, group) {
+            for row in doc.path_rows(root, row_path(group)) {
                 states.insert((row.table, row.id), doc.state(group, row));
             }
         }
@@ -340,7 +423,7 @@ impl Scope {
                 .await?;
             for root in &page {
                 before = root.id;
-                let doc = self.document(store, root, true).await?;
+                let doc = self.document(store, root, true, None).await?;
                 let row = doc.summary;
                 if request.waiting_only
                     && (doc.waits_in_later_year
@@ -375,12 +458,13 @@ impl Scope {
         let (table, root) = if let Some(each) = &group.each {
             let table = need(&each.table)?.id;
             let row = store.get(table, request.source_row).await?;
-            (table, row.read(each)?.link_id().ok_or_else(invalid)?)
+            let parent = row.read(each)?.link_id().ok_or_else(invalid)?;
+            (table, ancestor(store, parent, &group.through, false).await?.ok_or_else(invalid)?)
         } else {
             (need(&self.definition.source)?.id, request.source_row)
         };
         let root = self.root(store, root, true).await?;
-        self.document(store, &root, true).await?.check_owner()?;
+        self.document(store, &root, true, None).await?.check_owner()?;
         let main = group
             .targets
             .iter()

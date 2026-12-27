@@ -140,7 +140,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let doc = scope.document(store, &root, plan.taken.is_none()).await?;
+        let doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
@@ -166,17 +166,14 @@ impl Plan {
         let mut numbers = HashMap::new();
         let mut earlier = HashMap::new();
         for group in &scope.definition.groups {
-            let sources = doc.rows(&root, group);
+            let path = doc.source_path(&root, group);
             if plan.taken.is_some() {
                 let mut per_target: Vec<(i64, Vec<i64>)> = group
                     .targets
                     .iter()
                     .map(|t| Ok((need(&t.table)?.id, Vec::new())))
                     .collect::<Result<_>>()?;
-                for source in sources {
-                    if omitted == Some((source.table, source.id)) {
-                        continue;
-                    }
+                for source in path.rows {
                     let Some(prior) = prior_map.get(&(group.key.as_str(), source.id)) else {
                         continue;
                     };
@@ -192,10 +189,7 @@ impl Plan {
                     }
                 }
             }
-            for source in sources {
-                if omitted == Some((source.table, source.id)) {
-                    continue;
-                }
+            for source in path.rows {
                 let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),
@@ -211,7 +205,7 @@ impl Plan {
                 let mut empty = api::Answer::default();
                 if let Some(taken) = &mut plan.taken {
                     plan.prior = prior_map.get(&(group.key.as_str(), source.id)).copied().cloned();
-                    let line = Line::read(group, &root, source)?;
+                    let line = Line::read(group, &path, source)?;
                     line.select(plan.prior.as_ref(), group, &mut empty);
                     taken.rows.push(line);
                 }
@@ -220,9 +214,8 @@ impl Plan {
                     .unwrap_or(&empty);
                 let mut eval = Eval {
                     store,
-                    root: &root,
+                    path: &path,
                     source,
-                    sources,
                     parts: vec![],
                     answer,
                     numbers: &mut numbers,
