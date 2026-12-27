@@ -70,6 +70,13 @@ impl Eval<'_, '_> {
         Ok(Memory { keys, old, retired, inputs: HashMap::new() })
     }
 
+    pub(super) async fn use_linked(&mut self, group: &api::Group, main: Record) -> Result<()> {
+        self.rows.insert(group.main.clone(), link(main.id));
+        let pick = Selection { row: Some(main), ..Default::default() };
+        let mut picks = HashMap::from([(group.main.clone(), pick)]);
+        self.follow(group, &mut picks).await
+    }
+
     // Follow reached_by backwards from a picked receipt, then its card.
     // Repeating the walk for each delivery keeps the two cards distinct.
     async fn follow(
