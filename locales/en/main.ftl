@@ -3591,3 +3591,4 @@ server-postman-invalid-envelope = Invalid document envelope
 server-postman-checksum = Invoice checksum mismatch
 server-postman-account-mismatch = The provider account does not match the channel participant
 server-postman-input-limit = Invalid XML input or size exceeds iPoštár limit
+server-postman-validation-rejected = The provider rejected the invoice during validation.

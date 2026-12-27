@@ -3591,3 +3591,4 @@ server-postman-invalid-envelope = Érvénytelen bizonylatboríték
 server-postman-checksum = A számla ellenőrző összege nem egyezik
 server-postman-account-mismatch = A digitális postás fiókja nem egyezik a kapcsolat résztvevőjével
 server-postman-input-limit = A fájl érvénytelen, vagy meghaladja az iPoštár által engedélyezett méretet
+server-postman-validation-rejected = A szolgáltató az ellenőrzés során elutasította a számlát.

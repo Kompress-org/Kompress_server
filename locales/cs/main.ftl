@@ -3591,3 +3591,4 @@ server-postman-invalid-envelope = Neplatná obálka dokladu
 server-postman-checksum = Kontrolní součet faktury se neshoduje
 server-postman-account-mismatch = Účet digitálního pošťáka neodpovídá účastníkovi tohoto připojení
 server-postman-input-limit = Soubor není platný nebo překračuje povolenou velikost ve službě iPoštár
+server-postman-validation-rejected = Poskytovatel při ověření zamítl fakturu.
