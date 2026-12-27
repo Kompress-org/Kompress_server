@@ -898,6 +898,18 @@ fn received_page_size(page_size: i32) -> i64 {
     }
 }
 
+async fn history(
+    connection: &mut PgConnection,
+    schema: i64,
+    name: &str,
+) -> Result<storage::History, Status> {
+    if name.is_empty() {
+        Ok(storage::History::Profile(schema))
+    } else {
+        Ok(storage::History::Channel(storage::load_channel(connection, schema, name).await?.id))
+    }
+}
+
 pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
@@ -905,13 +917,9 @@ pub(crate) async fn list_received(
     let limit = received_page_size(request.page_size);
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    let channel = if request.channel.is_empty() {
-        None
-    } else {
-        Some(storage::load_channel(&mut tx, schema_id, &request.channel).await?.id)
-    };
+    let scope = history(&mut tx, schema_id, &request.channel).await?;
     let before = (request.before_id > 0).then_some(request.before_id);
-    let mut documents = storage::received_page(&mut tx, schema_id, channel, before, limit + 1).await?;
+    let mut documents = storage::received_page(&mut tx, scope, before, limit + 1).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     let next_before_id = if documents.len() as i64 > limit {
         documents.truncate(limit as usize);
@@ -956,24 +964,29 @@ pub(crate) async fn get_received(
     found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
 }
 
+#[cfg(test)]
 pub(crate) async fn list_deliveries(
     db: &DatabaseContext,
     profile: &str,
     channel: &str,
     record_id: i64,
 ) -> Result<Vec<api::Delivery>, Status> {
+    delivery_page(db, profile, channel, record_id, None, 50).await
+}
+
+pub(super) async fn delivery_page(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+    record_id: i64,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<api::Delivery>, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let channels = if channel.is_empty() {
-        storage::list_channels(&mut tx, schema_id).await?
-    } else {
-        vec![storage::load_channel(&mut tx, schema_id, channel).await?]
-    };
-    let mut deliveries = Vec::new();
-    for channel in channels {
-        deliveries.extend(storage::deliveries(&mut tx, &channel, (record_id != 0).then_some(record_id)).await?);
-    }
-    deliveries.sort_unstable_by_key(|delivery| std::cmp::Reverse(delivery.id));
+    let schema = require_enabled(&mut tx, profile).await?;
+    let scope = history(&mut tx, schema, channel).await?;
+    let record = (record_id != 0).then_some(record_id);
+    let deliveries = storage::delivery_page(&mut tx, scope, record, before, Some(limit)).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(deliveries)
 }

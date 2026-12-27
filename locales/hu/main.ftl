@@ -3248,6 +3248,7 @@ server-postman-id = A szolgáltató nem igazolta a Peppol azonosítót. Másolja
 server-postman-profile = A szolgáltatótól kapott cégadatok eltérnek vagy hiányosak. Ellenőrizze a fiókját a szolgáltatónál, majd próbálja újra.
 server-postman-key = Érvénytelen API kulcs. Másolja ki a vállalati kulcsot az iPoštár felületéről, majd próbálja újra.
 server-postman-account = A szolgáltató nem igazolta a fiók, a környezet vagy a dokumentum azonosságát. Ellenőrizze az API kulcsot és a Peppol azonosítót.
+server-postman-page = A korábbi számlák megtekintéséhez frissítse a kézbesítési előzményeket.
 server-postman-cursor = A szolgáltató nem adott meg érvényes adatot a szinkronizálás folytatásához. Próbálja újra a fogadást.
 server-postman-evidence = A tárolt kézbesítési igazolás sérült.
 server-postman-issued = A szolgáltató elküldés nélkül tárolta a dokumentumot.

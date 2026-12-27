@@ -287,10 +287,27 @@ async fn one_existing_account_rename_switch_and_reuse_keep_history(pool: sqlx::P
         assert!(service::rename(&db, &duplicate, &selection(Change::Rename, next.id, &[next.id])).await.is_err());
         let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: "Sales".into() };
         assert!(receive_documents(&db, actor, &request).await.is_err());
+        let mut connection = db.acquire().await.unwrap();
+        storage::keep_received(&mut connection, storage::NewReceived {
+            schema_id: schema, channel_id: next.id, actor, receiver: &next.participant_id,
+            provider_document_id: "74", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+        }).await.unwrap();
+        drop(connection);
+        let history = api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), page_size: 1, ..Default::default()
+        };
+        let latest = service::list_received(&db, &history).await.unwrap();
+        assert_eq!(latest.documents[0].channel, "Next");
+        assert_eq!(latest.next_before_id, latest.documents[0].id);
         let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
-            profile_name: PROFILE.into(), ..Default::default()
+            before_id: latest.next_before_id, ..history.clone()
         }).await.unwrap();
         assert_eq!(page.documents[0].channel, "Sales");
+        assert_eq!(page.next_before_id, 0);
+        let filtered = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            channel: "Sales".into(), ..history
+        }).await.unwrap();
+        assert_eq!(filtered.documents, page.documents);
         let target = api::GetReceivedDocumentRequest {
             profile_name: PROFILE.into(), channel: "Sales".into(), id: page.documents[0].id,
         };
@@ -332,9 +349,10 @@ async fn failed_switch_rolls_back_and_production_requires_a_separate_account(poo
         let (saved, test) = service::connect_channel(&db, draft, switch(), no_import()).await.unwrap();
         assert!(!saved.disabled);
         assert_eq!(test.environment(), api::ProviderEnvironment::Production);
-        let (_, previous) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let (schema, previous) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
         let mut conn = db.acquire().await.unwrap();
-        let account = storage::account(&mut conn, &previous, true).await.unwrap();
+        let (_, account) = storage::accounts(&mut conn, schema, true).await.unwrap().into_iter()
+            .find(|(channel, _)| channel.id == previous.id).unwrap();
         assert!(previous.disabled && !account.until.is_empty());
         assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
     }).await;

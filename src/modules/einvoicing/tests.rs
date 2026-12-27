@@ -1537,8 +1537,22 @@ pub(super) mod database {
         assert_eq!(service::delivery_xml(&db, &api::GetReceivedDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), id: retry.id,
         }).await.unwrap(), EXPECTED);
+        let mut connection = db.acquire().await.unwrap();
+        for history in [false, true] {
+            let (_, account) = storage::accounts(&mut connection, schema, history).await.unwrap().into_iter()
+                .find(|(channel, _)| channel.id == previous.id).unwrap();
+            assert_eq!(account.sent, history.then_some(1));
+            assert_eq!(account.received, history.then_some(0));
+            assert_eq!(!account.first_document.is_empty(), history);
+        }
+        drop(connection);
         let history = service::list_deliveries(&db, PROFILE, "", record_id).await.unwrap();
         assert_eq!(history.len(), 2);
+        let newest = service::delivery_page(&db, PROFILE, "", 0, None, 1).await.unwrap();
+        assert_eq!(newest, &history[..1]);
+        let older = service::delivery_page(&db, PROFILE, CHANNEL, 0, Some(newest[0].id), 1).await.unwrap();
+        assert_eq!(older, &history[1..]);
+        assert!(service::delivery_page(&db, PROFILE, "", 0, Some(older[0].id), 1).await.unwrap().is_empty());
         assert_eq!(history[0].provider_document_id, "27");
         assert!(history[0].archive_id.is_some());
         assert!(history[1].retried && history[1].archive_id.is_none());
@@ -2176,6 +2190,7 @@ pub(super) mod database {
         ).bind(schema).bind(old.id).fetch_all(&pool).await.unwrap();
         assert_eq!(kept, ["in-1", "in-2", "in-3"]);
         assert_eq!(seen.lock().unwrap().iter().filter(|item| item.path.ends_with("/acknowledge")).count(), 3);
+        assert_eq!(seen.lock().unwrap().last().unwrap().path, "/sapi/document/receive");
         assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1.disabled);
     }
 

@@ -445,7 +445,8 @@ pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> 
     }
 }
 
-const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
+const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.updated_at,
+            format.name AS format, mapping.name AS mapping, mapping.table_id,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('type_codes', l.type_codes, 'format', f.name, 'mapping', m.name) ORDER BY l.ordinal)
                       FROM einvoicing_channel_layouts l
@@ -501,49 +502,74 @@ pub(crate) async fn load_channel(
         .ok_or_else(|| channel_not_found(name))
 }
 
-pub(crate) async fn list_channels(
+async fn channel_rows(
     connection: &mut PgConnection,
     schema_id: i64,
-) -> Result<Vec<Channel>, Status> {
+) -> Result<Vec<sqlx::postgres::PgRow>, Status> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 ORDER BY lower(channel.name)"
+        "SELECT account.*,
+                CASE WHEN account.disabled AND account.endpoint = '' THEN
+                    EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = account.id)
+                    OR EXISTS (SELECT 1 FROM e_inbox WHERE channel_id = account.id)
+                ELSE account.disabled END AS previous
+         FROM ({CHANNEL_SELECT} WHERE channel.schema_id = $1) account
+         ORDER BY lower(account.name)"
     )))
     .bind(schema_id)
     .fetch_all(&mut *connection)
     .await
-    .map_err(crate::error::internal)?
-    .into_iter()
-    .map(channel)
-    .collect()
+    .map_err(crate::error::internal)
 }
 
-pub(super) async fn account(
+pub(crate) async fn list_channels(
     connection: &mut PgConnection,
-    channel: &Channel,
-    counts: bool,
-) -> Result<super::grpc::Account, Status> {
-    // Older databases have no activation date. Report the first documented use.
-    let row = sqlx::query(
-        "SELECT sandbox, updated_at,
-                CASE WHEN $2 THEN (SELECT MIN(created_at) FROM einvoicing_deliveries WHERE channel_id = $1) END AS first_sent,
-                CASE WHEN $2 THEN (SELECT MIN(received_at) FROM e_inbox WHERE channel_id = $1) END AS first_received,
-                CASE WHEN $2 THEN (SELECT COUNT(*) FROM einvoicing_deliveries
-                                   WHERE channel_id = $1 AND NOT retried AND status IN ('accepted', 'tested', 'submitted')) END AS sent,
-                CASE WHEN $2 THEN (SELECT COUNT(*) FROM e_inbox WHERE channel_id = $1) END AS received
-         FROM einvoicing_channels WHERE id = $1",
-    ).bind(channel.id).bind(counts && channel.disabled)
-        .fetch_optional(connection).await.map_err(crate::error::internal)?.ok_or_else(super::postman::changed)?;
-    let first = ["first_sent", "first_received"].into_iter()
-        .filter_map(|field| row.get::<Option<jiff_sqlx::Timestamp>, _>(field))
-        .map(|at| at.to_jiff()).min();
-    Ok(super::grpc::Account {
-        id: channel.id.to_string(),
-        environment: super::postman::environment(row.get("sandbox")).into(),
-        first_document: first.map(|at| at.to_string()).unwrap_or_default(),
-        until: if channel.disabled { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
-        sent: row.get("sent"),
-        received: row.get("received"),
-    })
+    schema_id: i64,
+) -> Result<Vec<Channel>, Status> {
+    channel_rows(connection, schema_id).await?.into_iter().map(channel).collect()
+}
+
+pub(super) async fn accounts(
+    connection: &mut PgConnection,
+    schema: i64,
+    history: bool,
+) -> Result<Vec<(Channel, super::grpc::Account)>, Status> {
+    let rows = channel_rows(connection, schema).await?;
+    let mut summaries = BTreeMap::new();
+    if history {
+        let ids = rows.iter().filter(|row| row.get::<bool, _>("previous"))
+            .map(|row| row.get::<i64, _>("id")).collect::<Vec<_>>();
+        // There is no activation date. Report the first documented use, and
+        // count only when an administrator opens the previous accounts.
+        let totals = sqlx::query(
+            "SELECT channel_id, MIN(first_use) AS first_document, SUM(sent)::bigint AS sent, SUM(received)::bigint AS received
+             FROM (
+                 SELECT channel_id, MIN(created_at) AS first_use,
+                        COUNT(*) FILTER (WHERE NOT retried AND status IN ('accepted', 'tested', 'submitted')) AS sent,
+                        0 AS received
+                 FROM einvoicing_deliveries WHERE channel_id = ANY($1) GROUP BY channel_id
+                 UNION ALL
+                 SELECT channel_id, MIN(received_at), 0, COUNT(*)
+                 FROM e_inbox WHERE channel_id = ANY($1) GROUP BY channel_id
+             ) history GROUP BY channel_id",
+        ).bind(&ids).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        for row in totals {
+            summaries.insert(row.get::<i64, _>("channel_id"), row);
+        }
+    }
+    rows.into_iter().map(|row| {
+        let id = row.get::<i64, _>("id");
+        let previous = row.get::<bool, _>("previous");
+        let summary = summaries.get(&id);
+        let account = super::grpc::Account {
+            id: id.to_string(),
+            environment: super::postman::environment(row.get("sandbox")).into(),
+            first_document: summary.map(|row| row.get::<jiff_sqlx::Timestamp, _>("first_document").to_jiff().to_string()).unwrap_or_default(),
+            until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
+            sent: (history && previous).then(|| summary.map(|row| row.get("sent")).unwrap_or(0)),
+            received: (history && previous).then(|| summary.map(|row| row.get("received")).unwrap_or(0)),
+        };
+        Ok((channel(row)?, account))
+    }).collect()
 }
 
 async fn has_receipts(connection: &mut PgConnection, channel_id: i64) -> Result<bool, Status> {
@@ -1209,6 +1235,8 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    channel_name: String,
+    channel_table: i64,
     schema_id: i64,
     source_table_id: i64,
     mapping: String,
@@ -1243,15 +1271,40 @@ fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, prov
     }
 }
 
+pub(super) enum History {
+    Profile(i64),
+    Channel(i64),
+}
+
+impl History {
+    fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
+        match self {
+            Self::Profile(id) => query.push("schema_id = ").push_bind(id),
+            Self::Channel(id) => query.push("channel_id = ").push_bind(id),
+        };
+    }
+}
+
 pub(crate) async fn deliveries(
     connection: &mut PgConnection,
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let rows = sqlx::query_as::<_, DeliveryRow>(
-        "SELECT delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
+    delivery_page(connection, History::Channel(channel.id), record_id, None, None).await
+}
+
+pub(super) async fn delivery_page(
+    connection: &mut PgConnection,
+    history: History,
+    record_id: Option<i64>,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Vec<api::Delivery>, Status> {
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(
+        "SELECT channel.name AS channel_name, mapping.table_id AS channel_table,
+                delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, status, http_status, response, document_sha256, provider_document_id,
-                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, sandbox,
+                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
                 archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
@@ -1259,21 +1312,31 @@ pub(crate) async fn deliveries(
                 NOT retried AND (status IN ('failed', 'unconfirmed')
                     OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
-         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
-         ORDER BY delivery.id DESC",
-    )
-    .bind(channel.id)
-    .bind(record_id)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
+         JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
+         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         WHERE delivery.",
+    );
+    history.filter(&mut query);
+    if let Some(record) = record_id {
+        query.push(" AND delivery.record_id = ").push_bind(record);
+    }
+    if let Some(id) = before {
+        query.push(" AND delivery.id < ").push_bind(id);
+    }
+    query.push(" ORDER BY delivery.id DESC");
+    if let Some(limit) = limit {
+        query.push(" LIMIT ").push_bind(limit);
+    }
+    let rows = query.build_query_as::<DeliveryRow>().fetch_all(&mut *connection)
+        .await.map_err(crate::error::internal)?;
     // A channel or a mapping may have been edited since the original was sent.
     // Resolve each distinct layout once for this list, using its current columns.
     let mut supported = BTreeMap::new();
     for row in &rows {
-        if row.source_table_id != channel.table_id || row.draft_kinds.0.is_empty()
+        let layout = (row.mapping.clone(), row.source_table_id);
+        if row.source_table_id != row.channel_table || row.draft_kinds.0.is_empty()
             || row.sandbox || row.retried || DeliveryStatus::parse(&row.status)? != DeliveryStatus::Accepted
-            || supported.contains_key(&row.mapping)
+            || supported.contains_key(&layout)
         {
             continue;
         }
@@ -1283,7 +1346,7 @@ pub(crate) async fn deliveries(
             Err(error) if matches!(error.code(), tonic::Code::NotFound | tonic::Code::InvalidArgument) => false,
             Err(error) => return Err(error),
         };
-        supported.insert(row.mapping.clone(), available);
+        supported.insert(layout, available);
     }
     rows.into_iter()
         .map(|row| {
@@ -1292,11 +1355,11 @@ pub(crate) async fn deliveries(
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
-                    && row.source_table_id == channel.table_id && supported.get(&row.mapping) == Some(&true) {
+                    && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {
                     row.draft_kinds.0.into_iter().map(i32::from).collect()
                 } else { Vec::new() },
                 id: row.id,
-                channel: channel.name.clone(),
+                channel: row.channel_name,
                 record_id: row.record_id,
                 status: status.to_proto() as i32,
                 http_status: row.http_status,
@@ -1620,25 +1683,19 @@ pub(super) async fn received_summary(
 
 /// Up to `limit` received documents older than `before_id` (any when None),
 /// newest first.
-pub(crate) async fn received_page(
+pub(super) async fn received_page(
     connection: &mut PgConnection,
-    schema: i64,
-    channel: Option<i64>,
+    history: History,
     before_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS} FROM e_inbox
-         WHERE schema_id = $4 AND ($1::BIGINT IS NULL OR channel_id = $1) AND ($2::BIGINT IS NULL OR id < $2)
-         ORDER BY id DESC LIMIT $3"
-    )))
-    .bind(channel)
-    .bind(before_id)
-    .bind(limit)
-    .bind(schema)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(format!("SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE "));
+    history.filter(&mut query);
+    if let Some(id) = before_id {
+        query.push(" AND id < ").push_bind(id);
+    }
+    query.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
+    let rows = query.build().fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     current_documents(connection, &rows).await
 }
 

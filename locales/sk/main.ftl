@@ -3248,6 +3248,7 @@ server-postman-id = Poskytovateľ nepotvrdil Peppol ID. Skopírujte celé ID z p
 server-postman-profile = Údaje o firme od poskytovateľa sa líšia alebo sú neúplné. Overte si účet u poskytovateľa a skúste to znova.
 server-postman-key = Neplatný kľúč API. Skopírujte firemný kľúč zo služby iPoštár a skúste to znova.
 server-postman-account = Poskytovateľ nepotvrdil zhodu účtu, prostredia alebo dokladu. Skontrolujte kľúč API a Peppol ID.
+server-postman-page = Ak chcete zobraziť staršie faktúry, obnovte históriu doručenia.
 server-postman-cursor = Poskytovateľ nevrátil platný údaj na pokračovanie synchronizácie. Skúste príjem znova.
 server-postman-evidence = Uložené potvrdenie o doručení neprešlo kontrolou integrity.
 server-postman-issued = Poskytovateľ doklad uložil bez odoslania.
