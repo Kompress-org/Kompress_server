@@ -13,6 +13,7 @@ use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
 use crate::error::internal;
 use crate::ledgers::{TouchedTarget, TouchedTargets, posting};
+use crate::table_validation::calculated::CheckSite;
 use crate::tables_data::operations::write_pipeline::{ExistingRow, RateInput, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
 use crate::tables_data::row_locks::{self, RowMutationKind};
@@ -53,25 +54,6 @@ fn allowed<T>(result: Result<T, Status>) -> Result<Option<T>, Status> {
         Err(status) if status.code() == Code::FailedPrecondition => Ok(None),
         Err(status) => Err(status),
     }
-}
-
-/// The change fails as a whole when a result breaks a rule of its row. Say
-/// which row, because it is not the one the user is saving.
-fn refused(schema: &WriteSchema, row: i64, status: Status) -> Status {
-    if crate::table_validation::calculated::is_failure(&status)
-        || !matches!(status.code(), Code::InvalidArgument | Code::FailedPrecondition)
-    {
-        return status;
-    }
-    crate::i18n::status_args(
-        status.code(),
-        "server-live-result-refused",
-        &[
-            ("table", schema.table.table_name.clone()),
-            ("row", row.to_string()),
-            ("reason", status.message().to_owned()),
-        ],
-    )
 }
 
 pub(super) async fn read(
@@ -145,6 +127,7 @@ impl Row {
         tx: &mut Transaction<'_, Postgres>,
         schema: &WriteSchema,
         id: i64,
+        actor: Option<Uuid>,
         output: &Output,
         dirty: &super::order::Dirty,
         saving: Option<&mut super::Saving<'_>>,
@@ -177,6 +160,7 @@ impl Row {
             .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
             .resolve(tx, target, &accepted, None)
             .await?;
+        let site = if saving.is_some() { CheckSite::Current } else { CheckSite::Dependent(id) };
         let evaluated = match output {
             Output::Rate => {
                 let input = match (dirty.rate_input, &saving) {
@@ -187,10 +171,10 @@ impl Row {
                 };
                 resolved.evaluate_rate(tx, input).await
             }
-            Output::Script(name) => resolved.evaluate_output(tx, name).await,
+            Output::Script(name) => resolved.evaluate_output(tx, name, actor, site).await,
             Output::Posting(_) => unreachable!(),
-        }.map_err(|status| refused(schema, id, status))?;
-        let bound = evaluated.bind_result()?;
+        }?;
+        let bound = evaluated.bind_result(tx, actor).await?;
         let changed = bound.differences(tx).await?;
         // Even an unchanged result can have lost its last ledger effect.
         let written = if changed.is_empty() {
@@ -250,10 +234,8 @@ impl Row {
         let changes = PhysicalRow::from_storage(self.changed.iter()
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
-        let evaluated = schema.settled(tx, original, actor, effective, changes).await
-            .map_err(|status| refused(schema, id, status))?;
-        let (validated, _) = evaluated.validate(tx, context, actor, None).await
-            .map_err(|status| refused(schema, id, status))?;
+        let evaluated = schema.settled(tx, original, actor, effective, changes).await?;
+        let (validated, _) = evaluated.validate(tx, context, actor, None).await?;
         super::hooks::run(
             tx,
             &RowContext {
@@ -262,7 +244,7 @@ impl Row {
                 actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
             },
             review,
-        ).await.map_err(|status| refused(schema, id, status))?;
+        ).await?;
         crate::search::enqueue_search_index_job(
             tx, &table.schema_name, &table.table_name, id, crate::search::SearchIndexOperation::Upsert,
         ).await.map_err(internal)?;

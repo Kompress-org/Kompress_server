@@ -104,6 +104,7 @@ impl Causes {
 
 #[derive(Default)]
 struct Engine {
+    actor: Option<Uuid>,
     readers: Readers,
     editing: BTreeSet<TouchedTarget>,
     schemas: HashMap<i64, WriteSchema>,
@@ -231,9 +232,19 @@ impl Engine {
         let mut effects = review.effects.as_deref_mut()
             .filter(|_| saving.is_some() || review.document.is_some() || review.unlocking);
         let previous = std::mem::take(&mut row.changed);
-        let (ledgers, unchanged) = row.apply(
-            tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut(), review.results.as_deref_mut(),
-        ).await?;
+        let import_index = saving.as_ref().and_then(|save| save.import_index);
+        let result = row.apply(
+            tx, schema, id, self.actor, &work.output, &dirty, saving, effects.as_deref_mut(), review.results.as_deref_mut(),
+        ).await;
+        let (ledgers, unchanged) = match (result, import_index) {
+            (Err(status), Some(index)) => return Err(crate::tables_data::import::import_row_failure(status, index)),
+            (Err(status), None) if !self.editing.contains(&work.row) => {
+                return Err(crate::table_validation::calculated::related(
+                    tx, self.actor, table, &schema.table.table_name, id, status,
+                ).await?);
+            }
+            (result, _) => result?,
+        };
         if let Some(results) = &mut review.results {
             results.postings(&ledgers);
         }
@@ -358,6 +369,7 @@ pub(super) async fn run(
             .iter()
             .all(|change| change.changed == Changed::Whole);
     let mut engine = Engine {
+        actor,
         touched: balances,
         editing: saves.keys().copied().collect(),
         readers: saves.values().next().map(|save| save.readers.clone()).unwrap_or_default(),
@@ -433,7 +445,12 @@ pub(super) async fn run(
         };
         let row = engine.rows.remove(&key).unwrap().unwrap();
         let inputs = engine.causes.changed.remove(&key).unwrap();
-        row.finish(tx, &engine.schemas[&table], id, actor, review).await?;
+        let schema = &engine.schemas[&table];
+        if let Err(status) = row.finish(tx, schema, id, actor, review).await {
+            return Err(crate::table_validation::calculated::related(
+                tx, actor, table, &schema.table.table_name, id, status,
+            ).await?);
+        }
         let posted = super::take(tx).await?;
         if !posted.is_empty() {
             sums.clear();

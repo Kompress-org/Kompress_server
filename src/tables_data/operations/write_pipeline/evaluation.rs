@@ -45,11 +45,14 @@ impl<'a> ResolvedRow<'a> {
     }
 
     pub async fn evaluate_output(
-        self,
+        mut self,
         tx: &mut Transaction<'_, Postgres>,
         name: &str,
+        actor: Option<Uuid>,
+        site: CheckSite,
     ) -> Result<EvaluatedRow<'a>, Status> {
-        self.evaluate_selected(tx, Evaluation::Output(name), None).await
+        self.row.check_site = site;
+        self.evaluate_selected(tx, Evaluation::Output(name), actor).await
     }
 
     async fn evaluate_selected(
@@ -84,7 +87,7 @@ impl<'a> ResolvedRow<'a> {
                     schema.id,
                     &schema.validations,
                     actor,
-                    schema.check_site,
+                    self.row.check_site,
                     &self.row.effective,
                     &mut linked,
                 )
@@ -102,7 +105,7 @@ impl<'a> ResolvedRow<'a> {
             {
                 continue;
             }
-            self.evaluate_one(tx, script, evaluation, &mut linked, &mut timings)
+            self.evaluate_one(tx, script, evaluation, actor, &mut linked, &mut timings)
                 .await?;
         }
         Ok(EvaluatedRow {
@@ -133,6 +136,7 @@ impl<'a> ResolvedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
         evaluation: Evaluation<'_>,
+        actor: Option<Uuid>,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -174,7 +178,7 @@ impl<'a> ResolvedRow<'a> {
             DerivationDecision::Empty => (Cell::Empty, ScriptLedgerEffects::default()),
             DerivationDecision::Run => {
                 let start = Instant::now();
-                let context = snapshot::prepare_script_context(
+                let context = match snapshot::prepare_script_context(
                     tx,
                     script.id,
                     &table.schema_name,
@@ -182,28 +186,47 @@ impl<'a> ResolvedRow<'a> {
                     id,
                     &row.effective,
                     linked,
-                )
-                .await?;
+                ).await {
+                    Err(status) if status.code() == tonic::Code::InvalidArgument => {
+                        return row.reject_calculation(tx, actor, name, Reason::Formula, status).await;
+                    }
+                    result => result?,
+                };
                 let currency = context.target_money_currency().map(str::to_owned);
                 timings.context_ms += start.elapsed().as_millis();
                 let engine_start = Instant::now();
-                let result =
-                    execution::execute_script_with_reused_engine(script.script.clone(), context)
-                        .await
-                        .map_err(|error| {
-                            crate::i18n::status_args(
-                                tonic::Code::InvalidArgument,
-                                "server-template-bd3109af328e",
-                                &[("v0", label.to_owned()), ("detail1", error.to_string())],
-                            )
-                        })?;
+                let result = match execution::execute_script_with_reused_engine(script.script.clone(), context).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let reason = match &error {
+                            execution::ExecutionError::RuntimeError(_) => Reason::Formula,
+                            execution::ExecutionError::TypeConversionError(_) => Reason::Type,
+                        };
+                        let status = crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-bd3109af328e",
+                            &[("v0", label.to_owned()), ("detail1", error.to_string())],
+                        );
+                        return row.reject_calculation(tx, actor, name, reason, status).await;
+                    }
+                };
                 timings.engine_ms += engine_start.elapsed().as_millis();
                 timings.execution_ms += start.elapsed().as_millis();
                 let (mut output, effects) = result.into_values_and_ledger_effects();
-                let value = output
-                    .pop()
-                    .ok_or_else(|| internal("Script returned no values"))?;
-                (request_value(storage, mapping, currency.as_deref(), value)?, effects)
+                let Some(value) = output.pop() else {
+                    return row.reject_calculation(tx, actor, name, Reason::Formula, internal("Script returned no values")).await;
+                };
+                // A whole decimal fits an integer column's type. Conversion can
+                // still reject it when it exceeds that column's storage width.
+                let integer = mapping.field_type.is_integer()
+                    && matches!(&value, crate::steel::ScriptValue::Decimal(n) if n.is_integer());
+                match request_value(storage, mapping, currency.as_deref(), value) {
+                    Ok(cell) => (cell, effects),
+                    Err(status) => {
+                        let reason = if integer { Reason::Range } else { Reason::Type };
+                        return row.reject_calculation(tx, actor, name, reason, status).await;
+                    }
+                }
             }
         };
         row.effects.push((script.id, effects));

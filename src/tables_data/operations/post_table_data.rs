@@ -563,7 +563,7 @@ async fn prepare_post(
         ).await?;
     }
 
-    let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
+    let bound = validated.bind(tx, user_timezone, Some(&inherited_instants)).await?;
     let phase_start = Instant::now();
     let mut stored = bound.persist(tx, &capability_state).await?;
     let insert_ms = phase_start.elapsed().as_millis();

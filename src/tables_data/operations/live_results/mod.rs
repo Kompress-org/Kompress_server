@@ -391,6 +391,7 @@ pub(super) fn follow<'a, 'c: 'a>(
 /// Keep the original write's final callbacks while its
 /// deferred results and their readers are calculated in dependency order.
 pub(super) struct Saving<'a> {
+    pub(super) import_index: Option<usize>,
     row: TouchedTarget,
     outputs: BTreeSet<Output>,
     readers: &'a Readers,
@@ -412,7 +413,7 @@ impl<'a> Saving<'a> {
             outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
         }
         Self {
-            row: (schema.id, id), outputs, readers: &schema.readers,
+            import_index: None, row: (schema.id, id), outputs, readers: &schema.readers,
             date_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.date)),
             rate_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.rate)),
             changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),

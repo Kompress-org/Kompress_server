@@ -3,7 +3,7 @@ use crate::auth::rbac;
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use crate::table_validation::{config, repo};
 use common::grpc_error::{IMPORT_FAILED_ROW_INDEX_METADATA_KEY, import_row_problem};
-use common::proto::kompress::table_validation::AllowedValues;
+use common::proto::kompress::table_validation::{AllowedValues, CharacterLimits, CountMode};
 
 const DESCRIPTION: &str =
     "Fakturovať sa dá až po vyplnení dátumov dodania, vystavenia a splatnosti na zákazke";
@@ -31,8 +31,8 @@ async fn allow_only(f: &Fixture, table_name: &str, name: &str, value: &str) {
     tx.commit().await.unwrap();
 }
 
-async fn reader(f: &Fixture, grant: String) {
-    sqlx::query("INSERT INTO users (id, username, role, phone_country) VALUES ($1, 'editor', 'accountant', 'SK')")
+pub(super) async fn reader(f: &Fixture, grant: String) {
+    sqlx::query("INSERT INTO users (id, username, role, phone_country) VALUES ($1, 'editor', 'accountant', 'SK') ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role")
         .bind(Uuid::nil()).execute(f.pool.pool()).await.unwrap();
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')",
@@ -60,12 +60,12 @@ async fn invoices(pool: sqlx::PgPool, description: &str, read_orders: bool) -> (
     f.define(
         "Fakturacia",
         vec![
-            column("Order", "link(Zakazka)"),
+            column("Zakazka", "link(Zakazka)"),
             column("Stav", "text"),
-            linked_value("Delivery", "Order", "Datum_dodania"),
-            linked_value("Issue", "Order", "Datum_vystavenia"),
-            linked_value("Due", "Order", "Datum_splatnosti"),
-            column("Date check", "text"),
+            linked_value("Delivery", "Zakazka", "Datum_dodania"),
+            linked_value("Issue", "Zakazka", "Datum_vystavenia"),
+            linked_value("Due", "Zakazka", "Datum_splatnosti"),
+            column("Datumy_zakazky", "text"),
         ],
     )
     .await;
@@ -74,7 +74,7 @@ async fn invoices(pool: sqlx::PgPool, description: &str, read_orders: bool) -> (
         &f.pool,
         PostTableScriptRequest {
             table_definition_id: table,
-            target_column: "Date check".into(),
+            target_column: "Datumy_zakazky".into(),
             description: description.into(),
             script: r#"(if (member (steel_get_column "Stav") (list "k" "f"))
                     (if (and (has-var? "Delivery") (has-var? "Issue") (has-var? "Due")) "ano" "nie")
@@ -86,9 +86,9 @@ async fn invoices(pool: sqlx::PgPool, description: &str, read_orders: bool) -> (
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Date check'")
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Datumy_zakazky'")
         .bind(table).execute(f.pool.pool()).await.unwrap();
-    allow_only(&f, "Fakturacia", "Date check", "ano").await;
+    allow_only(&f, "Fakturacia", "Datumy_zakazky", "ano").await;
 
     let grant = if read_orders {
         rbac::profile_object(PROFILE)
@@ -108,7 +108,7 @@ async fn invoices(pool: sqlx::PgPool, description: &str, read_orders: bool) -> (
     let invoice = f
         .insert(
             "Fakturacia",
-            vec![("Order", link(order)), ("Stav", text("draft"))],
+            vec![("Zakazka", link(order)), ("Stav", text("draft"))],
         )
         .await;
     (f, order, invoice)
@@ -122,7 +122,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
         .await
         .unwrap_err();
-    let row = import_row([("Stav", text("k")), ("Order", link(order))]);
+    let row = import_row([("Stav", text("k")), ("Zakazka", link(order))]);
     let import = f.import(vec![("Fakturacia", vec![row])]).await.unwrap_err();
     assert_eq!(
         import
@@ -134,7 +134,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
     let inputs = PhysicalRow::from_storage(
         [
             (
-                f.physical("Fakturacia", "Order").await,
+                f.physical("Fakturacia", "Zakazka").await,
                 Cell::Link {
                     id: order,
                     version: None,
@@ -165,19 +165,22 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
         assert!(crate::table_validation::calculated::is_failure(&error));
         assert_eq!(
             error.message(),
-            format!("{DESCRIPTION}. Empty now in Zakazka: Datum_dodania, Datum_splatnosti.")
+            format!("Datumy_zakazky in Fakturacia is not one of the allowed options.\n{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.\nThis column is not on the form. Contact an administrator.")
         );
         let problem = import_row_problem(&error).unwrap();
         assert_eq!(problem.title, error.message());
-        assert!(
-            problem.column.is_empty() && problem.received.is_none() && problem.database.is_empty()
-        );
+        assert_eq!(problem.column, "Datumy_zakazky");
+        assert_eq!(problem.received.as_deref(), Some("nie"));
+        assert_eq!(problem.database, "Datumy_zakazky allows: ano");
     }
+    f.update("Zakazka", order, vec![("Datum_vystavenia", cell(Kind::Empty(Default::default())))]).await;
+    let error = f.try_update("Fakturacia", invoice, vec![("Stav", text("k"))]).await.unwrap_err();
+    assert_eq!(error.message(), format!("Datumy_zakazky in Fakturacia is not one of the allowed options.\n{DESCRIPTION}.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti, Datum_vystavenia.\nThis column is not on the form. Contact an administrator."));
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn hidden_check_without_description_omits_its_name(pool: sqlx::PgPool) {
+async fn hidden_check_without_description_names_the_rule(pool: sqlx::PgPool) {
     let (f, _, invoice) = invoices(pool, "  ", true).await;
     let error = f
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
@@ -185,7 +188,7 @@ async fn hidden_check_without_description_omits_its_name(pool: sqlx::PgPool) {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "A calculated check did not pass. Empty now in Zakazka: Datum_dodania, Datum_splatnosti."
+        "Datumy_zakazky in Fakturacia is not one of the allowed options.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.\nThis column is not on the form. Contact an administrator."
     );
 }
 
@@ -197,7 +200,7 @@ async fn unreadable_source_is_omitted_from_check_and_import(pool: sqlx::PgPool) 
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
         .await
         .unwrap_err();
-    assert_eq!(error.message(), "A calculated check did not pass.");
+    assert_eq!(error.message(), "A calculated value in Fakturacia is not one of the allowed options.");
     let problem = import_row_problem(&error).unwrap();
     assert_eq!(problem.title, error.message());
     assert!(problem.column.is_empty());
@@ -208,7 +211,7 @@ async fn unreadable_source_is_omitted_from_check_and_import(pool: sqlx::PgPool) 
         .to_bytes()
         .unwrap();
     let args = std::str::from_utf8(&args).unwrap();
-    assert!(!args.contains("Date check"));
+    assert!(!args.contains("Datumy_zakazky"));
     assert!(!args.contains("Zakazka") && !args.contains("Datum_") && !args.contains("Delivery"));
 }
 
@@ -274,8 +277,15 @@ async fn same_row_check_lists_only_empty_local_inputs(pool: sqlx::PgPool) {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "The calculated check “Review” did not pass. Empty now: Review note."
+        "Review in notes is not one of the allowed options.\nNot filled in: Review note."
     );
+    let args = error.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+    let args: serde_json::Value = serde_json::from_slice(&args).unwrap();
+    assert_eq!(args["inputs"], r#"["Review note"]"#);
+    let problem = import_row_problem(&error).unwrap();
+    assert_eq!(problem.column, "Review");
+    assert_eq!(problem.received.as_deref(), Some("nie"));
+    assert_eq!(problem.database, "Review allows: ano");
 }
 
 #[sqlx::test(migrations = false)]
@@ -331,7 +341,7 @@ async fn indirect_source_hides_description_and_check_name(pool: sqlx::PgPool) {
     reader(&f, rbac::table_object(PROFILE, "notes")).await;
     let order = f.insert("orders", vec![("Secret", text("filled"))]).await;
     let error = f.import(vec![("notes", vec![import_row([("Order", link(order))])])]).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated check did not pass. Empty now: Comment.");
+    assert_eq!(error.message(), "A calculated value in notes is not one of the allowed options.\nNot filled in: Comment.");
 }
 
 #[sqlx::test(migrations = false)]
@@ -349,12 +359,12 @@ async fn related_count_checks_the_middle_table(pool: sqlx::PgPool) {
     reader(&f, rbac::table_object(PROFILE, "headers")).await;
     let rows = || vec![("headers", vec![import_row([("Label", text("A"))])])];
     let error = f.import(rows()).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated check did not pass.");
+    assert_eq!(error.message(), "A calculated value in headers is not one of the allowed options.");
 
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
         .bind(rbac::table_object(PROFILE, "groups")).execute(f.pool.pool()).await.unwrap();
     rbac::reload(&f.pool).await.unwrap();
-    assert_eq!(f.import(rows()).await.unwrap_err().message(), "Add lines to groups.");
+    assert_eq!(f.import(rows()).await.unwrap_err().message(), "Review in headers is not one of the allowed options.\nAdd lines to groups.");
 }
 
 #[sqlx::test(migrations = false)]
@@ -371,7 +381,7 @@ async fn required_formula_reports_the_editable_input(pool: sqlx::PgPool) {
     reader(&f, rbac::profile_object(PROFILE)).await;
     let id = f.insert("notes", vec![("X", text("filled"))]).await;
     let error = f.try_update("notes", id, vec![("X", text(""))]).await.unwrap_err();
-    assert_eq!(error.message(), "The calculated check “B” did not pass. Empty now: X.");
+    assert_eq!(error.message(), "In table notes: X is required because B needs it\nNot filled in: X.");
 }
 
 #[sqlx::test(migrations = false)]
@@ -395,7 +405,7 @@ async fn copies_and_overrides_are_local_inputs(pool: sqlx::PgPool) {
     let note = f.insert("notes", vec![("Order", link(order)), ("State", text("draft"))]).await;
     f.update("orders", order, vec![("First", text("new")), ("Second", text("new"))]).await;
     let error = f.try_update("notes", note, vec![("State", text("k"))]).await.unwrap_err();
-    assert_eq!(error.message(), "Fill both values. Empty now: Copy, Manual.");
+    assert_eq!(error.message(), "Review in notes is not one of the allowed options.\nFill both values.\nNot filled in: Copy, Manual.");
 }
 
 #[sqlx::test(migrations = false)]
@@ -403,28 +413,47 @@ async fn copies_and_overrides_are_local_inputs(pool: sqlx::PgPool) {
 async fn dependent_check_identifies_the_table_to_edit(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("orders", vec![column("State", "text")]).await;
-    f.define("notes", vec![
-        column("Order", "link(orders)"), column("Comment", "text"), column("Review", "text"),
-    ]).await;
-    review(&f, "notes", r#"(if (member (steel_get_column "Order" "State") (list "k"))
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: PROFILE.into(),
+        table_name: "Invoices".into(),
+        columns: vec![
+            column("Order", "link(orders)"), column("Number", "text"),
+            column("Comment", "text"), column("Review", "text"),
+        ],
+        row_display_columns: vec!["Number".into()],
+        ..Default::default()
+    }).await.unwrap();
+    review(&f, "Invoices", r#"(if (member (steel_get_column "Order" "State") (list "k"))
         (if (has-var? "Comment") "ok" "bad") "ok")"#, "Explain the change").await;
     reader(&f, rbac::profile_object(PROFILE)).await;
     let order = f.insert("orders", vec![("State", text("draft"))]).await;
-    f.insert("notes", vec![("Order", link(order))]).await;
+    let mut affected = None;
+    for number in 1..=5 {
+        let mut data = vec![("Order", link(order)), ("Number", text(&format!("INV 2026/{number:02}")))];
+        if number != 4 { data.push(("Comment", text("Checked"))); }
+        let id = f.insert("Invoices", data).await;
+        if number == 4 { affected = Some(id); }
+    }
+    let id = affected.unwrap();
     let error = f.try_update("orders", order, vec![("State", text("k"))]).await.unwrap_err();
-    assert_eq!(error.message(), "Explain the change. Empty now in notes: Comment.");
+    let prefix = format!("The change cannot be saved because of record “INV 2026/04” (no. {id}) in Invoices.");
+    assert_eq!(error.message(), format!("{prefix}\nReview in Invoices is not one of the allowed options.\nExplain the change.\nNot filled in: Comment."));
+    assert_eq!(import_row_problem(&error).unwrap().title, error.message());
 
     sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Comment'")
-        .bind(f.ids("notes").await.1).execute(f.pool.pool()).await.unwrap();
+        .bind(f.ids("Invoices").await.1).execute(f.pool.pool()).await.unwrap();
     let error = f.try_update("orders", order, vec![("State", text("k"))]).await.unwrap_err();
-    assert_eq!(error.message(), "notes: A calculated check did not pass.");
+    assert_eq!(error.message(), format!("{prefix}\nReview in Invoices is not one of the allowed options.\nExplain the change.\nNot filled in: Comment.\nThe input Comment is not on the form. Contact an administrator."));
 
     sqlx::query("UPDATE role_permissions SET object = $1 WHERE role = 'accountant' AND object = $2")
         .bind(rbac::table_object(PROFILE, "orders")).bind(rbac::profile_object(PROFILE))
         .execute(f.pool.pool()).await.unwrap();
     rbac::reload(&f.pool).await.unwrap();
     let error = f.try_update("orders", order, vec![("State", text("k"))]).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated check did not pass.");
+    assert_eq!(error.message(), "The change would violate a rule in a table you cannot access. Contact an administrator.");
+    assert!(error.metadata().get_bin("kompress-message-args-bin").is_none());
+    let problem = import_row_problem(&error).unwrap();
+    assert!(problem.column.is_empty() && problem.received.is_none() && problem.database_row.is_none());
 }
 
 #[sqlx::test(migrations = false)]
@@ -432,7 +461,7 @@ async fn dependent_check_identifies_the_table_to_edit(pool: sqlx::PgPool) {
 async fn disabled_columns_are_not_named(pool: sqlx::PgPool) {
     use common::field_type::{AccountingField, FieldType};
     use crate::table_script::derived::DerivedModel;
-    use crate::table_validation::calculated::{CheckSite, reject};
+    use crate::table_validation::calculated::{CheckSite, Reason, reject};
 
     let f = Fixture::new(pool).await;
     f.define("notes", vec![column("Currency", "text"), column("Comment", "text"), column("Review", "text")]).await;
@@ -447,9 +476,264 @@ async fn disabled_columns_are_not_named(pool: sqlx::PgPool) {
         .bind(FieldType::Accounting(AccountingField::AccountCurrency).to_string())
         .bind(table).execute(&mut *tx).await.unwrap();
     let model = DerivedModel::load(&mut tx, table).await.unwrap();
-    let error = reject(
-        &mut tx, Some(Uuid::nil()), table, CheckSite::Current, &model, model.script(&output).unwrap(),
+    let error = reject::<()>(
+        &mut tx, Some(Uuid::nil()), table, CheckSite::Current, Reason::Allowed,
+        Status::invalid_argument("not allowed"), &model, model.script(&output).unwrap(),
         &PhysicalRow::from_storage(Default::default()), &mut Default::default(),
     ).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated check did not pass. Empty now: Comment.");
+    assert_eq!(error.message(), "A calculated value in notes is not one of the allowed options.\nNot filled in: Comment.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn calculated_rules_keep_reason_and_description(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("Customers", vec![column("Name", "text"), column("Meno", "text")]).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let table = f.ids("Customers").await.1;
+    let key = f.physical("Customers", "Meno").await;
+    let mut rule = config::empty_field_validation("Meno".into());
+    rule.limits = Some(CharacterLimits { max: 10, count_mode: CountMode::Chars.into(), ..Default::default() });
+    rule.allowed_values = Some(AllowedValues { values: vec!["Alice".into()], ..Default::default() });
+    let mut tx = f.pool.begin().await.unwrap();
+    repo::store_field_validation(&mut tx, table, &key, rule, repo::RequiredSettingSource::User, None).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let option = "Meno in Customers is not one of the allowed options.";
+    let length = "Meno in Customers is too long. Maximum length: 10 characters.";
+    for description in ["", "Customer full name"] {
+        post_table_script(&f.pool, PostTableScriptRequest {
+            table_definition_id: table,
+            target_column: "Meno".into(),
+            script: r#"(steel_get_column "Name")"#.into(),
+            description: description.into(),
+            enforcement: ScriptEnforcement::Strict.into(),
+            ..Default::default()
+        }).await.unwrap();
+        let explanation = if description.is_empty() { "" } else { "\nCustomer full name." };
+        for hidden in [false, true] {
+            sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE table_definition_id = $2 AND physical_name = $3")
+                .bind(hidden).bind(table).bind(&key).execute(f.pool.pool()).await.unwrap();
+            let notice = if hidden { "\nThis column is not on the form. Contact an administrator." } else { "" };
+            for (name, reason, rule) in [
+                ("Bob", option, "Meno allows: Alice"),
+                ("Alexandra Green", length, "Meno allows at most 10 characters"),
+            ] {
+                let expected = format!("{reason}{explanation}{notice}");
+                let error = f.import(vec![("Customers", vec![import_row([("Name", text(name))])])]).await.unwrap_err();
+                assert_eq!(error.message(), expected);
+                let problem = import_row_problem(&error).unwrap();
+                assert_eq!(problem.title, expected);
+                assert_eq!(problem.column, "Meno");
+                assert_eq!(problem.received.as_deref(), Some(name));
+                assert_eq!(problem.database, rule);
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn calculated_unique_value_names_the_column(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("Customers", vec![
+        column("Name", "text"), ColumnDefinition { unique: true, ..column("Meno", "text") },
+    ]).await;
+    f.formula("Customers", "Meno", r#"(steel_get_column "Name")"#).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    f.insert("Customers", vec![("Name", text("Alice"))]).await;
+    let error = f.import(vec![("Customers", vec![import_row([("Name", text("Alice"))])])]).await.unwrap_err();
+    assert_eq!(error.code(), Code::AlreadyExists);
+    assert_eq!(error.message(), "Another record in Customers already has this value for Meno.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn calculation_type_range_and_execution_failures_are_distinct(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("Totals", vec![column("Input", "int"), column("Result", "int")]).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    for (script, reason) in [
+        (r#"(decimal-div (steel_get_column "Input") 2)"#, "The result for Result in Totals has the wrong type."),
+        (r#"(decimal-add (steel_get_column "Input") 2147483647)"#, "Result in Totals is outside the allowed range."),
+        (r#"(decimal-div (steel_get_column "Input") 0)"#, "In table Totals: Script execution failed for 'Result':"),
+    ] {
+        f.formula("Totals", "Result", script).await;
+        let error = f.import(vec![("Totals", vec![import_row([("Input", int(1))])])]).await.unwrap_err();
+        assert!(error.message().starts_with(reason), "{error}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn required_copied_link_keeps_the_record_and_description(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("Cenniky", vec![column("Label", "text"), column("Cena", "int")]).await;
+    f.define("Polozky", vec![
+        copied("Cennik", "link(Cenniky)"), ColumnDefinition { required: true, ..column("Suma", "int") },
+    ]).await;
+    post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: f.ids("Polozky").await.1,
+        target_column: "Suma".into(),
+        script: r#"(steel_get_column "Cennik" "Cena")"#.into(),
+        description: "Doplňte cenu".into(),
+        enforcement: ScriptEnforcement::Strict.into(),
+        ..Default::default()
+    }).await.unwrap();
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let id = f.insert("Cenniky", vec![("Label", text("A"))]).await;
+    let error = f.import(vec![("Polozky", vec![import_row([("Cennik", link(id))])])]).await.unwrap_err();
+    assert_eq!(error.message(), format!("In table Polozky: Cennik → Cenniky:{id} has no Cena, and Suma needs it\nDoplňte cenu.\nNot filled in on Cennik → Cenniky: Cena."));
+    assert_eq!(import_row_problem(&error).unwrap().column, "Cennik");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn links_to_the_same_table_keep_their_names(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("adresar", vec![column("Name", "text"), column("ICO", "text")]).await;
+    f.define("Orders", vec![
+        column("Dodavatel", "link(adresar)"), column("Odberatel", "link(adresar)"),
+        linked_value("Vendor", "Dodavatel", "ICO"), linked_value("Buyer", "Odberatel", "ICO"),
+        column("Review", "text"),
+    ]).await;
+    review(&f, "Orders", r#"(if (and (has-var? "Vendor") (has-var? "Buyer")) "ok" "bad")"#, "").await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let a = f.insert("adresar", vec![("Name", text("A"))]).await;
+    let b = f.insert("adresar", vec![("Name", text("B"))]).await;
+    let row = import_row([("Dodavatel", link(a)), ("Odberatel", link(b))]);
+    let error = f.import(vec![("Orders", vec![row])]).await.unwrap_err();
+    assert_eq!(error.message(), "Review in Orders is not one of the allowed options.\nNot filled in on Dodavatel → adresar: ICO.\nNot filled in on Odberatel → adresar: ICO.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn system_and_write_only_saves_explain_hidden_rules(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("notes", vec![column("Label", "text"), column("Comment", "text"), column("Review", "text")]).await;
+    review(&f, "notes", r#"(if (has-var? "Comment") "ok" "bad")"#, "Doplňte poznámku").await;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1 AND display_name = 'Review'")
+        .bind(f.ids("notes").await.1).execute(f.pool.pool()).await.unwrap();
+    let rows = || vec![("notes", vec![import_row([("Label", text("A"))])])];
+    let expected = "Review in notes is not one of the allowed options.\nDoplňte poznámku.\nNot filled in: Comment.\nThis column is not on the form. Contact an administrator.";
+    assert_eq!(f.import(rows()).await.unwrap_err().message(), expected);
+    reader(&f, rbac::table_object(PROFILE, "notes")).await;
+    for action in [rbac::action::IMPORT, rbac::action::INSERT, rbac::action::UPDATE] {
+        sqlx::query("UPDATE role_permissions SET action = $1 WHERE role = 'accountant' AND object = $2")
+            .bind(action).bind(rbac::table_object(PROFILE, "notes")).execute(f.pool.pool()).await.unwrap();
+        rbac::reload(&f.pool).await.unwrap();
+        assert_eq!(f.import(rows()).await.unwrap_err().message(), expected);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn new_dependent_record_has_no_temporary_number(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("orders", vec![column("Label", "text"), column("Review", "text")]).await;
+    f.define("lines", vec![column("Order", "link(orders)")]).await;
+    review(&f, "orders", r#"(if (decimal-eq (steel_related_count_rows "lines" "lines") 0) "ok" "bad")"#, "").await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let error = f.import(vec![
+        ("orders", vec![import_row([("Label", text("A"))])]),
+        ("lines", vec![import_row([("Order", link(1))])]),
+    ]).await.unwrap_err();
+    assert_eq!(error.message(), "The change cannot be saved because of a new record in orders.\nReview in orders is not one of the allowed options.");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn changing_a_formula_identifies_the_existing_record(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("notes", vec![column("Label", "text"), column("Review", "text")]).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let id = f.insert("notes", vec![("Label", text("bad"))]).await;
+    allow_only(&f, "notes", "Review", "ok").await;
+    let error = crate::table_script::operations::post::post_table_script_for_actor(
+        &f.pool, PostTableScriptRequest {
+            table_definition_id: f.ids("notes").await.1,
+            target_column: "Review".into(),
+            script: r#"(steel_get_column "Label")"#.into(),
+            enforcement: ScriptEnforcement::Strict.into(),
+            ..Default::default()
+        }, Some(Uuid::nil()),
+    ).await.unwrap_err();
+    assert_eq!(error.message(), format!("The change cannot be saved because of record no. {id} in notes.\nReview in notes is not one of the allowed options."));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn calculated_text_rules_keep_details_without_optional_inputs(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_validation::{
+        CharacterConstraint, CharacterConstraintKind, DisplayMask, PatternPosition, PatternPositionKind,
+        PatternRule, PatternRules,
+    };
+    let f = Fixture::new(pool).await;
+    f.define("notes", vec![column("Label", "text"), column("Optional", "text"), column("Review", "text")]).await;
+    f.formula("notes", "Review", r#"(if (has-var? "Optional") "ok" (steel_get_column "Label"))"#).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let table = f.ids("notes").await.1;
+    let key = f.physical("notes", "Review").await;
+    let mut rule = config::empty_field_validation("Review".into());
+    rule.limits = Some(CharacterLimits { min: 2, max: 5, count_mode: CountMode::Chars.into(), ..Default::default() });
+    rule.mask = Some(DisplayMask { pattern: "######".into(), input_char: "#".into(), ..Default::default() });
+    rule.pattern = Some(PatternRules {
+        rules: vec![PatternRule {
+            position: Some(PatternPosition { kind: PatternPositionKind::PatternPositionSingle.into(), single: 1, ..Default::default() }),
+            constraint: Some(CharacterConstraint { kind: CharacterConstraintKind::CharacterConstraintNumeric.into(), ..Default::default() }),
+        }],
+        ..Default::default()
+    });
+    let mut tx = f.pool.begin().await.unwrap();
+    repo::store_field_validation(&mut tx, table, &key, rule, repo::RequiredSettingSource::User, None).await.unwrap();
+    tx.commit().await.unwrap();
+    for (name, expected) in [
+        ("A", "Review in notes is too short. Minimum length: 2 characters."),
+        ("A23456", "Review in notes is too long. Maximum length: 5 characters."),
+        ("Az", "In table notes: Validation failed for column 'Review': character 'z' at raw position 1 does not satisfy the configured constraint"),
+        ("A234567", "In table notes: Validation failed for column 'Review': value exceeds mask capacity of 6 raw characters"),
+    ] {
+        let row = import_row([("Label", text(name))]);
+        let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
+        assert_eq!(error.message(), expected);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn calculated_empty_and_required_keep_distinct_reasons(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("notes", vec![column("Label", "text"), column("Comment", "text"), column("Review", "text")]).await;
+    f.formula("notes", "Review", r#"(if (has-var? "Comment") "ok" "")"#).await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let table = f.ids("notes").await.1;
+    let key = f.physical("notes", "Review").await;
+    for (required, expected) in [(false, "cannot be empty"), (true, "is required")] {
+        let mut rule = config::empty_field_validation("Review".into());
+        rule.required = required;
+        rule.allowed_values = Some(AllowedValues { values: vec!["ok".into()], allow_empty: false, ..Default::default() });
+        let mut tx = f.pool.begin().await.unwrap();
+        repo::store_field_validation(&mut tx, table, &key, rule, repo::RequiredSettingSource::User, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let row = import_row([("Label", text("A"))]);
+        let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
+        assert_eq!(error.message(), format!("Review in notes {expected}.\nNot filled in: Comment."));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn empty_linked_calculation_points_to_its_input(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("contacts", vec![column("Label", "text"), column("Name", "text"), column("Display", "text")]).await;
+    f.formula("contacts", "Display", r#"(steel_get_column "Name")"#).await;
+    f.define("notes", vec![
+        column("Buyer", "link(contacts)"), linked_value("Shown", "Buyer", "Display"), column("Review", "text"),
+    ]).await;
+    review(&f, "notes", r#"(if (has-var? "Shown") "ok" "bad")"#, "").await;
+    reader(&f, rbac::profile_object(PROFILE)).await;
+    let contact = f.insert("contacts", vec![("Label", text("A"))]).await;
+    let row = import_row([("Buyer", link(contact))]);
+    let error = f.import(vec![("notes", vec![row])]).await.unwrap_err();
+    assert_eq!(error.message(), "Review in notes is not one of the allowed options.\nNot filled in on Buyer → contacts: Name.");
 }

@@ -1962,7 +1962,7 @@ server-template-bd763efeaab0 = A(z) „{ $v0 }” oszlop ellenőrzése sikertele
 server-template-ed5b348e1899 = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: üres érték nem engedélyezett
 server-template-77f0c6c06fdf = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: érvénytelen maszkolt érték: { $detail1 }
 server-template-d3a9ecaee1d6 = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: az érték meghaladja a maszk { $v1 } nyers karakteres kapacitását
-server-template-6cc9552122f8 = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: az érték tartalmazza a maszk „{ $v1 }” literálját; a megjelenítési elválasztók nélküli nyers értéket küldje el
+server-template-6cc9552122f8 = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: az érték tartalmazza a maszk „{ $v1 }” literálját. A megjelenítési elválasztók nélküli nyers értéket küldje el
 server-template-23fffe63afce = A(z) „{ $v0 }” oszlop ellenőrzése sikertelen: a(z) { $v2 } nyers pozíción lévő „{ $v1 }” karakter nem felel meg a beállított korlátozásnak
 server-template-8fd58f263b0e = Hiányzó kötelező metaadat: „{ $v0 }”
 server-template-e1c8b2142798 = A(z) „{ $v0 }” tábla az import előkészítése óta megváltozott; készítse elő újra az importot
@@ -2742,17 +2742,40 @@ server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 
-server-calculated-check =
-    { $context }{ $summary ->
-        [description] { $text }
-        [named] A(z) „{ $text }” számított ellenőrzés sikertelen.
-       *[private] Egy számított ellenőrzés sikertelen.
-    }{ $location ->
-        [here] { " " }Jelenleg üres mezők: { $columns }.
-        [linked] { " " }Jelenleg üres mezők a(z) { $table } táblában: { $columns }.
-       *[none] { "" }
-    }
+server-calculated-value = Egy számított érték
+server-calculated-long = A(z) { $table } táblában a(z) { $label1 } túl hosszú. Legfeljebb { $limit } { $label2 } tartalmazhat.
+server-calculated-short = A(z) { $table } táblában a(z) { $label1 } túl rövid. Legalább { $limit } { $label2 } kell tartalmaznia.
+server-calculated-option = A(z) { $table } táblában a(z) { $label1 } értéke nincs az engedélyezett lehetőségek között.
+server-calculated-empty = A(z) { $table } táblában a(z) { $label1 } nem lehet üres.
+server-calculated-required = A(z) { $table } táblában a(z) { $label1 } megadása kötelező.
+server-calculated-range = A(z) { $table } táblában a(z) { $label1 } értéke kívül esik a megengedett tartományon.
+server-calculated-type = A(z) { $table } táblában a(z) { $label1 } eredménye nem megfelelő típusú.
+server-calculated-unique = A(z) { $table } tábla egy másik rekordjában már szerepel ez az érték a(z) { $label1 } oszlopban.
+server-calculated-rule = A(z) { $table } táblában: { $detail1 }
+server-calculated-input = A(z) { $table } táblában hiányzik egy bemeneti érték a(z) { $label1 } kiszámításához.
+server-calculated-combination = Ez az értékkombináció már szerepel a(z) { $table } táblában.
+server-calculated-format = A(z) { $table } táblában a(z) { $label1 } formátuma nem megfelelő.
+server-calculated-formula = A(z) { $table } táblában nem sikerült kiértékelni a(z) { $label1 } képletét.
+server-calculated-local = Kitöltetlen mezők: { $columns }.
+server-calculated-linked = Kitöltetlen mezők a(z) { $source } táblában: { $columns }.
+server-calculated-hidden = Az oszlop nem szerepel az űrlapon. Forduljon a rendszergazdához.
+server-calculated-hidden-input = A(z) { $column } bemeneti mező nem szerepel az űrlapon. Forduljon a rendszergazdához.
+server-calculated-record-heading = A módosítás nem menthető a(z) { $table } tábla „{ $caption }” nevű ({ $number }. számú) rekordja miatt.
+server-calculated-number-heading = A módosítás nem menthető a(z) { $table } tábla { $number }. számú rekordja miatt.
+server-calculated-new-heading = A módosítás nem menthető a(z) { $table } tábla új rekordja miatt.
+server-calculated-restricted = A módosítás egy olyan tábla szabályát sértené, amelyhez nincs hozzáférése. Forduljon a rendszergazdához.
+server-calculated-check = { $detail1 }{ $text }{ $detail2 }
+server-calculated-record =
+    { server-calculated-record-heading }
+    { server-calculated-check }
+server-calculated-number =
+    { server-calculated-number-heading }
+    { server-calculated-check }
+server-calculated-new =
+    { server-calculated-new-heading }
+    { server-calculated-check }
 server-derived-input-required = {$input} kötelező, mert {$output} igényli
+server-derived-new-input-required = { $link } → a(z) { $table } tábla új rekordjából hiányzik a(z) { $column }, amelyet a(z) { $output } igényel
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
 
 server-input-requires-copied = A(z) „{ $input }” bemenet „{ $link }” hivatkozásának COPIED típusúnak kell lennie

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::tables_data::ValueOverride;
-use sqlx::{Arguments, postgres::PgArguments};
+use sqlx::{Acquire, Arguments, postgres::PgArguments};
 
 use super::super::{
     cell_binding::{BoundColumn, RawTemporal, bind_cell},
@@ -19,31 +19,41 @@ use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 pub(in crate::tables_data::operations) struct BoundWrite<'a> {
     row: RowWrite<'a>,
     actor: Option<Uuid>,
+    reporter: Option<Uuid>,
     params: PgArguments,
     assignments: Vec<(String, String)>,
     temporal: Vec<(String, Option<RawTemporal>)>,
 }
 
 impl<'a> ValidatedRow<'a> {
-    pub fn bind(
+    pub async fn bind(
         self,
+        tx: &mut Transaction<'_, Postgres>,
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<BoundWrite<'a>, Status> {
-        BoundWrite::bind(self.row, self.actor, self.owner_version.as_ref(), timezone, inherited_instants)
+        BoundWrite::bind(tx, self.row, self.actor, self.owner_version.as_ref(), timezone, inherited_instants).await
     }
 }
 
 impl<'a> EvaluatedRow<'a> {
     /// Downstream scripts read through SQL. Stage just this result so they
     /// can see it before the complete row goes through validation.
-    pub fn bind_result(self) -> Result<BoundWrite<'a>, Status> {
-        BoundWrite::bind(self.row, None, None, "UTC", None)
+    pub async fn bind_result(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: Option<Uuid>,
+    ) -> Result<BoundWrite<'a>, Status> {
+        let mut bound = BoundWrite::bind(tx, self.row, actor, None, "UTC", None).await?;
+        // A refresh reports to the editor but does not transfer ownership of overrides.
+        bound.actor = None;
+        Ok(bound)
     }
 }
 
 impl<'a> BoundWrite<'a> {
-    fn bind(
+    async fn bind(
+        tx: &mut Transaction<'_, Postgres>,
         row: RowWrite<'a>,
         actor: Option<Uuid>,
         owner_version: Option<&link_positions::OwnerVersion>,
@@ -76,7 +86,17 @@ impl<'a> BoundWrite<'a> {
             } else {
                 timezone
             };
-            let raw = bind_cell(&mut params, cell.clone(), &column, zone)?;
+            let raw = match bind_cell(&mut params, cell.clone(), &column, zone) {
+                Ok(raw) => raw,
+                Err(status) if status.code() == tonic::Code::InvalidArgument => {
+                    let reason = match (storage, cell) {
+                        (Storage::Integer, Cell::Integer(_)) => Reason::Range,
+                        _ => Reason::Type,
+                    };
+                    return row.reject_calculation(tx, actor, name, reason, status).await;
+                }
+                Err(status) => return Err(status),
+            };
             if raw.is_some() || (row.existing.is_some() && matches!(storage, Storage::Temporal(_)))
             {
                 temporal.push((name.clone(), raw));
@@ -105,6 +125,7 @@ impl<'a> BoundWrite<'a> {
         Ok(BoundWrite {
             row,
             actor,
+            reporter: actor,
             params,
             assignments,
             temporal,
@@ -238,12 +259,35 @@ impl<'a> BoundWrite<'a> {
                 "INSERT INTO {relation} ({columns}) VALUES ({values}) RETURNING id, row_revision"
             )
         };
-        let (id, revision) =
-            sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), self.params)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|error| storage_error(error, schema, update, module_state))?
-                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
+        let query = sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), self.params);
+        // A constraint violation aborts the transaction. Preserve access to the
+        // row and its permissions when a calculated unique key can fail.
+        let result = if !schema.scripts.is_empty() && (!schema.unique_groups.is_empty()
+            || schema.columns.iter().any(|c| c.unique && schema.derived.script(&c.name).is_some()))
+        {
+            let mut attempt = tx.begin().await.map_err(internal)?;
+            let result = query.fetch_optional(&mut *attempt).await;
+            if result.is_err() {
+                attempt.rollback().await.map_err(internal)?;
+            } else {
+                attempt.commit().await.map_err(internal)?;
+            }
+            result
+        } else {
+            query.fetch_optional(&mut **tx).await
+        };
+        let (id, revision) = match result {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674")),
+            Err(error) => {
+                let violation = calculated_unique(schema, &error);
+                let status = storage_error(error, schema, update, module_state);
+                if let Some((column, reason)) = violation {
+                    return row.reject_calculation(tx, self.reporter, column, reason, status).await;
+                }
+                return Err(status);
+            }
+        };
 
         // Subsequent projections, ledger writes and callbacks must already
         // see the mode belonging to this revision.
@@ -276,6 +320,21 @@ impl<'a> BoundWrite<'a> {
             temporal: Vec::new(),
         })
     }
+}
+
+fn calculated_unique<'a>(schema: &'a WriteSchema, error: &sqlx::Error) -> Option<(&'a str, Reason)> {
+    use crate::catalog::shared::object_naming::{column_unique_index_name, group_unique_index_name};
+    let db = error.as_database_error().filter(|db| db.is_unique_violation())?;
+    let index = db.constraint()?;
+    let table = &schema.table.table_name;
+    for (position, group) in schema.unique_groups.iter().enumerate() {
+        if group_unique_index_name(table, position as u32) == index {
+            return group.columns.iter().filter_map(|name| schema.names.physical(name).ok())
+                .find(|name| schema.derived.script(name).is_some()).map(|name| (name, Reason::Combination));
+        }
+    }
+    schema.columns.iter().find(|c| c.unique && column_unique_index_name(table, &c.name) == index
+        && schema.derived.script(&c.name).is_some()).map(|c| (c.name.as_str(), Reason::Unique))
 }
 
 fn storage_error(
@@ -508,7 +567,7 @@ impl RowWrite<'_> {
             self.check_assertions()?;
             evaluation::check_extensions(schema, &self.effective)?;
             schema.derived.check_presence(
-                tx, schema.id, &schema.validations, actor, schema.check_site, &self.effective, &mut Default::default(),
+                tx, schema.id, &schema.validations, actor, self.check_site, &self.effective, &mut Default::default(),
             ).await?;
             self.validate_rules(tx, table, actor, options).await?;
         }
@@ -724,7 +783,9 @@ impl ImportChanges {
         let Self { schema, rows, changes, balances } = std::mem::take(self);
         let Some(schema) = schema else { return Ok(()) };
         let mut saves = rows.iter().map(|row| {
-            ((schema.id, row.id), live_results::Saving::new(&schema, row.id, &row.changes))
+            let mut save = live_results::Saving::new(&schema, row.id, &row.changes);
+            save.import_index = Some(row.index);
+            ((schema.id, row.id), save)
         }).collect::<BTreeMap<_, _>>();
         live_results::Saving::follow(
             &mut saves, tx, changes, balances, Some(actor), &mut Default::default(),
@@ -739,6 +800,7 @@ impl ImportChanges {
             let id = pending.id;
             let save = saves.remove(&(schema.id, id)).unwrap();
             let mut row = RowWrite {
+                check_site: CheckSite::Current,
                 schema: &schema, existing: None,
                 changes: pending.changes, effective: PhysicalRow::from_storage(HashMap::new()),
                 links: LinkWrites { versions: Vec::new(), projections: pending.projections },

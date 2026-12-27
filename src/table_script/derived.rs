@@ -558,40 +558,15 @@ impl DerivedModel {
             if self.input_present(tx, table_id, &input, row, linked).await? {
                 continue;
             }
-            if actor.is_some()
-                && let Some(check) = outputs.iter()
-                    .filter(|name| validations.get(*name).is_some_and(|rule| rule.required))
-                    .find_map(|name| self.script(name))
-            {
-                // Before evaluation, intermediate results may be stale. Follow
-                // their formulas to the inputs, stopping at linked values.
-                let mut leaves = BTreeSet::new();
-                let mut pending = vec![check];
-                let mut seen = BTreeSet::new();
-                while let Some(column) = pending.pop() {
-                    if !seen.insert(&column.output) { continue; }
-                    for input in &column.inputs {
-                        if let Input::SameRow(name) | Input::Presence(name) = input
-                            && let Some(parent) = self.script(name)
-                        {
-                            pending.push(parent);
-                        } else {
-                            leaves.insert(input.clone());
-                        }
-                    }
-                }
-                let check = DerivedColumn { output: check.output.clone(), inputs: leaves.into_iter().collect() };
-                return crate::table_validation::calculated::reject(
-                    tx, actor, table_id, site, self, &check, row, linked,
-                ).await;
-            }
+            let check = outputs.iter()
+                .filter(|name| validations.get(*name).is_some_and(|rule| rule.required))
+                .find_map(|name| self.script(name));
+            let output = check.map(|column| &column.output).or_else(|| outputs.iter().next())
+                .ok_or_else(|| crate::error::internal("Inherited requirement has no output"))?;
             let (label, key, args) = match &input {
                 Input::Presence(_) => continue,
                 Input::SameRow(column) => {
                     let label = self.display(table_id, column)?.to_owned();
-                    let output = outputs.iter().next().ok_or_else(|| {
-                        crate::error::internal("Inherited requirement has no output")
-                    })?;
                     (
                         label.clone(),
                         "server-derived-input-required",
@@ -611,22 +586,19 @@ impl DerivedModel {
                         .and_then(crate::catalog::repo::required)
                         .map_err(crate::error::internal)?;
                     let label = self.display(table_id, link_column)?.to_owned();
-                    let output = outputs.iter().next().ok_or_else(|| {
-                        crate::error::internal("Inherited requirement has no output")
-                    })?;
+                    let id = row.get(link_column).and_then(Cell::link_id);
+                    let key = if let Some(id) = id && crate::table_validation::calculated::just_inserted(tx, target, id).await? {
+                        "server-derived-new-input-required"
+                    } else {
+                        "server-derived-linked-input-required"
+                    };
                     (
                         label.clone(),
-                        "server-derived-linked-input-required",
+                        key,
                         vec![
                             ("link", label),
                             ("table", table),
-                            (
-                                "id",
-                                row.get(link_column)
-                                    .and_then(Cell::link_id)
-                                    .map(|id| id.to_string())
-                                    .unwrap_or_default(),
-                            ),
+                            ("id", id.map(|id| id.to_string()).unwrap_or_default()),
                             ("column", self.display(target, column)?.to_owned()),
                             ("output", self.display(table_id, output)?.to_owned()),
                         ],
@@ -634,13 +606,20 @@ impl DerivedModel {
                 }
             };
             let message = crate::i18n::text_args(key, &args);
-            return Err(crate::table_validation::runtime::validation_problem(
+            let original = crate::table_validation::runtime::validation_problem(
                 crate::i18n::status_args(tonic::Code::InvalidArgument, key, &args),
                 "server-import-value-required",
                 &label,
                 Some(String::new()),
                 message,
-            ));
+            );
+            if let Some(check) = check {
+                return crate::table_validation::calculated::reject(
+                    tx, actor, table_id, site, crate::table_validation::calculated::Reason::MissingInput,
+                    original, self, check, row, linked,
+                ).await;
+            }
+            return Err(original);
         }
         Ok(())
     }

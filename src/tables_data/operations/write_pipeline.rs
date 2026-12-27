@@ -44,7 +44,7 @@ use crate::table_definition::lifecycle_policy::{
 };
 use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
-use crate::table_validation::calculated::CheckSite;
+use crate::table_validation::calculated::{self, CheckSite, Reason};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
@@ -82,7 +82,6 @@ pub(super) struct WriteSchema {
     validations: HashMap<String, FieldValidation>,
     scripts: Vec<Script>,
     derived: DerivedModel,
-    check_site: CheckSite,
     copies: Vec<OverridableValue>,
     conditions: Vec<link_conditions::Condition>,
 }
@@ -93,7 +92,6 @@ impl WriteSchema {
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
         let mut schema = Self::load_for_refresh(tx, table).await?;
-        schema.check_site = CheckSite::Current;
         let order = schema.derived.ordered_outputs(schema.id)?;
         schema.scripts.sort_by_key(|script| {
             order.iter().position(|output| output == &script.target_column)
@@ -211,7 +209,6 @@ impl WriteSchema {
             validations,
             scripts,
             derived,
-            check_site: CheckSite::Dependent,
             copies,
             conditions: link_conditions::load(&mut **tx, id).await?,
         })
@@ -226,11 +223,13 @@ impl WriteSchema {
         changes: PhysicalRow<Cell>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         evaluation::check_extensions(self, &effective)?;
+        let check_site = CheckSite::Dependent(original.id);
         self.derived.check_presence(
-            tx, self.id, &self.validations, actor, self.check_site, &effective, &mut Default::default(),
+            tx, self.id, &self.validations, actor, check_site, &effective, &mut Default::default(),
         ).await?;
         Ok(EvaluatedRow {
             row: RowWrite {
+                check_site,
                 schema: self,
                 existing: Some(original),
                 changes,
@@ -588,6 +587,7 @@ impl<'a> ParsedWrite<'a> {
         }
         expose_link_versions(&mut effective, &links.versions);
         let row = RowWrite {
+            check_site: CheckSite::Current,
             schema,
             existing,
             changes: self.data,
@@ -622,6 +622,7 @@ fn expose_link_versions(effective: &mut PhysicalRow<Cell>, versions: &[(String, 
 /// Physical mutations and the row's effective values differ for copied fields.
 /// Only the latter may be used for validation, dependent formulas and ledgers.
 struct RowWrite<'a> {
+    check_site: CheckSite,
     schema: &'a WriteSchema,
     existing: Option<ExistingRow<'a>>,
     changes: PhysicalRow<Cell>,
@@ -769,6 +770,25 @@ impl RowWrite<'_> {
         Ok(self.stored_manual.contains(column))
     }
 
+    async fn reject_calculation<T>(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: Option<Uuid>,
+        name: &str,
+        reason: Reason,
+        original: Status,
+    ) -> Result<T, Status> {
+        let schema = self.schema;
+        let Some(check) = schema.derived.script(name) else { return Err(original) };
+        if !matches!(reason, Reason::Formula) && self.manually_entered(tx, name).await? {
+            return Err(original);
+        }
+        calculated::reject(
+            tx, actor, schema.id, self.check_site, reason, original, &schema.derived, check,
+            &self.effective, &mut Default::default(),
+        ).await
+    }
+
     async fn validate_rules(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -799,14 +819,8 @@ impl RowWrite<'_> {
             &schema.storage
         };
         if let Err(failure) = validate_post_input(&schema.validations, validation_types, &row.effective) {
-            if failure.status.code() == tonic::Code::InvalidArgument
-                && let Some(check) = schema.derived.script(failure.column)
-                && !row.manually_entered(tx, failure.column).await?
-            {
-                return crate::table_validation::calculated::reject(
-                    tx, actor, schema.id, schema.check_site, &schema.derived, check,
-                    &row.effective, &mut Default::default(),
-                ).await;
+            if failure.status.code() == tonic::Code::InvalidArgument && let Some(reason) = failure.reason {
+                return row.reject_calculation(tx, actor, failure.column, reason, failure.status).await;
             }
             return Err(failure.status);
         }

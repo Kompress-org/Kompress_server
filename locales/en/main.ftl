@@ -2742,17 +2742,40 @@ server-table-deletion-carried = table { $table } is carried from it
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
-server-calculated-check =
-    { $context }{ $summary ->
-        [description] { $text }
-        [named] The calculated check “{ $text }” did not pass.
-       *[private] A calculated check did not pass.
-    }{ $location ->
-        [here] { " " }Empty now: { $columns }.
-        [linked] { " " }Empty now in { $table }: { $columns }.
-       *[none] { "" }
-    }
+server-calculated-value = A calculated value
+server-calculated-long = { $label1 } in { $table } is too long. Maximum length: { $limit } { $label2 }.
+server-calculated-short = { $label1 } in { $table } is too short. Minimum length: { $limit } { $label2 }.
+server-calculated-option = { $label1 } in { $table } is not one of the allowed options.
+server-calculated-empty = { $label1 } in { $table } cannot be empty.
+server-calculated-required = { $label1 } in { $table } is required.
+server-calculated-range = { $label1 } in { $table } is outside the allowed range.
+server-calculated-type = The result for { $label1 } in { $table } has the wrong type.
+server-calculated-unique = Another record in { $table } already has this value for { $label1 }.
+server-calculated-rule = In table { $table }: { $detail1 }
+server-calculated-input = An input needed for { $label1 } in { $table } is missing.
+server-calculated-combination = This combination of values already exists in { $table }.
+server-calculated-format = { $label1 } in { $table } does not match the required format.
+server-calculated-formula = The formula for { $label1 } in { $table } could not be evaluated.
+server-calculated-local = Not filled in: { $columns }.
+server-calculated-linked = Not filled in on { $source }: { $columns }.
+server-calculated-hidden = This column is not on the form. Contact an administrator.
+server-calculated-hidden-input = The input { $column } is not on the form. Contact an administrator.
+server-calculated-record-heading = The change cannot be saved because of record “{ $caption }” (no. { $number }) in { $table }.
+server-calculated-number-heading = The change cannot be saved because of record no. { $number } in { $table }.
+server-calculated-new-heading = The change cannot be saved because of a new record in { $table }.
+server-calculated-restricted = The change would violate a rule in a table you cannot access. Contact an administrator.
+server-calculated-check = { $detail1 }{ $text }{ $detail2 }
+server-calculated-record =
+    { server-calculated-record-heading }
+    { server-calculated-check }
+server-calculated-number =
+    { server-calculated-number-heading }
+    { server-calculated-check }
+server-calculated-new =
+    { server-calculated-new-heading }
+    { server-calculated-check }
 server-derived-input-required = {$input} is required because {$output} needs it
+server-derived-new-input-required = { $link } → new record in { $table } has no { $column }, and { $output } needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 
 server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to be COPIED
