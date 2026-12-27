@@ -931,6 +931,9 @@ async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool
     let response = server.put_channel(user_request(actor, rename)).await.unwrap().into_inner();
     let Some(Outcome::Saved(api::SavedChannel { channel: Some(renamed), test: None })) = response.outcome else { panic!() };
     assert_eq!(renamed.name, "Sales");
+    assert_eq!(renamed.credentials["api_key"], "");
+    let (_, stored) = service::load_channel(&server.db_pool, PROFILE, "Sales").await.unwrap();
+    assert_eq!(stored.credentials["api_key"], "working");
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
