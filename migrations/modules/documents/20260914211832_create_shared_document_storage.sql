@@ -16,6 +16,16 @@ CREATE TABLE active_templates (
 CREATE UNIQUE INDEX enabled_document_templates_name
     ON active_templates (schema_id, lower(btrim(template_name)));
 
+-- Identity stays with the profile attachment across layout revisions.
+CREATE TABLE doc_issue_rules (
+    enabled_id BIGINT PRIMARY KEY REFERENCES active_templates(id) ON DELETE CASCADE,
+    state_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    link_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    posting_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    when_state TEXT NOT NULL,
+    final_state TEXT NOT NULL
+);
+
 CREATE FUNCTION protect_shared_enabled_document_template()
 RETURNS TRIGGER
 LANGUAGE plpgsql

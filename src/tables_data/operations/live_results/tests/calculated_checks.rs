@@ -303,7 +303,7 @@ async fn typed_column_keeps_its_validation_error(pool: sqlx::PgPool) {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "Validation failed for column 'Stav': value is not one of the allowed options"
+        "The column Stav does not allow the value “other”."
     );
     let problem = import_row_problem(&error).unwrap();
     assert_eq!(problem.column, "Stav");
@@ -873,7 +873,7 @@ async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx:
     let reason = "Doplňte termín.\nNot filled in: Termin.";
     let other = format!("The change cannot be saved because of record “D4” (no. {id}) in Dodavky.\n{reason}");
     for (purpose, expected) in [
-        (UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview), other.as_str()),
+        (UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview, &[]), other.as_str()),
         (restore(open), other.as_str()),
         (UpdatePurpose::CorrectLedgers([(table, open), (table, id)]), other.as_str()),
         (restore(id), reason),
@@ -909,7 +909,7 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
     let copies = crate::tables_data::operations::copied_fields::Plan::default();
     let new = "The change cannot be saved because of a new record in Karty.";
     let other = format!("The change cannot be saved because of record “K2” (no. {id}) in Karty.");
-    let option = "Validation failed for column 'State': value is not one of the allowed options";
+    let option = "The column State does not allow the value “bad”.";
     let unique = "Column 'Number' must be unique, and another row already has this value.";
     let revision = f.revision("Karty", id).await;
 
@@ -946,7 +946,7 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
         let mapped = MappedRow {
             data: PhysicalRow::from_storage([(physical, Cell::Text(value.into()))].into()), sources: &[],
         };
-        let error = update(UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview), name, value).await;
+        let error = update(UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview, &[]), name, value).await;
         assert_eq!(error.message(), format!("{other}\n{reason}"));
         let error = update(UpdatePurpose::CorrectLedgers([(table, open), (table, id)]), name, value).await;
         assert_eq!(error.message(), format!("{other}\n{reason}"));

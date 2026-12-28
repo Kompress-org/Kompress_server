@@ -609,6 +609,22 @@ async fn plan(
         }
     }
 
+    if copies.rows.len() > 1 {
+        let mut tree = BTreeMap::<i64, Vec<i64>>::new();
+        for &(table, id) in copies.ids.keys() { tree.entry(table).or_default().push(id); }
+        let (mut regenerated, mut searched) = (HashSet::new(), HashSet::new());
+        for (&table, ids) in &tree {
+            let made = crate::capabilities::registry().made_rows(tx, table, ids).await?;
+            // Saving a copied record looks for its row in this table, so the entered rows have to be there first.
+            if made.searched_from.iter().any(|source| tree.contains_key(source)) { searched.insert(table); }
+            // Children made by an omitted row are left out with it.
+            regenerated.extend(made.rows.into_iter().filter(|(_, row)| copies.ids.contains_key(&row.source))
+                .map(|(id, _)| (table, id)));
+        }
+        // Keep the omitted IDs so links cannot point back into the original tree.
+        copies.rows.retain(|row| row.owner.is_none() || !regenerated.contains(&row.key));
+        copies.rows.sort_by_key(|row| !searched.contains(&row.key.0));
+    }
     copies.include_omitted_targets(tx).await?;
     let mut inserted_rows = Vec::new();
     for mut item in copies.ordered() {

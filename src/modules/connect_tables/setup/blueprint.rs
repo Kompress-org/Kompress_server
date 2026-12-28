@@ -42,8 +42,14 @@ fn omit_defaults(value: &mut Value) {
     match value {
         Value::Array(values) => values.iter_mut().for_each(omit_defaults),
         Value::Object(object) => {
+            if object.get("seal_source") == Some(&Value::Bool(false)) {
+                object.remove("seal_source");
+            }
             if object.contains_key("name") {
                 object.remove("id");
+            }
+            if object.get("lock_empty") == Some(&Value::Bool(false)) {
+                object.remove("lock_empty");
             }
             object.remove("profile");
             object.remove("revision");

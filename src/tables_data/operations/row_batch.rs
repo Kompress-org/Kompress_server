@@ -220,12 +220,13 @@ impl<'a> RowBatch<'a> {
         request: PutTableDataRequest,
         data: MappedRow<'_>,
         links: MappedLinks,
+        keep_empty: &[String],
         actor: Uuid,
         user_timezone: &str,
         phone_country: Option<&str>,
     ) -> Result<(), Status> {
         self.update_with(request, actor, user_timezone, phone_country, false, &[],
-            UpdatePurpose::Mapped(&data, links)).await
+            UpdatePurpose::Mapped(&data, links, keep_empty)).await
     }
 
     async fn update_with(

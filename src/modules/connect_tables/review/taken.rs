@@ -15,6 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
+use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
@@ -150,11 +151,13 @@ impl Line {
                 continue;
             }
             let value = fit(value, relation.column(column.id)?)?;
-            if supplied && !value.is_empty() {
+            let locked = supplied && (pair.lock_empty || !value.is_empty());
+            if locked {
                 self.locked.insert(column.id);
             }
             if let Some(row) = old {
                 if value.is_empty()
+                    && !locked
                     && !reset
                     && !prior.is_some_and(|p| p.locked.contains(&column.id))
                 {
@@ -162,11 +165,11 @@ impl Line {
                 }
                 // Taking over an automatic value still changes its mode, even at the same amount.
                 if row.read(column)?.same_value(&value)
-                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == !value.is_empty()
+                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == locked
                 {
                     continue;
                 }
-            } else if value.is_empty() {
+            } else if value.is_empty() && !pair.lock_empty {
                 continue;
             }
             values.insert(column.id, value);
@@ -395,7 +398,11 @@ pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Op
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }
-    let (connection, source) = lock.owner_ref.split_once(':')?;
+    parse_owner(&lock.owner_ref)
+}
+
+pub(super) fn parse_owner(owner: &str) -> Option<(i64, i64)> {
+    let (connection, source) = owner.split_once(':')?;
     Some((connection.parse().ok()?, source.parse().ok()?))
 }
 
@@ -470,7 +477,7 @@ async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connect
     .bind(connection).bind(table).bind(row)
     .fetch_optional(db).await.map_err(database)?;
     if let Some(owner) = owner
-        && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
+        && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
     {
         return Err(change_source(need(&def.source)?));
     }
@@ -742,6 +749,10 @@ pub(in crate::modules::connect_tables) fn record_event(
                             let relation = store.relation(posting).await?;
                             if seal_values(target, &relation)?.iter().any(|(id, value)| {
                                 posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                                    && !row_lifecycle::FINAL_POSTING.try_with(|allowed| {
+                                        allowed.root == (table, source) && allowed.writer == (posting, record)
+                                            && allowed.column == *id && matches!(value, Cell::Text(text) if text == &allowed.value)
+                                    }).unwrap_or(false)
                             }) {
                                 let root = def.groups.first().ok_or_else(invalid)?;
                                 let main = root.targets.iter().find(|t| t.key == root.main).ok_or_else(invalid)?;
@@ -849,11 +860,25 @@ async fn prepare_or_seal(
                 .await?.ok_or_else(missing)?;
             let mut earlier = std::collections::HashMap::new();
             let mut document = Document::default();
+            let mut accepted = Vec::new();
             for group in &scope.definition.groups {
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
                     let table = need(&target.table)?;
                     let relation = store.relation(table.id).await?;
-                    let mut values = seal_values(target, &relation)?;
+                    let stored = seal_values(target, &relation)?;
+                    let mut values = stored.clone();
+                    // The guard compares stored options. The ordinary row writer accepts public names.
+                    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
+                        &mut *store.db, table.id,
+                    ).await?;
+                    for (id, value) in &mut values {
+                        if let Cell::Text(stored) = value
+                            && let Some(alias) = aliases.get(&relation.column(*id)?.display_name)
+                                .and_then(|names| names.get(stored))
+                        {
+                            stored.clone_from(alias);
+                        }
+                    }
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
@@ -885,11 +910,20 @@ async fn prepare_or_seal(
                             }
                             id
                         };
+                        for (&column, value) in &stored {
+                            if let Cell::Text(value) = value {
+                                accepted.push(row_lifecycle::FinalPosting {
+                                    root: (root.table, root.id), writer: (table.id, id),
+                                    column, value: value.clone(),
+                                });
+                            }
+                        }
                         plan.edits.push(plan::Edit {
                             table: table.clone(),
                             sources: Vec::new(),
                             row: Some(id),
                             values: values.clone(),
+                            keep_empty: Vec::new(),
                         });
                     }
                 }
@@ -897,15 +931,25 @@ async fn prepare_or_seal(
                     earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                 }
             }
+            if scope.definition.seal_source && plan.edits.is_empty() {
+                return Err(missing());
+            }
             let mut relations = store.into_relations();
             taken.sealed = true;
             sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE target_table = $1 AND target_id = $2")
                 .bind(table).bind(row).bind(Json(&taken)).execute(&mut **tx).await.map_err(database)?;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             unlock(tx, connection, taken.source).await?;
-            relations = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
-                FOLLOWING.try_with(Clone::clone).unwrap_or_default()).await?;
+            let write = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
+                FOLLOWING.try_with(Clone::clone).unwrap_or_default());
+            relations = row_lifecycle::ACCEPTED_POSTINGS.scope(accepted, write).await?;
             taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
+            if scope.definition.seal_source {
+                row_lifecycle::seal_after_posting(
+                    transaction.as_mut(), root.table, root.id, super::super::ID,
+                    format!("sealed:{connection}:{table}:{row}"), taken.actor,
+                ).await?;
+            }
         }
     }
     Ok(())
@@ -919,8 +963,19 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
     Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
 }
 
+/// The record a connection is writing for, and the rows it has made from it until now.
+/// Their locks are released before the first write, and a version saved from then on still needs them.
+#[derive(Clone)]
+pub(super) struct Following {
+    pub source: i64,
+    pub created: Made,
+}
+
+/// Grows while the connection writes, because a version can be saved between two of its writes.
+pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
+
 tokio::task_local! {
-    pub(super) static FOLLOWING: BTreeMap<i64, i64>;
+    pub(super) static FOLLOWING: BTreeMap<i64, Following>;
 }
 
 async fn sync(
@@ -951,6 +1006,7 @@ async fn sync(
         source,
         ..Default::default()
     };
+    let created = Made::new(previous.created.clone().into());
     let purpose = plan::Purpose::Follow {
         previous,
         deleting,
@@ -962,9 +1018,10 @@ async fn sync(
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
+    plan.made = created.clone();
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    if path.insert(connection, source).is_some() {
+    if path.insert(connection, Following { source, created }).is_some() {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
         ));

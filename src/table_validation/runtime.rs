@@ -198,7 +198,7 @@ fn validate_field_value(
             return Err(Violation::rule(Reason::Allowed, validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-bd763efeaab0",
-                &[("v0", format!("{}", field_name))],
+                &[("v0", field_name.to_owned()), ("value", stored_value.chars().take(120).collect())],
             ), "server-import-value-option", field_name, Some(stored_value.to_owned()), crate::i18n::text_args("server-import-rule-options", &[("column", field_name.to_owned()), ("values", allowed_values.values.join(", "))]))));
         }
     }

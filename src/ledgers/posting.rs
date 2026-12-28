@@ -354,7 +354,7 @@ pub(crate) async fn details(
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
-         WHERE source.table_definition_id = ANY($1)
+         WHERE source.table_definition_id = ANY($1) AND target.table_definition_id = ANY($1)
          ORDER BY link.display_name, target.display_name"#,
         table_ids,
     )

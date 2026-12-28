@@ -270,6 +270,16 @@ pub(crate) trait ProfileBlueprint {
         Ok(BlueprintSettings::new())
     }
 
+    /// Local tables that must be created together on partial export.
+    /// Each pair adds the second table when the first is selected.
+    async fn export_companions(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+    ) -> Result<Vec<(i64, i64)>, Status> {
+        Ok(Vec::new())
+    }
+
     async fn table_dependencies(
         &self,
         _tx: &mut Transaction<'_, Postgres>,

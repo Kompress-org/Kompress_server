@@ -6,6 +6,7 @@ use crate::catalog::shared::{table_resolution::require_data_scope, table_source:
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use common::proto::kompress::tables_data::{DeletionBlockers, DeletionBlockersRequest, OwnedBlockers};
+use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use tonic::{Code, Status};
 
@@ -42,10 +43,16 @@ pub(super) async fn list_deletion_blockers(
                 "SELECT id FROM {} WHERE {} IN ({parent_ids}) AND NOT deleted AND {}",
                 child.physical_relation(), quote(&column), child.scope_predicate(),
             );
+            // Rows a module made from another record go with that record. They are nothing
+            // to delete first, but what somebody added below them is.
+            let made = made_rows(&mut tx, table, &ids, args.id).await?;
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM ({ids}) children"
-            ))).bind(args.id).fetch_one(&mut *tx).await.map_err(internal)?;
-            if count == 0 { continue; }
+                "SELECT COUNT(*) FROM ({ids}) children WHERE id <> ALL($2)"
+            ))).bind(args.id).bind(&made).fetch_one(&mut *tx).await.map_err(internal)?;
+            if count == 0 {
+                if !made.is_empty() { pending.push((table, ids)); }
+                continue;
+            }
             match rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await {
                 Err(error) if error.code() == Code::PermissionDenied => {
                     result.restricted = true;
@@ -59,8 +66,8 @@ pub(super) async fn list_deletion_blockers(
                 continue;
             }
             let mut rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM ({ids}) children WHERE id > $2 ORDER BY id LIMIT 51"
-            ))).bind(args.id).bind(args.after_id.max(0)).fetch_all(&mut *tx).await.map_err(internal)?;
+                "SELECT id FROM ({ids}) children WHERE id > $2 AND id <> ALL($3) ORDER BY id LIMIT 51"
+            ))).bind(args.id).bind(args.after_id.max(0)).bind(&made).fetch_all(&mut *tx).await.map_err(internal)?;
             let has_more = rows.len() > 50;
             rows.truncate(50);
             result.groups.push(OwnedBlockers { table_name: child.relation, count, ids: rows, has_more });
@@ -70,4 +77,14 @@ pub(super) async fn list_deletion_blockers(
     // Descendants precede their owners in the review.
     result.groups.reverse();
     Ok(result)
+}
+
+async fn made_rows(conn: &mut PgConnection, table: i64, ids: &str, root: i64) -> Result<Vec<i64>, Status> {
+    let modules = crate::capabilities::registry();
+    if modules.made_rows(conn, table, &[]).await?.makers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(ids.to_owned()))
+        .bind(root).fetch_all(&mut *conn).await.map_err(internal)?;
+    Ok(modules.made_rows(conn, table, &rows).await?.rows.into_keys().collect())
 }

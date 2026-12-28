@@ -1,5 +1,6 @@
 use crate::table_definition::models::ColumnDeclaration;
 use common::proto::kompress::tables_data::{PostTableDataResponse, PutTableDataResponse};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
@@ -132,6 +133,24 @@ pub(crate) enum SaveOrigin<'a> {
         writer: (i64, i64),
         ledger_columns: &'a std::collections::BTreeSet<String>,
     },
+}
+
+/// Rows that modules make by themselves from other records. They come, change and
+/// go with those records, so a person decides only about the records.
+#[derive(Default)]
+pub(crate) struct MadeRows {
+    /// Everything that makes rows in this table now, by a name that a saved version
+    /// can keep, with the columns by which it takes an existing row instead.
+    pub makers: BTreeMap<String, Vec<Vec<i64>>>,
+    /// Saving a record of these tables looks for its row in this table first.
+    pub searched_from: BTreeSet<i64>,
+    /// The requested rows that were made, with their maker and the record they follow.
+    pub rows: BTreeMap<i64, MadeRow>,
+}
+
+pub(crate) struct MadeRow {
+    pub maker: String,
+    pub source: (i64, i64),
 }
 
 pub(crate) enum RecordEvent<'a> {

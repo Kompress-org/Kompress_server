@@ -23,6 +23,7 @@ pub(super) struct Edit {
     pub sources: Vec<InputSource>,
     pub row: Option<i64>,
     pub values: Values,
+    pub keep_empty: Vec<i64>,
 }
 
 #[derive(Default)]
@@ -32,6 +33,7 @@ pub(super) struct Plan {
     pub removals: Vec<(api::Table, i64)>,
     pub shared: SharedRows,
     pub taken: Option<Taken>,
+    pub made: super::taken::Made,
     pub tracking_changed: bool,
     prior: Option<Line>,
     refresh_dates: bool,
@@ -66,13 +68,15 @@ pub(super) fn change(
 impl Plan {
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
-    fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values) -> Cell {
+    fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
                 table: table.clone(),
                 sources: Vec::new(),
                 row,
                 values,
+                keep_empty: pairs.iter().filter(|p| p.lock_empty)
+                    .filter_map(|p| p.column.as_ref().map(|c| c.id)).collect(),
             });
         }
         link(row.unwrap_or(-(self.edits.len() as i64)))
@@ -387,7 +391,7 @@ impl Plan {
                         if let Some((values, sources)) = line.values(eval, group, target, pick.row.as_ref(),
                             self.prior.as_ref(), back, self.refresh_dates).await?
                         {
-                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values);
+                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
                             eval.rows.insert(target.key.clone(), value);
                             if let Some(edit) = self.edits.get_mut(next) {
                                 edit.sources = sources;
@@ -473,6 +477,7 @@ impl Plan {
             table: table.clone(),
             sources: Vec::new(),
             row: memory.old.as_ref().map(|r| r.id),
+            keep_empty: Vec::new(),
             values,
         };
         if let Some((prior, entry)) = self
@@ -636,7 +641,7 @@ impl Plan {
         if let Some(back) = back {
             values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
-        let value = self.push(table, old.map(|r| r.id), values);
+        let value = self.push(table, old.map(|r| r.id), values, &[]);
         eval.rows.insert(target.key.clone(), value);
         if let Some(edit) = self.edits.get_mut(next) {
             edit.sources = sources;

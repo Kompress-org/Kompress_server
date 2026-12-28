@@ -46,9 +46,10 @@ history, the frozen input preserves the values used.
    Suspended and COPIED links retain the captured values along the entire path.
 4. Opening a document as an editor calls `RefreshDocumentDraft` on its working
    revision. A changed LOOKUP can create a new draft even after issue. The
-   current issue stays visible. Opening a saved revision or reading without edit
-   access never refreshes data. Applying a layout explicitly selects a new
-   template revision. Reverting the input and layout clears the pending draft.
+   current issue stays visible unless issuing the draft would close the record.
+   Opening a saved revision or reading without edit access never refreshes data.
+   Applying a layout explicitly selects a new template revision. Reverting the
+   input and layout clears a pending draft unless it would close the record.
 5. `FinalizeDocument` verifies the reviewed input and pins the records, template
    and output together. A changed input requires another review. Issuing leaves
    source protections intact. A locked or sealed source can be preserved without
@@ -181,3 +182,11 @@ cargo test -p server --features full --lib capabilities::storage_contract_tests
 cargo test -p server --features full --test document_data_lifecycle
 cargo test -p server --features full --test module_table_registration
 ```
+
+### Closing a record on issue
+
+An enabled template can have an `issue_closure` with `state_column`, `when_state`, `posting_table`, `link_column`, `posting_column` and `final_state`. The table must have one dated posting through a unique link to this root. The condition and final value are options of the same enum ledger. Only the final value may have the final mark.
+
+Documents → Templates shows this setting for the template enabled in the current profile. A layout update keeps it. When the saved state matches the condition, an editor opens the draft with the option to issue and close. This also applies if an earlier copy has exactly the same contents. The earlier issue remains available in the history. The person confirms the action they saw. A changed action requires review. The server locks the root, checks the reviewed sources and writes the output, dated posting and permanent seal in one transaction.
+
+An issued version can always be printed again by anyone who can read it. A template without a closing rule can still issue a document after closure. A following connection with `seal_source` locks the record when its destination is accepted. After that, even a template with a closing rule can issue a copy without changing the record. If a document closed the record, another issue through any template with a closing rule is refused. Reprint the original issue instead.

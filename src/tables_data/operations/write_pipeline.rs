@@ -293,11 +293,11 @@ impl WriteSchema {
         self.parse((data, modes))
     }
 
-    pub fn mapped_changes(&self, data: PhysicalRow<Cell>) -> Result<ParsedWrite<'_>, Status> {
+    pub fn mapped_changes(&self, data: PhysicalRow<Cell>, keep_empty: &[String]) -> Result<ParsedWrite<'_>, Status> {
         let mut parsed = self.mapped_inputs(data)?;
-        // A cleared mapping omits this input on insert. Release its previous override.
+        // Cleared suggestions release the override. An explicitly followed blank stays blank.
         for (name, mode) in &mut parsed.modes {
-            if parsed.data[name].is_empty() {
+            if parsed.data[name].is_empty() && !keep_empty.contains(name) {
                 parsed.data.remove(name);
                 *mode = OverrideWrite::Automatic;
             }

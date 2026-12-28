@@ -14,6 +14,12 @@ fn row_path(group: &api::Group) -> impl DoubleEndedIterator<Item = &api::Column>
     group.each.iter().chain(&group.through)
 }
 
+// Saving a record of these tables starts a following connection.
+fn starts(def: &api::Connection) -> impl Iterator<Item = &api::Table> {
+    let rows = def.groups.iter().filter(|group| group.each_of.is_none()).flat_map(row_path);
+    std::iter::once(&def.source).chain(rows.map(|column| &column.table)).flatten()
+}
+
 // Ownership survives retirement. Only read the link, even when its table
 // belongs to a profile the reviewer cannot open.
 async fn linked_sources(db: &mut sqlx::PgConnection, column_id: i64) -> Result<String, tonic::Status> {

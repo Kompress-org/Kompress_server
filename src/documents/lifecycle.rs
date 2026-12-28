@@ -15,7 +15,7 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || ["doc_templates", "doc_versions", "doc_template_heads", "doc_template_releases", "doc_draft_cycles"]
+        || ["doc_templates", "doc_versions", "doc_template_heads", "doc_template_releases", "doc_draft_cycles", "doc_issue_rules"]
             .contains(&common::alias::canonical_table_name(name).as_str())
     {
         return Err(crate::i18n::status(
@@ -56,7 +56,9 @@ pub(crate) async fn before_table_delete(
     }
     let used: bool = sqlx::query_scalar!(
         r#"SELECT (EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
-             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)) AS "used!""#,
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_issue_rules r JOIN table_definition_columns c
+                        ON c.id = r.posting_column_id WHERE c.table_definition_id = $1)) AS "used!""#,
         table_id,
     )
     .fetch_one(&mut **tx)
@@ -155,6 +157,18 @@ pub(crate) async fn copy(
             *target_root,
         )
         .await?;
+        let writer = sqlx::query_scalar::<_, i64>(
+            "SELECT c.table_definition_id FROM active_templates a
+             JOIN doc_issue_rules r ON r.enabled_id = a.id
+             JOIN table_definition_columns c ON c.id = r.posting_column_id
+             WHERE a.schema_id = $1 AND a.template_id = $2",
+        ).bind(context.source_schema_id).bind(row.template_id)
+            .fetch_optional(&mut **tx).await.map_err(crate::error::database)?;
+        if writer.is_some_and(|id| context.table_id_map.contains_key(&id))
+            && let Some(rule) = super::issue::read(tx, context.source_schema_id, row.template_id).await?
+        {
+            super::issue::set(tx, context.target_schema_id, row.template_id, Some(&rule)).await?;
+        }
         super::blueprint::copy_bindings(tx, context, version).await?;
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;

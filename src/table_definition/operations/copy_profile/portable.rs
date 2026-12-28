@@ -339,6 +339,8 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         table
             .scripts
             .sort_by_key(|script| canonical_alias(&script.column));
+        // The names of options are stored without an order of their own.
+        table.option_aliases.values_mut().for_each(|aliases| aliases.sort());
         table.qr_input_config = table.qr_input_config.normalized();
         table.ui_helper = table.ui_helper.normalized();
     }
@@ -1019,9 +1021,14 @@ fn validate_blueprint_script_paths(blueprint: &Blueprint) -> Result<(), Status> 
     Ok(())
 }
 
-fn expand_families(all: &HashMap<i64, SourceTable>, selected: &mut HashSet<i64>) {
+fn expand_families(all: &HashMap<i64, SourceTable>, selected: &mut HashSet<i64>, companions: &[(i64, i64)]) {
     loop {
         let before = selected.len();
+        for &(source, companion) in companions {
+            if selected.contains(&source) && all.contains_key(&companion) {
+                selected.insert(companion);
+            }
+        }
         let roots = selected
             .iter()
             .filter_map(|id| all.get(id))
@@ -1134,7 +1141,13 @@ async fn build_blueprint(
         .iter()
         .map(|table| table.id)
         .collect::<HashSet<_>>();
-    expand_families(&all_local, &mut create_ids);
+    let selected = crate::capabilities::for_schema_on(&mut **tx, schema_id).await?;
+    let companions = if selected_names.is_empty() {
+        Vec::new()
+    } else {
+        selected.blueprint_export_companions(tx, schema_id).await?
+    };
+    expand_families(&all_local, &mut create_ids, &companions);
 
     let mut required_local = HashSet::new();
     let mut globals = HashSet::new();
@@ -1371,9 +1384,7 @@ async fn build_blueprint(
         &create_ids.iter().copied().collect::<Vec<_>>(),
     )
     .await?;
-    let modules = crate::capabilities::for_schema_on(&mut **tx, schema_id)
-        .await?
-        .ids()
+    let modules = selected.ids()
         .into_iter()
         .map(str::to_string)
         .collect();
@@ -3559,17 +3570,17 @@ async fn restore_declared_settings(
         )
         .await?;
     }
-    for (name, aliases) in &table.option_aliases {
-        let (_, physical) = physical_column(tx, table_id, name).await?;
-        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
-            tx, table_id, &physical, aliases,
-        )
-        .await?;
-    }
     for validation in &table.validations {
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
             tx, table_id, &physical, validation,
+        )
+        .await?;
+    }
+    for (name, aliases) in &table.option_aliases {
+        let (_, physical) = physical_column(tx, table_id, name).await?;
+        crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(
+            tx, table_id, &physical, aliases,
         )
         .await?;
     }

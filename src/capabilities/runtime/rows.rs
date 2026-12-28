@@ -102,6 +102,18 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    pub(crate) async fn reserved_postings(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+    ) -> Result<BTreeSet<(i64, String)>, Status> {
+        let mut reserved = BTreeSet::new();
+        for entry in &self.entries {
+            reserved.extend(entry.reserved_postings(connection, schema).await?);
+        }
+        Ok(reserved)
+    }
+
     pub(crate) async fn column_lock_source(
         &self,
         connection: &mut PgConnection,
@@ -139,6 +151,26 @@ impl CapabilityRegistry {
             }
         }
         Ok(inputs)
+    }
+
+    /// Which of these rows modules made by themselves, and what makes rows in this table
+    /// at all. Boxed like `record_event`, because deleting a row asks this as well.
+    pub(crate) fn made_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> impl Future<Output = Result<MadeRows, Status>> {
+        Box::pin(async move {
+            let mut made = MadeRows::default();
+            for entry in &self.entries {
+                let found = entry.made_rows(connection, table, rows).await?;
+                made.makers.extend(found.makers);
+                made.searched_from.extend(found.searched_from);
+                made.rows.extend(found.rows);
+            }
+            Ok(made)
+        })
     }
 
     // Boxed once here, so a save keeps only a pointer while its linked saves run.

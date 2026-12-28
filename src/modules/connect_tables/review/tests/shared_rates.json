@@ -1,0 +1,61 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "sales",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [{
+      "name": "Totals by rate",
+      "source": {"name": "goods"},
+      "follow": true,
+      "groups": [{
+        "key": "tax", "main": "line",
+        "targets": [
+          {
+            "key": "rate", "table": {"name": "rates"}, "can_create": true,
+            "find": [{"pairs": [
+              {"column": {"name": "Order"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Order"}}}},
+              {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Rate"}}}}
+            ]}],
+            "pairs": [
+              {"column": {"name": "Order"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Order"}}}},
+              {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Rate"}}}}
+            ]
+          },
+          {
+            "key": "line", "table": {"name": "breakdown"}, "can_create": true,
+            "pairs": [
+              {"column": {"name": "Item"}, "value": {"kind": {"ThisRecord": {}}}},
+              {"column": {"name": "Summary"}, "value": {"kind": {"Row": "rate"}}}
+            ]
+          }
+        ]
+      }]
+    }]
+  },
+  "tables": [
+    {"name": "orders", "columns": [{"name": "Note", "field_type": "text"}]},
+    {"name": "goods", "root_table": "orders", "lifecycle_policy": {"owner_link_column": "Order"}, "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Rate", "field_type": "numeric", "required": true},
+      {"name": "Amount", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+    ]},
+    {"name": "rates", "root_table": "orders", "lifecycle_policy": {"owner_link_column": "Order"}, "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Rate", "field_type": "numeric", "required": true},
+      {"name": "Base", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+      {"name": "Tax", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+    ], "scripts": [
+      {"column": "Base", "script": "(steel_related_aggregate \"sum\" \"breakdown\" \"Amount\" \"breakdown\")", "description": "Amount at this rate"},
+      {"column": "Tax", "script": "(money-mul (steel_get_column \"Base\") (decimal-div (steel_get_column \"Rate\") 100))", "description": "Tax at this rate"}
+    ]},
+    {"name": "breakdown", "columns": [
+      {"name": "Item", "field_type": "link(goods)", "required": true, "unique": true},
+      {"name": "Summary", "field_type": "link(rates)", "required": true},
+      {"name": "Amount", "linked_value": {"link_column": "Item", "source_column": "Amount"}}
+    ]}
+  ]
+}
