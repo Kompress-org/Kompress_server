@@ -3,7 +3,7 @@ use super::runtime::selection::*;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use common::proto::kompress::table_definition::{
-    ModuleScope as ProtoScope, SetModuleConfigurationRequest, module_scope,
+    GetModuleConfigurationRequest, ModuleScope as ProtoScope, SetModuleConfigurationRequest, module_scope,
 };
 
 fn scope(name: &str) -> Option<ProtoScope> {
@@ -488,6 +488,101 @@ async fn transaction_selection_blocks_configuration_changes_until_completion(poo
         .unwrap();
     assert!(locked);
     writer.rollback().await.unwrap();
+}
+
+/// One setup of tables keeps the lock for up to a minute. Every page reads the modules.
+#[sqlx::test(migrations = false)]
+async fn reading_goes_on_during_a_setup_and_only_a_save_waits_for_it(pool: sqlx::PgPool) {
+    use std::time::Duration;
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    let mut running = pool.begin().await.unwrap();
+    lock_configuration(&mut running).await.unwrap();
+    let reads = async {
+        for_profile(&pool, "first").await.unwrap();
+        for_profiles(&pool, &["first", "second"]).await.unwrap();
+        get_configuration(&db, GetModuleConfigurationRequest { scope: scope("first") }).await.unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        for_profile_on(&mut connection, "first").await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), reads).await.expect("a read waited for the setup");
+
+    let mut save = crate::tables_data::write_transaction::begin(&pool).await.unwrap();
+    let mut waiting = Box::pin(for_profile_on(&mut save, "first"));
+    assert!(tokio::time::timeout(Duration::from_millis(300), &mut waiting).await.is_err());
+    running.rollback().await.unwrap();
+    waiting.await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::{
+        ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+    };
+    use std::time::Duration;
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    crate::table_definition::post_table_definition(
+        &db,
+        PostTableDefinitionRequest {
+            profile_name: "first".into(),
+            table_name: "notes".into(),
+            columns: vec![ColumnDefinition {
+                name: "Note".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let blueprint_json = crate::table_definition::export_profile_blueprint(
+        &db,
+        ExportProfileBlueprintRequest { profile_name: "first".into(), table_names: vec!["notes".into()] },
+    )
+    .await
+    .unwrap()
+    .blueprint_json;
+    let plan = crate::table_definition::plan_profile_blueprint_import(
+        &db,
+        PlanProfileBlueprintImportRequest {
+            keep_existing_tables: vec![],
+            target_profile_name: "second".into(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let reading = crate::catalog::shared::read_plan_cache::read(&db).await;
+    let importing = tokio::spawn({
+        let db = db.clone();
+        async move {
+            let request = ImportProfileBlueprintRequest {
+                keep_existing_tables: vec![],
+                target_profile_name: "second".into(),
+                blueprint_json,
+                expected_plan_sha256: plan.plan_sha256,
+            };
+            crate::table_definition::import_profile_blueprint(&db, request, uuid::Uuid::nil()).await
+        }
+    });
+    let started = async {
+        while sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(SELECTION_LOCK)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), started).await.expect("the setup waits for whoever reads rows");
+    assert!(!importing.is_finished());
+    drop(reading);
+    assert!(importing.await.unwrap().unwrap().success);
 }
 
 #[sqlx::test(migrations = false)]

@@ -162,6 +162,11 @@ pub(crate) struct SchemaChange {
 /// Acquire before beginning the SQL transaction, never while holding a database
 /// connection or a row-read guard. The gate covers resolution, plan construction
 /// and row queries, so an old in-flight builder cannot republish after a change.
+///
+/// Work that creates many tables is the exception. It acquires the gate only
+/// before its commit, so rows stay readable for the minute it takes. A reader can
+/// then hold the gate and wait for a table of that work. The limit on waiting for
+/// a lock ends this, see `db::LOCK_WAIT`.
 pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaChange {
     let cache = database.read_plans.clone();
     let guard = cache.gate.clone().write_owned().await;

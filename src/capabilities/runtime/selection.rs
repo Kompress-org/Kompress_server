@@ -1,21 +1,46 @@
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use tonic::Status;
 
 use super::{CapabilityRegistry, registry};
 
 pub(in crate::capabilities) const SELECTION_LOCK: i64 = 20_260_907_001;
 
+/// Keeps the module selection as it is until the transaction ends. A setup of
+/// tables has the lock for all of its work, so only a transaction that saves rows
+/// waits for it. Those are serializable, see `tables_data::write_transaction`.
+/// Everything else goes on with the selection committed last.
+pub(super) async fn hold_selection(connection: &mut PgConnection) -> Result<(), Status> {
+    let failed = |error: sqlx::Error| crate::error::internal(format!("Failed to lock module selection: {error}"));
+    let settled: bool = sqlx::query_scalar(
+        "SELECT CASE WHEN pg_try_advisory_xact_lock_shared($1) THEN TRUE
+                     ELSE current_setting('transaction_isolation') <> 'serializable' END",
+    )
+    .bind(SELECTION_LOCK)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(failed)?;
+    if !settled {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+            .bind(SELECTION_LOCK)
+            .execute(&mut *connection)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn for_profile_on(
     connection: &mut PgConnection,
     profile_name: &str,
 ) -> Result<CapabilityRegistry, Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module selection: {error}"))
-        })?;
+    hold_selection(connection).await?;
+    read_profile(connection, profile_name).await
+}
+
+async fn read_profile(
+    executor: impl PgExecutor<'_>,
+    profile_name: &str,
+) -> Result<CapabilityRegistry, Status> {
     let ids = sqlx::query_scalar!(
         r#"
         SELECT COALESCE(
@@ -28,7 +53,7 @@ pub(crate) async fn for_profile_on(
         "#,
         profile_name,
     )
-    .fetch_one(&mut *connection)
+    .fetch_one(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
     registry().selected(&ids)
@@ -38,37 +63,14 @@ pub(crate) async fn for_profile(
     pool: &PgPool,
     profile_name: &str,
 ) -> Result<CapabilityRegistry, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start module selection transaction: {error}"
-        ))
-    })?;
-    let selected = for_profile_on(&mut tx, profile_name).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to finish module selection transaction: {error}"
-        ))
-    })?;
-    Ok(selected)
+    read_profile(pool, profile_name).await
 }
 
-/// [`for_profile`] for many profiles in one transaction, in the order given.
+/// [`for_profile`] for many profiles at once, in the order given.
 pub(crate) async fn for_profiles(
     pool: &PgPool,
     profile_names: &[&str],
 ) -> Result<Vec<CapabilityRegistry>, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start module selection transaction: {error}"
-        ))
-    })?;
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module selection: {error}"))
-        })?;
     let rows = sqlx::query!(
         r#"
         SELECT selection.scope_name,
@@ -79,14 +81,9 @@ pub(crate) async fn for_profiles(
         "#,
         profile_names as _,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to finish module selection transaction: {error}"
-        ))
-    })?;
     let ids_by_profile = rows.into_iter().map(|row| (row.scope_name, row.module_ids))
         .collect::<std::collections::HashMap<_, _>>();
     profile_names
@@ -106,13 +103,14 @@ pub(crate) async fn for_schema_on(
     connection: &mut PgConnection,
     schema_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module selection: {error}"))
-        })?;
+    hold_selection(connection).await?;
+    read_schema(connection, schema_id).await
+}
+
+async fn read_schema(
+    executor: impl PgExecutor<'_>,
+    schema_id: i64,
+) -> Result<CapabilityRegistry, Status> {
     let ids = sqlx::query_scalar!(
         r#"
         SELECT COALESCE(
@@ -128,7 +126,7 @@ pub(crate) async fn for_schema_on(
         "#,
         schema_id,
     )
-    .fetch_optional(&mut *connection)
+    .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load schema modules: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
@@ -139,31 +137,21 @@ pub(crate) async fn for_schema(
     pool: &PgPool,
     schema_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start module selection transaction: {error}"
-        ))
-    })?;
-    let selected = for_schema_on(&mut tx, schema_id).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to finish module selection transaction: {error}"
-        ))
-    })?;
-    Ok(selected)
+    read_schema(pool, schema_id).await
 }
 
 pub(crate) async fn for_table_on(
     connection: &mut PgConnection,
     table_definition_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module selection: {error}"))
-        })?;
+    hold_selection(connection).await?;
+    read_table(connection, table_definition_id).await
+}
+
+async fn read_table(
+    executor: impl PgExecutor<'_>,
+    table_definition_id: i64,
+) -> Result<CapabilityRegistry, Status> {
     let ids = sqlx::query_scalar!(
         r#"
         SELECT COALESCE(
@@ -181,7 +169,7 @@ pub(crate) async fn for_table_on(
         "#,
         table_definition_id,
     )
-    .fetch_optional(&mut *connection)
+    .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load table modules: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
@@ -192,18 +180,7 @@ pub(crate) async fn for_table(
     pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start module selection transaction: {error}"
-        ))
-    })?;
-    let selected = for_table_on(&mut tx, table_definition_id).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to finish module selection transaction: {error}"
-        ))
-    })?;
-    Ok(selected)
+    read_table(pool, table_definition_id).await
 }
 
 pub(crate) async fn require_enabled_on(

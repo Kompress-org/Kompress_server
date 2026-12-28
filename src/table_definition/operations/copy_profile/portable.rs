@@ -240,7 +240,6 @@ async fn import_attempt(
     target: &str,
     blueprint: &Blueprint,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = write_transaction::begin(db).await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -284,6 +283,8 @@ async fn import_attempt(
     }
     let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
+    // Only now, because the work above can take a minute and rows stay readable meanwhile.
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     write_transaction::commit_schema(tx, Some(actor), schema_change).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
