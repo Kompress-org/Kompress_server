@@ -138,21 +138,26 @@ pub(in crate::modules::einvoicing) async fn create(
         let mut tx = write_transaction::begin(db).await?;
         let profile = &request.profile_name;
         let schema = super::require_enabled(&mut tx, profile).await?;
-        let (table, record, xml, digest, mapping) = sqlx::query_as::<_, (i64, i64, String, String, String)>(
-            "SELECT d.source_table_id, d.record_id, d.xml, d.document_sha256, d.route->>'mapping'
-             FROM einvoicing_deliveries d
-             JOIN einvoicing_channels c ON c.id = d.channel_id
-             JOIN xml_mappings m ON m.id = c.mapping_id AND m.table_id = d.source_table_id
-             WHERE d.schema_id = $1 AND d.id = $2 AND d.status = 'accepted' AND NOT d.sandbox AND NOT d.retried
-             FOR SHARE OF c, m",
-        ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
-            .map_err(crate::error::database)?.ok_or_else(unavailable)?;
+        let (table, record, xml, mapping) = if request.record_id > 0 {
+            super::super::printed::source(&mut tx, schema, request.record_id).await?.ok_or_else(unavailable)?
+        } else {
+            let (table, record, xml, digest, mapping) = sqlx::query_as::<_, (i64, i64, String, String, String)>(
+                "SELECT d.source_table_id, d.record_id, d.xml, d.document_sha256, d.route->>'mapping'
+                 FROM einvoicing_deliveries d
+                 JOIN einvoicing_channels c ON c.id = d.channel_id
+                 JOIN xml_mappings m ON m.id = c.mapping_id AND m.table_id = d.source_table_id
+                 WHERE d.schema_id = $1 AND d.id = $2 AND d.status = 'accepted' AND NOT d.sandbox AND NOT d.retried
+                 FOR SHARE OF c, m",
+            ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
+                .map_err(crate::error::database)?.ok_or_else(unavailable)?;
+            storage::verify_xml(&xml, &digest)?;
+            (table, record, xml, mapping)
+        };
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
         let (source, state) = storage::lock_source(&mut tx, table, record, false).await?;
         if state != FreezeState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }
-        storage::verify_xml(&xml, &digest)?;
         let code = choices(&xml::parse(&xml)?).into_iter().find(|(action, _)| *action == kind)
             .map(|(_, code)| code).ok_or_else(unavailable)?;
         let expected_revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

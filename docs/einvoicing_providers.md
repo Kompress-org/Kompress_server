@@ -55,6 +55,19 @@ Use **New correction** on an accepted invoice to copy the invoice with its
 lines, VAT, references, accounts and attachments into an editable 384 draft.
 Review the changes before sending. Kompress does not compare the two documents.
 
+### Your own PDF, with or without sending
+
+Attach a text template to the invoice table in the profile of the year. When a
+postman accepts an invoice, its PDF is issued from the same locked data. If that
+fails, the acceptance stands and the PDF can be issued later from the delivery.
+
+An invoice that is never sent can be issued as PDF alone, also without any
+postman account. The check asks for what the VAT Act needs, not for a Peppol ID.
+The document, the seal on the invoice and the final state of the source record
+are saved in one step or not at all. Such an invoice can no longer be sent, and a
+sent one can no longer be issued as PDF alone. In a connection `on_seal` holds
+the final values after sending and `on_issue` those after the PDF alone.
+
 See [Invoice details](einvoicing_details.md) for additional billing fields.
 See [Document types and channels](einvoicing_billing_types.md) for debit notes,
 factoring, Self-Billing and profiles that already use an earlier preset.

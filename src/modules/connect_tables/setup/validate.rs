@@ -191,6 +191,10 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     return Err(problem("server-connect-required", &c.display_name));
                 }
             }
+            // A record that a document alone can close can also be sent, so both ways need a value.
+            if !target.on_issue.is_empty() && target.on_seal.is_empty() {
+                return Err(invalid());
+            }
             if !target.on_seal.is_empty() || target.seal_date.is_some() {
                 if def.follow && target.can_create && document.contains(target.key.as_str()) {
                     return Err(problem("server-connect-seal-target", &table.name));
@@ -198,23 +202,24 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 if !def.follow || target.can_create != target.find.is_empty() {
                     return Err(invalid());
                 }
-                let mut sealed = HashSet::new();
                 if let Some(date) = &target.seal_date {
                     if catalog.column(date, table.id)?.field_type != FieldType::Date { return Err(invalid()); }
                     writable(catalog, date.id)?;
-                    sealed.insert(date.id);
                 }
-                for pair in &target.on_seal {
-                    if pair.lock_empty {
-                        return Err(invalid());
+                for pairs in [&target.on_seal, &target.on_issue] {
+                    let mut sealed = target.seal_date.iter().map(|date| date.id).collect::<HashSet<_>>();
+                    for pair in pairs {
+                        if pair.lock_empty {
+                            return Err(invalid());
+                        }
+                        let c = catalog.column(require(&pair.column)?, table.id)?;
+                        let value = require(&pair.value)?;
+                        if !sealed.insert(c.id) || !matches!(value.kind, Some(Kind::Fixed(_))) || !value.only_when.is_empty() {
+                            return Err(invalid());
+                        }
+                        writable(catalog, c.id)?;
+                        scope.value(value, Some(&Type::from(c)), &c.display_name)?;
                     }
-                    let c = catalog.column(require(&pair.column)?, table.id)?;
-                    let value = require(&pair.value)?;
-                    if !sealed.insert(c.id) || !matches!(value.kind, Some(Kind::Fixed(_))) || !value.only_when.is_empty() {
-                        return Err(invalid());
-                    }
-                    writable(catalog, c.id)?;
-                    scope.value(value, Some(&Type::from(c)), &c.display_name)?;
                 }
             }
             if target.can_create {

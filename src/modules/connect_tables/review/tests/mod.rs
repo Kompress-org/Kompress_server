@@ -13,6 +13,7 @@ use super::api::connect_tables_review_server::ConnectTablesReview;
 use super::evaluate::{Matches, Operation, calculate};
 use super::grpc::ReviewService;
 use super::*;
+use crate::capabilities::contracts::SealedBy;
 use crate::tables_data;
 use fixture::{Fixture, OTHER, YEAR, request};
 use rust_decimal_macros::dec;

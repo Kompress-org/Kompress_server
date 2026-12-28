@@ -283,7 +283,8 @@ async fn offline_sandbox_fixtures(pool: sqlx::PgPool) {
     let id = import(&db, actor, &xml).await.unwrap();
     supplier(&db, id, "EUR").await;
     assert_eq!(row(&db, "received_invoices", id).await["Number"], "AT-1");
-    assert!(import(&db, actor, &xml).await.is_none());
+    // The same file once more is a record of its own. Received only warns about it.
+    assert_ne!(import(&db, actor, &xml).await.unwrap(), id);
     let usd = fixture(include_str!("fixtures/usd.xml"), "AT-2");
     let id = import(&db, actor, &usd).await.expect("Missing USD invoice");
     supplier(&db, id, "USD").await;

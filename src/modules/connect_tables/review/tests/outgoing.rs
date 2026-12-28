@@ -1237,7 +1237,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     ).bind(b).fetch_one(db).await.unwrap();
     let mut tx = db.begin().await.unwrap();
     record_event(&mut TransactionScope::Borrowed(&mut tx), table, record,
-        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now() },
+        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now(), by: SealedBy::Delivery },
     ).await.unwrap();
     tx.commit().await.unwrap();
     locked(b, other_goods).await;
@@ -1604,23 +1604,39 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     set("C.Faktury", text("22")).await.unwrap();
     set(dates[3], day.clone()).await.unwrap();
     state("k").await;
-    // The address follows its directory entry. An existing order keeps its copy.
-    let register = async |field: &str, value: &str, expected: &str| {
-        edit_in(&f, "global", "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
-        assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
-        state("k").await;
+    // The address keeps the company as it was picked. A later change in the directory moves nothing.
+    let (changed, kept) = customer("Zmenená firma", "SK", "87654321").await;
+    for (field, value) in [("registration_number", "   "), ("country_code", "CZ")] {
+        edit_in(&f, "global", "company_directory", changed, &[(field, text(value).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", kept).await.data[flag], "true");
+    }
+    // Another customer brings other copied values, so the person sees and confirms them first.
+    assert_eq!(set("Odberatel", link(czech)).await.unwrap_err().message(), crate::i18n::text("server-review-required"));
+    let pick = async |address: i64| {
+        let request = rows::PutTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: "Zakazka".into(),
+            id: order,
+            expected_revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+            data: HashMap::from([("Odberatel".into(), link(address).to_proto().into())]),
+        };
+        let review = async |token: String| {
+            let apply = !token.is_empty();
+            tables_data::operations::owner_move::run(
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None,
+                rows::OwnerMoveReview { preview_token: token, ..Default::default() }, apply,
+            ).await.unwrap().1.preview_token
+        };
+        let seen = review(String::new()).await;
+        review(seen).await;
     };
-    register("registration_number", "   ", "false").await;
-    register("registration_number", "00123456", "true").await;
-    register("country_code", "CZ", "false").await;
-    register("country_code", "SK", "true").await;
     for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
-        set("Odberatel", link(address)).await.unwrap();
+        pick(address).await;
         state(expected).await;
     }
     // A foreign company with a Slovak establishment can be corrected explicitly.
     edit(&f, "adresar", czech, &[(flag, CellWrite::manual(Cell::Boolean(true).to_proto()))]).await.unwrap();
-    set("Odberatel", link(czech)).await.unwrap();
+    pick(czech).await;
     state("k").await;
     edit(&f, "adresar", czech, &[(flag, CellWrite::automatic())]).await.unwrap();
     assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
@@ -1630,10 +1646,10 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         edit(&f, "adresar", czech, &[("Firma", value.to_proto().into())]).await.unwrap();
         assert_eq!(get(&f, "adresar", czech).await.data[flag], expected);
     }
-    set("Odberatel", link(person)).await.unwrap();
+    pick(person).await;
     state("f").await;
     edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
-    set("Odberatel", link(buyer)).await.unwrap();
+    pick(buyer).await;
     state("k").await;
     assert!(edit(&f, "Fakturacia", posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
     edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
@@ -1683,7 +1699,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let mut tx = f.api.db.begin().await.unwrap();
     record_event(&mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
         table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
-        pool: f.api.db.pool(), at: jiff::Timestamp::now(),
+        pool: f.api.db.pool(), at: jiff::Timestamp::now(), by: SealedBy::Delivery,
     }).await.unwrap();
     tx.commit().await.unwrap();
     state("fs").await;

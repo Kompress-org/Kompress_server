@@ -59,6 +59,7 @@ async fn a_second_key_needs_a_clear_refusal_or_a_new_number(pool: sqlx::PgPool) 
         digital_postman::IPOSTAR_TRANSPORT.scope(respond, service::send_document(&db, &api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
             xml_sha256: doc.check.xml_sha256.clone(),
+            ..Default::default()
         }, Some(actor), date)).await.unwrap()
     };
     let listed = async || {
@@ -122,6 +123,7 @@ async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx:
     let send = async |record_id: i64, xml_sha256: &str, respond: fn(&str, Option<&str>) -> (StatusCode, String)| {
         digital_postman::IPOSTAR_TRANSPORT.scope(respond, service::send_document(&db, &api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, xml_sha256: xml_sha256.into(),
+            ..Default::default()
         }, Some(actor), date)).await.unwrap()
     };
     let listed = async || {

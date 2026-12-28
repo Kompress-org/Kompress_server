@@ -493,6 +493,13 @@ async fn prepare(
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let number = super::ubl::Node(&document).value("ID").unwrap_or_default().to_string();
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &number, &xml).await?;
+    if crate::documents::attached::closed_by_document(tx, schema_id, table_id, record_id).await?.is_some() {
+        checked.issues.push(Issue {
+            severity: Severity::Error,
+            path: channel.name.clone(),
+            message: crate::i18n::text("server-printed-issued"),
+        });
+    }
     match dispatch {
         StandaloneDispatch::Unresolved => checked.issues.push(unresolved_delivery(&channel)),
         StandaloneDispatch::Tested => checked.issues.push(Issue {
@@ -708,7 +715,10 @@ pub(crate) async fn send_document(
             return Ok((check, None));
         }
         let reservation = current.reserve(&mut tx, sandbox.unwrap_or(false), &document_sha256, &request_sha256).await?;
-        if reservation.is_some() {
+        if let Some(reserved) = &reservation {
+            if let Some(template) = &request.template {
+                super::printed::remember(&mut tx, reserved.id, template, actor).await?;
+            }
             write_transaction::commit(tx, actor).await?;
         } else {
             check.already_sent = true;

@@ -50,6 +50,7 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
             matches(&mut target.find, table, source, f)?;
             pairs(&mut target.pairs, table, source, Role::Existing, f)?;
             pairs(&mut target.on_seal, table, source, Role::Existing, f)?;
+            pairs(&mut target.on_issue, table, source, Role::Existing, f)?;
             if target.seal_date.is_some() {
                 column(&mut target.seal_date, table, Role::Existing, f)?;
             }

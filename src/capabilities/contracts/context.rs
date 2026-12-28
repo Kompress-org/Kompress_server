@@ -165,5 +165,22 @@ pub(crate) enum RecordEvent<'a> {
         indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     },
     Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
-    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
+    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp, by: SealedBy },
+}
+
+/// The two ways in which a record is closed for good.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SealedBy {
+    /// A provider accepted it.
+    Delivery,
+    /// Only a printed document was issued.
+    Document,
+}
+
+/// Tables whose records a module issues itself, together with the rows below
+/// them. Every profile can attach its own text templates to them.
+#[derive(Default)]
+pub(crate) struct IssuedTables {
+    pub roots: BTreeSet<i64>,
+    pub lists: BTreeSet<i64>,
 }

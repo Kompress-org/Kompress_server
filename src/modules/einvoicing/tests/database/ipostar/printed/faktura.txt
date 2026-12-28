@@ -1,0 +1,12 @@
+FAKTURA {{ einvoices.Number }} zo dna {{ einvoices."Issue date" }}
+
+Dodavatel: {{ einvoices."Seller name" }}, {{ einvoices."Seller city" }}, IC DPH {{ einvoices."Seller vat id" }}
+
+Odberatel: {{ einvoices."Buyer name" }}, {{ einvoices."Buyer city" }}
+
+{{#items}}{{ einvoice_lines."Line ID" }}. {{ einvoice_lines.Item }} {{ einvoice_lines.Quantity }} x {{ einvoice_lines."Unit price" }} = {{ einvoice_lines."Line amount" }}
+
+{{/items}}{{#rates}}DPH {{ einvoice_vat."VAT rate" }} % zo {{ einvoice_vat."Taxable amount" }} = {{ einvoice_vat."Tax amount" }}
+
+{{/rates}}Spolu {{ einvoices."Tax inclusive total" }} EUR
+

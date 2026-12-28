@@ -220,6 +220,17 @@ impl CapabilityRegistry {
         })
     }
 
+    /// The tables that modules issue documents from, in every profile.
+    pub(crate) async fn issued_tables(&self, connection: &mut PgConnection) -> Result<IssuedTables, Status> {
+        let mut tables = IssuedTables::default();
+        for entry in &self.entries {
+            let found = entry.issued_tables(connection).await?;
+            tables.roots.extend(found.roots);
+            tables.lists.extend(found.lists);
+        }
+        Ok(tables)
+    }
+
     // Boxed once here, so a save keeps only a pointer while its linked saves run.
     pub(crate) fn record_event(
         &self,
