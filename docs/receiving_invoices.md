@@ -32,7 +32,7 @@ A saved file is shown without the postman, its key or a connection to the intern
 
 ## Search and views
 
-Search finds a part of the supplier’s name, the number or the sender’s participant ID. Capital letters and accents make no difference, `zeleziarne` finds `Železiarne`. The signs `%` and `_` are ordinary characters. The dates are whole days of receipt in the time zone set in your own profile.
+Search finds a part of the supplier’s name, the number or the sender’s participant ID. On a self-billed document the customer wrote the invoice in your name, so the list shows and finds the customer there. Capital letters and accents make no difference, `zeleziarne` finds `Železiarne`. The signs `%` and `_` are ordinary characters. The dates are whole days of receipt in the time zone set in your own profile.
 
 - **To import** holds what still waits in the review of at least one of the connections for received documents, by the same rule and with the same rights as the review itself. Each document is counted once. Rejected documents are left out.
 - **To approve** holds finished documents whose newest decision is still open.

@@ -2006,7 +2006,10 @@ pub(super) async fn report_links(
         let mut warnings = modules.record_warnings(&mut tx, role, table, &ids).await?;
         for (index, record, needs_header) in group {
             if needs_header && let Some((name, total)) = headers.get(&record) {
-                documents[index].supplier_name.clone_from(name);
+                // The name read from the original is already right.
+                if documents[index].supplier_name.is_empty() {
+                    documents[index].supplier_name.clone_from(name);
+                }
                 documents[index].total.clone_from(total);
             }
             for warning in warnings.remove(&record).unwrap_or_default() {

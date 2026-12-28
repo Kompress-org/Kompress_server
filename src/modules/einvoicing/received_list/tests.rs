@@ -353,3 +353,60 @@ async fn every_view_holds_as_many_documents_as_it_counts(pool: PgPool) {
         }
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_self_billed_document_shows_and_finds_the_customer(pool: PgPool) {
+    let (db, actor) = inbox(&pool).await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut connection = db.acquire().await.unwrap();
+    storage::keep_received(
+        &mut connection,
+        storage::NewReceived {
+            schema_id: schema,
+            channel_id: channel.id,
+            actor,
+            receiver: &channel.participant_id,
+            provider_document_id: "1",
+            metadata: &json!({}),
+            xml: &FULL_INVOICE
+                .replace("poacc:billing:", "poacc:selfbilling:")
+                .replace("TypeCode>380<", "TypeCode>389<"),
+        },
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let shown = async || {
+        let find = async |text: &str| {
+            read(
+                &db,
+                "UTC",
+                &api::ListReceivedDocumentsRequest {
+                    text: text.into(),
+                    ..asked()
+                },
+            )
+            .await
+        };
+        let (found, page) = find("BUYER").await;
+        assert_eq!(found, ["1"]);
+        assert_eq!(page.documents[0].supplier_name, "Buyer a.s.");
+        assert_eq!(page.documents[0].kind(), ReceivedKind::SelfBilling);
+        assert!(find("seller").await.0.is_empty());
+    };
+    shown().await;
+    // The program before kept our own firm, or nothing at all.
+    for before in [Some("Seller s.r.o."), None] {
+        sqlx::query("DELETE FROM einvoicing_received_details")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE e_inbox SET supplier_name = $1, settled_at = CURRENT_TIMESTAMP")
+            .bind(before)
+            .execute(&pool)
+            .await
+            .unwrap();
+        details::fill(&db).await.unwrap();
+        shown().await;
+    }
+}

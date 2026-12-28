@@ -175,6 +175,7 @@ pub(super) async fn complete(
         Option<jiff_sqlx::Date>,
         Option<jiff_sqlx::Date>,
         Option<Vec<String>>,
+        Option<String>,
     );
     let ids = documents
         .iter()
@@ -183,7 +184,7 @@ pub(super) async fn complete(
     let copies = received_files::States::load(&mut *connection, &ids).await?;
     let rows = sqlx::query_as::<_, Row>(
         "SELECT inbox.id, channel.protocol, channel.activated, details.kind,
-                details.issue_date, details.due_date, details.ibans
+                details.issue_date, details.due_date, details.ibans, details.supplier_name
          FROM e_inbox inbox JOIN einvoicing_channels channel ON channel.id = inbox.channel_id
          LEFT JOIN einvoicing_received_details details ON details.inbox_id = inbox.id
          WHERE inbox.id = ANY($1)",
@@ -194,7 +195,7 @@ pub(super) async fn complete(
     .map_err(crate::error::database)?;
     let text =
         |day: Option<jiff_sqlx::Date>| day.map(|day| day.to_jiff().to_string()).unwrap_or_default();
-    for (id, protocol, activated, kind, issued, due, ibans) in rows {
+    for (id, protocol, activated, kind, issued, due, ibans, supplier) in rows {
         let Some(document) = documents.iter_mut().find(|document| document.id == id) else {
             continue;
         };
@@ -204,6 +205,9 @@ pub(super) async fn complete(
         document.issue_date = text(issued);
         document.due_date = text(due);
         document.ibans = ibans.unwrap_or_default();
+        if let Some(supplier) = supplier.filter(|supplier| !supplier.is_empty()) {
+            document.supplier_name = supplier;
+        }
         if !document.not_fetched {
             document.copies = copies.of(id, Protocol::parse(&protocol)?, !activated);
         }
