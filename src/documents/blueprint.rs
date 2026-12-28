@@ -104,14 +104,21 @@ impl ProfileBlueprint for DocumentBlueprint {
         schema_id: i64,
     ) -> Result<Vec<(i64, i64)>, Status> {
         sqlx::query_as(
-            "SELECT DISTINCT active.root_table_definition_id, writer.table_definition_id
+            "SELECT active.root_table_definition_id, writer.table_definition_id
              FROM active_templates active
              JOIN doc_templates template ON template.id = active.template_id
              JOIN doc_issue_rules rule ON rule.enabled_id = active.id
              JOIN table_definition_columns writer ON writer.id = rule.posting_column_id
+             WHERE active.schema_id = $1 AND template.format = $2
+             UNION
+             SELECT active.root_table_definition_id, link.table_definition_id
+             FROM active_templates active
+             JOIN doc_templates template ON template.id = active.template_id
+             CROSS JOIN LATERAL jsonb_to_recordset(active.existing_tables) AS list(link_column_id BIGINT)
+             JOIN table_definition_columns link ON link.id = list.link_column_id
              WHERE active.schema_id = $1 AND template.format = $2",
         ).bind(schema_id).bind(self.0).fetch_all(&mut **tx).await
-            .map_err(internal("Failed to load document posting tables"))
+            .map_err(internal("Failed to load document posting and list tables"))
     }
 
     async fn table_dependencies(
@@ -155,6 +162,19 @@ impl ProfileBlueprint for DocumentBlueprint {
             format: self.0,
         })];
         plan_templates(tx, &contract, &mut operations, self.0, installed).await?;
+        // The columns are checked once the tables exist. A table missing from the
+        // file is already a conflict in the review.
+        for enabled in &contract.enabled_templates {
+            let Some(attachment) = &enabled.existing_tables else { continue };
+            for name in std::iter::once(&attachment.root_table).chain(attachment.lists.iter().map(|list| &list.table_name)) {
+                if !context.tables.iter().any(|table| !table.global && table.create && table.name == *name) {
+                    operations.push(BlueprintStep::Conflict {
+                        resource: format!("template/{}", enabled.template_name),
+                        detail: crate::i18n::text_args("server-template-31871f2ef07c", &[("v0", name.clone())]),
+                    });
+                }
+            }
+        }
         plan_document_configuration(
             tx,
             context.target_schema_id,
@@ -334,9 +354,14 @@ impl BlueprintOperation for DocumentOperation {
                     .filter(|table| !table.global && table.create)
                     .map(|table| context.table_id(table))
                     .collect::<Result<HashSet<_>, _>>()?;
-                let (templates, enabled_templates, invoice_bindings) =
+                let (mut templates, mut enabled_templates, mut invoice_bindings) =
                     load_template_contracts(tx, context.target_schema_id, &create_ids, *format)
                         .await?;
+                // The profile can have its own templates on the same tables.
+                let imported = |name: &str| contract.templates.iter().any(|template| template.name == name);
+                templates.retain(|template| imported(&template.name));
+                enabled_templates.retain(|enabled| imported(&enabled.template_name));
+                invoice_bindings.retain(|binding| imported(&binding.template_name));
                 let mut actual = DocumentContract {
                     templates,
                     enabled_templates,
@@ -928,6 +953,8 @@ async fn load_template_contracts(
             templates.push(template);
         }
     }
+    // A list table can be exported without the main table of its template.
+    let exported = |name: &str| enabled.iter().any(|saved: &EnabledTemplateContract| saved.template_name == name);
     let mut later_columns = HashMap::<(String, String), Vec<LaterColumnContract>>::new();
     let steps = sqlx::query_as::<_, (i64, bool, String, String, Option<String>, Option<bool>, Option<String>)>(
         "SELECT active.applied_template_version_id, active.existing_tables IS NOT NULL, active.template_name,
@@ -942,6 +969,9 @@ async fn load_template_contracts(
          WHERE active.schema_id = $1 ORDER BY binding.ordinal, step.place",
     ).bind(schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice binding columns"))?;
     for (version, attached, template, field, table, global, column) in steps {
+        if !exported(&template) {
+            continue;
+        }
         let (Some(table), Some(global), Some(column)) = (table, global, column) else {
             return Err(repo::lost_column(tx, version, attached, &field).await);
         };
@@ -969,7 +999,7 @@ async fn load_template_contracts(
         format as _,
     )
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
-        .into_iter().map(|row| InvoiceBindingContract {
+        .into_iter().filter(|row| exported(&row.template_name)).map(|row| InvoiceBindingContract {
             later_columns: later_columns.remove(&(row.template_name.clone(), row.field_path.clone())).unwrap_or_default(),
             template_name: row.template_name, template_source_sha256: row.source_sha256,
             field_path: row.field_path, ordinal: row.ordinal, table: row.table_name,

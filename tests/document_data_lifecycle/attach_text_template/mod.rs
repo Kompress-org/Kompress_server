@@ -742,6 +742,49 @@ async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprin
 
 #[tokio::test]
 #[serial_test::serial]
+async fn a_single_exported_table_is_imported_with_or_without_its_template() {
+    let f = Fixture::new().await;
+    let year = Fixture { db: f.db.clone(), profile: unique_profile_name(), writer: f.writer };
+    test_support::enable_profile_modules(&year.db, &year.profile, &["documents_text"]).await;
+    for target in [&f, &year] {
+        target.table("Zakazka", &[("Number", Text)]).await;
+    }
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let invoice = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, invoice).await.unwrap();
+    let label = year.template("label", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&year.db, label).await.unwrap();
+
+    let export = async |table: &str| server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![table.into()],
+    }).await.unwrap().blueprint_json;
+    let plan = async |target: &str, blueprint_json: String| server::table_definition::plan_profile_blueprint_import(
+        &f.db, td::PlanProfileBlueprintImportRequest {
+            target_profile_name: target.into(), blueprint_json, keep_existing_tables: vec![],
+        },
+    ).await.unwrap();
+    // The goods leave the template of the order out, the order takes the goods along.
+    for (table, templates) in [("Tovar", vec!["label"]), ("Zakazka", vec!["invoice", "label"])] {
+        let blueprint_json = export(table).await;
+        let plan = plan(&year.profile, blueprint_json.clone()).await;
+        assert!(plan.can_import, "{:?}", plan.actions);
+        server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
+            target_profile_name: year.profile.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+        }, f.writer).await.unwrap();
+        let mut enabled = list_enabled_document_templates(&f.db, &year.profile).await.unwrap()
+            .into_iter().map(|template| template.template_name).collect::<Vec<_>>();
+        enabled.sort();
+        assert_eq!(enabled, templates);
+    }
+
+    // The review already refuses a file without the list table.
+    let mut lacking: serde_json::Value = serde_json::from_str(&export("Zakazka").await).unwrap();
+    lacking["tables"].as_array_mut().unwrap().retain(|table| table["name"] != "Tovar");
+    assert!(!plan(&unique_profile_name(), lacking.to_string()).await.can_import);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
     let f = Fixture::new().await;
     f.table("Country", &[("Code", Text)]).await;
