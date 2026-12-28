@@ -46,7 +46,8 @@ async fn resolve_data_key(
 }
 
 // Full forms send the displayed choices back even when only another rule
-// changed. Accept an exact echo, but never put the list in the stored rule.
+// changed, and a form that never showed them sends none. Accept an exact echo
+// or no list, but never put the list in the stored rule.
 fn take_unchanged_options(
     field_type: &common::field_type::FieldType,
     table: &str,
@@ -55,9 +56,10 @@ fn take_unchanged_options(
     let Some(options) = crate::column_types::registry::program_options(field_type) else {
         return Ok(());
     };
-    let unchanged = field.allowed_values.as_ref().is_some_and(|allowed| {
-        allowed.allow_empty == !field.required && !allowed.case_insensitive
-            && allowed.values.iter().map(String::as_str).eq(options.iter().map(|&(_, label)| label))
+    let unchanged = field.allowed_values.as_ref().is_none_or(|allowed| {
+        allowed.values.is_empty()
+            || allowed.allow_empty == !field.required && !allowed.case_insensitive
+                && allowed.values.iter().map(String::as_str).eq(options.iter().map(|&(_, label)| label))
     });
     if !unchanged {
         crate::catalog::shared::option_aliases::require_editable_options(field_type, table, &field.data_key)?;

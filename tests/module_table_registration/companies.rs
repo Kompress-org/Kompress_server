@@ -1334,12 +1334,25 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
         expected_row_version: detail.row_version, aliases: Vec::new(),
     }).await.unwrap_err();
     assert!(error.message().contains("adresar.Firma source"));
-    let error = service.update_field_validation(request(actor, validation::UpdateFieldValidationRequest {
-        profile_name: "first".into(), table_name: "adresar".into(), data_key: "Firma source".into(),
-        validation: Some(Default::default()),
-        update_mask: Some(prost_types::FieldMask { paths: vec!["allowed_values".into()] }),
-    })).await.unwrap_err();
-    assert!(error.message().contains("adresar.Firma source"));
+    // The Validation page always sends every rule, with no list when none was entered.
+    let lock = |allowed_values| service.update_field_validation(request(actor, validation::UpdateFieldValidationRequest {
+        profile_name: "first".into(), table_name: "notes".into(), data_key: "Register".into(),
+        validation: Some(validation::FieldValidation { locked: true, allowed_values, ..Default::default() }),
+        update_mask: Some(prost_types::FieldMask {
+            paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"]
+                .map(String::from).to_vec(),
+        }),
+    }));
+    let error = lock(Some(validation::AllowedValues { values: vec![labels[0].into()], allow_empty: true, case_insensitive: false }))
+        .await.unwrap_err();
+    assert!(error.message().contains("notes.Register"));
+    lock(None).await.unwrap();
+    let rules = service.get_table_validation(request(actor, validation::GetTableValidationRequest {
+        profile_name: "first".into(), table_name: "notes".into(),
+    })).await.unwrap().into_inner();
+    let rule = rules.fields.iter().find(|rule| rule.data_key == "Register").unwrap();
+    assert!(rule.locked);
+    assert_eq!(rule.allowed_values.as_ref().unwrap().values, labels);
 
     for rejected in [legacy, labels[1], labels[2]] {
         assert!(server::tables_data::post_table_data(&pool, insert(ids[0], rejected), &indexer).await.is_err());
