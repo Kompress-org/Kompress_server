@@ -304,6 +304,9 @@ pub(crate) async fn definition(
     if phase == DefinitionPhase::BeforeDelete {
         return before_delete(tx, context).await;
     }
+    if phase == DefinitionPhase::BeforeRename {
+        return Ok(());
+    }
     let definition = state
         .ok_or_else(|| crate::error::internal("Accounting definition preparation is missing"))?;
     if phase == DefinitionPhase::ProfileCreated {

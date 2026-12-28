@@ -885,6 +885,85 @@ fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool: PgPool) {
+    use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput, FinalizeDocumentInput};
+    use common::proto::kompress::{document_data as docs, table_definition as td};
+    use docs::document_data_service_server::DocumentDataService;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, rule) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    profile["profile"]["documents_text"] = serde_json::json!({
+        "templates": [], "enabled_templates": [], "invoice_bindings": []
+    });
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let attach = async |source: &str| {
+        let version = documents::register_document_template_version(db, DocumentTemplateVersionInput {
+            template_name: "Paper".into(), input_table_name: "orders".into(),
+            format: DocumentFormat::PlainText, source_code: source.into(),
+            renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: Some(actor),
+        }).await.unwrap();
+        crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
+            profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: version.id,
+            existing_tables: Some(docs::TextTemplateAttachment { root_table: "orders".into(), lists: vec![] }),
+            ..Default::default()
+        }).await.unwrap();
+        version.id
+    };
+    let first = attach("Invoice {{ orders.Number }}").await;
+    crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
+        profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: first,
+        issue_closure: Some(rule.clone()), ..Default::default()
+    }).await.unwrap();
+    let updated = attach("Updated {{ orders.Number }}").await;
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    let decisions = details.tables.iter().find(|table| table.name == "decisions").unwrap();
+    assert!(decisions.column_behaviors["Value"].posting_options.iter()
+        .any(|choice| choice.state == "fs" && choice.reserved));
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    for (number, state, after) in [("A", "f", "fs"), ("B", "k", "k")] {
+        let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
+        let posting = f.insert(YEAR, "decisions", &[
+            ("Order", link(id)), ("Value", text(state)), ("Day", Cell::Temporal("2027-01-03".into())),
+        ]).await;
+        assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
+        assert!(documents::list_documents(db, YEAR, Some("Paper"), Some(YEAR), Some("orders"), Some(id), 2)
+            .await.unwrap().is_empty());
+        let draft = service.get_record_document(request(actor, docs::PrepareDocumentRequest {
+            profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_version_id: updated, record_id: id,
+        })).await.unwrap().into_inner().document.unwrap();
+        assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
+        documents::finalize_document(db, FinalizeDocumentInput {
+            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
+        }, actor, None, draft.issue_closure).await.unwrap();
+        assert_eq!(get(&f, "orders", id).await.data["State"], after);
+        if state == "k" {
+            // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
+            edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
+            let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+                revision: Some(docs::DocumentRevisionRequest {
+                    profile_name: YEAR.into(), document_id: draft.document_id, expected_version_number: draft.version_number,
+                }),
+                apply_template_version_id: None,
+            })).await.unwrap().into_inner().document.unwrap();
+            assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+            documents::finalize_document(db, FinalizeDocumentInput {
+                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_version_number: closing.version_number,
+            }, actor, None, closing.issue_closure).await.unwrap();
+            assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn partial_export_includes_the_posting_table_for_issuing_a_document(pool: PgPool) {
     use common::proto::kompress::table_definition::ExportProfileBlueprintRequest;
 

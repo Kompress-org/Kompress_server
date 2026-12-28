@@ -448,10 +448,13 @@ impl CapabilityRegistry {
         Ok(metadata)
     }
 
-    // A connection in a local profile can also refer to global tables.
+    // A connection or an attached document in a local profile can also refer to global tables.
     fn include_reference_guards(&mut self) {
         if !self.contains(crate::modules::connect_tables::ID) {
             self.entries.push(Module::ConnectTables(crate::modules::connect_tables::ConnectTablesCapability));
+        }
+        if !self.contains(crate::documents::DocumentFormat::PlainText.module_id()) {
+            self.entries.push(Module::DocumentsText(crate::modules::documents_text::TextCapability));
         }
     }
 
@@ -486,8 +489,9 @@ impl CapabilityRegistry {
         table_definition_id: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
-        let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
+        let mut selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.validate()?;
+        selected.include_reference_guards();
         for entry in &selected.entries {
             entry
                 .remove_columns(tx, table_definition_id, physicals)
