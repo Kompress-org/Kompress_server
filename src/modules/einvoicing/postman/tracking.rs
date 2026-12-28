@@ -266,6 +266,10 @@ impl Report {
         self.summary.status()
     }
 
+    pub(in crate::modules::einvoicing) fn sandbox(&self) -> bool {
+        self.summary.sandbox
+    }
+
     pub(in crate::modules::einvoicing) async fn save(
         &self,
         connection: &mut PgConnection,
@@ -328,6 +332,14 @@ pub(in crate::modules::einvoicing) async fn record(
     tx.commit().await.map_err(crate::error::database)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::modules::einvoicing) enum Asked {
+    Following,
+    /// A person records the result. `tried` is a submission of a sandbox
+    /// account that was activated since and is asked as a real one.
+    ByHand { tried: bool },
+}
+
 /// Provider IDs are scoped to an account. Even an operator-supplied ID
 /// must identify the exact stored XML before any remote data is attached.
 pub(in crate::modules::einvoicing) async fn verify_submission(
@@ -337,6 +349,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     channel: &Channel,
     id: &str,
     xml: &str,
+    asked: Asked,
 ) -> Result<Report, Status> {
     if channel.protocol != Protocol::Ipostar || id.is_empty() {
         return Err(wrong_account());
@@ -344,14 +357,21 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
             .map_err(Status::invalid_argument)?;
-    let (provider, sandbox) = super::authenticate(db, profile, schema, channel).await?;
-    let sandbox = sandbox.ok_or_else(wrong_account)?;
-    if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
+    let (provider, account) = super::authenticate(db, profile, schema, channel).await?;
+    let sent = provider.outgoing_xml(id).await.map_err(|failure| {
+        if failure.http_status == 404 && asked != Asked::Following {
+            crate::i18n::status(Code::FailedPrecondition, "server-postman-nothing-there")
+        } else {
+            provider_failed(failure)
+        }
+    })?;
+    if sent != xml {
         return Err(wrong_account());
     }
     let status = provider.status(id).await.map_err(provider_failed)?;
+    let sandbox = status.sandbox.ok_or_else(wrong_account)?;
     if status.id != id
-        || status.sandbox != Some(sandbox)
+        || (account != Some(sandbox) && !(sandbox && asked == Asked::ByHand { tried: true }))
         || status
             .invoice_ref
             .as_deref()
@@ -462,6 +482,7 @@ pub(in crate::modules::einvoicing) async fn sync(
         &channel,
         &target.provider_document_id,
         &target.xml,
+        Asked::Following,
     )
     .await?;
 

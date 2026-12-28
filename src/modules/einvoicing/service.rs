@@ -273,10 +273,14 @@ pub(super) async fn connect_channel<'a>(
     let verified = storage::VerifiedChannel { previous, environment: result.environment() };
     storage::save_channel_if_current(&mut tx, schema, &input, Some(verified)).await?;
     let saved = storage::load_channel(&mut tx, schema, &input.name).await?;
+    let ended = if matches!(selection.change, ChannelChange::Connect | ChannelChange::GoLive) {
+        storage::continue_sandboxes(&mut tx, saved.id, selection.target).await?
+    } else {
+        Vec::new()
+    };
     tx.commit().await.map_err(crate::error::internal)?;
-    if selection.change == ChannelChange::GoLive {
-        postman::mark_activated(db, selection.target).await;
-        storage::let_go(db, schema, selection.target).await;
+    for sandbox in ended {
+        storage::let_go(db, schema, sandbox).await;
     }
     Ok(Outcome::Saved(api::SavedChannel { channel: Some(saved.to_proto(&input.profile_name)), test: Some(result) }))
 }
@@ -670,7 +674,7 @@ pub(crate) async fn send_document(
         // lost answer stays uncertain, whatever stops this try.
         Err(error) => return match Problem::in_status(&error) {
             Some(problem) => Ok(api::SendDocumentResponse {
-                problem: Some(problem.sending(matches!(prepared.delivery.state, RecordDelivery::SendAgain | RecordDelivery::Unknown))),
+                problem: Some(problem.sending(prepared.delivery.state == RecordDelivery::SendAgain)),
                 ..unsent(check)
             }),
             None => Err(error),
@@ -832,24 +836,32 @@ pub(crate) async fn reconcile_delivery(
         }
         tx.rollback().await.map_err(crate::error::internal)?;
         let channel = real.as_ref().unwrap_or(&channel);
-        let report = postman::verify_submission(db, &input.profile_name, schema, channel, provider_id, &xml).await?;
+        let asked = postman::Asked::ByHand { tried: real.is_some() };
+        let report = postman::verify_submission(db, &input.profile_name, schema, channel, provider_id, &xml, asked).await?;
         tx = db.begin().await.map_err(crate::error::internal)?;
         if require_enabled(&mut tx, &input.profile_name).await? != schema {
             return Err(stale());
         }
         storage::lock_receiver(&mut tx, schema, channel).await?;
-        resolution = report.status();
+        // Nothing follows a try of an activated account any more. It is over.
+        let ended = real.is_some() && report.sandbox();
+        resolution = if ended { DeliveryStatus::Tested } else { report.status() };
         report.save(&mut tx, input.delivery_id).await?;
+        if ended {
+            real = None;
+        }
     }
     let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
          SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
              resolved_at = clock_timestamp(), provider_document_id = $6,
-             channel_id = COALESCE($9, channel_id), sandbox = sandbox AND $9::BIGINT IS NULL
+             channel_id = COALESCE($9, channel_id), sandbox = sandbox AND $9::BIGINT IS NULL,
+             route = route || jsonb_strip_nulls(jsonb_build_object('channel', $10::TEXT))
          WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
     )
     .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256).bind(real.as_ref().map(|real| real.id))
+    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
+    .bind(real.as_ref().map(|real| real.id)).bind(real.as_ref().map(|real| real.name.as_str()))
     .execute(&mut *tx).await.map_err(crate::error::database)?;
     if updated.rows_affected() != 1 {
         return Err(stale());

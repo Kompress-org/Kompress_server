@@ -198,8 +198,9 @@ the history. Its invoices that iPoštár confirmed as sandbox ones and that were
 still on their way are let go, because they issued nothing, and their orders
 are free again. An invoice whose answer was lost, or that came just when the
 account was activated, may be a real one. It stays uncertain until a person
-looks at iPoštár and records the result. If iPoštár has it, it moves to the
-connection for real sending.
+looks at iPoštár and records the result. Kompress compares the document. A real
+invoice moves to the connection for real sending. One that was only a try ends
+as tested, and its order is free again.
 
 ## Set up SAPI-SK
 

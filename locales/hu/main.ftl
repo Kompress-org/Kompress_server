@@ -3291,6 +3291,7 @@ server-postman-activated = Ez az iPoštár fiók már élesben küld. Csatlakozt
 server-postman-not-activated = Ez az iPoštár fiók még mindig tesztfiók. Először aktiválja éles küldésre az iPoštár webhelyén.
 server-postman-let-go = A tesztfiókot aktiválták éles küldésre, mielőtt ez a próba befejeződött. Semmi sem lett kiállítva.
 server-postman-sandbox-over = Ez tesztfiók volt. Az iPoštár már aktiválta éles küldésre, ezért itt csak az maradt meg, ami el van mentve.
+server-postman-nothing-there = Az iPoštárnál nincs ilyen számú bizonylat. Ha a számlát a webhelyén sem látja, rögzítse, hogy nem fogadta el.
 server-postman-earlier-problem = A(z) { $name } kapcsolaton át küldött számlák most nem követhetők.
 server-postman-nothing-sent = Nincs elküldve.
 server-invoice-tested-number = Ezt a számlát már elküldték a tesztkörnyezetben. Ha ott újra el szeretné küldeni, adjon neki új számot.

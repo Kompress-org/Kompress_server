@@ -452,7 +452,7 @@ pub(super) fn header_column<'t>(template: &'t crate::modules::xml::service::Temp
     }
 }
 
-const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.activated, channel.updated_at,
+const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.activated, channel.continued_by, channel.updated_at,
             format.name AS format, mapping.name AS mapping, mapping.table_id,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('type_codes', l.type_codes, 'format', f.name, 'mapping', m.name) ORDER BY l.ordinal)
@@ -513,12 +513,23 @@ pub(crate) async fn load_channel(
 /// sending. Only that connection can still ask iPoštár anything.
 pub(super) async fn real_connection(connection: &mut PgConnection, sandbox: i64) -> Result<Option<String>, Status> {
     sqlx::query_scalar(
-        "SELECT live.name FROM einvoicing_channels tried
-         JOIN einvoicing_channels live ON live.schema_id = tried.schema_id AND live.protocol = tried.protocol
-              AND live.endpoint = tried.endpoint AND lower(live.participant_id) = lower(tried.participant_id)
-         WHERE tried.id = $1 AND tried.activated AND live.sandbox = FALSE
-         ORDER BY live.disabled, live.id DESC LIMIT 1",
+        "SELECT live.name FROM einvoicing_channels tried JOIN einvoicing_channels live ON live.id = tried.continued_by
+         WHERE tried.id = $1",
     ).bind(sandbox).fetch_optional(connection).await.map_err(crate::error::database)
+}
+
+/// A new connection for real sending goes on where the activated sandbox ones
+/// of the same account ended. `target` is the one the person chose, if any.
+pub(super) async fn continue_sandboxes(connection: &mut PgConnection, saved: i64, target: i64) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar(
+        "UPDATE einvoicing_channels tried SET activated = TRUE, continued_by = live.id
+         FROM einvoicing_channels live
+         WHERE live.id = $1 AND live.sandbox = FALSE AND tried.schema_id = live.schema_id AND tried.sandbox
+           AND (tried.activated OR tried.id = $2) AND tried.continued_by IS NULL
+           AND tried.protocol = live.protocol AND tried.endpoint = live.endpoint
+           AND lower(tried.participant_id) = lower(live.participant_id)
+         RETURNING tried.id",
+    ).bind(saved).bind(target).fetch_all(connection).await.map_err(crate::error::database)
 }
 
 async fn channel_rows(
@@ -588,7 +599,7 @@ pub(super) async fn accounts(
             until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
             sent: (history && previous).then(|| summary.map(|row| row.get("sent")).unwrap_or(0)),
             received: (history && previous).then(|| summary.map(|row| row.get("received")).unwrap_or(0)),
-            activated: row.get("activated"),
+            activated: row.get::<bool, _>("activated") && row.get::<Option<i64>, _>("continued_by").is_none(),
         };
         Ok((channel(row)?, account))
     }).collect()
@@ -1322,6 +1333,7 @@ pub(super) async fn standalone_dispatch(
                         AND route->>'protocol' = $6 AND route->>'endpoint' = $7
                         AND lower(route->>'participant_id') = lower($8)
                         AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
+                        AND NOT (SELECT activated FROM einvoicing_channels WHERE id = $2)
                     ) IS NOT TRUE)), FALSE)
          FROM einvoicing_deliveries
          WHERE schema_id = $1 AND source_table_id = $3 AND record_id = $4
