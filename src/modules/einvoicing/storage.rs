@@ -904,12 +904,16 @@ impl Attempt {
     }
 }
 
-/// Only a provider with a safe repeat gives a key a lifetime. The reservation
-/// leaves the whole time of a send before its end. Only the connection it left
-/// through can repeat it, so not after a change of the postman.
-const REPEATABLE: &str = "status = 'failed' AND NOT retried
-    AND COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE)
-    AND EXISTS (SELECT 1 FROM einvoicing_channels c WHERE c.id = channel_id AND NOT c.disabled AND NOT c.activated) AS repeatable";
+/// SQL condition on a delivery: its key can still be used again. Only a provider
+/// with a safe repeat gives a key a lifetime. A send may take 10 minutes, and all
+/// of them have to fit before the key ends.
+pub(super) const KEY_USABLE: &str = "COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE)";
+
+/// Only the connection it left through can repeat it, so not after a change of the postman.
+fn repeatable() -> String {
+    format!("status = 'failed' AND NOT retried AND {KEY_USABLE}
+    AND EXISTS (SELECT 1 FROM einvoicing_channels c WHERE c.id = channel_id AND NOT c.disabled AND NOT c.activated) AS repeatable")
+}
 
 const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
     d.http_status, d.provider_document_id, d.response, d.route->'submission' AS submission,
@@ -932,7 +936,7 @@ pub(crate) async fn record_delivery(
     };
     let state = RecordDelivery::try_from(state).map_err(crate::error::internal)?;
     let row = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!(
-        "{ATTEMPT}, {REPEATABLE} FROM einvoicing_deliveries d WHERE d.id = $1"
+        "{ATTEMPT}, {} FROM einvoicing_deliveries d WHERE d.id = $1", repeatable()
     )))
         .bind(id).fetch_one(connection).await.map_err(crate::error::database)?;
     let document_sha256 = row.document_sha256.clone();
@@ -954,7 +958,7 @@ fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
 
 pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> Result<(), Status> {
     let attempt = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!(
-        "{ATTEMPT}, {REPEATABLE} FROM einvoicing_deliveries d WHERE d.id = $1"
+        "{ATTEMPT}, {} FROM einvoicing_deliveries d WHERE d.id = $1", repeatable()
     )))
         .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::database)?;
     let (state, _) = attempt.outcome()?;
@@ -981,15 +985,15 @@ pub(crate) async fn begin_delivery(
     }
     let replay = (delivery.channel.protocol == Protocol::Ipostar).then_some(digital_postman::Kind::Ipostar);
     let previous = if replay.is_some() {
-        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(
+        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
             "UPDATE einvoicing_deliveries SET retried = TRUE
              WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
                AND document_sha256 = $5 AND route->>'protocol' = $7 AND route->>'endpoint' = $8
                AND lower(route->>'participant_id') = lower($9)
                AND request_sha256 = $6 AND status = 'failed' AND NOT retried
-               AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
+               AND {KEY_USABLE}
              RETURNING idempotency_key, retry_until",
-        )
+        )))
         .bind(delivery.schema_id).bind(delivery.table_id).bind(delivery.record_id)
         .bind(delivery.channel.id)
         .bind(delivery.document_sha256).bind(delivery.request_sha256)
@@ -1323,7 +1327,7 @@ pub(super) async fn standalone_dispatch(
 ) -> Result<StandaloneDispatch, Status> {
     let retry_digest = (channel.protocol == Protocol::Ipostar)
         .then(|| crate::digest::sha256_hex(xml.as_bytes()));
-    let (accepted, tested, unresolved) = sqlx::query_as::<_, (bool, bool, bool)>(
+    let (accepted, tested, unresolved) = sqlx::query_as::<_, (bool, bool, bool)>(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
                 COALESCE(bool_or(status = 'tested' AND (route->>'number' = $9) IS NOT FALSE
                     AND (SELECT sandbox FROM einvoicing_channels WHERE id = $2)), FALSE),
@@ -1332,13 +1336,13 @@ pub(super) async fn standalone_dispatch(
                         channel_id = $2 AND document_sha256 = $5 AND request_sha256 = $5
                         AND route->>'protocol' = $6 AND route->>'endpoint' = $7
                         AND lower(route->>'participant_id') = lower($8)
-                        AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
+                        AND {KEY_USABLE}
                         AND NOT (SELECT activated FROM einvoicing_channels WHERE id = $2)
                     ) IS NOT TRUE)), FALSE)
          FROM einvoicing_deliveries
          WHERE schema_id = $1 AND source_table_id = $3 AND record_id = $4
            AND NOT retried",
-    )
+    )))
     .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
     .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
     .bind(number)
@@ -1508,7 +1512,7 @@ pub(super) async fn delivery_page(
     limit: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
     let mut query = sqlx::QueryBuilder::<Postgres>::new(format!(
-        "SELECT {REPEATABLE}, channel.name AS channel_name, mapping.table_id AS channel_table,
+        "SELECT {}, channel.name AS channel_name, mapping.table_id AS channel_table,
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
@@ -1521,7 +1525,7 @@ pub(super) async fn delivery_page(
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
          JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
-         WHERE delivery.",
+         WHERE delivery.", repeatable()
     ));
     history.filter(&mut query);
     if let Some(record) = record_id {

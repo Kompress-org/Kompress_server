@@ -41,9 +41,9 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
              WHERE d.schema_id = $2 AND d.source_table_id = $3 AND d.record_id = h.id AND NOT d.retried
                AND (d.status IN ('accepted', 'pending', 'submitted', 'unconfirmed')
                  OR (d.status = 'tested' AND {same_number} AND (SELECT sandbox FROM einvoicing_channels WHERE id = $4))
-                 OR (d.status = 'failed' AND (d.channel_id = $4 AND d.retry_until > clock_timestamp() + INTERVAL '10 minutes'
+                 OR (d.status = 'failed' AND (d.channel_id = $4 AND {key_usable}
                      AND NOT (SELECT activated FROM einvoicing_channels WHERE id = $4)) IS NOT TRUE)))
-         ORDER BY h.id DESC LIMIT $5", source.read_sql()
+         ORDER BY h.id DESC LIMIT $5", source.read_sql(), key_usable = storage::KEY_USABLE
     ))).bind(request.before_id).bind(schema).bind(table).bind(channel.id).bind(PAGE as i64 + 1)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if ids.len() > PAGE { ids.truncate(PAGE); ids[PAGE - 1] } else { 0 };
