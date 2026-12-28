@@ -170,9 +170,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
         );
         let problem = import_row_problem(&error).unwrap();
         assert_eq!(problem.title, error.message());
-        assert_eq!(problem.column, "Datumy_zakazky");
-        assert_eq!(problem.received.as_deref(), Some("nie"));
-        assert_eq!(problem.database, "Datumy_zakazky allows: ano");
+        assert!(problem.column.is_empty() && problem.received.is_none() && problem.database.is_empty());
     }
     f.update("Zakazka", order, vec![("Datum_vystavenia", cell(Kind::Empty(Default::default())))]).await;
     let error = f.try_update("Fakturacia", invoice, vec![("Stav", text("k"))]).await.unwrap_err();
@@ -181,14 +179,15 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn hidden_check_without_description_names_the_rule(pool: sqlx::PgPool) {
+async fn hidden_check_without_description_keeps_the_reason_without_its_name(pool: sqlx::PgPool) {
     let (f, _, invoice) = invoices(pool, "  ", true).await;
     let error = f
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
         .await
         .unwrap_err();
-    let expected = "Datumy_zakazky in Fakturacia is not one of the allowed options.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.";
+    let expected = "A calculated value in Fakturacia is not one of the allowed options.\nNot filled in on Zakazka: Datum_dodania, Datum_splatnosti.";
     assert_eq!(error.message(), expected);
+    assert!(import_row_problem(&error).unwrap().column.is_empty());
 
     sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE table_definition_id = $1")
         .bind(f.ids("Zakazka").await.1).execute(f.pool.pool()).await.unwrap();
@@ -519,10 +518,10 @@ async fn calculated_rules_keep_reason_and_description(pool: sqlx::PgPool) {
             sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE table_definition_id = $2 AND physical_name = $3")
                 .bind(hidden).bind(table).bind(&key).execute(f.pool.pool()).await.unwrap();
             let notice = if hidden { "\nThis column is not on the form. Contact an administrator." } else { "" };
-            let option_message = if hidden && !description.is_empty() {
-                "Customer full name.".to_owned()
-            } else {
-                format!("{option}{explanation}{notice}")
+            let option_message = match (hidden, description.is_empty()) {
+                (true, false) => "Customer full name.".to_owned(),
+                (true, true) => format!("A calculated value in Customers is not one of the allowed options.{notice}"),
+                _ => format!("{option}{explanation}"),
             };
             for (name, expected, rule) in [
                 ("Bob", option_message, "Meno allows: Alice"),
@@ -532,9 +531,8 @@ async fn calculated_rules_keep_reason_and_description(pool: sqlx::PgPool) {
                 assert_eq!(error.message(), expected);
                 let problem = import_row_problem(&error).unwrap();
                 assert_eq!(problem.title, expected);
-                assert_eq!(problem.column, "Meno");
-                assert_eq!(problem.received.as_deref(), Some(name));
-                assert_eq!(problem.database, rule);
+                let lines = (problem.column.as_str(), problem.received.as_deref(), problem.database.as_str());
+                assert_eq!(lines, if hidden { ("", None, "") } else { ("Meno", Some(name), rule) });
             }
         }
     }

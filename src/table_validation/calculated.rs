@@ -311,9 +311,10 @@ pub(crate) async fn reject<T>(
     });
     let field = label(table, &check.output);
     let hidden_check = field.is_none_or(|field| field.hidden_from_forms);
-    let output = field.filter(|_| disclose || role.is_none());
+    let options = matches!(reason, Reason::Allowed | Reason::Empty);
+    let output = field.filter(|_| (disclose || role.is_none()) && !(hidden_check && options));
     let description = description.as_deref().map(str::trim).filter(|s| disclose && !s.is_empty());
-    let description_only = hidden_check && matches!(reason, Reason::Allowed | Reason::Empty) && description.is_some();
+    let description_only = hidden_check && options && description.is_some();
     let message = if description_only {
         String::new()
     } else {
@@ -321,7 +322,9 @@ pub(crate) async fn reject<T>(
             .unwrap_or_else(|| text_args("server-calculated-value", &[]));
         reason.message(&original, &owner, &column, disclose)
     };
-    let mut problem = if disclose {
+    // The form and the file have no hidden check, so an import must not show its name and value.
+    // A missing input or a failed formula reports other columns.
+    let problem = if disclose && (!hidden_check || matches!(reason, Reason::MissingInput | Reason::Formula)) {
         common::grpc_error::import_row_problem(&original).unwrap_or_default()
     } else {
         ImportRowProblem::default()
@@ -412,10 +415,6 @@ pub(crate) async fn reject<T>(
         if field.hidden_from_forms { hidden.insert(entry); }
         can_fill |= !field.hidden_from_forms && !field.fixed_projection;
         empty.entry(path).or_insert_with(BTreeSet::new).insert(entry);
-    }
-    if description_only && has_source {
-        // An import line must not show the hidden check's own name and value either.
-        problem = ImportRowProblem::default();
     }
     let source_open = description_only && has_source && only_saved && empty.is_empty();
     let mut details = Vec::new();
