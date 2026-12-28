@@ -2058,6 +2058,43 @@ async fn restore_owned_rows_binds_the_whole_tree_and_supports_an_items_only_chan
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn restore_recreates_a_deleted_child_using_the_current_register_name() {
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreDecision, RowRestoreRequest};
+    use crate::common::{enable_profile_modules, link_cell};
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    enable_profile_modules(&f.pool, &f.profile, &["company_directory", "companies_sk"]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("Firma", "link(company_directory)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("Firma source", text("Slovakia (RPO)"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.delete("lines", line).await.unwrap();
+
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: true, ..Default::default()
+    };
+    let first = service.preview_row_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.item_decisions.push(RowRestoreDecision {
+        key: first.items[0].decision_key.clone(), action: RowRestoreAction::Recreate.into(),
+    });
+    let preview = service.preview_row_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let source = preview.items[0].changes.iter().find(|change| change.column == "Firma source").unwrap();
+    assert_eq!(source.after, Some(text("Slovakia (RPO)")));
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(writer, request)).await.unwrap();
+    let restored = duplicate_ids(&f, "lines").await;
+    assert_eq!(restored.len(), 1);
+    assert_ne!(restored[0], line);
+    assert_eq!(f.read("lines", restored[0], "Firma source").await, "Slovakia (RPO)");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn restore_requires_explicit_review_for_each_membership_difference() {
     use common::proto::kompress::tables_data::{RowRestoreIssue, RowRestoreRequest};
     use crate::common::link_cell;

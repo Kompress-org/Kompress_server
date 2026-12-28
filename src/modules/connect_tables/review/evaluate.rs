@@ -41,7 +41,8 @@ pub(super) fn usable(values: &Values) -> bool {
             .all(|v| !v.is_empty() && !v.link_id().is_some_and(|id| id < 0))
 }
 
-pub(super) fn fit(value: Cell, c: &TableColumnMapping) -> Result<Cell> {
+pub(super) fn fit(mut value: Cell, c: &TableColumnMapping) -> Result<Cell> {
+    crate::catalog::shared::option_aliases::resolve_program_cell(&c.field_type, &mut value);
     if value.is_empty() {
         return Ok(Cell::Empty);
     }
@@ -227,9 +228,6 @@ impl Eval<'_, '_> {
     }
 
     async fn ask(&mut self, ask: &api::Ask, column: Option<&api::Column>) -> Result<Cell> {
-        if let Some(q) = self.questions.iter().find(|q| q.key == ask.key) {
-            return input(need(&q.value)?, None);
-        }
         let mapping = if let Some(c) = column {
             Some(
                 self.store
@@ -241,6 +239,13 @@ impl Eval<'_, '_> {
         } else {
             None
         };
+        if let Some(q) = self.questions.iter().find(|q| q.key == ask.key) {
+            let mut value = input(need(&q.value)?, None)?;
+            if let Some(column) = &mapping {
+                crate::catalog::shared::option_aliases::resolve_program_cell(&column.field_type, &mut value);
+            }
+            return Ok(value);
+        }
         let mut value = self
             .answer
             .inputs
@@ -278,7 +283,10 @@ impl Eval<'_, '_> {
                 .as_ref()
                 .map_or(FieldType::Numeric, |c| c.field_type.clone())
                 .to_string(),
-            value: Some(value.to_proto()),
+            value: Some(match &mapping {
+                Some(c) => c.preview_value(&value),
+                None => value.to_proto(),
+            }),
             missing: value.is_empty(),
         });
         Ok(value)
@@ -443,6 +451,64 @@ impl Eval<'_, '_> {
                 }
             };
             Ok((cell, kind))
+        })
+    }
+
+    // The source columns a person has to fill in after this expression gave a blank value.
+    pub fn blank_sources<'v, 'expr: 'v>(
+        &'v mut self,
+        value: &'expr api::Value,
+        target: &'v api::Column,
+    ) -> BoxFuture<'v, Result<Vec<InputSource>>> {
+        Box::pin(async move {
+            use api::value::Kind::*;
+            let mut found = Vec::new();
+            let mut pending = vec![value];
+            while let Some(expr) = pending.pop() {
+                if !self.meets(&expr.only_when).await? {
+                    continue;
+                }
+                let column = match need(&expr.kind)? {
+                    Source(column) => column,
+                    Reduced(spec) => need(&spec.amount)?,
+                    Share(spec) => need(&spec.amount)?,
+                    Child(child) => need(&child.column)?,
+                    First(list) => {
+                        pending.extend(&list.values);
+                        continue;
+                    }
+                    Multiply(pair) | Divide(pair) => {
+                        pending.extend(pair.left.as_deref());
+                        pending.extend(pair.right.as_deref());
+                        continue;
+                    }
+                    Ask(ask) => {
+                        pending.extend(ask.initial.as_deref());
+                        continue;
+                    }
+                    Today(_) | ThisRecord(_) | SourceRecord(_) | Fixed(_) | Row(_) | Lookup(_) => continue,
+                };
+                let empty = if let Some(Child(child)) = &expr.kind {
+                    let via = need(&child.via)?;
+                    let rows = self.find(need(&via.table)?.id, &child.find, Some(via), &[]).await?.rows;
+                    let mut empty = !rows.is_empty();
+                    for row in rows.values() {
+                        empty &= blank(&row.read(column)?);
+                    }
+                    empty
+                } else {
+                    blank(&self.path.read(self.source, column)?)
+                };
+                if empty {
+                    found.push(InputSource {
+                        target_column: target.id,
+                        source_table: need(&column.table)?.id,
+                        source_column: column.id,
+                        saved: false,
+                    });
+                }
+            }
+            Ok(found)
         })
     }
 }

@@ -85,6 +85,45 @@ async fn refresh_copy(
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn duplicate_and_refresh_show_the_register_name_and_keep_the_stored_choice() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    let f = Fixture::new().await;
+    crate::common::enable_profile_modules(&f.pool, &f.profile, &["company_directory", "companies_sk", "companies_cz"]).await;
+    f.define("adresar", vec![column("Firma", "link(company_directory)")]).await;
+    f.define("lines", vec![
+        column("Buyer", "link(adresar)"),
+        projected("Firma", "Buyer", "Firma", LinkMode::Copied),
+    ]).await;
+    let sk = text("Slovakia (RPO)");
+    let cz = text("Czechia (ARES)");
+    let buyer = f.post("adresar", vec![("Firma source", sk.clone())]).await.unwrap();
+    let line = f.post("lines", vec![("Buyer", link_cell(buyer))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let duplicate = service.preview_record_duplicate(authenticated(writer, RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "adresar".into(),
+        id: buyer, expected_revision: f.revision("adresar", buyer).await,
+        data: common::cell_input::value_writes([("Firma source".into(), cz.clone())]),
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    // The person chose the register by its name. The preview lists only what the program changes.
+    assert_eq!(duplicate.rows.len(), 1);
+    assert!(duplicate.rows[0].changes.iter().all(|c| c.column != "Firma source"));
+
+    f.put("adresar", buyer, vec![("Firma source", cz.clone())]).await.unwrap();
+    let mut request = review(&f, line, "Firma", CopiedFieldAction::Refresh).await;
+    let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let change = preview.changes.iter().find(|c| c.column == "Firma source").unwrap();
+    assert_eq!(change.before, Some(sk));
+    assert_eq!(change.after, Some(cz));
+    assert_eq!(f.read("lines", line, "Firma source").await, "Slovakia (RPO)");
+    request.preview_token = preview.preview_token;
+    service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
+    assert_eq!(f.read("lines", line, "Firma source").await, "Czechia (ARES)");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effective_total() {
     use common::proto::kompress::table_definition::GetProfileDetailsRequest;
     let (f, card) = prod10_card().await;

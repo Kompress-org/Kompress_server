@@ -63,7 +63,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let plan = Plan::compute(&mut store, &scope, review, Purpose::Allow).await?;
             let mut relations = store.into_relations();
             plan.verify(&input.digest)?;
-            let result = plan
+            let apply = plan
                 .apply(
                     &mut batch,
                     scope.schema,
@@ -71,8 +71,9 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                     actor,
                     &preferences,
                     &mut relations,
-                )
-                .await?;
+                );
+            // Saves that follow the created rows are not the reviewer's own.
+            let result = super::taken::FOLLOWING.scope(Default::default(), apply).await?;
             batch.commit().await?;
             Ok(Response::new(result))
         })

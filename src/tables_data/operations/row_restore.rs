@@ -670,7 +670,8 @@ async fn recreate(
         }
         if (table.ignored.contains(name) && !manual)
             || (!column.accepts_record_input() && !column.field_type.is_currency()) { continue }
-        let cell = restored_value(column, &old.value)?;
+        let public = old.public_cell(&table.aliases, &column.display_name);
+        let cell = restored_value(column, &public)?;
         if let Some(id) = cell.link_id() {
             let (target, key, revision) = review_link(tx, role, column, id, &original).await?;
             for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
@@ -1143,7 +1144,7 @@ async fn run_attempt(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.copies, owner_review,
+            (authorized_table_id, request.id), already_preserved, &edit.copies, owner_review,
         ).await?;
     }
 

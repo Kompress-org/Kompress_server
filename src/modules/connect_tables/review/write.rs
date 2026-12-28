@@ -12,7 +12,7 @@ use crate::{
         operations::{
             delete_table_data::DeletePurpose,
             post_table_data::{IncomingRow, TransactionalInsert},
-            row_batch::{MappedLinks, RowBatch, TransactionScope},
+            row_batch::{MappedLinks, MappedRow, RowBatch, TransactionScope},
         },
     },
 };
@@ -78,11 +78,17 @@ impl Plan {
                         .ok_or_else(invalid)?;
                     value = link(created.row);
                 }
+                if let Cell::Text(text) = &mut value
+                    && let Some(label) = crate::catalog::shared::option_aliases::program_label(&col.field_type, text)
+                {
+                    *text = label.to_owned();
+                }
                 if value.is_empty() && edit.keep_empty.contains(&id) {
                     keep_empty.push(col.physical_name.clone());
                 }
                 data.insert(col.physical_name.clone(), value);
             }
+            let mapped = MappedRow { data: PhysicalRow::from_storage(data), sources: &edit.sources };
             let table_name = table.name.clone();
             let profile_name = if table.global { "global" } else { profile }.to_string();
             let row = if let Some(id) = edit.row {
@@ -110,7 +116,7 @@ impl Plan {
                             expected_revision,
                             data: Default::default(),
                         },
-                        PhysicalRow::from_storage(data),
+                        mapped,
                         links,
                         &keep_empty,
                         actor,
@@ -125,7 +131,7 @@ impl Plan {
                         profile_name,
                         table_name,
                         actor,
-                        row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
+                        row: IncomingRow::Connected(mapped),
                         user_timezone: preferences.timezone.clone(),
                         phone_country: Some(preferences.phone_country.clone()),
                     })

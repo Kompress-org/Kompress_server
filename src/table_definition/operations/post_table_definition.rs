@@ -517,11 +517,6 @@ fn prepare_table_definition_with_scope(
             generated_role: generated_role.map(str::to_owned),
             hidden_from_forms: false,
             invoice_template_managed: false,
-            option_aliases: if field_type == common::field_type::FieldType::CompanySource {
-                crate::modules::company_directory::source_aliases()
-            } else {
-                Vec::new()
-            },
             physical_name,
             field_type: field_type.clone(),
             rounding,
@@ -1136,7 +1131,6 @@ mod tests {
         assert_eq!(source.generated_from_physical_column.as_deref(), Some("1"));
         assert_eq!(source.generated_role.as_deref(), Some("source"));
         assert!(!source.required);
-        assert_eq!(source.option_aliases, crate::modules::company_directory::source_aliases());
         let behavior = crate::table_definition::models::column_semantics(&source.field_type, Some("Renamed company"));
         assert!(behavior.generated && behavior.renameable && !behavior.read_only);
         assert_eq!(behavior.generated_from, "Renamed company");

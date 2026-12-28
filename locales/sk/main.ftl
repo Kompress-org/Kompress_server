@@ -1962,7 +1962,7 @@ server-template-bd763efeaab0 = Stĺpec { $v0 } nepovoľuje hodnotu „{ $value }
 server-template-ed5b348e1899 = Overenie stĺpca „{ $v0 }“ zlyhalo: prázdna hodnota nie je povolená
 server-template-77f0c6c06fdf = Overenie stĺpca „{ $v0 }“ zlyhalo: neplatná formátovaná hodnota masky: { $detail1 }
 server-template-d3a9ecaee1d6 = Overenie stĺpca „{ $v0 }“ zlyhalo: hodnota prekračuje kapacitu masky { $v1 } nespracovaných znakov
-server-template-6cc9552122f8 = Overenie stĺpca „{ $v0 }“ zlyhalo: hodnota obsahuje literál masky „{ $v1 }“; odošlite hodnotu bez zobrazovaných oddeľovačov
+server-template-6cc9552122f8 = Overenie stĺpca „{ $v0 }“ zlyhalo: hodnota obsahuje literál masky „{ $v1 }“. Odošlite hodnotu bez zobrazovaných oddeľovačov
 server-template-23fffe63afce = Overenie stĺpca „{ $v0 }“ zlyhalo: znak „{ $v1 }“ na nespracovanej pozícii { $v2 } nespĺňa nastavené obmedzenie
 server-template-8fd58f263b0e = Chýbajú povinné metadáta „{ $v0 }“
 server-template-e1c8b2142798 = Tabuľka „{ $v0 }“ sa po príprave importu zmenila; pripravte import znova
@@ -2612,6 +2612,8 @@ server-cell-money-currency = Peňažná hodnota pre stĺpec „{ $v0 }“ musí 
 
 server-company-directory-immutable = Snímky registrových firiem a identity zdrojov nemožno upravovať
 server-company-directory-invalid-status = Neplatný stav firmy
+server-program-options = Možnosti stĺpca „{ $table }.{ $column }“ spravuje Kompress, preto sa nedajú zmeniť.
+server-blueprint-program-options = Možnosti stĺpca „{ $table }.{ $column }“ spravuje Kompress. V šablóne odstráňte tento stĺpec z option_aliases a položku allowed_values zo zmien jeho validácie.
 server-company-source-invalid = Vyberte platný zdroj firmy
 server-company-source-mismatch = Prepojená firma nepatrí do vybraného zdroja
 server-company-source-disabled = Modul poskytovateľa vybraného zdroja firiem nie je v tomto profile zapnutý
@@ -2742,7 +2744,44 @@ server-table-deletion-carried = tabuľka { $table } je z nej prenesená
 server-table-deletion-document = tabuľku používa aktívna šablóna dokumentu
 server-table-deletion-shop = tabuľku používa prepojenie internetového obchodu alebo záznam synchronizácie
 
+server-calculated-value = Vypočítaná hodnota
+server-calculated-long = { $column } v tabuľke { $table } je príliš dlhé, povolených je najviac { $limit } { $unit }.
+server-calculated-short = { $column } v tabuľke { $table } je príliš krátke, vyžaduje sa aspoň { $limit } { $unit }.
+server-calculated-option = { $column } v tabuľke { $table } nepatrí medzi povolené možnosti.
+server-calculated-empty = { $column } v tabuľke { $table } nemôže byť prázdne.
+server-calculated-required = { $column } v tabuľke { $table } je povinné.
+server-calculated-too-large = číslo je pre cieľový typ príliš veľké
+server-calculated-too-small = číslo je pre cieľový typ príliš malé
+server-calculated-range = { $column } v tabuľke { $table } je mimo povoleného rozsahu.
+server-calculated-type = Výsledok pre { $column } v tabuľke { $table } nemá správny typ.
+server-calculated-unique = Iný záznam v tabuľke { $table } už má túto hodnotu v stĺpci { $column }.
+server-calculated-rule = V tabuľke { $table }: { $detail1 }
+server-calculated-input = Chýba vstupná hodnota pre { $column } v tabuľke { $table }.
+server-calculated-combination = Táto kombinácia hodnôt už v tabuľke { $table } existuje.
+server-calculated-format = { $column } v tabuľke { $table } nemá požadovaný formát.
+server-calculated-formula = Vzorec pre { $column } v tabuľke { $table } sa nepodarilo vyhodnotiť.
+server-calculated-local = Nevyplnené: { $columns }.
+server-calculated-linked = Nevyplnené v tabuľke { $source }: { $columns }.
+server-calculated-source = Nevyplnené v tabuľke { $source }: { $columns }
+server-calculated-hidden = Stĺpec nie je vo formulári, obráťte sa na správcu.
+server-calculated-administrator = Obráťte sa na správcu.
+server-calculated-hidden-input = Vstupné pole { $column } nie je vo formulári, obráťte sa na správcu.
+server-calculated-record-heading = Zmenu nemožno uložiť pre záznam „{ $caption }“ (č. { $number }) v tabuľke { $table }.
+server-calculated-number-heading = Zmenu nemožno uložiť pre záznam č. { $number } v tabuľke { $table }.
+server-calculated-new-heading = Zmenu nemožno uložiť pre nový záznam v tabuľke { $table }.
+server-calculated-restricted = Zmena by porušila kontrolu v tabuľke, ku ktorej nemáte prístup. Obráťte sa na správcu.
+server-calculated-check = { $detail1 }{ $text }{ $detail2 }
+server-calculated-record =
+    { server-calculated-record-heading }
+    { server-calculated-check }
+server-calculated-number =
+    { server-calculated-number-heading }
+    { server-calculated-check }
+server-calculated-new =
+    { server-calculated-new-heading }
+    { server-calculated-check }
 server-derived-input-required = {$input} je povinné, pretože ho potrebuje {$output}
+server-derived-new-input-required = { $link } → nový záznam v tabuľke { $table } nemá { $column }, ktoré potrebuje { $output }
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, ktoré potrebuje {$output}
 
 server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režime COPIED

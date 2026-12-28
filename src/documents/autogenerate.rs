@@ -746,28 +746,31 @@ fn cell(
     let name = column.physical_name.as_str();
     use crate::catalog::shared::cell::Cell;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
+    let render = |cell: Cell| document_value(cell, &column.field_type, include_currency);
     if let Some(pin) = position {
         if let Some(captured) = pin.cells.get(name) {
-            return document_value(captured.read(column)?, include_currency);
+            return render(captured.read(column)?);
         }
         if pin.versioned.as_ref().is_some_and(|names| !names.contains(name)) {
-            return document_value(Cell::Empty, include_currency);
+            return render(Cell::Empty);
         }
     }
     let currency = crate::column_types::row_currency::currency_on_row(
         row, &column.field_type, column.currency.as_deref(), &column.row_currency,
     )?;
-    document_value(Cell::read(row, name, &column.field_type, currency.as_deref())?, include_currency)
+    render(Cell::read(row, name, &column.field_type, currency.as_deref())?)
 }
 
 // Convert to the template contract once, after resolving any historical pin.
-fn document_value(value: crate::catalog::shared::cell::Cell, include_currency: bool) -> Result<Value> {
+fn document_value(value: crate::catalog::shared::cell::Cell, field_type: &FieldType, include_currency: bool) -> Result<Value> {
     use crate::catalog::shared::cell::Cell;
     match (include_currency, value) {
         (true, Cell::Empty) => Ok(Value::Null),
         (true, Cell::Money(amount)) => Ok(common::iso_money::serde::to_value(&amount)),
         (true, _) => anyhow::bail!("Expected a money cell for the document binding"),
-        (false, value) => Ok(Value::String(value.to_string())),
+        (false, value) => Ok(Value::String(
+            crate::catalog::shared::option_aliases::public_program_cell(field_type, &value).to_string(),
+        )),
     }
 }
 
@@ -915,6 +918,13 @@ fn has_pinned_values(position: &crate::tables_data::operations::link_positions::
 mod tests {
     use super::*;
     use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn documents_use_register_names_only_for_register_values() {
+        let value = crate::catalog::shared::cell::Cell::Text("cz".into());
+        assert_eq!(document_value(value.clone(), &FieldType::CompanySource, false).unwrap(), "Czechia (ARES)");
+        assert_eq!(document_value(value, &FieldType::Text, false).unwrap(), "cz");
+    }
 
     #[test]
     fn collection_limit_rejects_overflow_without_truncating() {

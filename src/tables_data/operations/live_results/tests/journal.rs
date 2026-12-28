@@ -379,8 +379,10 @@ async fn only_posted_header_fields_are_protected(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn calculated_number_refuses_the_source_change_and_names_the_document(pool: sqlx::PgPool) {
     let c = Closed::post(pool, NumberSource::Formula).await;
+    super::calculated_checks::reader(&c.f, crate::auth::rbac::profile_object(PROFILE)).await;
     let error = c.refused("customer", c.customer, "code", text("I2")).await;
     assert_eq!(c.f.read("customer", c.customer, "code").await, "I1");
     assert_eq!(c.f.read("document", c.debit, "number").await, "I1");
@@ -389,19 +391,9 @@ async fn calculated_number_refuses_the_source_change_and_names_the_document(pool
         "server-template-591cdb409f97",
         &[("v0", c.book.to_string())],
     );
-    assert_eq!(
-        error.message(),
-        crate::i18n::status_args(
-            error.code(),
-            "server-live-result-refused",
-            &[
-                ("table", "document".into()),
-                ("row", c.debit.to_string()),
-                ("reason", reason.message().into())
-            ]
-        )
-        .message()
-    );
+    assert_eq!(error.message(), format!(
+        "The change cannot be saved because of record no. {} in document.\n{}", c.debit, reason.message(),
+    ));
 }
 
 #[sqlx::test(migrations = false)]
