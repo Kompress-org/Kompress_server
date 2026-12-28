@@ -3524,7 +3524,6 @@ server-postman-no-response = Digitální pošťák neodpověděl. Zkontrolujte p
 server-postman-plan = Váš tarif neumožňuje odesílání. Požádejte majitele účtu, aby je povolil. ({ $detail })
 server-postman-participant = Tento klíč neumožňuje odesílání za tohoto účastníka. Zkontrolujte Peppol ID odesílatele a oprávnění klíče. ({ $detail })
 server-postman-send-denied = Poskytovatel zamítl odeslání. Požádejte majitele účtu, aby zkontroloval oprávnění klíče a tarif. ({ $detail })
-server-postman-section = Vyberte část účtu.
 server-postman-percentage = Zadejte procento od { $min } do { $max }.
 server-postman-percentage-rejected = Digitální pošťák odmítl zadané procento. Zkontrolujte povolený rozsah v účtu.
 server-postman-addresses = Zkontrolujte elektronické adresy na faktuře.
@@ -3534,7 +3533,7 @@ server-postman-warnings = Některá upozornění k fakturám se nepodařilo nač
 server-postman-pdf-source = Vyberte zdroj PDF.
 server-postman-pdf-unsupported = Tento digitální pošťák neposkytuje soubory PDF.
 server-postman-pdf-size = Velikost PDF přesahuje { $limit } MiB. Otevřete ho na portálu poskytovatele.
-server-postman-pdf-unreadable = PDF se nepodařilo otevřít. Zkuste jiný zdroj.
+server-postman-pdf-unreadable = PDF se nepodařilo otevřít. Zkuste to později.
 server-postman-pdf-missing = Doklad neobsahuje vložené PDF. Vyberte vygenerované PDF.
 server-postman-downloads-unsupported = Tento digitální pošťák neposkytuje historii stahování.
 

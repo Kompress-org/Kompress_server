@@ -288,11 +288,6 @@ impl<'a> Ipostar<'a> {
     }
 
     async fn profile(&self, expected: Option<&str>) -> Result<Test, Failure> {
-        let body = self.get(&["account"]).await?;
-        self.read_profile(expected, &body).await
-    }
-
-    async fn read_profile(&self, expected: Option<&str>, body: &str) -> Result<Test, Failure> {
         // /account's profile is not fully specified. Only accept an explicit
         // Peppol identity or the account's own Slovak tax identifier.
         #[derive(Deserialize)]
@@ -311,7 +306,6 @@ impl<'a> Ipostar<'a> {
         }
         #[derive(Deserialize)]
         struct Account {
-            #[serde(alias = "peppolId")]
             peppol_id: Option<String>,
             dic: Option<Identifier>,
             ico: Option<serde_json::Value>,
@@ -330,7 +324,7 @@ impl<'a> Ipostar<'a> {
             environment: Environment,
         }
 
-        let profile: Account = object(body)?;
+        let profile: Account = object(&self.get(&["account"]).await?)?;
         let participant_id = profile
             .peppol_id
             .filter(|id| !id.is_empty())

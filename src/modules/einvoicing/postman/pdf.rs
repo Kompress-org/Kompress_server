@@ -99,14 +99,10 @@ pub(in crate::modules::einvoicing) async fn downloads(
     }
     let (remote, saved) = receipt(db, schema, &channel, input.id).await?;
     let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
-    let history = provider.download_history(&remote).await.map_err(provider_failed)?;
+    let state = provider.download_state(&remote).await.map_err(provider_failed)?;
     Ok(api::DownloadHistory {
-        read: history.state.read.or(saved.read),
-        downloaded: history.state.downloaded.or(saved.downloaded),
-        downloads: history.downloads.into_iter().map(|item| api::Download {
-            at: item.at.map(|at| at.to_string()), source: item.source, actor: item.actor,
-        }).collect(),
-        incomplete: history.incomplete,
+        read: state.read.or(saved.read),
+        downloaded: state.downloaded.or(saved.downloaded),
     })
 }
 

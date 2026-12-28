@@ -109,20 +109,6 @@ pub struct DownloadState {
     pub downloaded: Option<bool>,
 }
 
-#[derive(Debug)]
-pub struct Download {
-    pub at: Option<Timestamp>,
-    pub source: Option<String>,
-    pub actor: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct DownloadHistory {
-    pub state: DownloadState,
-    pub downloads: Vec<Download>,
-    pub incomplete: bool,
-}
-
 pub const PDF_LIMIT: usize = 16 * 1024 * 1024;
 
 impl Provider<'_> {
@@ -141,28 +127,10 @@ impl Provider<'_> {
         Ok(warnings(self.inbox_detail(id).await?.get("warnings")))
     }
 
-    pub async fn download_history(&self, id: &str) -> Result<DownloadHistory, Failure> {
+    /// Who downloaded the document is part of `downloads`, but the guide names no fields of its rows.
+    pub async fn download_state(&self, id: &str) -> Result<DownloadState, Failure> {
         let detail = self.inbox_detail(id).await?;
-        let state = DownloadState {
-            read: detail["read"].as_bool(),
-            downloaded: detail["downloaded"].as_bool(),
-        };
-        let mut incomplete = !detail["downloads"].is_array();
-        let mut downloads = Vec::new();
-        for row in detail["downloads"].as_array().into_iter().flatten() {
-            let text = |keys: &[&str]| keys.iter().find_map(|key| row[*key].as_str())
-                .filter(|s| !s.contains("ipk_") && !s.contains("agk_") && !s.contains('\0') && s.len() <= 256)
-                .map(str::to_owned);
-            let at = text(&["at", "downloaded_at", "downloadedAt"]).and_then(|s| s.parse().ok());
-            let source = text(&["source", "via"]);
-            let actor = text(&["actor", "user", "downloadedBy", "downloaded_by"]);
-            incomplete |= at.is_none() || (source.is_none() && actor.is_none());
-            if at.is_some() || source.is_some() || actor.is_some() {
-                downloads.push(Download { at, source, actor });
-            }
-        }
-        downloads.sort_by_key(|row| std::cmp::Reverse(row.at));
-        Ok(DownloadHistory { state, downloads, incomplete })
+        Ok(DownloadState { read: detail["read"].as_bool(), downloaded: detail["downloaded"].as_bool() })
     }
 
     pub async fn participant(&self, id: &str) -> Result<Participant, Failure> {

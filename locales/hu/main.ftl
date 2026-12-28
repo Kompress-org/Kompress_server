@@ -3524,7 +3524,6 @@ server-postman-no-response = A digitális postás nem válaszolt. Ellenőrizze a
 server-postman-plan = A díjcsomag nem engedélyezi a küldést. Kérje meg a fiók tulajdonosát, hogy engedélyezze. ({ $detail })
 server-postman-participant = Ezzel a kulccsal nem lehet a résztvevő nevében küldeni. Ellenőrizze a feladó Peppol azonosítóját és a kulcs jogosultságait. ({ $detail })
 server-postman-send-denied = A szolgáltató megtagadta a küldést. Kérje meg a fiók tulajdonosát, hogy ellenőrizze a kulcs jogosultságait és a díjcsomagot. ({ $detail })
-server-postman-section = Válasszon egy részt a fiókban.
 server-postman-percentage = Adjon meg egy százalékos értéket { $min } és { $max } között.
 server-postman-percentage-rejected = A digitális postás elutasította a megadott százalékot. Ellenőrizze a megengedett tartományt a fiókjában.
 server-postman-addresses = Ellenőrizze a számlán szereplő elektronikus címeket.
@@ -3534,7 +3533,7 @@ server-postman-warnings = A számlákhoz tartozó figyelmeztetések egy részét
 server-postman-pdf-source = Válassza ki a PDF forrását.
 server-postman-pdf-unsupported = Ez a digitális postás nem biztosít PDF dokumentumokat.
 server-postman-pdf-size = A PDF mérete meghaladja a { $limit } MiB mérethatárt. Nyissa meg a szolgáltató portálján.
-server-postman-pdf-unreadable = Nem sikerült megnyitni a PDF dokumentumot. Próbálkozzon másik forrással.
+server-postman-pdf-unreadable = Nem sikerült megnyitni a PDF dokumentumot. Próbálja újra később.
 server-postman-pdf-missing = A bizonylat nem tartalmaz beágyazott PDF dokumentumot. Válassza az előállított PDF dokumentumot.
 server-postman-downloads-unsupported = Ennél a digitális postásnál nem érhetők el a letöltési előzmények.
 

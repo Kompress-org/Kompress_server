@@ -455,8 +455,7 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
                 (StatusCode::ACCEPTED, serde_json::json!({
                     "id": number.parse::<u64>().unwrap(), "invoiceRef": number,
                     "status": "QUEUED", "sandbox": true,
-                    "billing": {"plan":"bundle","priceCents":4,"used":3,"remaining":7,"currency":"EUR"},
-                    "balanceCents": 9700,
+                    "billing": "bundle", "balanceCents": 9700,
                 }).to_string())
             }
             _ => panic!("Unexpected request {path}"),
@@ -494,11 +493,7 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
         assert_eq!(delivery.provider_document_id, code);
         let billing = delivery.billing.unwrap();
         assert_eq!(billing.plan.as_deref(), Some("bundle"));
-        assert_eq!((billing.used, billing.remaining), (Some(3), Some(7)));
-        let Some(api::account_amount::Value::Money(price)) = billing.price.unwrap().value else { panic!() };
-        assert_eq!(price.amount, "0.04");
-        let Some(api::account_amount::Value::Money(balance)) = billing.balance.unwrap().value else { panic!() };
-        assert_eq!(balance.amount, "97.00");
+        assert_eq!(billing.balance_cents, Some(9700));
         let route: serde_json::Value = sqlx::query_scalar("SELECT route FROM einvoicing_deliveries WHERE id = $1")
             .bind(delivery.id).fetch_one(&pool).await.unwrap();
         let layout = layouts.iter().find(|layout| layout.type_codes.iter().any(|c| c == code));

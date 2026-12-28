@@ -352,13 +352,6 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(postman::sandbox::add(&self.db_pool, &role, input).await?))
     }
 
-    async fn get_account_page(
-        &self, request: Request<GetAccountPageRequest>,
-    ) -> Result<Response<AccountPage>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        Ok(Response::new(postman::account::page(&self.db_pool, &role, request.get_ref()).await?))
-    }
-
     async fn set_notify_threshold(
         &self, request: Request<SetNotifyThresholdRequest>,
     ) -> Result<Response<ThresholdSaved>, Status> {

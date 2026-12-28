@@ -33,9 +33,6 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     if capabilities.sandbox_inbox {
         supported.push(SandboxInbox);
     }
-    if capabilities.notifications {
-        supported.push(Notifications);
-    }
     if capabilities.credit {
         supported.push(Credit);
     }
@@ -318,7 +315,7 @@ mod tests {
     #[test]
     fn providers_advertise_only_supported_operations() {
         use api::ProviderCapability::*;
-        for feature in [InvoiceWarnings, Pdf, DownloadHistory, ParticipantLookup, Credit, Notifications, SandboxInbox, ReceivedEnvelope, InvoiceAnswers] {
+        for feature in [InvoiceWarnings, Pdf, DownloadHistory, ParticipantLookup, Credit, SandboxInbox, ReceivedEnvelope, InvoiceAnswers] {
             assert!(capabilities(Protocol::Ipostar).contains(&(feature as i32)));
             assert!(!capabilities(Protocol::SapiSk).contains(&(feature as i32)));
         }

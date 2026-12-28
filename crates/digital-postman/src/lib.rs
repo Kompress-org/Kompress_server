@@ -48,7 +48,6 @@ pub struct Capabilities {
     pub download_history: bool,
     pub participant_lookup: bool,
     pub credit: bool,
-    pub notifications: bool,
     pub sandbox_inbox: bool,
     /// Reuse a key only with identical bytes and within this window from
     /// the first attempt. Reconcile unresolved submissions after expiry.
@@ -71,7 +70,6 @@ impl Kind {
                 download_history: false,
                 participant_lookup: false,
                 credit: false,
-                notifications: false,
                 sandbox_inbox: false,
                 idempotency_window: SignedDuration::from_hours(24),
             },
@@ -88,7 +86,6 @@ impl Kind {
                 download_history: true,
                 participant_lookup: true,
                 credit: true,
-                notifications: true,
                 sandbox_inbox: true,
                 idempotency_window: SignedDuration::from_hours(30 * 24),
             },

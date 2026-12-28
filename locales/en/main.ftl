@@ -3524,7 +3524,6 @@ server-postman-no-response = The postman did not answer. Check the connection an
 server-postman-plan = Your plan does not allow sending. Ask the account owner to enable it. ({ $detail })
 server-postman-participant = This key cannot send for this participant. Check the sender’s Peppol ID and the key’s permissions. ({ $detail })
 server-postman-send-denied = The provider denied sending. Ask the account owner to check the key’s permissions and plan. ({ $detail })
-server-postman-section = Choose an account section.
 server-postman-percentage = Enter a percentage from { $min } to { $max }.
 server-postman-percentage-rejected = The postman rejected this percentage. Check the allowed range in your account.
 server-postman-addresses = Check the electronic addresses on this invoice.
@@ -3534,7 +3533,7 @@ server-postman-warnings = Some invoice warnings could not be read. { $detail }
 server-postman-pdf-source = Choose a PDF source.
 server-postman-pdf-unsupported = This postman does not provide PDFs.
 server-postman-pdf-size = This PDF exceeds { $limit } MiB. Open it in the provider’s portal.
-server-postman-pdf-unreadable = The PDF could not be opened. Try another source.
+server-postman-pdf-unreadable = The PDF could not be opened. Try again later.
 server-postman-pdf-missing = There is no embedded PDF. Choose the generated PDF.
 server-postman-downloads-unsupported = This postman does not provide download history.
 

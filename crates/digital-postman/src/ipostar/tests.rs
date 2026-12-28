@@ -536,7 +536,7 @@ async fn sandbox_account_smoke() {
 #[tokio::test]
 async fn discovery_never_reads_documents_or_authorizes_empty_routing() {
     let (url, requests) = mock(vec![json(
-        r#"{"peppolId":"0245:2020123456","ico":12345678,"sandbox":true}"#,
+        r#"{"peppol_id":"0245:2020123456","ico":12345678,"sandbox":true}"#,
     )])
     .await;
     let provider = test_provider(&url);

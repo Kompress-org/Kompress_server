@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AccountSection, PdfSource, WarningCode};
+use crate::{PdfSource, WarningCode};
 
 #[tokio::test]
 async fn warnings_from_list_and_silent_detail_keep_unknown_codes() {
@@ -65,54 +65,10 @@ async fn directory_preserves_unknown_and_false() {
 }
 
 #[tokio::test]
-async fn partial_account_and_notifications_preserve_numbers_and_dates() {
-    let (url,server)=mock(vec![
- json(r#"{"dic":2020123456,"sandbox":true,"name":{},"state":"active","balanceCents":9700,"price":0.0400,"pct":80,"other":"secret-value"}"#),
- json(r#"{"transactions":[{"at":"2026-12-01T10:00:00Z","amountCents":-10,"currency":"EUR"},null]}"#),
- json(r#"{"sent":4,"received":2,"consumption":null}"#),
- json(r#"[{"message":"Older","created_at":"2026-12-01T10:00:00Z"},{"message":"New","created_at":"2026-12-04T10:00:00Z"}]"#),
- Reply(204,"","")
- ]).await;
-    let p = test_provider(&url);
-    let (profile, account) = p.credit_profile(COMPANY).await.unwrap();
-    assert_eq!(profile.sandbox, Some(true));
-    assert!(profile.company_name.is_empty());
-    assert!(account.incomplete);
-    assert!(account.fields.iter().all(|s| !s.contains("secret-value")));
-    let price = account.entries[0].price.as_ref().unwrap();
-    assert_eq!(price.literal, "0.0400");
-    assert!(price.currency.is_none());
-    assert_eq!(account.entries[0].threshold, Some(80));
-    let movements = p.account_page(AccountSection::Movements).await.unwrap();
-    assert!(movements.incomplete);
-    assert_eq!(
-        movements.entries[0]
-            .amount
-            .as_ref()
-            .unwrap()
-            .currency
-            .as_deref(),
-        Some("EUR")
-    );
-    assert_eq!(
-        p.account_page(AccountSection::Monthly)
-            .await
-            .unwrap()
-            .entries[0]
-            .received,
-        Some(2)
-    );
-    assert_eq!(
-        p.account_page(AccountSection::Notifications)
-            .await
-            .unwrap()
-            .entries[0]
-            .message
-            .as_deref(),
-        Some("New")
-    );
-    p.set_threshold(80).await.unwrap();
-    let request = &server.await.unwrap()[4];
+async fn threshold_uses_the_documented_request() {
+    let (url, server) = mock(vec![Reply(204, "", "")]).await;
+    test_provider(&url).set_threshold(80).await.unwrap();
+    let request = &server.await.unwrap()[0];
     assert!(request.starts_with("PUT /api/v1/account/notify-threshold "));
     assert!(request.ends_with(r#"{"pct":80}"#));
 }
@@ -145,13 +101,11 @@ fn submission_balance_keeps_the_providers_units() {
     }.outcome("FA-2026-0007");
     let billing = outcome.billing.unwrap();
     assert_eq!(billing.plan.as_deref(), Some("bundle"));
-    let balance = billing.balance.unwrap();
-    assert!(balance.currency.is_none() && balance.cents);
-    assert_eq!(balance.literal, "9700");
+    assert_eq!(billing.balance_cents, Some(9700));
 }
 
 #[test]
-fn malformed_billing_cannot_change_acceptance_or_invent_a_price() {
+fn malformed_billing_cannot_change_acceptance_or_invent_a_plan() {
     for billing in ["null", "false", r#"{"price":{},"status":"unknown"}"#, "[]"] {
         let reply = Response {
             status: reqwest::StatusCode::ACCEPTED,
@@ -161,44 +115,15 @@ fn malformed_billing_cannot_change_acceptance_or_invent_a_price() {
         }.outcome("X");
         assert_eq!(reply.status, DeliveryStatus::Accepted);
         let facts = reply.billing.unwrap();
-        assert!(facts.price.is_none());
-        assert_eq!(facts.balance.unwrap().literal, "9700");
+        assert!(facts.plan.is_none());
+        assert_eq!(facts.balance_cents, Some(9700));
     }
 }
 
 #[tokio::test]
-async fn download_history_is_silent_and_never_relays_keys() {
-    let (url, server) = mock(vec![json(r#"{"id":7,"read":false,"downloaded":null,"downloads":[
-        {"at":"2026-12-01T10:00:00Z","source":"agent","actor":"Office"},
-        {"at":"2026-12-02T10:00:00Z","source":"api","actor":"ipk_redacted"},
-        null]}"#)]).await;
-    let history = test_provider(&url).download_history("7").await.unwrap();
-    assert!(history.incomplete);
-    assert_eq!(history.state.read, Some(false));
-    assert_eq!(history.state.downloaded, None);
-    assert_eq!(history.downloads[0].actor, None);
-    assert_eq!(history.downloads[1].actor.as_deref(), Some("Office"));
+async fn download_state_is_silent_and_uses_only_the_named_fields() {
+    let (url, server) = mock(vec![json(r#"{"id":7,"read":false,"downloaded":null,"downloads":[{"at":"2026-12-01T10:00:00Z"}]}"#)]).await;
+    let state = test_provider(&url).download_state("7").await.unwrap();
+    assert_eq!((state.read, state.downloaded), (Some(false), None));
     assert!(server.await.unwrap()[0].contains("/inbox/7?silentDownload=true"));
-}
-
-#[tokio::test]
-async fn account_pages_expose_more_entries_without_exposing_the_cursor() {
-    let (url, server) = mock(vec![
-        json(r#"{"transactions":[{"at":"2026-12-03T00:00:00Z","amount":2,"currency":"EUR"}],"hasMore":true}"#),
-        json(r#"{"notifications":[{"at":"2026-12-03T00:00:00Z","message":"New"}],"nextCursor":"private-token"}"#),
-        json(r#"{"items":[],"hasMore":false,"nextCursor":"last-checkpoint"}"#),
-        json(r#"{"transactions":[],"hasMore":"maybe","nextCursor":null}"#),
-    ]).await;
-    let provider = test_provider(&url);
-    for section in [AccountSection::Movements, AccountSection::Notifications] {
-        let page = provider.account_page(section).await.unwrap();
-        assert_eq!(page.entries.len(), 1);
-        assert!(page.has_more && !page.incomplete);
-        assert!(page.fields.iter().all(|field| !field.contains("private-token")));
-    }
-    let last = provider.account_page(AccountSection::Notifications).await.unwrap();
-    assert!(!last.has_more && !last.incomplete);
-    let unknown = provider.account_page(AccountSection::Movements).await.unwrap();
-    assert!(unknown.incomplete && !unknown.has_more);
-    assert_eq!(server.await.unwrap().len(), 4);
 }
