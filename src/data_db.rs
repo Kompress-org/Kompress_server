@@ -3,8 +3,6 @@
 //! restores work on the accounting database only, so they never carry this data; it is
 //! downloaded again when missing.
 
-use std::time::Duration;
-
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
@@ -33,7 +31,7 @@ pub fn connect(config: &DatabaseConfig) -> Result<PgPool, String> {
     }
     Ok(PgPoolOptions::new()
         .max_connections(config.max_connections)
-        .acquire_timeout(Duration::from_secs(3))
+        .acquire_timeout(crate::db::CONNECTION_WAIT)
         .connect_lazy_with(config.for_database(name).connect_options()))
 }
 
