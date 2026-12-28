@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::authenticated_request;
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn diagnostic_visibility_uses_existing_role_grants() {
     let db = crate::common::setup_isolated_db().await;
     sqlx::query("INSERT INTO roles (name, kind, built_in, parent) VALUES ('junior', 'data', false, 'accountant')")

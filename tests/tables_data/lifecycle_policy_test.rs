@@ -462,6 +462,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_references() {
     let f = Fixture::new().await;
     f.define("cities", vec![column("name", "text")]).await;
