@@ -160,6 +160,8 @@ async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx:
     assert!(stopped.delivery.is_none() && stopped.check.unwrap().can_send);
     assert!(stopped.problem.unwrap().message.starts_with(&crate::i18n::text("server-postman-not-sent")));
 
-    let sent = send(doc.id, &doc.check.xml_sha256, accepted).await.delivery.unwrap();
+    let sent = send(doc.id, &doc.check.xml_sha256, |path, _| {
+        answer(path, StatusCode::ACCEPTED, r#"{"id":28,"invoiceRef":"KEY-3","status":"QUEUED","sandbox":true}"#)
+    }).await.delivery.unwrap();
     assert_eq!((sent.status(), sent.submission_key), (api::DeliveryStatus::Submitted, key.to_string()));
 }

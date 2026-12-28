@@ -3860,6 +3860,7 @@ pub(super) mod database {
     async fn only_accepted_deliveries_are_archived(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
+        service::put_channel(&db, outgoing_sapi_channel("https://sender.invalid/sapi".into())).await.unwrap();
         let record_id = locked_invoice(&db).await;
         let mut connection = db.acquire().await.unwrap();
         let schema_id = service::require_enabled(&mut connection, PROFILE)

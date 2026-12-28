@@ -429,13 +429,12 @@ async fn unchanged_lookups_resume_after_manual_and_sales_unlock(pool: sqlx::PgPo
 #[sqlx::test(migrations = false)]
 async fn releasing_a_temporary_freeze_resumes_links_beside_a_column_lock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let [_, deal, _] = sale(&f, "quote").await;
+    let [chair, deal, _] = sale(&f, "quote").await;
     let customer = f.physical("deal", "customer").await;
     f.lock("deal", deal, RowLockLevel::Columns, vec![customer]).await;
     let lock = row_lifecycle::freeze_row(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
     row_lifecycle::unfreeze_row(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
-    let other = f.insert("product", vec![("price", eur("15"))]).await;
-    f.update("deal", deal, vec![("product", link(other))]).await;
+    f.update("product", chair, vec![("price", eur("15"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "15.00");
 }
 
