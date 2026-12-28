@@ -1395,13 +1395,37 @@ async fn parcels(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn followed_dates_and_named_exceptions(pool: PgPool) {
+    use common::proto::kompress::table_definition as td;
+
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    crate::capabilities::runtime::configuration::set_configuration(
+        &db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName("global".into())),
+            }),
+            enabled_modules: vec![common::company_registry::DIRECTORY_MODULE.into()],
+            ..Default::default()
+        },
+    ).await.unwrap();
     setup::tests::import(&db, YEAR, include_str!("dates.json").into(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
     let (indexer, _rx) = tokio::sync::mpsc::channel(256);
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let flag = "Prijima eFakturu";
-    let buyer = f.insert(YEAR, "adresar", &[("Name", text("Buyer"))]).await;
+    let customer = async |name: &str, country: &str, number: &str| {
+        let company = f.insert("global", "company_directory", &[
+            ("name", text(name)), ("country_code", text(country)), ("registration_number", text(number)),
+        ]).await;
+        let address = f.insert("global", "adresar", &[("Firma", link(company))]).await;
+        (company, address)
+    };
+    let (company, buyer) = customer("Slovenská firma", "SK", "00123456").await;
+    let (foreign, czech) = customer("Česká firma", "CZ", "12345678").await;
+    let (_, person) = customer("Súkromná osoba", "SK", "").await;
+    assert_eq!(get(&f, "adresar", buyer).await.data[flag], "true");
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    assert_eq!(get(&f, "adresar", person).await.data[flag], "false");
     let order = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("10")), ("Odberatel", link(buyer))]).await;
     let tracked = async |name: &str| {
         sqlx::query_as::<_, (i64, i64)>(
@@ -1410,8 +1434,6 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         ).bind(name).bind(order).fetch_optional(&f.api.db).await.unwrap()
     };
     let (_, posting) = tracked("Stav podľa dátumov").await.unwrap();
-    let blank = f.insert(YEAR, "adresar", &[("Name", text("No preference"))]).await;
-    edit(&f, "adresar", blank, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
     let without_buyer = f.insert(YEAR, "Zakazka", &[
         ("C.Zakazky", text("11")), ("C.Faktury", text("23")),
         ("Datum_dodania", Cell::Temporal("2027-01-03".into())),
@@ -1456,12 +1478,36 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     set("C.Faktury", text("22")).await.unwrap();
     set(dates[3], day.clone()).await.unwrap();
     state("k").await;
-    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
+    // The address follows its directory entry. An existing order keeps its copy.
+    let register = async |field: &str, value: &str, expected: &str| {
+        edit(&f, "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
+        state("k").await;
+    };
+    register("registration_number", "   ", "false").await;
+    register("registration_number", "00123456", "true").await;
+    register("country_code", "CZ", "false").await;
+    register("country_code", "SK", "true").await;
+    for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
+        set("Odberatel", link(address)).await.unwrap();
+        state(expected).await;
+    }
+    // A foreign company with a Slovak establishment can be corrected explicitly.
+    edit(&f, "adresar", czech, &[(flag, CellWrite::manual(Cell::Boolean(true).to_proto()))]).await.unwrap();
+    set("Odberatel", link(czech)).await.unwrap();
     state("k").await;
-    set("Odberatel", link(blank)).await.unwrap();
-    set("Odberatel", link(buyer)).await.unwrap();
+    edit(&f, "adresar", czech, &[(flag, CellWrite::automatic())]).await.unwrap();
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    state("k").await;
+    // The fixture permits a temporarily empty link to exercise both missing inputs.
+    for (value, expected) in [(link(company), "true"), (Cell::Empty, "false"), (link(foreign), "false")] {
+        edit(&f, "adresar", czech, &[("Firma", value.to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", czech).await.data[flag], expected);
+    }
+    set("Odberatel", link(person)).await.unwrap();
     state("f").await;
-    set("Odberatel", link(blank)).await.unwrap();
+    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
+    set("Odberatel", link(buyer)).await.unwrap();
     state("k").await;
     assert!(edit(&f, "Fakturacia", posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
     edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
