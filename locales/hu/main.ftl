@@ -643,6 +643,7 @@ server-document-list-link = A(z) { $list } listához válasszon a(z) { $table } 
 server-document-column-in-use = A(z) { $column } oszlopot a(z) { $profile } profilban a(z) { $template } dokumentumsablon használja, a jelenlegi vagy egy korábbi szövegében. Az oszlop eltávolítása előtt válassza le a sablont.
 server-document-table-in-use = A(z) { $table } tábla nem nevezhető át, mert a(z) { $template } dokumentumsablon csatolva van hozzá. Előbb válassza le a sablont. Az átnevezés után csatolja újra más néven, és a szövegében a tábla új nevét adja meg.
 server-document-lost-column = A(z) { $template } dokumentumsablon elvesztett egy oszlopot, amelyre a(z) { $field } mezőnek szüksége van. Válassza le a sablont, majd csatolja újra.
+server-document-copy-column = A célprofil { $table } táblájában nincs { $column } oszlop. A másolt dokumentumsablonnak szüksége van rá.
 server-document-lost-source = A(z) { $template } dokumentumsablon elvesztett egy oszlopot, amelyre a(z) { $field } mezőnek szüksége van.
 server-document-collection-limit = A(z) { $collection } lista túllépi a szülőrekordonkénti { $limit } soros korlátot.
 server-document-record-missing = A dokumentum { $record } azonosítójú forrásrekordja hiányzik a(z) { $table } azonosítójú táblából.

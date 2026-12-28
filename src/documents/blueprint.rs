@@ -1418,44 +1418,21 @@ pub(crate) async fn copy_bindings(
     version_id: i64,
     attached: bool,
 ) -> Result<(), Status> {
-    let rows = sqlx::query!(
-        r#"SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,
-                  binding.module_role AS "module_role: ModuleColumnRole", target_table.table_name, target_column.physical_name,
-                  source_table.table_name AS "source_table?", source_table.is_global AS "source_global?",
-                  source_column.physical_name AS "source_column?"
-           FROM doc_bindings binding
-           JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
-           JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
-           LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
-           LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-        version_id,
-        context.source_schema_id,
-    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
+    let rows = sqlx::query_as::<_, (String, i32, i64, Option<ModuleColumnRole>)>(
+        "SELECT field_path, ordinal, column_definition_id, module_role FROM doc_bindings
+         WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+    ).bind(context.source_schema_id).bind(version_id)
+        .fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
     let routes = repo::source_routes(tx, context.source_schema_id, version_id).await?;
-    for row in rows {
-        let table = copied_table_id(tx, context.target_schema_id, &row.table_name).await?;
-        let column = find_column_id(tx, table, &row.physical_name).await?;
-        let source_id: Option<i64> = row.source_table_definition_id;
-        let source_column_id: Option<i64> = row.source_column_definition_id;
-        let (source_id, source_column_id) = if source_id.is_some() && row.source_global == Some(false) {
-            let name = row.source_table.ok_or_else(|| crate::error::internal("Missing copied document binding source table"))?;
-            let physical = row.source_column.ok_or_else(|| crate::error::internal("Missing copied document binding source column"))?;
-            let source_id = copied_table_id(tx, context.target_schema_id, &name).await?;
-            (
-                Some(source_id),
-                Some(find_column_id(tx, source_id, &physical).await?),
-            )
-        } else {
-            (source_id, source_column_id)
-        };
-        let mut later_column_ids = Vec::new();
-        if let Some(route) = routes.get(&row.field_path) {
+    for (field_path, ordinal, column, module_role) in rows {
+        let (table_id, column_id) = copied_column(tx, context, column).await?;
+        let mut sources = Vec::new();
+        if let Some(route) = routes.get(&field_path) {
             if route.lost {
-                return Err(repo::lost_column(tx, version_id, attached, &row.field_path).await);
+                return Err(repo::lost_column(tx, version_id, attached, &field_path).await);
             }
-            for step in route.columns.iter().skip(1) {
-                later_column_ids.push(copied_column_id(tx, context.target_schema_id, step.column).await?);
+            for step in &route.columns {
+                sources.push(copied_column(tx, context, step.column).await?);
             }
         }
         repo::store_template_binding(
@@ -1463,14 +1440,14 @@ pub(crate) async fn copy_bindings(
             repo::ResolvedTemplateBinding {
                 schema_id: context.target_schema_id,
                 version_id,
-                field_path: &row.field_path,
-                ordinal: row.ordinal,
-                table_id: table,
-                column_id: column,
-                source_table_id: source_id,
-                source_column_id,
-                later_column_ids,
-                module_role: row.module_role,
+                field_path: &field_path,
+                ordinal,
+                table_id,
+                column_id,
+                source_table_id: sources.first().map(|(table, _)| *table),
+                source_column_id: sources.first().map(|(_, column)| *column),
+                later_column_ids: sources.iter().skip(1).map(|(_, column)| *column).collect(),
+                module_role,
             },
             attached,
         )
@@ -1479,21 +1456,38 @@ pub(crate) async fn copy_bindings(
     Ok(())
 }
 
-/// The same column in the copied profile. Shared tables are not copied.
-async fn copied_column_id(
+/// The table and the ID of the same column in the copied profile. Shared tables
+/// are not copied. Only copied and module tables keep their physical names, in a
+/// table the profile already had the column is found by the name it has today.
+async fn copied_column(
     tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
+    context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     column_id: i64,
-) -> Result<i64, Status> {
-    let (table, global, physical) = sqlx::query_as::<_, (String, bool, String)>(
-        "SELECT t.table_name, t.is_global, c.physical_name FROM table_definition_columns c
+) -> Result<(i64, i64), Status> {
+    let (source_id, table, global, module, physical, name) = sqlx::query_as::<_, (i64, String, bool, bool, String, String)>(
+        "SELECT t.id, t.table_name, t.is_global,
+                EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = t.id),
+                c.physical_name, c.display_name
+         FROM table_definition_columns c
          JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.id = $1",
     ).bind(column_id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
     if global {
-        return Ok(column_id);
+        return Ok((source_id, column_id));
     }
-    let table_id = copied_table_id(tx, schema_id, &table).await?;
-    find_column_id(tx, table_id, &physical).await
+    if let Some(copied) = context.table_id_map.get(&source_id) {
+        return Ok((*copied, find_column_id(tx, *copied, &physical).await?));
+    }
+    let existing = copied_table_id(tx, context.target_schema_id, &table).await?;
+    if module {
+        return Ok((existing, find_column_id(tx, existing, &physical).await?));
+    }
+    let column = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = $2 AND child_link_column_id IS NULL",
+    ).bind(existing).bind(&name).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::FailedPrecondition, "server-document-copy-column", &[("table", table), ("column", name)],
+        ))?;
+    Ok((existing, column))
 }
 
 pub(super) async fn copied_table_id(

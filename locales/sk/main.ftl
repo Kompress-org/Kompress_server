@@ -643,6 +643,7 @@ server-document-list-link = Pre zoznam { $list } vyberte v tabuľke { $table } s
 server-document-column-in-use = Stĺpec { $column } používa šablóna dokumentu { $template } v profile { $profile }, v súčasnom alebo staršom texte. Pred odstránením stĺpca šablónu odpojte.
 server-document-table-in-use = Tabuľku { $table } nemožno premenovať, pretože je k nej pripojená šablóna dokumentu { $template }. Šablónu najprv odpojte. Po premenovaní ju znova pripojte pod iným názvom a v jej texte uveďte nový názov tabuľky.
 server-document-lost-column = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }. Šablónu odpojte a pripojte ju znova.
+server-document-copy-column = Tabuľka { $table } v cieľovom profile nemá stĺpec { $column }. Potrebuje ho kopírovaná šablóna dokumentu.
 server-document-lost-source = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }.
 server-document-collection-limit = Zoznam { $collection } prekračuje limit { $limit } riadkov na jeden nadradený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chýba v tabuľke s ID { $table }.

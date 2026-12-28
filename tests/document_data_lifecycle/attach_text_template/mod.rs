@@ -29,6 +29,12 @@ impl Fixture {
         }
     }
 
+    async fn another_year(&self) -> Self {
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&self.db, &profile, &["documents_text"]).await;
+        Self { db: self.db.clone(), profile, writer: self.writer }
+    }
+
     async fn table(&self, name: &str, columns: &[(&str, FieldType)]) {
         let definition = PostTableDefinitionRequest {
             profile_name: self.profile.clone(),
@@ -742,10 +748,57 @@ async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprin
 
 #[tokio::test]
 #[serial_test::serial]
+async fn a_copied_template_reads_the_tables_a_year_already_had_by_column_name() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text), ("Name", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let source = [LINES, "{{ Zakazka.Customer.Name }}{{ Zakazka.Customer.Country.Code }}"].join(" ");
+    let template = f.template("invoice", &source, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template).await.unwrap();
+    let copy = async |year: &Fixture, tables: &[&str]| server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
+        source_profile_name: f.profile.clone(), target_profile_name: year.profile.clone(),
+        table_names: tables.iter().map(|table| table.to_string()).collect(),
+    }).await;
+
+    // The same columns were created in another order here.
+    let year = f.another_year().await;
+    year.table("Country", &[("Name", Text), ("Code", Text)]).await;
+    year.table("Buyer", &[("Country", Link("Country".into())), ("Name", Text)]).await;
+    copy(&year, &["Zakazka", "Tovar"]).await.unwrap();
+    let columns = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT b.field_path, first.display_name, last.display_name FROM doc_bindings b
+         JOIN schemas s ON s.id = b.schema_id
+         JOIN table_definition_columns first ON first.id = COALESCE(b.source_column_definition_id, b.column_definition_id)
+         JOIN table_definition_columns last
+           ON last.id = COALESCE(b.later_column_ids[1], b.source_column_definition_id, b.column_definition_id)
+         WHERE s.name = $1 ORDER BY b.field_path COLLATE \"C\"",
+    ).bind(&year.profile).fetch_all(&f.db).await.unwrap();
+    assert_eq!(columns, [
+        ("Zakazka.Customer.Country.Code", "Country", "Code"), ("Zakazka.Customer.Name", "Name", "Name"),
+        ("Zakazka.Number", "Number", "Number"), ("items[].Tovar.Name", "Name", "Name"),
+    ].map(|(field, first, last)| (field.to_owned(), first.to_owned(), last.to_owned())));
+
+    let lacking = f.another_year().await;
+    lacking.table("Country", &[("Name", Text)]).await;
+    lacking.table("Buyer", &[("Country", Link("Country".into())), ("Name", Text)]).await;
+    let error = copy(&lacking, &["Zakazka", "Tovar"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-copy-column");
+    assert!(error.message().contains("Country") && error.message().contains("Code"));
+
+    // Goods the year already had do not belong to the copied orders.
+    let goods = f.another_year().await;
+    goods.table("Tovar", &[("Name", Text), ("Order", Text)]).await;
+    let error = copy(&goods, &["Zakazka", "Buyer", "Country"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-list-link");
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn a_single_exported_table_is_imported_with_or_without_its_template() {
     let f = Fixture::new().await;
-    let year = Fixture { db: f.db.clone(), profile: unique_profile_name(), writer: f.writer };
-    test_support::enable_profile_modules(&year.db, &year.profile, &["documents_text"]).await;
+    let year = f.another_year().await;
     for target in [&f, &year] {
         target.table("Zakazka", &[("Number", Text)]).await;
     }

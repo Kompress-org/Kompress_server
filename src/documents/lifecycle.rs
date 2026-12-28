@@ -204,7 +204,14 @@ pub(crate) async fn copy(
         let version: i64 = row.applied_template_version_id;
         let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
         for list in attachment.iter().flat_map(|tables| &tables.lists) {
-            super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
+            let table = super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
+            // A table the profile already had can not link to one copied just now.
+            if !context.table_id_map.values().any(|copied| *copied == table) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition, "server-document-list-link",
+                    &[("list", list.collection_path.clone()), ("table", list.table_name.clone()), ("column", list.parent_link.clone())],
+                ));
+            }
         }
         super::repo::ensure_enabled_template(
             tx,

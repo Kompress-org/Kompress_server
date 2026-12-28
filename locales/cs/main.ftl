@@ -643,6 +643,7 @@ server-document-list-link = Pro seznam { $list } vyberte v tabulce { $table } sl
 server-document-column-in-use = Sloupec { $column } používá šablona dokumentu { $template } v profilu { $profile }, v současném nebo starším textu. Před odstraněním sloupce šablonu odpojte.
 server-document-table-in-use = Tabulku { $table } nelze přejmenovat, protože je k ní připojena šablona dokumentu { $template }. Šablonu nejprve odpojte. Po přejmenování ji znovu připojte pod jiným názvem a v jejím textu uveďte nový název tabulky.
 server-document-lost-column = Šablona dokumentu { $template } přišla o sloupec, který potřebuje { $field }. Šablonu odpojte a připojte ji znovu.
+server-document-copy-column = Tabulka { $table } v cílovém profilu nemá sloupec { $column }. Potřebuje ho kopírovaná šablona dokumentu.
 server-document-lost-source = Šablona dokumentu { $template } přišla o sloupec, který potřebuje { $field }.
 server-document-collection-limit = Seznam { $collection } překračuje limit { $limit } řádků na jeden nadřazený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chybí v tabulce s ID { $table }.

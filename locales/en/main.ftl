@@ -643,6 +643,7 @@ server-document-list-link = For the list { $list }, choose a column in { $table 
 server-document-column-in-use = The column { $column } is used by the document template { $template } in the profile { $profile }, in its current text or an earlier one. Detach the template before removing the column.
 server-document-table-in-use = The table { $table } cannot be renamed because the document template { $template } is attached to it. Detach the template first. After the renaming, attach it again under another name, with the new name of the table in its text.
 server-document-lost-column = The document template { $template } has lost a column that { $field } needs. Detach the template and attach it again.
+server-document-copy-column = The table { $table } in the destination profile has no column { $column }. The copied document template needs it.
 server-document-lost-source = The document template { $template } has lost a column that { $field } needs.
 server-document-collection-limit = Collection { $collection } exceeds the limit of { $limit } rows per parent.
 server-document-record-missing = Document source record { $record } is missing from table ID { $table }.
