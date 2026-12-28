@@ -6,12 +6,12 @@ mod store;
 mod tests;
 mod wire;
 
-use super::{postman, sending};
+use super::{postman::{self, problem::Problem}, sending};
 use crate::db::DatabaseContext;
-use common::proto::kompress::einvoicing::{self as api, AnswerViewState as State};
+use common::proto::kompress::einvoicing::{self as api, AnswerViewState as State, PostmanProblemKind as ProblemKind};
 use digital_postman::{
-    Failure, FailureKind, Provider,
-    answers::{Answer, AnswerDelivery, AnswerHistory, AnswerStatus, Outcome, Receipt},
+    Approval, Failure, FailureKind, Provider,
+    answers::{Answer, AnswerDelivery, AnswerHistory, AnswerStatus, Decision, Outcome, Receipt},
 };
 use jiff::Timestamp;
 use sqlx::Row;
@@ -25,14 +25,7 @@ pub(super) fn invalid() -> Status {
 }
 
 pub(super) fn rejected(row: &sqlx::postgres::PgRow) -> Result<bool, Status> {
-    let approval = row.get::<Option<i32>, _>("provider_approval")
-        .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?;
-    let mut journal = store::journal(row)?;
-    if let Some(approval) = approval {
-        journal.decision.approval = (approval == api::ProviderApproval::Rejected)
-            .then_some(digital_postman::Approval::Rejected);
-    }
-    Ok(journal.rejected())
+    Ok(store::journal(row)?.rejected())
 }
 
 pub(super) fn summary(
@@ -50,20 +43,19 @@ pub(super) fn summary(
     journal.summary(received).map(Some)
 }
 
-fn account_error(error: Failure) -> Status {
-    match error.http_status {
-        401 => crate::i18n::status(Code::Unauthenticated, "server-postman-key"),
-        403 => crate::i18n::status(Code::PermissionDenied, "server-invoice-answer-forbidden"),
-        _ => super::provider_failed(error),
+fn account_state(problem: Option<Problem>) -> State {
+    match problem.map(|problem| problem.kind) {
+        Some(ProblemKind::Key) => State::Unauthorized,
+        Some(ProblemKind::Access) => State::Forbidden,
+        Some(ProblemKind::Wait) => State::RateLimited,
+        _ => State::Offline,
     }
 }
 
-fn failure(error: Failure) -> State {
+fn failure(error: &Failure) -> State {
     match error.http_status {
-        401 => State::Unauthorized,
-        403 => State::Forbidden,
         404 => State::NotFound,
-        429 => State::RateLimited,
+        _ if Problem::of(error).is_some() => account_state(Problem::of(error)),
         _ if error.kind == FailureKind::InvalidResponse => State::Incomplete,
         _ => State::Offline,
     }
@@ -73,6 +65,7 @@ impl Invoice {
     fn view(&self, state: State, may_answer: bool) -> Result<api::InvoiceAnswers, Status> {
         let mut view = self.journal.view(self.received, self.revision, state, may_answer)?;
         view.history_read = self.history_read.into();
+        view.problem = self.problem.map(Problem::to_proto);
         Ok(view)
     }
 
@@ -83,6 +76,7 @@ impl Invoice {
         provider: Provider<'_>,
         sandbox: Option<bool>,
     ) -> Result<State, Status> {
+        self.problem = None;
         if self.journal.sandbox.is_some() && self.journal.sandbox != sandbox {
             return Ok(State::Incomplete);
         }
@@ -97,13 +91,9 @@ impl Invoice {
             Err(error) => {
                 // Transport failures, throttling and upstream outages can hide
                 // a newer portal decision. Never proceed to the POST.
-                let state = match error.http_status {
-                    401 => State::Unauthorized,
-                    429 => State::RateLimited,
-                    _ => State::Offline,
-                };
+                self.problem = Problem::of(&error);
                 self.history_read = HistoryRead::TemporaryFailure;
-                return Ok(state);
+                return Ok(account_state(self.problem));
             }
         };
         next.decision = match provider.invoice_decision(&self.remote).await {
@@ -112,7 +102,8 @@ impl Invoice {
                 if self.history_read == HistoryRead::NotOffered {
                     self.history_read = HistoryRead::Unspecified;
                 }
-                return Ok(failure(error));
+                self.problem = Problem::of(&error);
+                return Ok(failure(&error));
             }
         };
         // A private decision never creates an unresolved supplier message.
@@ -157,6 +148,14 @@ impl Confirmation {
             approval_note: (!note.is_empty()).then(|| note.to_owned()),
         })
     }
+
+    fn decides(&self, decision: &Decision) -> bool {
+        match self.answer.status {
+            AnswerStatus::Accepted => decision.approval == Some(Approval::Approved),
+            AnswerStatus::Rejected => decision.approval == Some(Approval::Rejected),
+            _ => false,
+        }
+    }
 }
 
 pub(super) async fn open(
@@ -169,16 +168,12 @@ pub(super) async fn open(
     let profile = &input.profile_name;
     let channel = invoice.channel.clone();
     let (provider, sandbox) =
-        match postman::authenticate_with(db, profile, invoice.schema, &channel, account_error).await {
+        match postman::authenticate(db, profile, invoice.schema, &channel).await {
             Ok(account) => account,
+            Err(status) if status.code() == Code::Aborted => return Err(status),
             Err(status) => {
-                let state = match status.code() {
-                    Code::PermissionDenied => State::Forbidden,
-                    Code::Unauthenticated => State::Unauthorized,
-                    Code::Aborted => return Err(status),
-                    _ => State::Offline,
-                };
-                return invoice.view(state, may_answer);
+                invoice.problem = Problem::in_status(&status);
+                return invoice.view(account_state(invoice.problem), may_answer);
             }
         };
     let state = invoice.refresh(db, profile, provider, sandbox).await?;
@@ -213,16 +208,30 @@ pub(super) async fn open(
             }
             Err(error) => {
                 drop(sending);
-                if matches!(error.http_status, 401 | 403 | 404 | 429) {
-                    return invoice.view(failure(error), true);
+                let problem = Problem::of(&error);
+                let lost = error.kind == FailureKind::InvalidResponse
+                    || problem.is_some_and(|problem| problem.kind == ProblemKind::NoAnswer);
+                if problem.is_some() && !lost {
+                    // Refused before the decision was looked at. The state shown still holds.
+                    let mut same = invoice.journal.clone();
+                    same.pending_decision = None;
+                    invoice.replace(db, profile, same).await?;
+                    invoice.problem = problem;
+                    return invoice.view(State::DecisionNotSaved, true);
                 }
                 // A conflict or lost decision reply requires a fresh view.
                 // Do not change the route or repeat the request.
-                let current = invoice.refresh(db, profile, provider, sandbox).await?;
-                return invoice.view(match current {
-                    State::Current | State::LimitedHistory => State::Changed,
-                    other => other,
-                }, true);
+                let before = invoice.journal.decision.clone();
+                let read = invoice.refresh(db, profile, provider, sandbox).await?;
+                let changed = matches!(read, State::Current | State::LimitedHistory) && invoice.journal.decision != before;
+                let state = match (lost, changed) {
+                    (true, true) if confirmation.decides(&invoice.journal.decision) => return invoice.view(read, true),
+                    (true, _) => State::DecisionUncertain,
+                    (false, true) => State::Changed,
+                    (false, false) => State::DecisionNotSaved,
+                };
+                invoice.problem = invoice.problem.or(problem);
+                return invoice.view(state, true);
             }
         }
     }

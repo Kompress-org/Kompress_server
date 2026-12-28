@@ -263,21 +263,11 @@ pub(super) async fn connect<'a>(
 }
 
 /// Historical evidence still belongs to this provider and pinned account.
-async fn authenticate<'a>(
+pub(super) async fn authenticate<'a>(
     db: &DatabaseContext,
     profile: &str,
     schema: i64,
     channel: &'a Channel,
-) -> Result<(Provider<'a>, Option<bool>), Status> {
-    authenticate_with(db, profile, schema, channel, provider_failed).await
-}
-
-pub(super) async fn authenticate_with<'a>(
-    db: &DatabaseContext,
-    profile: &str,
-    schema: i64,
-    channel: &'a Channel,
-    account_error: fn(digital_postman::Failure) -> Status,
 ) -> Result<(Provider<'a>, Option<bool>), Status> {
     let provider = connector(channel)?;
     if provider.kind() != Kind::Ipostar {
@@ -286,7 +276,7 @@ pub(super) async fn authenticate_with<'a>(
     let account = provider
         .account(&channel.participant_id)
         .await
-        .map_err(account_error)?;
+        .map_err(provider_failed)?;
     let sandbox = verify_account(db, profile, schema, channel, account).await?;
     Ok((provider, Some(sandbox)))
 }

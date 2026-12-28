@@ -65,14 +65,22 @@ impl Journal {
         })
     }
 
+    fn newest(&self, delivery: AnswerDelivery) -> Option<&Entry> {
+        self.entries.iter().rev().find(|entry| entry.attempt.is_some() && entry.receipt.delivery == delivery)
+    }
+
     fn open_attempt(&self) -> Option<&Entry> {
-        self.entries.iter().rev().find(|entry| {
-            entry.attempt.is_some() && entry.receipt.delivery == AnswerDelivery::Unknown
-        })
+        self.newest(AnswerDelivery::Unknown)
     }
 
     pub fn unresolved(&self) -> Option<Uuid> {
         self.open_attempt().and_then(|entry| entry.attempt)
+    }
+
+    /// The answer whose end a person can record. iPoštár never tells what
+    /// became of one it queued, only its website does.
+    pub fn resolvable(&self) -> Option<Uuid> {
+        self.open_attempt().or_else(|| self.newest(AnswerDelivery::Queued)).and_then(|entry| entry.attempt)
     }
 
     pub fn latest(&self) -> Option<&Entry> {
@@ -82,7 +90,7 @@ impl Journal {
     }
 
     pub fn resolve(&mut self, resolution: Resolution) -> Result<(), tonic::Status> {
-        let attempt = self.unresolved().ok_or_else(super::invalid)?;
+        let attempt = self.resolvable().ok_or_else(super::invalid)?;
         if super::sending::active(attempt) {
             return Err(super::invalid());
         }

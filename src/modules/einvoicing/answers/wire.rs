@@ -196,6 +196,8 @@ impl Journal {
         let fresh = matches!(
             state,
             api::AnswerViewState::Current | api::AnswerViewState::Changed | api::AnswerViewState::LimitedHistory
+                // While the present decision is not read, the pending one blocks.
+                | api::AnswerViewState::DecisionNotSaved | api::AnswerViewState::DecisionUncertain
         );
         let allowed = rules::ALL
             .into_iter()
@@ -211,7 +213,8 @@ impl Journal {
             state: state.into(),
             history_read: api::InvoiceHistoryRead::Unspecified.into(),
             can_decide: may_answer && fresh && revision.is_some() && self.can_decide(),
-            can_resolve: may_answer && self.unresolved().is_some_and(|id| !super::sending::active(id)),
+            can_resolve: may_answer && self.resolvable().is_some_and(|id| !super::sending::active(id)),
+            problem: None,
         })
     }
 }

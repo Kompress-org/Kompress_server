@@ -217,7 +217,7 @@ pub(super) async fn warnings(
     let mut warnings = Vec::new();
     if can_read_inbox {
         let rows = sqlx::query(
-            "SELECT kept.record_id, inbox.metadata, inbox.provider_approval, answers.journal
+            "SELECT kept.record_id, inbox.metadata, inbox.provider_approval, inbox.provider_updated_at, answers.journal
              FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
              LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
              WHERE kept.schema_id = $1 AND inbox.schema_id = $1 AND kept.table_id = $2

@@ -165,6 +165,25 @@ fn unknown_blocks_and_queued_reserves_a_step() {
 }
 
 #[test]
+fn a_person_records_what_became_of_a_waiting_answer() {
+    let queued = || {
+        let mut journal = Journal::default();
+        let attempt = journal.reserve(Uuid::new_v4(), Answer { reason_code: Some(AnswerReason::Price), ..draft(Rejected) });
+        assert!(journal.finish(attempt, Outcome { decision: None, receipt: Receipt::new(AnswerDelivery::Queued) }));
+        journal
+    };
+    let view = |journal: &Journal| journal.view(None, Some(Uuid::new_v4()), State::LimitedHistory, true).unwrap();
+    let mut journal = queued();
+    assert!(view(&journal).can_resolve && view(&journal).allowed.is_empty());
+    journal.resolve(history::Resolution { finding: history::Finding::NotSent, ..manual_sent() }).unwrap();
+    assert_eq!(view(&journal).allowed.len(), rules::ALL.len());
+    assert!(!view(&journal).can_resolve && !journal.rejected());
+    let mut journal = queued();
+    journal.resolve(manual_sent()).unwrap();
+    assert!(view(&journal).allowed.is_empty() && journal.rejected());
+}
+
+#[test]
 fn queued_rejection_warns_before_allow_without_claiming_dispatch() {
     let mut journal = Journal::default();
     let answer = Answer { reason_code: Some(AnswerReason::Price), ..draft(Rejected) };
@@ -846,4 +865,64 @@ async fn missing_history_route_still_allows_a_confirmed_answer(pool: PgPool) {
     assert_eq!(sent.history_read(), HistoryRead::NotOffered);
     assert_eq!(sent.history.len(), 1);
     assert_eq!(sent.history[0].delivery(), api::AnswerDelivery::Sent);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_newest_known_decision_counts_in_the_window_and_beside_allow(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(reply, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        open(&db, &input, true, Some(accept(&view, actor))).await.unwrap()
+    }).await;
+    let unreachable = || IPOSTAR_TRANSPORT.scope(
+        |_, _| (StatusCode::UNAUTHORIZED, "{}".into()), open(&db, &input, true, None),
+    );
+    let approval = |view: api::InvoiceAnswers| view.decision.unwrap().approval();
+    assert_eq!(approval(unreachable().await.unwrap()), api::ProviderApproval::Approved);
+    // Somebody rejects it on iPoštár's website and the background look brings it.
+    sqlx::query("UPDATE e_inbox SET provider_approval = $2, provider_updated_at = '2026-12-05T10:00:00Z' WHERE id = $1")
+        .bind(input.id).bind(i32::from(api::ProviderApproval::Rejected)).execute(&pool).await.unwrap();
+    let saved = unreachable().await.unwrap();
+    assert_eq!(saved.problem.as_ref().unwrap().kind(), ProblemKind::Key);
+    assert_eq!(approval(saved), api::ProviderApproval::Rejected);
+    assert!(Invoice::load(&db, &input).await.unwrap().journal.rejected());
+    // A decision read later than that listing is not overwritten by it.
+    let read = IPOSTAR_TRANSPORT.scope(|path, body| match path {
+        "/api/v1/inbox/73" => (StatusCode::OK,
+            r#"{"id":73,"approval":"approved","approvalAt":"2026-12-06T10:00:00Z","approvalBy":"Eva"}"#.into()),
+        _ => reply(path, body),
+    }, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(approval(read), api::ProviderApproval::Approved);
+    let listed: i32 = sqlx::query_scalar("SELECT provider_approval FROM e_inbox WHERE id = $1")
+        .bind(input.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(listed, i32::from(api::ProviderApproval::Approved));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_decision_that_was_not_taken_says_so(pool: PgPool) {
+    fn lost(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path.ends_with("/reject") { (StatusCode::INTERNAL_SERVER_ERROR, "{}".into()) } else { reply(path, body) }
+    }
+    fn busy(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path.ends_with("/reject") { (StatusCode::TOO_MANY_REQUESTS, "{}".into()) } else { reply(path, body) }
+    }
+    fn off(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path.ends_with("/reject") { (StatusCode::CONFLICT, "{}".into()) } else { reply(path, body) }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    for (transport, expected, problem) in [
+        (lost as fn(&str, Option<&str>) -> (StatusCode, String), State::DecisionUncertain, Some(ProblemKind::NoAnswer)),
+        (busy, State::DecisionNotSaved, Some(ProblemKind::Wait)),
+        (off, State::DecisionNotSaved, None),
+    ] {
+        let result = IPOSTAR_TRANSPORT.scope(transport, async {
+            let view = open(&db, &input, true, None).await.unwrap();
+            let reject = Confirmation { answer: draft(Rejected), notify_supplier: false, ..accept(&view, actor) };
+            open(&db, &input, true, Some(reject)).await.unwrap()
+        }).await;
+        assert_eq!((result.state(), result.problem.map(|problem| problem.kind())), (expected, problem));
+        // The present state stands beside it, and the person can decide again.
+        assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Pending);
+        assert!(result.can_decide && result.history.is_empty());
+    }
 }

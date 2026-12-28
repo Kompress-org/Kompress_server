@@ -3257,7 +3257,6 @@ server-postman-profile = A szolgáltatótól kapott cégadatok eltérnek vagy hi
 server-postman-key = Érvénytelen API kulcs. Másolja ki a vállalati kulcsot az iPoštár felületéről, majd próbálja újra.
 server-postman-account = A szolgáltató nem igazolta a fiók, a környezet vagy a dokumentum azonosságát. Ellenőrizze az API kulcsot és a Peppol azonosítót.
 server-invoice-answer-invalid = Válasszon engedélyezett választ és érvényes indokot. Részfizetés esetén írja le annak részleteit.
-server-invoice-answer-forbidden = Ezzel a kulccsal nem férhet hozzá a fiókhoz az iPoštár szolgáltatásban.
 server-postman-page = A korábbi számlák megtekintéséhez frissítse a kézbesítési előzményeket.
 server-postman-cursor = A szolgáltató nem adott meg érvényes adatot a szinkronizálás folytatásához. Próbálja újra a fogadást.
 server-postman-evidence = A tárolt kézbesítési igazolás sérült.

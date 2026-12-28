@@ -3,11 +3,11 @@
 use super::{history::Journal, wire};
 use crate::db::DatabaseContext;
 use crate::modules::einvoicing::{
-    postman, service,
+    postman::{self, problem::Problem}, service,
     storage::{self, Channel},
 };
 use common::proto::kompress::einvoicing as api;
-use digital_postman::{Approval, answers::Outcome};
+use digital_postman::{Approval, answers::{Decision, Outcome}};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Row, types::Json};
@@ -23,6 +23,8 @@ pub(super) struct Invoice {
     pub revision: Option<Uuid>,
     pub journal: Journal,
     pub history_read: api::InvoiceHistoryRead,
+    /// Why the postman could not be asked.
+    pub problem: Option<Problem>,
     approval: Option<i32>,
     updated: Option<Timestamp>,
 }
@@ -61,18 +63,6 @@ impl Invoice {
         if journal.sandbox.is_none() {
             journal.sandbox = row.get("sandbox");
         }
-        if row.get::<Option<Uuid>, _>("revision").is_none() {
-            journal.decision.approval = match approval
-                .map(api::ProviderApproval::try_from)
-                .transpose()
-                .map_err(crate::error::internal)?
-            {
-                Some(api::ProviderApproval::Pending) => Some(Approval::Pending),
-                Some(api::ProviderApproval::Approved) => Some(Approval::Approved),
-                Some(api::ProviderApproval::Rejected) => Some(Approval::Rejected),
-                _ => None,
-            };
-        }
         if !row
             .get::<&str, _>("receiver")
             .eq_ignore_ascii_case(&channel.participant_id)
@@ -88,6 +78,7 @@ impl Invoice {
             revision: row.get("revision"),
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,
+            problem: None,
             approval,
             updated: row
                 .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
@@ -166,10 +157,13 @@ impl Invoice {
         .await
         .map_err(crate::error::database)?
         .0;
+        let decided = outcome.decision.as_ref().map(|decision| decision.approval_at);
         if !journal.finish(attempt, outcome) {
             return Err(postman::changed());
         }
-        let update_decision = self.approval == approval && self.updated == updated;
+        // The list may have moved on during the POST. The newer decision stays.
+        let update_decision = (self.approval == approval && self.updated == updated)
+            || decided.is_some_and(|at| at.is_none() || at > updated);
         self.approval = approval;
         self.updated = updated;
         if update_decision {
@@ -228,10 +222,29 @@ impl Invoice {
     }
 }
 
+/// The saved answers with the newest decision known here. The journal holds
+/// decisions made or read with the answers. Those made on the postman's website
+/// arrive with the list and stand in the inbox row.
 pub(super) fn journal(row: &sqlx::postgres::PgRow) -> Result<Journal, Status> {
-    Ok(row
+    let mut journal = row
         .try_get::<Option<Json<Journal>>, _>("journal")
         .map_err(crate::error::database)?
         .map(|value| value.0)
-        .unwrap_or_default())
+        .unwrap_or_default();
+    let listed = row.get::<Option<i32>, _>("provider_approval")
+        .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?;
+    let updated = row.get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at").map(|at| at.to_jiff());
+    if let Some(listed) = listed {
+        let approval = match listed {
+            api::ProviderApproval::Pending => Some(Approval::Pending),
+            api::ProviderApproval::Approved => Some(Approval::Approved),
+            api::ProviderApproval::Rejected => Some(Approval::Rejected),
+            api::ProviderApproval::Unspecified => None,
+        };
+        if approval != journal.decision.approval && journal.decision.approval_at <= updated {
+            // Who decided and why belongs to the older one.
+            journal.decision = Decision { approval, ..Default::default() };
+        }
+    }
+    Ok(journal)
 }
