@@ -98,7 +98,7 @@ pub(crate) async fn match_columns_on(
 /// Turns the public column names of a requested link match into the physical
 /// names a staged row carries, refusing a column the link cannot be matched by.
 async fn stage_import_link_match(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     table_definition_id: i64,
     column_names: &crate::catalog::shared::row_data::ColumnNames,
     requested: &common::proto::kompress::tables_data::ImportLinkMatch,
@@ -109,11 +109,7 @@ async fn stage_import_link_match(
     let by = match link_match.by {
         LinkMatchBy::DisplayValue => By::DisplayValue(common::proto::kompress::common::Empty {}),
         LinkMatchBy::Column(target_column) => {
-            let links = load_link_targets(
-                &mut *db_pool.acquire().await.map_err(crate::error::internal)?,
-                table_definition_id,
-            )
-            .await?;
+            let links = load_link_targets(&mut *connection, table_definition_id).await?;
             let link = links
                 .into_iter()
                 .find(|link| link.link_name == link_column)
@@ -124,11 +120,11 @@ async fn stage_import_link_match(
                         &[("v0", link_match.link_column.clone())],
                     )
                 })?;
-            let physical = import_match_columns(db_pool, link.target_id, &link.target_table)
+            let physical = match_columns_on(connection, link.target_id, &link.target_table)
                 .await?
                 .into_iter()
-                .find(|(public, _)| *public == target_column)
-                .map(|(_, physical)| physical)
+                .find(|column| column.display_name == target_column)
+                .map(|column| column.physical_name)
                 .ok_or_else(|| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -159,7 +155,7 @@ pub(super) struct StagedLinkMatches {
 
 impl StagedLinkMatches {
     pub(super) async fn prepare(
-        db_pool: &PgPool,
+        connection: &mut PgConnection,
         table_definition_id: i64,
         column_names: &ColumnNames,
         rows: &[TableDataImportRow],
@@ -170,7 +166,7 @@ impl StagedLinkMatches {
                 continue;
             }
             let staged =
-                stage_import_link_match(db_pool, table_definition_id, column_names, requested)
+                stage_import_link_match(&mut *connection, table_definition_id, column_names, requested)
                     .await?;
             matches.push((requested.clone(), staged));
         }

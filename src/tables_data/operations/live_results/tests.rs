@@ -1080,6 +1080,7 @@ mod documents;
 mod scale;
 mod journal;
 mod random;
+mod one_connection;
 
 fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
     let posting = |&(link, target): &(&str, &str)| LedgerPostingDefinition {

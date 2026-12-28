@@ -24,14 +24,19 @@ use tonic::Status;
 use uuid::Uuid;
 
 /// Serialize exchanges per profile. Waits for a running exchange to finish.
+/// The lock lasts as long as its connection. That one is not from the pool,
+/// because an exchange waits for the shop and saves through the pool meanwhile.
 pub(super) async fn lock(
     db: &DatabaseContext,
     schema: i64,
-) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, Status> {
-    let mut lock = db.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('eshop_exchange', $1))")
+) -> Result<sqlx::PgConnection, Status> {
+    let options = (*db.connect_options()).clone().options([("lock_timeout", "0")]);
+    let mut lock = sqlx::ConnectOptions::connect(&options)
+        .await
+        .map_err(crate::error::internal)?;
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('eshop_exchange', $1))")
         .bind(schema)
-        .execute(&mut *lock)
+        .execute(&mut lock)
         .await
         .map_err(crate::error::internal)?;
     Ok(lock)
@@ -1160,5 +1165,25 @@ async fn absorb(
                 .map_err(crate::error::internal)?;
             Err(Status::aborted(error.message().to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::time::Duration;
+
+    /// An exchange saves through the pool while it holds the lock, so the lock
+    /// must not take a connection from there.
+    #[sqlx::test(migrations = false)]
+    async fn an_exchange_leaves_the_pool_to_its_saves(options: PgPoolOptions, connection: PgConnectOptions) {
+        let pool = options.max_connections(1).connect_with(connection).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let exchange = lock(&db, 1).await.unwrap();
+        assert!(db.pool().try_acquire().is_some());
+        assert!(tokio::time::timeout(Duration::from_millis(300), lock(&db, 1)).await.is_err());
+        drop(exchange);
+        lock(&db, 1).await.unwrap();
     }
 }

@@ -102,21 +102,20 @@ async fn delete_table_data_attempt_with_transaction(
             "server-a5be743ab7ed",
         ));
     }
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
-        .await?;
-    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        db_pool,
-        &request.profile_name,
-        &request.table_name,
-    )
-    .await?;
-
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
         Some(transaction) => transaction,
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let mut tx = transaction.as_mut();
+    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &request.profile_name)
+        .await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+        &mut **tx,
+        &request.profile_name,
+        &request.table_name,
+    )
+    .await?;
     // Serialize row deletion with changes that re-post the table's rows.
     crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
         .await
