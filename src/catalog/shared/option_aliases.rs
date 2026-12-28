@@ -69,7 +69,7 @@ pub(crate) async fn load_column_aliases(
     table_ids: &[i64],
 ) -> Result<HashMap<i64, ColumnAliases>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT c.id, c.display_name, c.field_type,
+        r#"SELECT c.id AS "id!", c.display_name AS "display_name!", c.field_type AS "field_type!",
                   a.canonical_value AS "value?", a.display_alias AS "alias?"
            FROM table_definition_columns c
            LEFT JOIN column_option_value_aliases a ON a.column_id = c.id
