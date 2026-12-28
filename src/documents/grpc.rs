@@ -216,8 +216,8 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let actor = actor(&request);
         let RefreshDocumentDraftRequest { revision, apply_template_version_id } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        let snapshot = match self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await {
-            Ok(snapshot) => snapshot,
+        match self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, apply_template_version_id).await {
+            Ok(_) => {}
             // Opening an issue also asks for a possible working draft. Once detached,
             // even a pending draft has no live inputs. Keep the last issued edition.
             Err(error) if apply_template_version_id.is_none() && error.code() == tonic::Code::FailedPrecondition => {
@@ -227,9 +227,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 return Ok(Response::new(GetDocumentResponse { document }));
             }
             Err(error) => return Err(error),
-        };
-        if let Some(version) = apply_template_version_id {
-            self.require_attachment_sources(&role, &snapshot, version).await?;
         }
         let profile = request.profile_name.clone();
         let draft = repo::refresh_document_draft(&self.db_pool, request.into(), apply_template_version_id, actor)
@@ -243,7 +240,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None).await?;
         let profile = request.profile_name.clone();
         let issued = repo::discard_document_draft(&self.db_pool, request.into())
             .await.map_err(repo::status)?;
@@ -278,7 +275,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
         let FinalizeDocumentRequest { revision, pdf, expected_closure } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
             .await?;
         let finalized_at = repo::finalize_document(
             &self.db_pool, request.into(), actor, pdf, expected_closure,
@@ -442,10 +439,12 @@ impl From<DocumentRevisionRequest> for repo::FinalizeDocumentInput {
 }
 
 impl DocumentDataServiceImpl {
-    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
+    // An issue may use an older template version that lost its inputs when the
+    // template was detached. Only the version being applied has to be readable.
+    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32, apply: Option<i64>) -> Result<repo::DocumentDataSnapshotRow, Status> {
         let snapshot = self.require_document(role, profile, run, revision).await?;
-        if snapshot.state == repo::DocumentState::Finalized {
-            self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
+        if apply.is_some() || snapshot.state == repo::DocumentState::Finalized {
+            self.require_attachment_sources(role, &snapshot, apply.unwrap_or(snapshot.template_version_id)).await?;
         }
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;

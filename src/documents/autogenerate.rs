@@ -378,7 +378,7 @@ async fn load_plan(
     )
     .fetch_all(&mut **tx)
     .await?;
-    if rows.is_empty() {
+    if attachment.is_some() && rows.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
     let mut scopes = BTreeMap::new();

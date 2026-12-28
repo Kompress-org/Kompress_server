@@ -638,6 +638,7 @@ server-a62a418b41b5 = Zdroje dokumentu musí patřit do profilu dokumentu nebo s
 server-document-input-table = Tabulka { $table } není v tomto profilu dostupná.
 server-document-setup-differs = Tento profil používá jinou verzi šablony, jinou tabulku, jiný odkaz seznamu nebo jiné pravidlo uzavření záznamu.
 server-document-input-field = Pole { $field } nepatří do tabulky { $table }.
+server-document-input-link = Pole { $field } je propojení, proto by dokument ukázal pouze interní číslo. Použijte místo něj sloupec z propojené tabulky.
 server-document-list-link = Pro seznam { $list } vyberte v tabulce { $table } sloupec s odkazem na nadřazený záznam. Sloupec { $column } nelze použít.
 server-document-collection-limit = Seznam { $collection } překračuje limit { $limit } řádků na jeden nadřazený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chybí v tabulce s ID { $table }.

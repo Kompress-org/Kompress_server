@@ -638,6 +638,7 @@ server-a62a418b41b5 = Document sources must belong to the document profile or a 
 server-document-input-table = The table { $table } is not available in this profile.
 server-document-setup-differs = This profile uses a different template version, table, list link or closing rule.
 server-document-input-field = The field { $field } does not belong to the table { $table }.
+server-document-input-link = The field { $field } is a link, so the document would show only an internal number. Use a column of the linked table instead.
 server-document-list-link = For the list { $list }, choose a column in { $table } that links to its parent. The column { $column } cannot be used.
 server-document-collection-limit = Collection { $collection } exceeds the limit of { $limit } rows per parent.
 server-document-record-missing = Document source record { $record } is missing from table ID { $table }.

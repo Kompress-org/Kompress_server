@@ -502,12 +502,24 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
         revision: Some(revision.clone()), apply_template_version_id: None,
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(opened.state(), docs::DocumentState::Finalized);
-    let printed = service.get_document_output(f.request(revision)).await.unwrap().into_inner();
+    let printed = service.get_document_output(f.request(revision.clone())).await.unwrap().into_inner();
     assert_eq!(printed.content, b"2508");
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
     let next = f.insert("Zakazka", &[("Number", text("2509"))]).await;
     let preview = f.open(&template, next).await.unwrap();
     assert_eq!(preview.template_version_id, template.template_version_id);
+
+    // Attach a changed file after another detach. The issue still has its old version.
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    let changed = f.template("invoice", "No. {{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, changed.clone()).await.unwrap();
+    let draft = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(revision), apply_template_version_id: Some(changed.template_version_id),
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(draft.state(), docs::DocumentState::Draft);
+    assert_eq!(draft.template_version_id, changed.template_version_id);
 }
 
 #[tokio::test]
@@ -569,7 +581,11 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     let product = f.insert("Stock", &[("Tovar", text("Book"))]).await;
     let order = f.insert("Zakazka", &[("Customer", link(buyer))]).await;
     f.insert("Tovar", &[("Order", link(order)), ("C.Karty", link(product))]).await;
-    let template = f.template("invoice", "{{ Zakazka.Firma }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
+    // The projected company is itself a link, so the paper would show only its number.
+    let number = f.template("invoice", "{{ Zakazka.Firma }}", vec![]).await;
+    let error = apply_invoice_template_table(&f.db, number).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-input-link");
+    let template = f.template("invoice", "{{ Zakazka.Customer.Name }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
         vec![list("items[]", "Tovar", "Order")]).await;
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
@@ -586,7 +602,7 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     assert!(updated.version_number > first.version_number);
     f.issue(&updated).await.unwrap();
     edit_source(&f.db, stock, "Tovar", "Pen").await;
-    assert_eq!(f.output(&updated).await, format!("{company} Paper").as_bytes());
+    assert_eq!(f.output(&updated).await, b"Shop Paper");
 }
 
 #[tokio::test]

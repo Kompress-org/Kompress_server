@@ -462,6 +462,14 @@ async fn bind_existing_tables(
             if route.len() + 1 != relative.len() {
                 return Err(invalid());
             }
+            // A link stores only the number of a record. The paper needs a column of that record.
+            let kind = sqlx::query_scalar::<_, String>("SELECT field_type FROM table_definition_columns WHERE id = $1")
+                .bind(route[route.len() - 1].column).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+            if matches!(FieldType::parse(&kind).map_err(crate::error::internal)?, FieldType::Link(_)) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-document-input-link", &[("field", field.clone())],
+                ));
+            }
             let (column, source) = match lookups.iter().find(|row| row.0 == column) {
                 Some(&(_, link, table, column)) if route.len() == 1 => (link, Some(SourceColumn { table, column })),
                 _ => (column, route.get(1).copied()),

@@ -638,6 +638,7 @@ server-a62a418b41b5 = A dokumentum forrásainak a dokumentum profiljához vagy e
 server-document-input-table = A(z) { $table } tábla nem érhető el ebben a profilban.
 server-document-setup-differs = Ebben a profilban eltér a sablon verziója, a tábla, a lista hivatkozása vagy a rekord lezárásának szabálya.
 server-document-input-field = A(z) { $field } mező nem a(z) { $table } táblához tartozik.
+server-document-input-link = A(z) { $field } mező hivatkozás, ezért a dokumentum csak egy belső számot mutatna. Használja helyette a hivatkozott tábla egyik oszlopát.
 server-document-list-link = A(z) { $list } listához válasszon a(z) { $table } táblában a szülőrekordra mutató oszlopot. A(z) { $column } oszlop nem használható.
 server-document-collection-limit = A(z) { $collection } lista túllépi a szülőrekordonkénti { $limit } soros korlátot.
 server-document-record-missing = A dokumentum { $record } azonosítójú forrásrekordja hiányzik a(z) { $table } azonosítójú táblából.
