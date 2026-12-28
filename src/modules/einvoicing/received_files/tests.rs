@@ -580,7 +580,10 @@ async fn a_refused_kind_of_file_does_not_hold_the_other_one(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_damaged_copy_is_refused(pool: PgPool) {
+async fn a_damaged_copy_is_fetched_again_or_refused(pool: PgPool) {
+    fn dead(_: &str, _: Option<&str>) -> Reply {
+        (StatusCode::UNAUTHORIZED, "{}".into())
+    }
     let (db, id) = received(&pool).await;
     IPOSTAR_TRANSPORT
         .scope(serving, copy(&db, &mut Failures::default()))
@@ -590,15 +593,28 @@ async fn a_damaged_copy_is_refused(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    IPOSTAR_TRANSPORT
-        .scope(never, async {
-            let pdf = postman::pdf::get(&db, &file(id, api::PdfSource::Auto))
-                .await
-                .unwrap_err();
-            let envelope = postman::pdf::envelope(&db, &target(id)).await.unwrap_err();
-            assert_eq!([pdf.code(), envelope.code()], [tonic::Code::DataLoss; 2]);
-        })
-        .await;
+    let open = async || {
+        let pdf = postman::pdf::get(&db, &file(id, api::PdfSource::Auto)).await;
+        let envelope = postman::pdf::envelope(&db, &target(id)).await;
+        [
+            pdf.map(|file| file.pdf),
+            envelope.map(|file| file.xml.into_bytes()),
+        ]
+    };
+    for respond in [unknown as fn(&str, Option<&str>) -> Reply, dead] {
+        for refused in IPOSTAR_TRANSPORT.scope(respond, open()).await {
+            assert_eq!(refused.unwrap_err().code(), tonic::Code::DataLoss);
+        }
+    }
+    // The postman still has the files. They replace the damaged ones.
+    let whole: [&[u8]; 2] = [
+        b"%PDF-1.7 /api/v1/inbox/73/pdf",
+        b"<StandardBusinessDocument>/api/v1/inbox/73/sbd</StandardBusinessDocument>",
+    ];
+    for respond in [serving as fn(&str, Option<&str>) -> Reply, never] {
+        let files = IPOSTAR_TRANSPORT.scope(respond, open()).await;
+        assert_eq!(files.map(Result::unwrap), whole);
+    }
 }
 
 #[test]

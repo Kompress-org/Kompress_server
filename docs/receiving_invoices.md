@@ -30,7 +30,7 @@ Right after a document is finished, Kompress saves its readable PDF and the netw
 
 iPoštár answers 404 for a deleted document, but also for one the key may not see. Such a file is shown as not available and asked for again after 30 days, then after twice as long each time, up to a year. After you save a new key it is asked for again right away. In one round at most 4 of the 20 files are such repeated ones, and they come last, so new invoices never wait for them. Only a file with the answer 410 is deleted for good and never asked for again.
 
-A saved file is shown without the postman, its key or a connection to the internet, also after the postman was changed. Its checksum is compared every time. A damaged copy is refused. A person who opens a file that is not saved yet gets it from the postman and it is kept. If you choose the supplier’s own or the generated PDF, you get the saved one only when it is that one. Documents of a previous postman are copied as long as its connection can still be used. The original XML and the archive entry are kept in any case.
+A saved file is shown without the postman, its key or a connection to the internet, also after the postman was changed. Its checksum is compared every time. A damaged copy is fetched from iPoštár again and refused only when that does not work. A person who opens a file that is not saved yet gets it from the postman and it is kept. If you choose the supplier’s own or the generated PDF, you get the saved one only when it is that one. Documents of a previous postman are copied as long as its connection can still be used. The original XML and the archive entry are kept in any case.
 
 ## Search and views
 

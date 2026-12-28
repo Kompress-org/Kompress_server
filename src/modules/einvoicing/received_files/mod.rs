@@ -37,8 +37,9 @@ fn offered(protocol: Protocol) -> Vec<CopyKind> {
         .collect()
 }
 
-/// The saved file, exactly as it came. It must belong to this profile, channel
-/// and row, but needs no postman, no key and no current participant ID.
+/// The saved file, exactly as it came, or the error `DataLoss` when it is
+/// damaged. It must belong to this profile, channel and row, but needs no
+/// postman, no key and no current participant ID.
 async fn saved(
     db: &DatabaseContext,
     schema: i64,
@@ -116,8 +117,9 @@ pub(super) enum File<'a> {
     Envelope(&'a str),
 }
 
-/// A saved copy is never replaced. Only a finished document gets one, because
-/// the reference locks its row and a receive skips a locked row.
+/// A saved copy is never replaced, unless it is damaged. Only a finished
+/// document gets one, because the reference locks its row and a receive skips
+/// a locked row.
 async fn store(db: &DatabaseContext, id: i64, file: File<'_>) -> Result<(), Status> {
     let (kind, content, source) = match file {
         File::Envelope(xml) => (CopyKind::Envelope, xml.as_bytes(), None),
@@ -134,13 +136,13 @@ async fn store(db: &DatabaseContext, id: i64, file: File<'_>) -> Result<(), Stat
         }
     };
     sqlx::query(
-        "INSERT INTO einvoicing_received_copies (inbox_id, kind, content, sha256, source, saved_at)
+        "INSERT INTO einvoicing_received_copies AS known (inbox_id, kind, content, sha256, source, saved_at)
          SELECT inbox.id, $2::INTEGER, $3::BYTEA, $4::TEXT, $5::INTEGER, CURRENT_TIMESTAMP
          FROM e_inbox inbox WHERE inbox.id = $1 AND inbox.settled_at IS NOT NULL
          ON CONFLICT (inbox_id, kind) DO UPDATE
          SET content = EXCLUDED.content, sha256 = EXCLUDED.sha256, source = EXCLUDED.source, saved_at = EXCLUDED.saved_at,
              failure = '', failures = 0, missing = FALSE, retry_at = NULL
-         WHERE einvoicing_received_copies.content IS NULL",
+         WHERE known.content IS NULL OR encode(sha256(known.content), 'hex') <> known.sha256",
     )
     .bind(id).bind(kind as i32).bind(content).bind(sha256_hex(content)).bind(source)
     .execute(db.pool()).await.map_err(crate::error::database)?;
