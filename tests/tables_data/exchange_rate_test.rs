@@ -685,6 +685,7 @@ async fn accounting_amount_follows_a_lookup_date_and_reviews_the_posting() {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn moving_a_link_to_the_same_date_keeps_the_saved_rate() {
     let f = Fixture::new().await;
     f.define("parents", vec![column("issued", "date")]).await;
