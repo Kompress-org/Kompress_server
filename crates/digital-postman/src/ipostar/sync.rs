@@ -186,7 +186,8 @@ impl Ipostar<'_> {
     }
 
     pub(crate) async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
-        let url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        let mut url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        url.query_pairs_mut().append_pair("silentDownload", "true");
         Ok(self.request(url, Request::Xml).await?.body)
     }
 

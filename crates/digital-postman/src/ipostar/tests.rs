@@ -470,7 +470,7 @@ async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls()
     );
     assert_eq!(provider.received_envelope("15").await.unwrap(), "<StandardBusinessDocument/>");
     let requests = requests.await.unwrap();
-    assert!(requests[9].starts_with("GET /api/v1/inbox/15/sbd "));
+    assert!(requests[9].starts_with("GET /api/v1/inbox/15/sbd?silentDownload=true "));
     assert!(requests[0].starts_with("GET /api/v1/inbox?updatedSince="));
     assert!(requests[0].contains("includePending=true"));
     assert!(requests[1].contains("cursor=page%2B%2F%3D"));
