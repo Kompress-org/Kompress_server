@@ -184,9 +184,24 @@ pub(crate) fn spawn_tracking(
         tokio::join!(
             follow(&db),
             super::super::inbox::background::run(&db, &indexer),
-            einvoicing::received_files::background::run(&db),
+            copy_files(&db),
         );
     })
+}
+
+/// Copying is a task of its own, so an error in the program there can not end
+/// the other two. It starts again after a pause and ends together with them,
+/// because a dropped set stops its tasks.
+async fn copy_files(db: &DatabaseContext) {
+    loop {
+        let mut task = tokio::task::JoinSet::new();
+        let db = db.clone();
+        task.spawn(async move { einvoicing::received_files::background::run(&db).await });
+        if let Some(Err(error)) = task.join_next().await {
+            tracing::error!(?error, "Copying the files of received documents has stopped");
+        }
+        sleep(Duration::from_secs(300)).await;
+    }
 }
 
 async fn follow(db: &DatabaseContext) {
