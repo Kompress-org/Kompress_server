@@ -29,7 +29,7 @@ CREATE TABLE einvoicing_received_details (
 
 -- Our own copies of the files a postman can show and may delete one day.
 -- No row: not copied yet. Without content, retry_at says when to ask again.
--- Without both, the postman does not have the file.
+-- Without both, the postman deleted the document for good.
 CREATE TABLE einvoicing_received_copies (
     inbox_id BIGINT NOT NULL REFERENCES e_inbox(id) ON DELETE CASCADE,
     -- CopyKind: 1 PDF, 2 envelope.
@@ -41,6 +41,9 @@ CREATE TABLE einvoicing_received_copies (
     saved_at TIMESTAMPTZ,
     failure TEXT NOT NULL DEFAULT '',
     failures INTEGER NOT NULL DEFAULT 0,
+    -- The postman said that it has no such file. It says the same about a
+    -- document the key may not see, so it is asked again, only rarely.
+    missing BOOLEAN NOT NULL DEFAULT FALSE,
     retry_at TIMESTAMPTZ,
     PRIMARY KEY (inbox_id, kind),
     CHECK ((content IS NULL) = (sha256 IS NULL) AND (content IS NULL) = (saved_at IS NULL))

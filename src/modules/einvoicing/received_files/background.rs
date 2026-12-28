@@ -13,13 +13,16 @@ use tonic::Status;
 use super::super::postman::{self, Backoff, problem::Problem};
 use super::super::storage::Channel;
 use super::super::{ID, RECEIVED_TABLE, received_list, service};
-use super::{File, KINDS};
+use super::{File, KINDS, Refusal};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 
 /// Files of one connection in one round. A round every five minutes is 240 of
 /// the 3000 requests iPoštár allows in an hour. Receiving and following need them more.
 const ROUND: i64 = 20;
+/// Of these at most so many that the postman once said it does not have. They
+/// come last, so a large inbox with many deleted documents holds up nothing.
+const REPEATED: i64 = 4;
 /// Between two rounds, however often new documents arrive.
 const GAP: Duration = Duration::from_secs(60);
 /// A round without a new document.
@@ -84,7 +87,7 @@ pub(in crate::modules::einvoicing) async fn copy(
             .into_iter()
             .filter(|kind| !waits(Some(*kind)))
             .collect::<Vec<_>>();
-        let round = round(db, &profile, &channel, &kinds)
+        let round = round(db, &profile, &channel, revision.to_jiff(), &kinds)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(id, code = ?error.code(), "Could not copy the files of received documents");
@@ -121,6 +124,7 @@ async fn round(
     db: &DatabaseContext,
     profile: &str,
     channel: &str,
+    revision: Timestamp,
     kinds: &[CopyKind],
 ) -> Result<Round, Status> {
     let (schema, channel) = service::load_channel(db, profile, channel).await?;
@@ -164,8 +168,12 @@ async fn round(
                 PostmanProblemKind::Key | PostmanProblemKind::Wait
             )
         }) {
-            let lasting = matches!(failure.http_status, 404 | 410);
-            super::note_failure(db, id, kind, &failure.message, lasting).await?;
+            let refusal = match failure.http_status {
+                404 => Refusal::Missing,
+                410 => Refusal::Gone,
+                _ => Refusal::Passing,
+            };
+            super::note_failure(db, id, kind, &failure.message, refusal, revision).await?;
         }
         match problem {
             // An answered failure of the postman's own server concerns this file.
@@ -193,6 +201,8 @@ async fn round(
     Ok(round)
 }
 
+/// New files first, then the oldest, and at the end some of those the postman
+/// did not have, the longest due first.
 async fn missing(
     db: &DatabaseContext,
     channel: &Channel,
@@ -204,18 +214,23 @@ async fn missing(
         .map(i32::from)
         .collect::<Vec<_>>();
     let rows = sqlx::query_as::<_, (i64, String, i32)>(
-        "SELECT inbox.id, inbox.provider_document_id, wanted.kind
-         FROM e_inbox inbox CROSS JOIN unnest($2::INTEGER[]) AS wanted(kind)
-         LEFT JOIN einvoicing_received_copies saved ON saved.inbox_id = inbox.id AND saved.kind = wanted.kind
-         LEFT JOIN einvoicing_received_details details ON details.inbox_id = inbox.id
-         WHERE inbox.channel_id = $1 AND lower(inbox.receiver) = lower($3) AND inbox.provider_document_id <> ''
-           AND inbox.fetched AND inbox.settled_at IS NOT NULL
-           AND (saved.inbox_id IS NULL OR (saved.content IS NULL AND saved.retry_at <= CURRENT_TIMESTAMP))
-         ORDER BY inbox.settled_at > CURRENT_TIMESTAMP - INTERVAL '1 hour' DESC, wanted.kind,
-                  COALESCE(details.received_at, inbox.received_at), inbox.id
-         LIMIT $4",
+        "SELECT id, provider_document_id, kind FROM (
+             SELECT inbox.id, inbox.provider_document_id, wanted.kind, COALESCE(saved.missing, FALSE) AS repeated,
+                    row_number() OVER (PARTITION BY COALESCE(saved.missing, FALSE)
+                        ORDER BY inbox.settled_at > CURRENT_TIMESTAMP - INTERVAL '1 hour' DESC,
+                                 CASE WHEN saved.missing THEN saved.retry_at END, wanted.kind,
+                                 COALESCE(details.received_at, inbox.received_at), inbox.id) AS place
+             FROM e_inbox inbox CROSS JOIN unnest($2::INTEGER[]) AS wanted(kind)
+             LEFT JOIN einvoicing_received_copies saved ON saved.inbox_id = inbox.id AND saved.kind = wanted.kind
+             LEFT JOIN einvoicing_received_details details ON details.inbox_id = inbox.id
+             WHERE inbox.channel_id = $1 AND lower(inbox.receiver) = lower($3) AND inbox.provider_document_id <> ''
+               AND inbox.fetched AND inbox.settled_at IS NOT NULL
+               AND (saved.inbox_id IS NULL OR (saved.content IS NULL AND saved.retry_at <= CURRENT_TIMESTAMP))
+         ) due
+         WHERE NOT repeated OR place <= $5
+         ORDER BY repeated, place LIMIT $4",
     )
-    .bind(channel.id).bind(&kinds).bind(&channel.participant_id).bind(ROUND)
+    .bind(channel.id).bind(&kinds).bind(&channel.participant_id).bind(ROUND).bind(REPEATED)
     .fetch_all(db.pool()).await.map_err(crate::error::database)?;
     rows.into_iter()
         .map(|(id, remote, kind)| {

@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 use common::proto::kompress::einvoicing::{self as api, CopyKind, CopyState};
 use digital_postman::PdfSource;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -137,7 +139,7 @@ async fn store(db: &DatabaseContext, id: i64, file: File<'_>) -> Result<(), Stat
          FROM e_inbox inbox WHERE inbox.id = $1 AND inbox.settled_at IS NOT NULL
          ON CONFLICT (inbox_id, kind) DO UPDATE
          SET content = EXCLUDED.content, sha256 = EXCLUDED.sha256, source = EXCLUDED.source, saved_at = EXCLUDED.saved_at,
-             failure = '', failures = 0, retry_at = NULL
+             failure = '', failures = 0, missing = FALSE, retry_at = NULL
          WHERE einvoicing_received_copies.content IS NULL",
     )
     .bind(id).bind(kind as i32).bind(content).bind(sha256_hex(content)).bind(source)
@@ -180,26 +182,66 @@ fn supplier_pdfs(xml: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Notes why a file was not copied. Each failure in a row waits twice as long,
-/// from ten minutes to a week. A lasting one is not asked for again.
+/// What a failure says about the file itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// Nothing. The same question can work soon.
+    Passing,
+    /// 404. The postman does not have it, or the key may not see the document.
+    /// Nobody can tell the two apart.
+    Missing,
+    /// 410. The document is deleted for good.
+    Gone,
+}
+
+/// Notes why a file was not copied. Each passing failure in a row waits twice
+/// as long, from ten minutes to a week. A missing file is asked for again after
+/// 30 days, then after twice as long each time, up to a year. An answer to a
+/// key that was changed meanwhile (`revision`) says nothing about the new one.
 async fn note_failure(
     db: &DatabaseContext,
     id: i64,
     kind: CopyKind,
     reason: &str,
-    lasting: bool,
+    refusal: Refusal,
+    revision: Timestamp,
 ) -> Result<(), Status> {
     sqlx::query(
-        "INSERT INTO einvoicing_received_copies (inbox_id, kind, failure, failures, retry_at)
-         VALUES ($1, $2, $3, 1, CASE WHEN NOT $4::BOOLEAN THEN CURRENT_TIMESTAMP + INTERVAL '10 minutes' END)
+        "INSERT INTO einvoicing_received_copies AS known (inbox_id, kind, failure, failures, missing, retry_at)
+         SELECT inbox.id, $2::INTEGER, $3::TEXT, 1, $4::BOOLEAN, CASE WHEN NOT $5::BOOLEAN THEN CURRENT_TIMESTAMP
+             + CASE WHEN $4::BOOLEAN THEN INTERVAL '30 days' ELSE INTERVAL '10 minutes' END END
+         FROM e_inbox inbox JOIN einvoicing_channels channel ON channel.id = inbox.channel_id
+         WHERE inbox.id = $1 AND channel.updated_at = $6 FOR SHARE OF channel
          ON CONFLICT (inbox_id, kind) DO UPDATE
-         SET failure = EXCLUDED.failure, failures = einvoicing_received_copies.failures + 1,
-             retry_at = CASE WHEN NOT $4::BOOLEAN THEN CURRENT_TIMESTAMP + LEAST(
-                 INTERVAL '7 days', INTERVAL '10 minutes' * power(2, LEAST(einvoicing_received_copies.failures, 10))) END
-         WHERE einvoicing_received_copies.content IS NULL",
+         SET failure = EXCLUDED.failure, missing = known.missing OR EXCLUDED.missing,
+             failures = CASE WHEN known.missing = EXCLUDED.missing THEN known.failures + 1
+                             WHEN known.missing THEN known.failures ELSE 1 END,
+             retry_at = CASE WHEN NOT $5::BOOLEAN THEN CURRENT_TIMESTAMP + CASE
+                 WHEN EXCLUDED.missing AND known.missing
+                 THEN LEAST(INTERVAL '365 days', INTERVAL '30 days' * power(2, LEAST(known.failures, 10)))
+                 WHEN EXCLUDED.missing THEN INTERVAL '30 days'
+                 WHEN known.missing THEN INTERVAL '1 day'
+                 ELSE LEAST(INTERVAL '7 days', INTERVAL '10 minutes' * power(2, LEAST(known.failures, 10))) END END
+         WHERE known.content IS NULL",
     )
-    .bind(id).bind(kind as i32).bind(reason).bind(lasting)
+    .bind(id).bind(kind as i32).bind(reason)
+    .bind(refusal != Refusal::Passing).bind(refusal == Refusal::Gone).bind(revision.to_sqlx())
     .execute(db.pool()).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
+/// A new key may see what the previous one could not. Whatever is not deleted
+/// for good is asked for again, and the waiting starts over.
+pub(super) async fn ask_again(connection: &mut PgConnection, channel: i64) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE einvoicing_received_copies copies SET retry_at = CURRENT_TIMESTAMP, failures = 0
+         FROM e_inbox inbox
+         WHERE inbox.id = copies.inbox_id AND inbox.channel_id = $1 AND copies.retry_at IS NOT NULL",
+    )
+    .bind(channel)
+    .execute(connection)
+    .await
+    .map_err(crate::error::database)?;
     Ok(())
 }
 
@@ -209,21 +251,22 @@ pub(super) struct States(BTreeMap<(i64, i32), CopyState>);
 impl States {
     pub async fn load(connection: &mut PgConnection, ids: &[i64]) -> Result<Self, Status> {
         let rows = sqlx::query_as::<_, (i64, i32, bool, bool)>(
-            "SELECT inbox_id, kind, content IS NOT NULL, retry_at IS NOT NULL
+            "SELECT inbox_id, kind, content IS NOT NULL, missing
              FROM einvoicing_received_copies WHERE inbox_id = ANY($1)",
         )
         .bind(ids)
         .fetch_all(connection)
         .await
         .map_err(crate::error::database)?;
-        let state = |saved, retried| match (saved, retried) {
+        let state = |saved, missing| match (saved, missing) {
             (true, _) => CopyState::Saved,
-            (false, true) => CopyState::Waiting,
-            (false, false) => CopyState::Unavailable,
+            (false, false) => CopyState::Waiting,
+            // Also while it is still asked for now and then.
+            (false, true) => CopyState::Unavailable,
         };
         Ok(Self(
             rows.into_iter()
-                .map(|(id, kind, saved, retried)| ((id, kind), state(saved, retried)))
+                .map(|(id, kind, saved, missing)| ((id, kind), state(saved, missing)))
                 .collect(),
         ))
     }

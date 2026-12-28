@@ -407,6 +407,9 @@ pub(super) async fn save_channel_if_current(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if key_changed {
+        super::received_files::ask_again(connection, id).await?;
+    }
     if let Some(verified) = verified && protocol == Protocol::Ipostar {
         super::postman::pin_environment(connection, schema_id, id, verified.environment).await?;
     }

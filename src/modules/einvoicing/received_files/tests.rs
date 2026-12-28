@@ -263,6 +263,160 @@ async fn a_deleted_document_is_not_asked_for_again_by_itself(pool: PgPool) {
     assert_eq!(states(&db).await, [[Saved, Unavailable]]);
 }
 
+/// The postman deleted every document, or the key may not see them.
+fn unknown(path: &str, body: Option<&str>) -> Reply {
+    match path {
+        "/api/v1/account" => arriving(path, body),
+        _ => (StatusCode::NOT_FOUND, "{}".into()),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_new_key_asks_again_for_files_the_previous_one_could_not_see(pool: PgPool) {
+    fn deleted(path: &str, body: Option<&str>) -> Reply {
+        if path.ends_with("/sbd") {
+            return (StatusCode::GONE, "{}".into());
+        }
+        unknown(path, body)
+    }
+    let (db, id) = received(&pool).await;
+    for (key, respond) in [
+        ("ipk_limited", unknown as fn(&str, Option<&str>) -> Reply),
+        ("ipk_limited_too", deleted),
+    ] {
+        configure(&db, COMPANY, key).await;
+        IPOSTAR_TRANSPORT
+            .scope(respond, copy(&db, &mut Failures::default()))
+            .await
+            .unwrap();
+        assert_eq!(states(&db).await, [[Unavailable; 2]]);
+        IPOSTAR_TRANSPORT
+            .scope(never, copy(&db, &mut Failures::default()))
+            .await
+            .unwrap();
+    }
+
+    configure(&db, COMPANY, "ipk_unlimited").await;
+    // Nothing is promised before the postman has shown the file.
+    assert_eq!(states(&db).await, [[Unavailable; 2]]);
+    // An answer that still belongs to the previous key does not count.
+    let missing = Refusal::Missing;
+    note_failure(&db, id, CopyKind::Pdf, "", missing, Timestamp::UNIX_EPOCH)
+        .await
+        .unwrap();
+    // Only what is deleted for good is not asked for again.
+    IPOSTAR_TRANSPORT
+        .scope(serving, copy(&db, &mut Failures::default()))
+        .await
+        .unwrap();
+    assert_eq!(states(&db).await, [[Saved, Unavailable]]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_missing_file_is_asked_for_again_rarely_and_a_deleted_one_never(pool: PgPool) {
+    fn broken(path: &str, body: Option<&str>) -> Reply {
+        match path {
+            "/api/v1/account" => arriving(path, body),
+            _ => (StatusCode::BAD_GATEWAY, "{}".into()),
+        }
+    }
+    fn gone(path: &str, body: Option<&str>) -> Reply {
+        match path {
+            "/api/v1/account" => arriving(path, body),
+            _ => (StatusCode::GONE, "{}".into()),
+        }
+    }
+    let (db, _) = received(&pool).await;
+    // In days. None: never again.
+    let waits = async || {
+        sqlx::query_scalar::<_, Option<i32>>(
+            "SELECT round(extract(EPOCH FROM retry_at - CURRENT_TIMESTAMP) / 86400)::INTEGER
+             FROM einvoicing_received_copies ORDER BY kind",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    for (respond, days) in [
+        (unknown as fn(&str, Option<&str>) -> Reply, Some(30)),
+        (unknown, Some(60)),
+        (unknown, Some(120)),
+        // Says nothing about the file, so it stays missing.
+        (broken, Some(1)),
+        (unknown, Some(240)),
+        (unknown, Some(365)),
+        (unknown, Some(365)),
+        (gone, None),
+    ] {
+        sqlx::query("UPDATE einvoicing_received_copies SET retry_at = CURRENT_TIMESTAMP")
+            .execute(&pool)
+            .await
+            .unwrap();
+        IPOSTAR_TRANSPORT
+            .scope(respond, copy(&db, &mut Failures::default()))
+            .await
+            .unwrap();
+        assert_eq!(waits().await, [days; 2]);
+        assert_eq!(states(&db).await, [[Unavailable; 2]]);
+        IPOSTAR_TRANSPORT
+            .scope(never, copy(&db, &mut Failures::default()))
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_round_asks_for_new_files_first_and_for_few_missing_ones(pool: PgPool) {
+    static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    // The postman has only the documents with a 2 in front.
+    fn some(path: &str, body: Option<&str>) -> Reply {
+        let Some(file) = path.strip_prefix("/api/v1/inbox/") else {
+            return arriving(path, body);
+        };
+        ASKED.lock().unwrap().push(file.into());
+        if file.starts_with('2') {
+            serving(path, body)
+        } else {
+            unknown(path, body)
+        }
+    }
+    let asked = || std::mem::take(&mut *ASKED.lock().unwrap());
+    let (db, actor) = profile(&pool).await;
+    configure(&db, COMPANY, "ipk_mock_only").await;
+    older(
+        &db,
+        actor,
+        &[
+            ("11", "2026-01-01T10:00:00Z"),
+            ("12", "2026-01-02T10:00:00Z"),
+            ("13", "2026-01-03T10:00:00Z"),
+        ],
+    )
+    .await;
+    let round = async || {
+        IPOSTAR_TRANSPORT
+            .scope(some, copy(&db, &mut Failures::default()))
+            .await
+            .unwrap();
+        asked()
+    };
+    let every = ["11/pdf", "12/pdf", "13/pdf", "11/sbd", "12/sbd", "13/sbd"];
+    assert_eq!(round().await, every);
+
+    // A month later all of them are due at once, and one more invoice is here.
+    sqlx::query("UPDATE einvoicing_received_copies SET retry_at = CURRENT_TIMESTAMP")
+        .execute(&pool)
+        .await
+        .unwrap();
+    older(&db, actor, &[("21", "2026-02-01T10:00:00Z")]).await;
+    assert_eq!(
+        round().await,
+        ["21/pdf", "21/sbd", "11/pdf", "12/pdf", "13/pdf", "11/sbd"]
+    );
+    assert_eq!(round().await, ["12/sbd", "13/sbd"]);
+    assert!(round().await.is_empty());
+}
+
 /// Finished long ago, before there were details and copies.
 async fn older(db: &DatabaseContext, actor: Uuid, documents: &[(&str, &str)]) {
     let (schema, channel) = service::load_channel(db, PROFILE, CHANNEL).await.unwrap();
