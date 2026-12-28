@@ -814,6 +814,45 @@ async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn a_new_column_with_an_old_name_from_the_text_can_be_removed() {
+    let f = Fixture::new().await;
+    f.table("Buyer", &[("Name", Text)]).await;
+    post_table_definition(&f.db, PostTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "Zakazka".into(), row_display_columns: vec!["Number".into()],
+        columns: vec![
+            ColumnDefinition { name: "Number".into(), field_type: Text.to_string(), ..Default::default() },
+            ColumnDefinition { name: "Customer".into(), field_type: Link("Buyer".into()).to_string(), ..Default::default() },
+            ColumnDefinition {
+                name: "Name".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Customer".into(), source_column: "Name".into(), mode: td::LinkMode::Lookup as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let template = f.template("invoice", "{{ Zakazka.Customer.Name }} {{ Zakazka.Name }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template).await.unwrap();
+    // The text names the shown column, which reads the link of the template.
+    let error = f.redefine("Zakazka", "Zakazka", Some("Name")).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-column-in-use");
+
+    f.rename("Zakazka", "Customer", "Client").await;
+    f.rename("Zakazka", "Name", "Label").await;
+    let text_column = |name: &str| ColumnDefinition { name: name.into(), field_type: Text.to_string(), ..Default::default() };
+    server::table_definition::add_table_columns(&f.db, td::AddTableColumnsRequest {
+        profile_name: f.profile.clone(), table_name: "Zakazka".into(),
+        columns: vec![text_column("Customer"), text_column("Name")], ..Default::default()
+    }).await.unwrap();
+    for column in ["Customer", "Name"] {
+        f.redefine("Zakazka", "Zakazka", Some(column)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn the_main_table_is_renamed_only_after_the_template_is_detached() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;

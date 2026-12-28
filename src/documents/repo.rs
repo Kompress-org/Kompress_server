@@ -1108,6 +1108,30 @@ pub(super) async fn bound_tables(db: &PgPool, schema: i64, version: i64) -> Resu
         .bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
 }
 
+/// The columns of a table that show a live value through a link: the column, its
+/// link, the linked table and the column read there.
+pub(super) async fn shown_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<Vec<(i64, i64, i64, i64)>, Status> {
+    sqlx::query_as(
+        "SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id
+         FROM table_definition_link_projections p
+         JOIN table_definition_links l ON l.column_id = p.link_column_id
+         WHERE l.source_table_id = $1 AND p.mode = $2",
+    ).bind(table).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+        .fetch_all(&mut **tx).await.map_err(crate::error::database)
+}
+
+/// Replaces a shown column at the start of a route by the link and the column it reads.
+/// The link behind a shown column can itself be shown through another one.
+pub(super) fn follow_shown(route: &mut Vec<SourceColumn>, shown: &[(i64, i64, i64, i64)]) {
+    let table = route[0].table;
+    while let Some(&(_, link, linked, source)) = shown.iter().find(|row| row.0 == route[0].column) {
+        route.splice(..1, [SourceColumn { table, column: link }, SourceColumn { table: linked, column: source }]);
+    }
+}
+
 /// The profile, attached template and column that keep one of these columns in place.
 pub(super) async fn column_use(
     tx: &mut Transaction<'_, Postgres>,
@@ -1120,9 +1144,9 @@ pub(super) async fn column_use(
          JOIN table_definitions t ON t.id = $1 AND (t.is_global OR t.schema_id = a.schema_id)
          WHERE a.existing_tables IS NOT NULL ORDER BY s.name, a.template_name",
     ).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    let shown = shown_columns(tx, table).await?;
     for (schema, template, profile, name, lists) in attached {
         let mut used = lists.0.iter().map(|list| list.link_column_id).collect::<std::collections::HashSet<_>>();
-        let mut projected = std::collections::HashSet::new();
         // Documents issued from an earlier text still read their own bindings.
         let bindings = sqlx::query_as::<_, (String, i64, i64, Option<i64>, Vec<i64>)>(
             "SELECT b.field_path, b.table_definition_id, b.column_definition_id,
@@ -1131,18 +1155,27 @@ pub(super) async fn column_use(
              WHERE b.schema_id = $1 AND v.template_id = $2",
         ).bind(schema).bind(template).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
         for (path, owner, column, source, later) in bindings {
-            used.insert(column);
-            used.extend(source);
-            used.extend(later);
+            let read = std::iter::once(column).chain(source).chain(later).collect::<Vec<_>>();
             if source.is_some() && owner == table {
                 // A column shown through a link is bound to that link, but the text names it.
+                // Another column can have that name by now, so it has to read the same columns.
                 let parts = common::typst_contract::path_segments(&path)
                     .map_err(|error| Status::invalid_argument(error.to_string()))?;
                 let start = parts.iter().rposition(|part| part.ends_with("[]")).map_or(0, |i| i + 1);
-                projected.extend(parts.into_iter().nth(start + 1));
+                let names = parts.get(start + 1..).unwrap_or_default();
+                for (id, _) in columns.iter().filter(|(_, name)| names.first() == Some(name)) {
+                    let mut route = vec![SourceColumn { table, column: *id }];
+                    follow_shown(&mut route, &shown);
+                    if route.len() + names.len() == read.len() + 1
+                        && route.iter().zip(&read).all(|(step, column)| step.column == *column)
+                    {
+                        used.insert(*id);
+                    }
+                }
             }
+            used.extend(read);
         }
-        if let Some((_, column)) = columns.iter().find(|(id, name)| used.contains(id) || projected.contains(name)) {
+        if let Some((_, column)) = columns.iter().find(|(id, _)| used.contains(id)) {
             return Ok(Some((profile, name, column.clone())));
         }
     }

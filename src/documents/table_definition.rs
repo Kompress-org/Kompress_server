@@ -410,7 +410,7 @@ async fn bind_existing_tables(
     scopes: Vec<TableScope>,
     tables: &TextTemplateAttachment,
 ) -> Result<i64, Status> {
-    use super::repo::{PathStart, ResolvedTemplateBinding, SourceColumn, linked_path, persist_binding};
+    use super::repo::{PathStart, ResolvedTemplateBinding, SourceColumn, follow_shown, linked_path, persist_binding, shown_columns};
     use crate::catalog::shared::column_mapping::load_table_column_mappings;
 
     if tables.root_table != input {
@@ -445,13 +445,7 @@ async fn bind_existing_tables(
         let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::database)?;
         // A live projected value is shorthand for its link and source column.
         // Follow that link so the source is authorized, reviewed and frozen too.
-        let lookups = sqlx::query_as::<_, (i64, i64, i64, i64)>(
-            "SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id
-             FROM table_definition_link_projections p
-             JOIN table_definition_links l ON l.column_id = p.link_column_id
-             WHERE l.source_table_id = $1 AND p.mode = $2",
-        ).bind(table).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
-            .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+        let shown = shown_columns(tx, table).await?;
         for field in scope.fields {
             let parts = common::typst_contract::path_segments(&field)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -477,10 +471,7 @@ async fn bind_existing_tables(
                     tonic::Code::InvalidArgument, "server-document-input-link", &[("field", field.clone())],
                 ));
             }
-            // The link behind a shown column can itself be shown through another one.
-            while let Some(&(_, link, linked, source)) = lookups.iter().find(|row| row.0 == route[0].column) {
-                route.splice(..1, [SourceColumn { table, column: link }, SourceColumn { table: linked, column: source }]);
-            }
+            follow_shown(&mut route, &shown);
             let source = route.get(1);
             persist_binding(tx, &ResolvedTemplateBinding {
                 schema_id: schema, version_id: version, field_path: &field, ordinal,
