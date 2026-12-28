@@ -197,7 +197,7 @@ pub(crate) enum IncomingRow<'a> {
     /// Module mappings explicitly supply their inputs. Any mapped overridable
     /// value is manual, and unmapped outputs are computed by the server.
     MappedInputs(PhysicalRow<Cell>),
-    Connected(PhysicalRow<Cell>),
+    Connected(super::row_batch::MappedRow<'a>),
     MappedWithLinks(PhysicalRow<Cell>, &'a mut dyn MappedLinks),
 }
 
@@ -355,10 +355,7 @@ async fn prepare_post(
     let mut mapped_links = None;
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
-    let site = match &input {
-        IncomingRow::Connected(_) | IncomingRow::Restore { .. } => CheckSite::New,
-        _ => CheckSite::Current,
-    };
+    let mut site = CheckSite::Current;
     let mut parsed = match input {
         IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
             reference_match = mode;
@@ -376,10 +373,15 @@ async fn prepare_post(
             table_def.parse((data, modes))?
         }
         IncomingRow::Restore { data, modes, terms } => {
+            site = CheckSite::New;
             restore_terms = Some(terms);
             table_def.parse((data, modes))?
         }
-        IncomingRow::MappedInputs(data) | IncomingRow::Connected(data) => table_def.mapped_inputs(data)?,
+        IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
+        IncomingRow::Connected(mapped) => {
+            site = CheckSite::Mapped { record: None, sources: mapped.sources };
+            table_def.mapped_inputs(mapped.data)?
+        }
         IncomingRow::MappedWithLinks(data, links) => {
             mapped_links = Some(links);
             table_def.mapped_inputs(data)?

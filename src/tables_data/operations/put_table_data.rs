@@ -366,7 +366,7 @@ pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
-    Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks),
+    Mapped(&'a super::row_batch::MappedRow<'a>, super::row_batch::MappedLinks),
     Restore {
         open: crate::ledgers::TouchedTarget,
         owner_review: Option<(i64, i64)>,
@@ -439,7 +439,7 @@ async fn prepare_put(
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut parsed = match purpose {
-        UpdatePurpose::Mapped(data, _) => table_def.mapped_changes(data.clone())?,
+        UpdatePurpose::Mapped(mapped, _) => table_def.mapped_changes(mapped.data.clone())?,
         _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
@@ -591,7 +591,7 @@ async fn prepare_put(
         id: record_id, revision: current_revision, data: &current_row_data,
     });
     let site = match purpose {
-        UpdatePurpose::Mapped(..) => CheckSite::Dependent(record_id),
+        UpdatePurpose::Mapped(mapped, ..) => CheckSite::Mapped { record: Some(record_id), sources: mapped.sources },
         UpdatePurpose::Restore { open, .. } | UpdatePurpose::CorrectLedgers([open, _])
             if open != (table_def.id, record_id) => CheckSite::Dependent(record_id),
         _ => CheckSite::Current,

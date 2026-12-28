@@ -19,11 +19,27 @@ use crate::table_script::derived::{DerivedColumn, DerivedModel, Input};
 
 const REASON: &str = "calculated-check";
 
+/// Another table's column that fills an input of the checked row.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CheckSite {
+pub(crate) struct InputSource {
+    pub target_column: i64,
+    pub source_table: i64,
+    pub source_column: i64,
+    /// The person is saving the source record itself.
+    pub saved: bool,
+}
+
+// Spaces alone fill in nothing.
+pub(crate) fn blank(value: &Cell) -> bool {
+    value.is_empty() || matches!(value, Cell::Text(text) if text.trim().is_empty())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckSite<'a> {
     Current,
     New,
     Dependent(i64),
+    Mapped { record: Option<i64>, sources: &'a [InputSource] },
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +219,7 @@ pub(crate) async fn reject<T>(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
     table: i64,
-    site: CheckSite,
+    site: CheckSite<'_>,
     reason: Reason,
     original: Status,
     model: &DerivedModel,
@@ -212,14 +228,25 @@ pub(crate) async fn reject<T>(
     linked: &mut LinkedInputs,
 ) -> Result<T, Status> {
     use crate::i18n::{status_args, text_args};
-    let (role, owner, description): (Option<String>, String, Option<String>) = sqlx::query_as(
-        "SELECT u.role, t.table_name, s.description
+    let (role, owner, schema, description): (Option<String>, String, i64, Option<String>) = sqlx::query_as(
+        "SELECT u.role, t.table_name, t.schema_id, s.description
          FROM table_scripts s JOIN table_definitions t ON t.id = s.table_definitions_id
          LEFT JOIN users u ON u.id = $1
          WHERE s.table_definitions_id = $2 AND s.target_column = $3",
     ).bind(actor).bind(table).bind(&check.output).fetch_one(&mut **tx).await.map_err(internal)?;
     let inputs = sources(tx, table, &check.output).await?;
-    let ids = inputs.iter().filter_map(|(id, _)| *id).collect::<Vec<_>>();
+    let lists_blanks = matches!(reason, Reason::Allowed | Reason::Empty | Reason::Required | Reason::MissingInput);
+    let mut mapped = match site {
+        CheckSite::Mapped { sources, .. } => sources.to_vec(),
+        _ => Vec::new(),
+    };
+    if lists_blanks && let Some(Cell::Integer(id)) = row.get("id") {
+        for lock in crate::tables_data::row_locks::list_row_locks(tx, schema, table, *id).await? {
+            mapped.extend(crate::capabilities::registry().column_lock_inputs(tx, &lock).await?);
+        }
+    }
+    let ids = inputs.iter().filter_map(|(id, _)| *id)
+        .chain(mapped.iter().map(|source| source.source_table)).collect::<Vec<_>>();
     let mut readable = if let Some(role) = &role {
         readable_table_definitions(&mut **tx, role, &ids).await?
     } else {
@@ -248,12 +275,14 @@ pub(crate) async fn reject<T>(
          FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
          LEFT JOIN table_definition_link_projections p ON p.output_column_id = c.id
          LEFT JOIN table_definition_links l ON l.column_id = c.id
-         WHERE t.id = ANY($1) AND c.physical_name = ANY($2) AND c.child_link_column_id IS NULL
+         WHERE t.id = ANY($1) AND (c.physical_name = ANY($2) OR c.id = ANY($4))
+             AND c.child_link_column_id IS NULL
          ORDER BY t.id",
     )
     .bind(readable.iter().copied().collect::<Vec<_>>())
     .bind(inputs.iter().filter_map(|(_, name)| name.as_deref()).collect::<Vec<_>>())
     .bind(LinkMode::Lookup as i16)
+    .bind(mapped.iter().map(|source| source.source_column).collect::<Vec<_>>())
     .fetch_all(&mut **tx).await.map_err(internal)?;
 
     let mut visible = BTreeMap::new();
@@ -290,7 +319,7 @@ pub(crate) async fn reject<T>(
             .unwrap_or_else(|| text_args("server-calculated-value", &[]));
         reason.message(&original, &owner, &column, disclose)
     };
-    let problem = if disclose {
+    let mut problem = if disclose {
         common::grpc_error::import_row_problem(&original).unwrap_or_default()
     } else {
         ImportRowProblem::default()
@@ -303,10 +332,13 @@ pub(crate) async fn reject<T>(
     }
 
     let mut empty = BTreeMap::new();
+    let mut source_fields = BTreeMap::new();
+    let mut has_source = false;
+    let mut only_saved = true;
     let mut hidden = BTreeSet::new();
     let mut can_fill = false;
     let mut pending = Vec::new();
-    if matches!(reason, Reason::Allowed | Reason::Empty | Reason::Required | Reason::MissingInput) {
+    if lists_blanks {
         pending.extend(check.inputs.iter().cloned().map(|input| (Vec::<Hop>::new(), input)));
     }
     let mut seen = BTreeSet::new();
@@ -342,7 +374,22 @@ pub(crate) async fn reject<T>(
         // An inherited requirement can fail before the intermediate results
         // on this row have been replaced.
         let stale = path.is_empty() && field.calculated && matches!(reason, Reason::MissingInput);
-        if !value.is_empty() && !stale { continue; }
+        if !blank(&value) && !stale { continue; }
+        let origins = mapped.iter().filter(|input| path.is_empty() && input.target_column == field.id).collect::<Vec<_>>();
+        if !origins.is_empty() {
+            // Name where the value comes from. Do not offer the copy in place
+            // of a source the person may not read.
+            for origin in origins {
+                has_source = true;
+                only_saved &= origin.saved;
+                let Some(source) = visible.values().find(|c| c.id == origin.source_column) else { continue };
+                let entry = (source.ordinal, source.display.as_str());
+                if source.hidden_from_forms { hidden.insert(entry); }
+                can_fill |= !source.hidden_from_forms && !source.fixed_projection && !source.calculated;
+                source_fields.entry(source.table_name.as_str()).or_insert_with(BTreeSet::new).insert(entry);
+            }
+            continue;
+        }
         if field.calculated || field.live_projection {
             let source;
             let model = if owner == table { model } else {
@@ -359,7 +406,16 @@ pub(crate) async fn reject<T>(
         can_fill |= !field.hidden_from_forms && !field.fixed_projection;
         empty.entry(path).or_insert_with(BTreeSet::new).insert(entry);
     }
+    if description_only && has_source {
+        // An import line must not show the hidden check's own name and value either.
+        problem = ImportRowProblem::default();
+    }
+    let source_open = description_only && has_source && only_saved && empty.is_empty();
     let mut details = Vec::new();
+    for (source, fields) in source_fields {
+        let columns = fields.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", ");
+        details.push(text_args("server-calculated-source", &[("source", source.to_owned()), ("columns", columns)]));
+    }
     let mut highlight = Vec::new();
     for (path, fields) in empty {
         let fields = fields.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
@@ -395,8 +451,11 @@ pub(crate) async fn reject<T>(
     }
     let key = match site {
         CheckSite::Current => "server-calculated-check",
-        CheckSite::New => "server-calculated-new",
-        CheckSite::Dependent(id) => record_key(tx, role.as_deref(), table, id, &mut args).await?,
+        CheckSite::Mapped { .. } if source_open => "server-calculated-check",
+        CheckSite::New | CheckSite::Mapped { record: None, .. } => "server-calculated-new",
+        CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => {
+            record_key(tx, role.as_deref(), table, id, &mut args).await?
+        }
     };
     Err(failure(status_args(code, key, &args), problem))
 }

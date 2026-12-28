@@ -2760,6 +2760,7 @@ server-calculated-format = { $column } in { $table } does not match the required
 server-calculated-formula = The formula for { $column } in { $table } could not be evaluated.
 server-calculated-local = Not filled in: { $columns }.
 server-calculated-linked = Not filled in on { $source }: { $columns }.
+server-calculated-source = Not filled in on { $source }: { $columns }
 server-calculated-hidden = This column is not on the form. Contact an administrator.
 server-calculated-hidden-input = The input { $column } is not on the form. Contact an administrator.
 server-calculated-record-heading = The change cannot be saved because of record “{ $caption }” (no. { $number }) in { $table }.

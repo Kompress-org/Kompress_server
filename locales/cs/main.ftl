@@ -2760,6 +2760,7 @@ server-calculated-format = { $column } v tabulce { $table } nemá požadovaný f
 server-calculated-formula = Vzorec pro { $column } v tabulce { $table } se nepodařilo vyhodnotit.
 server-calculated-local = Nevyplněno: { $columns }.
 server-calculated-linked = Nevyplněno v tabulce { $source }: { $columns }.
+server-calculated-source = Nevyplněno v tabulce { $source }: { $columns }
 server-calculated-hidden = Sloupec není ve formuláři, obraťte se na správce.
 server-calculated-hidden-input = Vstupní pole { $column } není ve formuláři, obraťte se na správce.
 server-calculated-record-heading = Změnu nelze uložit kvůli záznamu „{ $caption }“ (č. { $number }) v tabulce { $table }.

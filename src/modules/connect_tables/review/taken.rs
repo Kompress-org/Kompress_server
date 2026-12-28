@@ -92,7 +92,7 @@ impl Line {
         prior: Option<&Self>,
         back: Option<&api::Column>,
         refresh_dates: bool,
-    ) -> Result<Option<Values>> {
+    ) -> Result<Option<(Values, Vec<InputSource>)>> {
         if !target.can_create
             || eval
                 .rows
@@ -104,6 +104,7 @@ impl Line {
         }
         let relation = eval.store.relation(need(&target.table)?.id).await?;
         let mut values = Values::new();
+        let mut sources = Vec::new();
         if let Some(back) = back {
             self.locked.insert(back.id);
             if old.is_none() {
@@ -117,6 +118,10 @@ impl Line {
                 continue;
             }
             let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
+            // A check can need an unchanged blank that is omitted from the write.
+            if blank(&value) {
+                sources.extend(eval.blank_sources(expr, column).await?);
+            }
             let mut reset = false;
             let supplied = match kind {
                 Kind::Ask(_) | Kind::Fixed(_) => false,
@@ -166,7 +171,7 @@ impl Line {
             }
             values.insert(column.id, value);
         }
-        Ok(Some(values))
+        Ok(Some((values, sources)))
     }
 }
 
@@ -392,6 +397,68 @@ pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Op
     }
     let (connection, source) = lock.owner_ref.split_once(':')?;
     Some((connection.parse().ok()?, source.parse().ok()?))
+}
+
+// A locked blank can only be filled in on the source record.
+pub(in crate::modules::connect_tables) async fn lock_inputs(
+    db: &mut PgConnection,
+    lock: &RowLockRecord,
+) -> Result<Vec<InputSource>> {
+    let mut found = Vec::new();
+    let Some((connection, source)) = lock_owner(lock) else {
+        return Ok(found);
+    };
+    let saved: Option<(String, String, Json<Taken>)> = sqlx::query_as(
+        "SELECT s.name, c.name, r.taken FROM table_connection_reviews r
+         JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
+         WHERE r.connection_id = $1 AND r.source_id = $2",
+    )
+    .bind(connection).bind(source)
+    .fetch_optional(&mut *db).await.map_err(database)?;
+    let Some((profile, name, Json(taken))) = saved else {
+        return Ok(found);
+    };
+    let mut store = Store::new(db, crate::auth::rbac::SUPERADMIN);
+    let scope = Scope::load(&mut store, &profile, &name).await?;
+    let Some(root) = store.get_by_id(need(&scope.definition.source)?.id, source, true).await? else {
+        return Ok(found);
+    };
+    let mut document = Document::default();
+    for group in &scope.definition.groups {
+        for target in &group.targets {
+            if need(&target.table)?.id != lock.table_definition_id {
+                continue;
+            }
+            let Some(line) = taken.rows.iter().find(|line| {
+                line.group == group.key && line.targets.get(&target.key) == Some(&lock.row_id)
+            }) else {
+                continue;
+            };
+            if group.each_of.is_none() {
+                document.load_path(&mut store, &root, row_path(group), true, None).await?;
+            } else if document.load_linked(&mut store, &root, group).await.is_err() {
+                continue;
+            }
+            let path = document.source_path(&root, group);
+            let Some(row) = path.rows.iter().find(|r| r.id == line.source) else {
+                continue;
+            };
+            let mut eval = Eval {
+                store: &mut store, path: &path, source: row,
+                rows: line.targets.iter().map(|(key, &id)| (key.clone(), link(id))).collect(),
+                answer: &api::Answer::default(), numbers: &mut Default::default(),
+                parts: vec![], defaults: Default::default(), questions: vec![],
+                missing_result: false, allow_fixed: true,
+            };
+            for pair in &target.pairs {
+                let column = need(&pair.column)?;
+                if line.locked.contains(&column.id) {
+                    found.extend(eval.blank_sources(need(&pair.value)?, column).await?);
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 // A main row can be entirely hand-editable and have no column lock.
@@ -693,9 +760,11 @@ pub(in crate::modules::connect_tables) fn record_event(
                     continue;
                 };
                 let actor = actor.unwrap_or(taken.actor);
+                let direct = matches!(origin, SaveOrigin::Direct) && need(&def.source)?.id == table
+                    && FOLLOWING.try_with(|_| ()).is_err();
                 relations = sync(
                     transaction, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
-                    relations,
+                    direct, relations,
                 )
                 .await?;
             }
@@ -764,6 +833,7 @@ async fn prepare_or_seal(
                 actor,
                 None,
                 Some(*today),
+                false,
                 relations,
             )
             .await?;
@@ -817,6 +887,7 @@ async fn prepare_or_seal(
                         };
                         plan.edits.push(plan::Edit {
                             table: table.clone(),
+                            sources: Vec::new(),
                             row: Some(id),
                             values: values.clone(),
                         });
@@ -863,6 +934,7 @@ async fn sync(
     mut actor: uuid::Uuid,
     deleting: Option<(i64, i64)>,
     today: Option<jiff::civil::Date>,
+    direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
     let tx = transaction.as_mut();
@@ -883,6 +955,7 @@ async fn sync(
         previous,
         deleting,
         refresh_dates: today.is_some(),
+        direct,
     };
     let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
     let mut relations = store.into_relations();

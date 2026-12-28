@@ -2760,6 +2760,7 @@ server-calculated-format = A(z) { $table } táblában a(z) { $column } formátum
 server-calculated-formula = A(z) { $table } táblában nem sikerült kiértékelni a(z) { $column } képletét.
 server-calculated-local = Kitöltetlen mezők: { $columns }.
 server-calculated-linked = Kitöltetlen mezők a(z) { $source } táblában: { $columns }.
+server-calculated-source = Kitöltetlen mezők a(z) { $source } táblában: { $columns }
 server-calculated-hidden = Az oszlop nem szerepel az űrlapon. Forduljon a rendszergazdához.
 server-calculated-hidden-input = A(z) { $column } bemeneti mező nem szerepel az űrlapon. Forduljon a rendszergazdához.
 server-calculated-record-heading = A módosítás nem menthető a(z) { $table } tábla „{ $caption }” nevű ({ $number }. számú) rekordja miatt.

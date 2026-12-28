@@ -1,3 +1,4 @@
+mod blank_inputs;
 mod chain;
 mod fixture;
 mod nested;

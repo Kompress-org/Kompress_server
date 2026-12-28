@@ -534,7 +534,7 @@ impl DerivedModel {
         table_id: i64,
         validations: &HashMap<String, FieldValidation>,
         actor: Option<uuid::Uuid>,
-        site: crate::table_validation::calculated::CheckSite,
+        site: crate::table_validation::calculated::CheckSite<'_>,
         row: &PhysicalRow<Cell>,
         linked: &mut LinkedInputs,
     ) -> Result<(), Status> {

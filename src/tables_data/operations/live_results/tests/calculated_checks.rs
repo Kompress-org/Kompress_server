@@ -2,6 +2,7 @@ use super::*;
 use crate::auth::rbac;
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use crate::table_validation::{config, repo};
+use crate::tables_data::operations::row_batch::MappedRow;
 use common::grpc_error::{IMPORT_FAILED_ROW_INDEX_METADATA_KEY, import_row_problem};
 use common::proto::kompress::table_validation::{AllowedValues, CharacterLimits, CountMode};
 
@@ -826,11 +827,11 @@ async fn connected_and_restored_inserts_name_the_new_record(pool: sqlx::PgPool) 
         let data = PhysicalRow::from_storage([
             (number.clone(), Cell::Text(id.to_string())), (date.clone(), Cell::Text("Friday".into())),
         ].into());
-        batch.insert(insert(IncomingRow::Connected(data))).await.unwrap();
+        batch.insert(insert(IncomingRow::Connected(MappedRow { data, sources: &[] }))).await.unwrap();
     }
     let missing = PhysicalRow::from_storage([(number, Cell::Text("4".into()))].into());
     let expected = "The change cannot be saved because of a new record in Dodavky.\nDoplňte termín.\nNot filled in: Termin.";
-    let error = batch.insert(insert(IncomingRow::Connected(missing.clone()))).await.unwrap_err();
+    let error = batch.insert(insert(IncomingRow::Connected(MappedRow { data: missing.clone(), sources: &[] }))).await.unwrap_err();
     assert_eq!(error.message(), expected);
     drop(batch);
     let restored = IncomingRow::Restore { data: missing, modes: Default::default(), terms: &terms };
@@ -863,7 +864,10 @@ async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx:
         expected_revision: f.revision("Dodavky", id).await,
         data: [("Termin".to_owned(), cell(Kind::Empty(Default::default())))].into(),
     };
-    let mapped = PhysicalRow::from_storage([(f.physical("Dodavky", "Termin").await, Cell::Empty)].into());
+    let mapped = MappedRow {
+        data: PhysicalRow::from_storage([(f.physical("Dodavky", "Termin").await, Cell::Empty)].into()),
+        sources: &[],
+    };
     let copies = crate::tables_data::operations::copied_fields::Plan::default();
     let restore = |root| UpdatePurpose::Restore {
         open: (table, root), version: 1, already_preserved: false, copies: &copies, owner_review: None,

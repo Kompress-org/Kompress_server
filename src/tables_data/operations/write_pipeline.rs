@@ -454,7 +454,7 @@ impl<'a> ParsedWrite<'a> {
         target: WriteTarget<'a>,
         accepted: &'a HashMap<String, i64>,
         terms: Option<&copied_fields::Plan>,
-        check_site: CheckSite,
+        check_site: CheckSite<'a>,
     ) -> Result<ResolvedRow<'a>, Status> {
         let schema = self.schema;
         let existing = match target {
@@ -623,7 +623,7 @@ fn expose_link_versions(effective: &mut PhysicalRow<Cell>, versions: &[(String, 
 /// Physical mutations and the row's effective values differ for copied fields.
 /// Only the latter may be used for validation, dependent formulas and ledgers.
 struct RowWrite<'a> {
-    check_site: CheckSite,
+    check_site: CheckSite<'a>,
     schema: &'a WriteSchema,
     existing: Option<ExistingRow<'a>>,
     changes: PhysicalRow<Cell>,

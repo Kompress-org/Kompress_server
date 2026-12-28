@@ -95,6 +95,14 @@ impl Capability for ConnectTablesCapability {
         }
     }
 
+    async fn column_lock_inputs(
+        &self,
+        db: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        super::review::lock_inputs(db, lock).await
+    }
+
     async fn record_inputs(
         &self,
         db: &mut PgConnection,
