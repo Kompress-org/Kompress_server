@@ -170,6 +170,7 @@ impl Entry {
                 recorded_by: record.name.clone(),
                 recorded_at: record.recorded_at.to_string(),
             }),
+            from_postman: self.attempt.is_none(),
         }
     }
 }

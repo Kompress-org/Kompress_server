@@ -14,6 +14,7 @@ pub(super) struct Journal {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct Entry {
+    /// None: known only from the postman's list.
     pub attempt: Option<Uuid>,
     pub actor: Option<Uuid>,
     pub created_at: Timestamp,
@@ -47,6 +48,25 @@ impl Entry {
 }
 
 impl Journal {
+    /// Adds what the postman lists. Only its own number says that a row is one
+    /// of our answers. The same words at the same time prove nothing.
+    pub fn include(&mut self, listed: Vec<ListedAnswer>) {
+        for ListedAnswer { id, answer, delivery, created_at } in listed {
+            let receipt = normalize(Receipt { id: Some(id), ..Receipt::new(delivery) }, self.sandbox);
+            if let Some(known) = self.entries.iter_mut().find(|entry| entry.receipt.id == Some(id)) {
+                // Only the list tells what became of an answer that waited at the postman.
+                if known.attempt.is_none() || known.receipt.delivery == AnswerDelivery::Queued {
+                    known.receipt.delivery = receipt.delivery;
+                }
+                continue;
+            }
+            let place = self.entries.iter().rposition(|entry| entry.created_at <= created_at).map_or(0, |last| last + 1);
+            self.entries.insert(place, Entry {
+                attempt: None, actor: None, created_at, answer, receipt, saved_decision: None, resolution: None,
+            });
+        }
+    }
+
     /// The list tells neither who decided nor why. Both stay with the decision they were saved for.
     pub fn tell(&mut self, told: ListedDecision) {
         let known = &mut self.decision;
