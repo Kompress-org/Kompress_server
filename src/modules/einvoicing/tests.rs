@@ -1659,7 +1659,7 @@ pub(super) mod database {
                     code: digital_postman::WarningCode::IbanChanged, message: "Verify …5671".into(),
                 }]),
                 received_at: Some("2026-11-27T18:00:00Z".parse().unwrap()),
-                id: "73".into(), approval: Some(Some(Approval::Approved)), updated_at: Some(jiff::Timestamp::now()),
+                id: "73".into(), approval: Some(Some(Approval::Approved)), approval_at: None, updated_at: Some(jiff::Timestamp::now()),
             }],
             next_cursor: Some("first".into()), has_more: false,
         };

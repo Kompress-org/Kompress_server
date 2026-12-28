@@ -224,6 +224,8 @@ pub struct InboxItem {
     pub id: String,
     /// None: the listing does not tell. Some(None): it is outside the approval workflow.
     pub approval: Option<Option<Approval>>,
+    /// When it was approved or rejected, if the listing tells.
+    pub approval_at: Option<Timestamp>,
     /// When the receiving postman took custody, independent of later changes.
     pub received_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,

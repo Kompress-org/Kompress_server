@@ -30,7 +30,8 @@ pub(super) struct Invoice {
     /// The postman keeps only the row of the document in its list.
     pub content_deleted: bool,
     approval: Option<i32>,
-    updated: Option<Timestamp>,
+    /// The postman's time of the row in its list.
+    pub updated: Option<Timestamp>,
 }
 
 enum Save {
@@ -255,7 +256,7 @@ fn with_listed(mut journal: Journal, listed: Option<i32>, updated: Option<Timest
             api::ProviderApproval::Rejected => Some(Approval::Rejected),
             api::ProviderApproval::Unspecified => None,
         };
-        // Beside a decision kept here alone, anything else came from the list later.
+        // Beside a decision kept here alone, only a newer one from the list gets into the row.
         let newer = match journal.kept {
             Some(_) => approval.is_some(),
             None => journal.decision.approval_at <= updated,

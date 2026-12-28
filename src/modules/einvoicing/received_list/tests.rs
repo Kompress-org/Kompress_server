@@ -193,6 +193,7 @@ async fn dates_are_whole_days_in_the_time_zone_of_the_persons_profile(pool: PgPo
             warnings: None,
             id: "1".into(),
             approval: None,
+            approval_at: None,
             received_at: Some("2026-12-11T10:00:00Z".parse().unwrap()),
             updated_at: Some(jiff::Timestamp::now()),
         }],

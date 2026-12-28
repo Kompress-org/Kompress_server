@@ -223,8 +223,8 @@ async fn a_lost_document_is_told_from_one_that_can_not_be_asked() {
         response(r#"{"documents":[{"id":7,"approval":"pending","content_deleted":true}]}"#),
         response(r#"{"documents":[{"id":7,"approval":"pending"}]}"#),
         response(r#"{"documents":[{"id":7,"approval":"pending","updated_at":"2026-12-01T10:00:00Z","content_deleted":true},
-            {"id":8,"approval":"rejected","updated_at":"2026-12-01T10:00:00Z","content_deleted":true},
-            {"id":9,"approval":"pending","updated_at":"2026-12-01T10:00:00Z","content_deleted":false}],"hasMore":false,"nextCursor":"a"}"#),
+            {"id":8,"approval":"rejected","approval_at":"2026-11-30T10:00:00Z","updated_at":"2026-12-01T10:00:00Z","content_deleted":true},
+            {"id":9,"approval":"pending","approval_at":"soon","updated_at":"2026-12-01T10:00:00Z","content_deleted":false}],"hasMore":false,"nextCursor":"a"}"#),
     ]).await;
     let provider = test_provider(&url);
     let mut lost = Vec::new();
@@ -239,6 +239,8 @@ async fn a_lost_document_is_told_from_one_that_can_not_be_asked() {
     let page = provider.inbox(COMPANY, None).await.unwrap();
     assert_eq!(page.items.iter().map(|item| item.approval).collect::<Vec<_>>(),
         [None, Some(Some(Approval::Rejected)), Some(Some(Approval::Pending))]);
+    assert_eq!(page.items.iter().map(|item| item.approval_at).collect::<Vec<_>>(),
+        [None, Some("2026-11-30T10:00:00Z".parse().unwrap()), None]);
     let requests = calls.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/inbox/7?silentDownload=true "));
 }

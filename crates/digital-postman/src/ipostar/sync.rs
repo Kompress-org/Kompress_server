@@ -124,6 +124,7 @@ impl Ipostar<'_> {
             id: NonZeroU64,
             #[serde(default, deserialize_with = "crate::http::told_enum_string")]
             approval: Option<Option<Approval>>,
+            approval_at: Option<Value>,
             received_at: Option<Timestamp>,
             updated_at: Timestamp,
             warnings: Option<Value>,
@@ -150,6 +151,8 @@ impl Ipostar<'_> {
                     *approval != Some(Approval::Pending)
                         || document.content_deleted.as_ref().and_then(Value::as_bool) != Some(true)
                 }),
+                // An unreadable time is as good as none and must not stop the receive.
+                approval_at: document.approval_at.as_ref().and_then(Value::as_str).and_then(|at| at.parse().ok()),
                 download_state: crate::DownloadState {
                     read: document.read.and_then(|v| v.as_bool()),
                     downloaded: document.downloaded.and_then(|v| v.as_bool()),

@@ -8,7 +8,8 @@ use common::proto::kompress::einvoicing::ProviderApproval;
 
 /// The newest decision known here as a `ProviderApproval`, 0 without one. What
 /// came with the postman's list counts unless the journal has a newer one. A
-/// decision kept here alone was written to the row too, so the row is newer.
+/// decision kept here alone was written to the row too, and only a newer one
+/// of the postman gets there after it, so the row is right.
 pub(in crate::modules::einvoicing) const DECISION: &str = "COALESCE(CASE
     WHEN answers.journal ? 'kept' AND inbox.provider_approval > 0 THEN inbox.provider_approval
     WHEN NOT COALESCE(answers.journal ? 'kept', FALSE) AND inbox.provider_approval IS NOT NULL AND (answers.journal #>> '{decision,approvalAt}' IS NULL

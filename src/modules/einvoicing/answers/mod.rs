@@ -161,6 +161,9 @@ impl Invoice {
             return Err(invalid());
         }
         let name = username(db, confirmation.actor).await?;
+        let earlier = next.decision.clone();
+        let at = earlier.approval_at.or(self.updated).unwrap_or_else(Timestamp::now);
+        next.remember(earlier, at);
         next.keep(confirmation.actor, name, confirmation.answer, confirmation.approval_note);
         self.replace(db, profile, next).await?;
         self.view(State::NotFound, true)

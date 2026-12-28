@@ -106,6 +106,7 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
             warnings: None,
             id: "4".into(),
             approval: Some(Some(Approval::Pending)),
+            approval_at: None,
             received_at: None,
             updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
         }],
@@ -348,8 +349,13 @@ async fn checkpoint_attempt<'a>(
             extra["downloadState"] = serde_json::json!(item.download_state);
         }
         let state = sqlx::query_as::<_, (i64, Option<i32>, jiff_sqlx::Timestamp, serde_json::Value)>(
+            // Beside a decision kept here alone only a newer one counts, by the same rule as in `Journal::tell`.
             "UPDATE e_inbox
-             SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE COALESCE($4, provider_approval) END,
+             SET provider_approval = CASE WHEN provider_updated_at > $5 OR EXISTS (
+                     SELECT 1 FROM einvoicing_invoice_answers answers
+                     WHERE answers.inbox_id = e_inbox.id AND answers.journal ? 'kept' AND NOT $7::BOOLEAN
+                       AND ($8::TIMESTAMPTZ > (answers.journal #>> '{decision,approvalAt}')::TIMESTAMPTZ) IS NOT TRUE)
+                     THEN provider_approval ELSE COALESCE($4, provider_approval) END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
@@ -358,6 +364,7 @@ async fn checkpoint_attempt<'a>(
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(item.approval.map(|told| approval(told) as i32)).bind(at.to_sqlx())
         .bind(extra)
+        .bind(item.approval == Some(Some(Approval::Pending))).bind(item.approval_at.map(|at| at.to_sqlx()))
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let Some((id, approval, updated, metadata)) = state else {
             complete = false;

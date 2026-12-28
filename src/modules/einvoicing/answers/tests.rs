@@ -1124,6 +1124,22 @@ async fn a_decision_that_was_not_taken_says_so(pool: PgPool) {
     }
 }
 
+/// A background look brings the row of the invoice as the postman lists it.
+async fn look(db: &DatabaseContext, approval: Option<Approval>, approval_at: Option<&str>, updated_at: &str) {
+    use digital_postman::{InboxItem, Page};
+    let (schema, channel) = service::load_channel(db, PROFILE, CHANNEL).await.unwrap();
+    let cursor = sqlx::query_scalar::<_, Option<String>>("SELECT inbox_cursor FROM einvoicing_channels WHERE id = $1")
+        .bind(channel.id).fetch_one(db.pool()).await.unwrap();
+    let page = Page {
+        items: vec![InboxItem {
+            id: "73".into(), approval: Some(approval), approval_at: approval_at.map(|at| at.parse().unwrap()),
+            updated_at: Some(updated_at.parse().unwrap()), received_at: None, warnings: None, download_state: Default::default(),
+        }],
+        next_cursor: Some(Uuid::new_v4().to_string()), has_more: false,
+    };
+    postman::inbox::checkpoint(db, schema, &channel, cursor.as_deref(), &page, None, &mut Default::default()).await.unwrap();
+}
+
 /// How many documents stand under To approve and Rejected, and the decision the list shows.
 async fn counted(db: &DatabaseContext) -> (u32, u32, api::ProviderApproval) {
     let request = api::ListReceivedDocumentsRequest { profile_name: PROFILE.into(), ..Default::default() };
@@ -1203,25 +1219,107 @@ async fn a_decision_about_a_lost_document_is_kept_here(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn what_the_postman_tells_later_replaces_a_decision_kept_here(pool: PgPool) {
-    use api::ProviderApproval::{Approved, Rejected, Unspecified};
+    use api::ProviderApproval::{Approved, Rejected};
     let (db, actor, input) = fixture(&pool).await;
     IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
-    sqlx::query("UPDATE e_inbox SET provider_updated_at = '2026-12-01T10:00:00Z'").execute(&pool).await.unwrap();
+    look(&db, Some(Approval::Pending), None, "2026-12-01T10:00:00Z").await;
     IPOSTAR_TRANSPORT.scope(gone::<404>, async {
         let view = open(&db, &input, true, None).await.unwrap();
         let reject = Confirmation { answer: draft(digital_postman::answers::AnswerStatus::Rejected), notify_supplier: false, ..accept(&view, actor) };
         open(&db, &input, true, Some(reject)).await.unwrap();
     }).await;
-    // The row keeps the postman's clock, so what it lists later is never too old.
-    let row = |approval: api::ProviderApproval| sqlx::query("UPDATE e_inbox SET provider_approval = $1, provider_updated_at = '2026-12-01T10:00:00Z' WHERE provider_updated_at <= '2026-12-01T10:00:00Z'")
-        .bind(approval as i32).execute(&pool);
-    // An account without approvals says nothing about it.
-    assert_eq!(row(Unspecified).await.unwrap().rows_affected(), 1);
+    // An account without approvals says nothing about it. The row keeps the postman's clock.
+    look(&db, None, None, "2026-12-01T10:00:00Z").await;
     assert_eq!(counted(&db).await, (0, 1, Rejected));
-    row(Approved).await.unwrap();
+    look(&db, Some(Approval::Approved), Some("2099-01-01T10:00:00Z"), "2099-01-01T10:00:00Z").await;
     assert_eq!(counted(&db).await, (0, 0, Approved));
     let journal = Invoice::load(&db, &input).await.unwrap().journal;
     assert_eq!((journal.decision.approval, journal.decision.approval_by, journal.entries.len()), (Some(Approval::Approved), None, 1));
+}
+
+#[test]
+fn of_two_decisions_the_newer_one_counts() {
+    use digital_postman::answers::ListedDecision;
+    let mut kept = Journal::default();
+    kept.keep(Uuid::new_v4(), "anna".into(), draft(Rejected), None);
+    let ours = kept.decision.approval_at.unwrap();
+    let [before, after] = [-1, 1].map(|hours| ours + jiff::SignedDuration::from_hours(hours));
+    for (approval, approval_at, content_deleted, replaced) in [
+        (Some(Approval::Approved), Some(before), false, false),
+        (Some(Approval::Approved), Some(before), true, false),
+        (Some(Approval::Approved), None, false, false),
+        (Some(Approval::Approved), Some(after), true, true),
+        (Some(Approval::Rejected), Some(after), false, true),
+        // The document is back and waits, or only its row is left.
+        (Some(Approval::Pending), None, false, true),
+        (Some(Approval::Pending), None, true, false),
+        (None, None, false, false),
+    ] {
+        let mut journal = kept.clone();
+        journal.tell(ListedDecision { approval, approval_at, content_deleted });
+        assert_eq!(journal.kept.is_none(), replaced);
+        assert_eq!(journal.decision.approval, if replaced { approval } else { Some(Approval::Rejected) });
+        assert_eq!(journal.entries.last(), kept.entries.last());
+        // The older one of the postman stands before ours, however often it is told.
+        let outweighed = !replaced && approval == Some(Approval::Approved) && approval_at.is_some();
+        assert_eq!(journal.entries.len(), if outweighed { 2 } else { 1 });
+        let first = journal.clone();
+        journal.tell(ListedDecision { approval, approval_at, content_deleted });
+        assert_eq!(journal, first);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_older_decision_of_the_postman_never_replaces_one_kept_here(pool: PgPool) {
+    use api::ProviderApproval::{Approved, Rejected};
+    const OLD: &str = "2026-01-10T10:00:00Z";
+    fn listing(approval_at: &str, content_deleted: bool) -> (StatusCode, String) {
+        (StatusCode::OK, json!({"documents":[
+            {"id":73,"approval":"approved","approval_at":approval_at,"content_deleted":content_deleted}
+        ]}).to_string())
+    }
+    // Approved long ago. The content was deleted by its age, only the row is left.
+    fn emptied(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/inbox" => listing(OLD, true),
+            "/api/v1/inbox/73/reject" => (StatusCode::NOT_FOUND, "{}".into()),
+            _ => reply(path, body),
+        }
+    }
+    fn decided_later(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" { listing("2099-01-01T10:00:00Z", false) } else { reply(path, body) }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    look(&db, Some(Approval::Approved), Some(OLD), OLD).await;
+    assert_eq!(counted(&db).await, (0, 0, Approved));
+    let kept = IPOSTAR_TRANSPORT.scope(emptied, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert_eq!((view.state(), view.decision.as_ref().unwrap().approval()), (State::Current, Approved));
+        let reject = Confirmation { answer: draft(AnswerStatus::Rejected), notify_supplier: false, ..accept(&view, actor) };
+        open(&db, &input, true, Some(reject)).await.unwrap()
+    }).await;
+    assert_eq!((kept.state(), kept.decision.as_ref().unwrap().approval()), (State::NotFound, Rejected));
+    let decisions = |view: &api::InvoiceAnswers| view.history.iter()
+        .map(|entry| (entry.from_postman, entry.delivery(), entry.saved_decision.as_ref().unwrap().approval())).collect::<Vec<_>>();
+    let both = [(true, api::AnswerDelivery::NotSent, Approved), (false, api::AnswerDelivery::NotFound, Rejected)];
+    assert_eq!(decisions(&kept), both);
+    assert_eq!(kept.history[0].created_at, OLD);
+
+    // Listed again as before, after a change of the row, and without a time.
+    for (approval_at, updated_at) in [(Some(OLD), OLD), (Some(OLD), "2026-12-01T10:00:00Z"), (None, "2026-12-02T10:00:00Z")] {
+        look(&db, Some(Approval::Approved), approval_at, updated_at).await;
+        assert_eq!(counted(&db).await, (0, 1, Rejected));
+        assert!(Invoice::load(&db, &input).await.unwrap().journal.rejected());
+        let view = IPOSTAR_TRANSPORT.scope(emptied, open(&db, &input, true, None)).await.unwrap();
+        assert_eq!(view.decision.as_ref().unwrap().approval(), Rejected);
+        assert_eq!(decisions(&view), both);
+        assert_eq!(counted(&db).await, (0, 1, Rejected));
+    }
+    let later = IPOSTAR_TRANSPORT.scope(decided_later, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(decisions(&later), both);
+    let decision = later.decision.unwrap();
+    assert_eq!((decision.approval(), decision.decided_at.as_str()), (Approved, "2099-01-01T10:00:00Z"));
+    assert_eq!(counted(&db).await, (0, 0, Approved));
 }
 
 #[sqlx::test(migrations = false)]
