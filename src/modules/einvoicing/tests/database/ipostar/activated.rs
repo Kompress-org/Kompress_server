@@ -32,11 +32,10 @@ async fn an_activated_sandbox_account_lets_its_tries_go_and_is_connected_once_mo
     configure(&db, sender, "saved").await;
     let date = today();
     let doc = invoice(&db, sender, sender, "LIVE-1", date, Case::Single, invoices::Validator::Fixture).await;
-    let send = || service::send_document(&db, &api::SendDocumentRequest {
+    let sent = digital_postman::IPOSTAR_TRANSPORT.scope(trial, service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
         xml_sha256: doc.check.xml_sha256.clone(),
-    }, Some(actor), date);
-    let sent = digital_postman::IPOSTAR_TRANSPORT.scope(trial, send()).await.unwrap().delivery.unwrap();
+    }, Some(actor), date)).await.unwrap().delivery.unwrap();
     assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
 
     let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();

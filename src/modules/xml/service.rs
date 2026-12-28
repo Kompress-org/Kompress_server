@@ -163,7 +163,7 @@ pub(crate) async fn export_record_on(
     record_id: i64,
 ) -> Result<(String, i64), Status> {
     let (_, template) = mapping_on(connection, schema_id, mapping).await?;
-    let exported = render_record_on(connection, &template, record_id).await?;
+    let exported = export_template_on(connection, schema_id, &template, record_id).await?;
     Ok((exported.xml, exported.table_id))
 }
 

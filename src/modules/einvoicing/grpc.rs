@@ -219,7 +219,7 @@ impl Einvoicing for EinvoicingService {
         let mut entries = storage::accounts(&mut tx, schema, request.get_ref().include_history).await?;
         for (channel, account) in &mut entries {
             let features = channel.protocol.postman().capabilities();
-            if !channel.disabled && (features.credit || features.notifications) {
+            if !channel.disabled && features.credit {
                 account.may_read_account = rbac::may_manage_area(&role, rbac::area::TABLE)?
                     || rbac::authorize_catalogue_read_on(&mut tx, &role, channel.table_id).await.is_ok();
             }
