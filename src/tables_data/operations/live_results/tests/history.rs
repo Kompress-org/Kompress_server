@@ -207,6 +207,69 @@ pub(super) async fn editor(f: &Fixture) -> Uuid {
     actor
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn payment_refusal_uses_only_readable_invoice_display_columns(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    for (table, columns, display) in [
+        ("firms", vec![column("Name", "text")], vec!["Name"]),
+        ("buyers", vec![column("Firm", "link(firms)")], vec!["Firm"]),
+        (
+            "invoices",
+            vec![column("Buyer", "link(buyers)"), column("Number", "text"), column("Direction", "text")],
+            vec!["Number", "Buyer", "Direction"],
+        ),
+    ] {
+        post_table_definition(&f.pool, PostTableDefinitionRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            columns,
+            row_display_columns: display.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    f.define("payments", vec![column("Invoice", "link(invoices)")]).await;
+    let firm = f.insert("firms", vec![("Name", text("Acme"))]).await;
+    let buyer = f.insert("buyers", vec![("Firm", link(firm))]).await;
+    let invoice = f.insert("invoices", vec![
+        ("Buyer", link(buyer)), ("Number", text("1508")), ("Direction", text("outgoing")),
+    ]).await;
+    let payment = f.insert("payments", vec![("Invoice", link(invoice))]).await;
+    let selected = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "payments".into(), id: payment,
+    }).await.unwrap();
+    let label = selected.resolved_links["Invoice"].saved.as_ref().unwrap().row_display_values.join(" ");
+    assert_eq!(label, "1508 Acme outgoing");
+    let actor = editor(&f).await;
+    let refusal = async || {
+        delete_table_data(&f.pool, DeleteTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "invoices".into(),
+            record_id: invoice,
+            expected_revision: f.revision("invoices", invoice).await,
+        }, &f.indexer, Some(actor)).await.unwrap_err()
+    };
+    let error = refusal().await;
+    assert!(error.message().contains(label.as_str()), "{error}");
+    assert!(error.message().contains("payments") && error.message().contains(&payment.to_string()));
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'read'")
+        .execute(&f.pool).await.unwrap();
+    for table in ["invoices", "payments", "buyers"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
+            .bind(rbac::table_object(PROFILE, table)).execute(&f.pool).await.unwrap();
+        rbac::reload(&f.pool).await.unwrap();
+        let error = refusal().await;
+        if table == "invoices" {
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-has-lookup-references");
+            assert!(!error.message().contains("payments"));
+        } else {
+            assert!(error.message().contains("1508 outgoing"), "{error}");
+        }
+        assert!(!error.message().contains("Acme"));
+    }
+}
+
 async fn review(f: &Fixture, actor: Uuid, id: i64, order: i64) {
     let link = cell(Kind::Link(LinkValue {
         id: order,

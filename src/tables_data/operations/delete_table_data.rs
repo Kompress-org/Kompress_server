@@ -228,7 +228,7 @@ async fn delete_table_data_attempt_with_transaction(
             return Ok(DeleteTableDataResponse { success: false });
         }
         return Err(super::row_versioning::lookup_refusal(
-            &mut tx, db_pool, &resolved, request.record_id, actor_id,
+            &mut tx, &resolved, request.record_id, actor_id,
         ).await?);
     }
     if super::row_versioning::row_version_has_references(
