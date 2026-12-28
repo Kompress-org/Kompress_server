@@ -22,6 +22,8 @@ const RESERVED_DATABASES: [&str; 3] = ["postgres", "template0", "template1"];
 /// One page of the desktop sends about ten requests at once. The rest is for
 /// other people and for saves that wait for each other.
 const DEFAULT_MAX_CONNECTIONS: u32 = 20;
+/// For work that nobody waits for, see [`background_pool`].
+const BACKGROUND_CONNECTIONS: u32 = 4;
 /// How long a statement waits for somebody else's change. Then the person is
 /// told to try again, see `error::internal`.
 const LOCK_WAIT: &str = "5s";
@@ -266,6 +268,16 @@ pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error>
         .await
 }
 
+/// Separate connections for work that nobody waits for, such as the search
+/// index, following invoices and downloads. It can never take the connections of
+/// a person, and it goes on when those are all in use.
+pub(crate) fn background_pool(config: &DatabaseConfig) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(BACKGROUND_CONNECTIONS)
+        .acquire_timeout(CONNECTION_WAIT)
+        .connect_lazy_with(config.connect_options())
+}
+
 pub async fn check_connection(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT 1").execute(pool).await?;
     Ok(())
@@ -459,6 +471,24 @@ mod tests {
         assert!(refused.message().starts_with("Another change"), "{}", refused.message());
         drop((first, second));
         served.close().await;
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn background_work_and_people_do_not_take_each_others_connections(pool: PgPool) {
+        let config = test_config(&pool, 1).await;
+        let (served, background) = (create_pool(&config).await.unwrap(), background_pool(&config));
+        let person = served.acquire().await.unwrap();
+        check_connection(&background).await.unwrap();
+        let mut jobs = Vec::new();
+        for _ in 0..BACKGROUND_CONNECTIONS {
+            jobs.push(background.acquire().await.unwrap());
+        }
+        assert!(background.try_acquire().is_none());
+        drop(person);
+        check_connection(&served).await.unwrap();
+        drop(jobs);
+        served.close().await;
+        background.close().await;
     }
 
     #[test]
