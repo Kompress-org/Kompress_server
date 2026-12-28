@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use common::proto::kompress::common::{RecordWarning, UncheckedWarnings, record_warning};
+use futures::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
@@ -205,7 +206,10 @@ pub(in crate::modules::einvoicing) async fn recheck(
         {
             continue;
         }
-        let asked = tokio::time::timeout(PATIENCE, ask(db, &profile, &name, &remote))
+        // Boxed, or the writers below are nested too deep for the review that waits here.
+        let answer: BoxFuture<'_, Result<bool, Status>> =
+            Box::pin(ask(db, &profile, &name, &remote));
+        let asked = tokio::time::timeout(PATIENCE, answer)
             .await
             .unwrap_or(Ok(false));
         if !matches!(asked, Ok(true)) {

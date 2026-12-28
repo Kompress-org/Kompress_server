@@ -313,6 +313,7 @@ impl Sale {
                 channel: CHANNEL.into(),
                 record_id: draft.record_id,
                 xml_sha256: check.xml_sha256,
+                ..Default::default()
             },
             Some(actor),
             today(),
