@@ -349,7 +349,8 @@ async fn received_list_uses_snapshots_and_readable_earlier_imports(pool: sqlx::P
              import_id = CASE WHEN provider_document_id = 'old' THEN $2::bigint END
          WHERE channel_id = $1 AND provider_document_id <> 'new'",
     ).bind(channel.id).bind(import).execute(&mut *connection).await.unwrap();
-    let mut page = storage::received_page(&mut connection, storage::History::Channel(channel.id), None, 10).await.unwrap();
+    let ids = sqlx::query_scalar::<_, i64>("SELECT id FROM e_inbox").fetch_all(&mut *connection).await.unwrap();
+    let mut page = storage::received_documents(&mut connection, &ids).await.unwrap();
     drop(connection);
     assert_eq!(page.len(), 3);
     assert!(page[2].supplier_name.is_empty());

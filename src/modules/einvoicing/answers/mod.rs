@@ -1,6 +1,7 @@
 //! A buyer's answer belongs to one settled invoice and its original account.
 mod history;
 mod rules;
+mod states;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,8 @@ use store::Invoice;
 use api::InvoiceHistoryRead as HistoryRead;
 use tonic::{Code, Status};
 use uuid::Uuid;
+
+pub(super) use states::{DECISION, rejected as rejected_sql};
 
 pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-invoice-answer-invalid")

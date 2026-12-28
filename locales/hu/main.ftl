@@ -3655,6 +3655,10 @@ server-postman-pdf-size = A PDF mérete meghaladja a { $limit } MiB mérethatár
 server-postman-pdf-unreadable = Nem sikerült megnyitni a PDF dokumentumot. Próbálja újra később.
 server-postman-pdf-missing = A bizonylat nem tartalmaz beágyazott PDF dokumentumot. Válassza az előállított PDF dokumentumot.
 server-postman-downloads-unsupported = Ennél a digitális postásnál nem érhetők el a letöltési előzmények.
+server-inbox-dates = Adjon meg érvényes dátumokat. Az első nem lehet későbbi az utolsónál.
+server-inbox-text = Erre a szövegre nem lehet keresni. Írja be a szállító nevének egy részét, a számot vagy a Peppol azonosítót.
+server-inbox-view = Válasszon a fogadott bizonylatok felkínált nézetei közül.
+server-inbox-review = Az importálásra váró bizonylatok megtekintéséhez válasszon kapcsolatot a fogadott számlákhoz.
 
 server-postman-test-only = Tesztelési számlák hozzáadásához használjon tesztfiókot.
 server-postman-test-size = Válasszon legfeljebb { $limit } MB méretű számlafájlt.

@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{answers, archive, local_validation, postman, presets, printed, providers, received, service, storage};
+use super::{answers, archive, local_validation, postman, presets, printed, providers, received, received_list, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -578,10 +578,12 @@ impl Einvoicing for EinvoicingService {
         request: Request<ListReceivedDocumentsRequest>,
     ) -> Result<Response<ListReceivedDocumentsResponse>, Status> {
         let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ)
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let mut page = service::list_received(&self.db_pool, input).await?;
+        let timezone = load_user_table_preferences(&self.db_pool, actor).await?.timezone;
+        let reader = received_list::Reader { role: &role, timezone: &timezone };
+        let mut page = received_list::page(&self.db_pool, &reader, input).await?;
         storage::report_links(&self.db_pool, &role, &mut page.documents).await?;
         Ok(Response::new(page))
     }

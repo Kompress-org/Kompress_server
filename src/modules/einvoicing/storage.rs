@@ -1500,13 +1500,14 @@ fn credit_guidance_retains_the_original_refusal_and_delay() {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum History {
     Profile(i64),
     Channel(i64),
 }
 
 impl History {
-    fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
+    pub(super) fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
         match self {
             Self::Profile(id) => query.push("schema_id = ").push_bind(id),
             Self::Channel(id) => query.push("channel_id = ").push_bind(id),
@@ -2035,21 +2036,15 @@ pub(super) async fn received_summary(
     Ok(current_documents(connection, &[row]).await?.remove(0))
 }
 
-/// Up to `limit` received documents older than `before_id` (any when None),
-/// newest first.
-pub(super) async fn received_page(
+/// The chosen documents, newest first.
+pub(super) async fn received_documents(
     connection: &mut PgConnection,
-    history: History,
-    before_id: Option<i64>,
-    limit: i64,
+    ids: &[i64],
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(format!("SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE "));
-    history.filter(&mut query);
-    if let Some(id) = before_id {
-        query.push(" AND id < ").push_bind(id);
-    }
-    query.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
-    let rows = query.build().fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE id = ANY($1) ORDER BY id DESC"
+    )))
+    .bind(ids).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     current_documents(connection, &rows).await
 }
 

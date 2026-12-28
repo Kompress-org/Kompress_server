@@ -3655,6 +3655,10 @@ server-postman-pdf-size = This PDF exceeds { $limit } MiB. Open it in the provid
 server-postman-pdf-unreadable = The PDF could not be opened. Try again later.
 server-postman-pdf-missing = There is no embedded PDF. Choose the generated PDF.
 server-postman-downloads-unsupported = This postman does not provide download history.
+server-inbox-dates = Enter valid dates. The first one must not be later than the last one.
+server-inbox-text = This text can not be searched. Type part of the supplier’s name, the number or the Peppol ID.
+server-inbox-view = Choose one of the offered views of received documents.
+server-inbox-review = Choose a connection for received invoices to see what waits for import.
 
 server-postman-test-only = Use a sandbox account to add test invoices.
 server-postman-test-size = Choose an invoice file up to { $limit } MB.

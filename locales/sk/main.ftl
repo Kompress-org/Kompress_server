@@ -3655,6 +3655,10 @@ server-postman-pdf-size = Veľkosť PDF presahuje { $limit } MiB. Otvorte ho na 
 server-postman-pdf-unreadable = PDF sa nepodarilo otvoriť. Skúste to neskôr.
 server-postman-pdf-missing = Doklad neobsahuje vložené PDF. Vyberte vytvorené PDF.
 server-postman-downloads-unsupported = Tento digitálny poštár neposkytuje históriu sťahovania.
+server-inbox-dates = Zadajte platné dátumy. Prvý nesmie byť neskorší ako posledný.
+server-inbox-text = Tento text sa nedá vyhľadať. Napíšte časť názvu dodávateľa, číslo alebo Peppol ID.
+server-inbox-view = Vyberte jedno z ponúkaných zobrazení prijatých dokladov.
+server-inbox-review = Ak chcete vidieť, čo čaká na import, vyberte prepojenie pre prijaté faktúry.
 
 server-postman-test-only = Na pridávanie testovacích faktúr použite testovací účet.
 server-postman-test-size = Vyberte súbor s faktúrou do { $limit } MB.

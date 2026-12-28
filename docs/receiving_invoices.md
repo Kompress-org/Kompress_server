@@ -30,6 +30,17 @@ Right after a document is finished, Kompress saves its readable PDF and the netw
 
 A saved file is shown without the postman, its key or a connection to the internet, also after the postman was changed. Its checksum is compared every time. A damaged copy is refused. A person who opens a file that is not saved yet gets it from the postman and it is kept. If you choose the supplier’s own or the generated PDF, you get the saved one only when it is that one. Documents of a previous postman are copied as long as its connection can still be used. The original XML and the archive entry are kept in any case.
 
+## Search and views
+
+Search finds a part of the supplier’s name, the number or the sender’s participant ID. Capital letters and accents make no difference, `zeleziarne` finds `Železiarne`. The signs `%` and `_` are ordinary characters. The dates are whole days of receipt in the time zone set in your own profile.
+
+- **To import** holds what still waits in the review of at least one of the connections for received documents, by the same rule and with the same rights as the review itself. Each document is counted once. Rejected documents are left out.
+- **To approve** holds finished documents whose newest decision is still open.
+- **Rejected** holds documents rejected by the decision or by an answer to the supplier.
+- **Problems** holds documents that were not fetched, not finished or not taken by the received tables.
+
+A document can be in more than one view. For example, an invoice the received tables refused can still wait for approval.
+
 ## Links and importing again
 
 The received mappings look up the seller and buyer by electronic address
