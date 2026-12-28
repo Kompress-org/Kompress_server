@@ -110,15 +110,19 @@ impl Invoice {
                 return Ok(account_state(self.problem));
             }
         };
-        match provider.invoice_decision(&self.remote, self.search.as_deref()).await {
-            Ok(Some(told)) => {
+        let told = provider.invoice_decision(&self.remote, self.search.as_deref()).await;
+        // Without the content and outside the approvals nobody can ever decide
+        // about the document there. It is as good as gone, only its row is left.
+        let emptied = matches!(&told, Ok(Some(told)) if told.content_deleted && told.approval.is_none());
+        match told {
+            Ok(Some(told)) if !emptied => {
                 self.content_deleted = told.content_deleted;
                 next.tell(told);
             }
             // The saved decision stays and is shown, but it may be an old one.
             // Nothing is offered until the present one is known.
             told => {
-                let gone = missing && provider.lacks_document(&self.remote).await;
+                let gone = emptied || (missing && provider.lacks_document(&self.remote).await);
                 // Nobody will ever tell what became of a lost decision.
                 if gone && next.pending_decision.is_some_and(|id| !sending::active(id)) {
                     next.pending_decision = None;

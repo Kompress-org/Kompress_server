@@ -146,9 +146,10 @@ impl Ipostar<'_> {
             .into_iter()
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
-                // Of a document without its content only the row waits.
+                // Only the row is left of a document without its content. That it waits, or that
+                // it is outside the approvals, takes back nothing known before.
                 approval: document.approval.filter(|approval| {
-                    *approval != Some(Approval::Pending)
+                    matches!(approval, Some(Approval::Approved | Approval::Rejected))
                         || document.content_deleted.as_ref().and_then(Value::as_bool) != Some(true)
                 }),
                 // An unreadable time is as good as none and must not stop the receive.

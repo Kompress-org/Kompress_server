@@ -1382,6 +1382,43 @@ async fn a_document_lost_while_deciding_is_decided_here(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_deleted_invoice_outside_the_approvals_is_decided_here(pool: PgPool) {
+    use api::ProviderApproval::{Approved, Rejected, Unspecified};
+    // The row is still in the list. Nothing may be sent about it.
+    fn emptied(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        assert!(body.is_none(), "{path}");
+        match path {
+            "/api/v1/inbox" => (StatusCode::OK, json!({"documents":[
+                {"id":73,"approval":null,"approval_at":null,"content_deleted":true}
+            ]}).to_string()),
+            "/api/v1/account" | "/api/v1/inbox/73/responses" => reply(path, body),
+            _ => panic!("unexpected route {path}"),
+        }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(emptied, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert_eq!((view.state(), view.can_decide), (State::NotFound, true));
+        assert!(view.allowed.is_empty() && view.problem.is_none());
+        assert_eq!(counted(&db).await, (0, 0, Unspecified));
+        let unsent = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
+        assert_eq!((unsent.state(), unsent.history.len()), (State::NotFound, 0));
+
+        for (status, expected) in [(AnswerStatus::Rejected, (0, 1, Rejected)), (AnswerStatus::Accepted, (0, 0, Approved))] {
+            let view = open(&db, &input, true, None).await.unwrap();
+            let decide = Confirmation { answer: draft(status), notify_supplier: false, ..accept(&view, actor) };
+            let kept = open(&db, &input, true, Some(decide)).await.unwrap();
+            assert_eq!((kept.state(), kept.can_decide), (State::NotFound, true));
+            let entry = kept.history.last().unwrap();
+            assert_eq!((entry.delivery(), entry.saved_decision.as_ref()), (api::AnswerDelivery::NotFound, kept.decision.as_ref()));
+            assert_eq!(counted(&db).await, expected);
+            look(&db, None, None, "2026-12-01T10:00:00Z").await;
+            assert_eq!(counted(&db).await, expected);
+        }
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn nothing_is_kept_while_the_postman_may_still_have_the_document(pool: PgPool) {
     fn failing<const HTTP: u16>(path: &str, body: Option<&str>) -> (StatusCode, String) {
         match path {
