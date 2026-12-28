@@ -2,7 +2,7 @@
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
-use super::super::{archive, provider_failed, provider_status, received, service};
+use super::super::{archive, provider_failed, provider_status, received, received_list, service};
 use super::{changed, problem::Problem, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -347,25 +347,26 @@ async fn checkpoint_attempt<'a>(
         if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
             extra["downloadState"] = serde_json::json!(item.download_state);
         }
-        let state = sqlx::query_as::<_, (Option<i32>, jiff_sqlx::Timestamp, serde_json::Value)>(
+        let state = sqlx::query_as::<_, (i64, Option<i32>, jiff_sqlx::Timestamp, serde_json::Value)>(
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE COALESCE($4, provider_approval) END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
-             RETURNING provider_approval, provider_updated_at, jsonb_build_object(
-                 'invoiceWarnings', metadata->'invoiceWarnings', 'senderMismatch', metadata->'senderMismatch'
-             )",
+             RETURNING id, provider_approval, provider_updated_at, metadata",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
         .bind(item.approval.map(|told| approval(told) as i32)).bind(at.to_sqlx())
         .bind(extra)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
-        let Some((approval, updated, warnings)) = state else {
+        let Some((id, approval, updated, metadata)) = state else {
             complete = false;
             continue;
         };
-        decisions.push((item.id.as_str(), approval, updated.to_jiff(), warnings));
+        if let Some(at) = received::receipt_time(&metadata) {
+            received_list::details::note_receipt(&mut tx, id, at).await?;
+        }
+        decisions.push((item.id.as_str(), approval, updated.to_jiff(), metadata));
     }
     if complete
         && let Some(next) = next

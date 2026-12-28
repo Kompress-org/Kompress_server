@@ -975,6 +975,10 @@ pub(crate) async fn receive_documents(
     let received = postman::inbox::receive(
         db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Everything,
     ).await;
+    // Copying their files is work of its own. The receive neither waits for it nor learns how it ended.
+    if received.as_ref().is_ok_and(|received| received.received_count > 0) {
+        super::received_files::background::wake();
+    }
     // Only a durable feed is also read by itself, so only there somebody has
     // to learn later that nothing arrives any more.
     if !channel.protocol.postman().capabilities().durable_cursor {

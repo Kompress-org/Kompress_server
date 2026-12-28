@@ -134,7 +134,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 pub(super) mod database {
     mod details;
     mod document_types;
-    mod ipostar;
+    pub(in crate::modules::einvoicing) mod ipostar;
     mod local_gate;
     mod self_billing;
 

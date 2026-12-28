@@ -25,6 +25,13 @@ pub(super) struct Header {
     pub total: Option<IsoMoney>,
 }
 
+/// Issued by the customer in our name, so the supplier in it is our own firm.
+pub(super) fn self_billed(document: &crate::modules::xml::XmlElement) -> bool {
+    use super::presets::DocumentType;
+    matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
+        | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
+}
+
 /// Read all three fields together when keeping the original, before an
 /// import can fail. The stored amount keeps the supplier's decimal scale.
 pub(super) fn header(xml: &str) -> Header {

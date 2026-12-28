@@ -19,6 +19,7 @@ pub(super) mod pdf;
 pub(super) mod sandbox;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
+pub(super) use tracking::poll::Backoff;
 
 #[cfg(test)]
 pub(super) use tracking::{apply_test_transfer, poll::poll, sync};

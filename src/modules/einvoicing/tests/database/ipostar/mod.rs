@@ -35,7 +35,7 @@ mod printed;
 mod receiving;
 mod registered;
 
-const PROFILE: &str = "global";
+pub(in crate::modules::einvoicing) const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";
 
 fn checked<T, E: std::fmt::Display>(step: &str, result: Result<T, E>) -> T {
@@ -46,13 +46,13 @@ fn today() -> Date {
     Timestamp::now().in_tz("Europe/Bratislava").unwrap().date()
 }
 
-async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
+pub(in crate::modules::einvoicing) async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
     import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
     (db, writer.actor)
 }
 
-async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
+pub(in crate::modules::einvoicing) async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
     let channel = api::Channel {
         profile_name: PROFILE.into(),
         name: CHANNEL.into(),

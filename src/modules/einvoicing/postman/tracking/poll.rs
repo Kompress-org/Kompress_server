@@ -10,14 +10,14 @@ use crate::modules::{einvoicing, xml};
 // Configuration saves (including key rotation) advance updated_at. Cursor
 // checkpoints and account probes leave it alone. Never cache the credentials.
 #[derive(Clone, Copy)]
-pub(in crate::modules::einvoicing::postman) struct Backoff {
-    pub(in crate::modules::einvoicing::postman) revision: Timestamp,
+pub(in crate::modules::einvoicing) struct Backoff {
+    pub(in crate::modules::einvoicing) revision: Timestamp,
     failed_at: Timestamp,
     delay: SignedDuration,
 }
 
 impl Backoff {
-    pub(in crate::modules::einvoicing::postman) fn failed(previous: Option<Self>, revision: Timestamp, now: Timestamp) -> Self {
+    pub(in crate::modules::einvoicing) fn failed(previous: Option<Self>, revision: Timestamp, now: Timestamp) -> Self {
         let delay = previous.filter(|last| last.revision == revision)
             .map_or(SignedDuration::from_secs(60), |last| {
                 (last.delay + last.delay).min(SignedDuration::from_hours(4))
@@ -26,14 +26,14 @@ impl Backoff {
     }
 
     /// A pause the postman asked for is kept in full and not much longer.
-    pub(in crate::modules::einvoicing::postman) fn no_sooner(mut self, until: Option<Timestamp>) -> Self {
+    pub(in crate::modules::einvoicing) fn no_sooner(mut self, until: Option<Timestamp>) -> Self {
         if let Some(until) = until {
             self.delay = until.duration_since(self.failed_at).max(SignedDuration::from_secs(60));
         }
         self
     }
 
-    pub(in crate::modules::einvoicing::postman) fn waiting(self, now: Timestamp) -> bool {
+    pub(in crate::modules::einvoicing) fn waiting(self, now: Timestamp) -> bool {
         now.duration_since(self.failed_at) < self.delay
     }
 }
@@ -174,14 +174,18 @@ pub(in crate::modules::einvoicing) async fn poll(
     Ok(())
 }
 
-/// Follows sent invoices and brings in received ones. A long catch-up of the
-/// inbox must not hold up the news about what was sent.
+/// Follows sent invoices, brings in received ones and copies their files. A
+/// long catch-up of the inbox must not hold up the news about what was sent.
 pub(crate) fn spawn_tracking(
     db: DatabaseContext,
     indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::join!(follow(&db), super::super::inbox::background::run(&db, &indexer));
+        tokio::join!(
+            follow(&db),
+            super::super::inbox::background::run(&db, &indexer),
+            einvoicing::received_files::background::run(&db),
+        );
     })
 }
 
