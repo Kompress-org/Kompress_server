@@ -2770,6 +2770,7 @@ pub(super) mod database {
             channel: CHANNEL.into(),
             page_size,
             before_id,
+            ..Default::default()
         };
         let first = service::list_received(&db, &page(2, 0)).await.unwrap();
         assert_eq!(ids(&first.documents), ["in-4", "in-3"]);
