@@ -652,7 +652,12 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     assert!(!exported.blueprint_json.contains("Company source"));
     assert_no_register_lists(&pool, "global", 1).await;
     // A global table the destination does not have yet, so the import creates it.
-    let blueprint_json = exported.blueprint_json.replace("partners", "suppliers");
+    let mut blueprint: serde_json::Value =
+        serde_json::from_str(&exported.blueprint_json.replace("partners", "suppliers")).unwrap();
+    let suppliers = blueprint["tables"].as_array().unwrap().iter().position(|table| table["name"] == "suppliers").unwrap();
+    // What stays in the file when only the list is taken out of a rule.
+    blueprint["tables"][suppliers]["validations"] = serde_json::json!([{ "column": "Company source", "changes": {} }]);
+    let blueprint_json = blueprint.to_string();
     let plan = server::table_definition::plan_profile_blueprint_import(
         &db,
         td::PlanProfileBlueprintImportRequest {
@@ -1151,6 +1156,19 @@ async fn year_blueprint_reuses_global_adresar_with_old_register_choices(pool: Pg
         target_profile_name: "next_year".into(), blueprint_json: external.to_string(), ..Default::default()
     }).await.unwrap_err();
     assert!(error.message().contains("Zakazka.Firma source"));
+
+    let mut old: serde_json::Value = serde_json::from_str(&blueprint_json).unwrap();
+    let directory = old["tables"].as_array().unwrap().iter().position(|table| table["name"] == "adresar").unwrap();
+    old["tables"][directory]["validations"] = serde_json::json!([{ "column": "Firma source", "changes": {
+        "allowed_values": { "values": ["sk", "international", "manual"], "allow_empty": true, "case_insensitive": false }
+    } }]);
+    let error = server::table_definition::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: "next_year".into(), blueprint_json: old.to_string(), ..Default::default()
+    }).await.unwrap_err();
+    assert!(error.message().contains("adresar.Firma source"));
+    // Only the list is taken out, as the refusal asks. The empty rule stays in the file.
+    old["tables"][directory]["validations"][0]["changes"].as_object_mut().unwrap().remove("allowed_values");
+    let blueprint_json = old.to_string();
 
     let plan = server::table_definition::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
         target_profile_name: "next_year".into(), blueprint_json: blueprint_json.clone(), ..Default::default()

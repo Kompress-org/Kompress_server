@@ -324,6 +324,13 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     }
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
+    // A rule without a change or a lock says nothing, and export leaves it
+    // out. One left over from editing the file must not count as a difference.
+    for validations in blueprint.tables.iter_mut().map(|table| &mut table.validations)
+        .chain(blueprint.module_tables.iter_mut().map(|table| &mut table.validations))
+    {
+        validations.retain(|rule| rule.locked || !rule.changes.is_empty());
+    }
     for table in &mut blueprint.tables {
         validate_declaration_columns(table)?;
         table.validations.sort_by_key(|rule| canonical_alias(&rule.column));
@@ -4659,7 +4666,7 @@ mod tests {
             ],
         }));
         let clean = blueprint(vec![invoices, orders, directory]);
-        assert!(parse(&clean).is_ok());
+        let parsed = parse(&clean).unwrap();
         for (index, column) in [(2, "Origin"), (1, "Firma source"), (1, "Direct"), (0, "Company source"), (0, "Twice")] {
             let mut named = clean.clone();
             named.tables[index].option_aliases.insert(column.into(), vec![OptionAliasContract {
@@ -4672,14 +4679,25 @@ mod tests {
                     "values": ["sk"], "allow_empty": true, "case_insensitive": false
                 }))]),
             });
-            for invalid in [named, restricted] {
+            for mut invalid in [named, restricted] {
                 let error = parse(&invalid).unwrap_err();
                 assert_eq!(error.code(), tonic::Code::InvalidArgument);
                 assert!(error.message().contains(&format!("{}.{column}", invalid.tables[index].name)));
                 assert!(error.message().contains("option_aliases"));
                 assert!(error.message().contains("allowed_values"));
+                // Doing exactly what the message says leaves nothing behind.
+                invalid.tables[index].option_aliases.remove(column);
+                for rule in &mut invalid.tables[index].validations {
+                    rule.changes.remove("allowed_values");
+                }
+                assert_eq!(parse(&invalid).unwrap(), parsed);
             }
         }
+        let mut locked = clean;
+        locked.tables[2].validations.push(ValidationDeclaration {
+            column: "Origin".into(), locked: true, changes: Default::default(),
+        });
+        assert_eq!(parse(&locked).unwrap().tables[2].validations, locked.tables[2].validations);
     }
 
     #[test]
