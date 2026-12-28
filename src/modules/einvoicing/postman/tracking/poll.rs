@@ -10,14 +10,14 @@ use crate::modules::{einvoicing, xml};
 // Configuration saves (including key rotation) advance updated_at. Cursor
 // checkpoints and account probes leave it alone. Never cache the credentials.
 #[derive(Clone, Copy)]
-pub(super) struct Backoff {
-    pub(super) revision: Timestamp,
+pub(in crate::modules::einvoicing::postman) struct Backoff {
+    pub(in crate::modules::einvoicing::postman) revision: Timestamp,
     failed_at: Timestamp,
     delay: SignedDuration,
 }
 
 impl Backoff {
-    pub(super) fn failed(previous: Option<Self>, revision: Timestamp, now: Timestamp) -> Self {
+    pub(in crate::modules::einvoicing::postman) fn failed(previous: Option<Self>, revision: Timestamp, now: Timestamp) -> Self {
         let delay = previous.filter(|last| last.revision == revision)
             .map_or(SignedDuration::from_secs(60), |last| {
                 (last.delay + last.delay).min(SignedDuration::from_hours(4))
@@ -25,7 +25,7 @@ impl Backoff {
         Self { revision, failed_at: now, delay }
     }
 
-    pub(super) fn waiting(self, now: Timestamp) -> bool {
+    pub(in crate::modules::einvoicing::postman) fn waiting(self, now: Timestamp) -> bool {
         now.duration_since(self.failed_at) < self.delay
     }
 }
@@ -166,21 +166,30 @@ pub(in crate::modules::einvoicing) async fn poll(
     Ok(())
 }
 
-pub(crate) fn spawn_tracking(db: DatabaseContext) -> tokio::task::JoinHandle<()> {
+/// Follows sent invoices and brings in received ones. A long catch-up of the
+/// inbox must not hold up the news about what was sent.
+pub(crate) fn spawn_tracking(
+    db: DatabaseContext,
+    indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut schedule = Schedule::default();
-        let mut next_retry = Instant::now();
-        loop {
-            sleep(Duration::from_secs(10)).await;
-            let retry = Instant::now() >= next_retry;
-            if retry {
-                next_retry = Instant::now() + Duration::from_secs(60);
-            }
-            if let Err(error) = poll(&db, &mut schedule, retry).await {
-                tracing::warn!(?error, "Could not list iPoštár deliveries");
-            }
-        }
+        tokio::join!(follow(&db), super::super::inbox::background::run(&db, &indexer));
     })
+}
+
+async fn follow(db: &DatabaseContext) {
+    let mut schedule = Schedule::default();
+    let mut next_retry = Instant::now();
+    loop {
+        sleep(Duration::from_secs(10)).await;
+        let retry = Instant::now() >= next_retry;
+        if retry {
+            next_retry = Instant::now() + Duration::from_secs(60);
+        }
+        if let Err(error) = poll(db, &mut schedule, retry).await {
+            tracing::warn!(?error, "Could not list iPoštár deliveries");
+        }
+    }
 }
 
 #[cfg(test)]

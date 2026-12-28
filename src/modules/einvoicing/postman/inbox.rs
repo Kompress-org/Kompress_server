@@ -122,10 +122,39 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::modules::einvoicing) enum Fetch {
-    Page,
+    Everything,
+    /// Also proves that nothing is left behind.
     BeforeSwitch,
 }
 
+/// The first of a long catch-up are enough to show. The list pages the rest.
+const SHOWN: usize = 100;
+
+fn add(total: &mut api::ReceiveDocumentsResponse, page: api::ReceiveDocumentsResponse) {
+    total.received_count += page.documents.len() as u32;
+    let room = SHOWN.saturating_sub(total.documents.len());
+    total.documents.extend(page.documents.into_iter().take(room));
+    total.failures = page.failures;
+    total.has_more = page.has_more;
+    if !page.warning_notice.is_empty() {
+        total.warning_notice = page.warning_notice;
+    }
+}
+
+#[test]
+fn a_long_catch_up_counts_everything_and_shows_the_first_hundred() {
+    let page = |more| api::ReceiveDocumentsResponse {
+        documents: vec![api::ReceivedDocument::default(); 70], has_more: more, ..Default::default()
+    };
+    let mut total = api::ReceiveDocumentsResponse::default();
+    add(&mut total, api::ReceiveDocumentsResponse { warning_notice: "Later".into(), ..page(true) });
+    assert!(total.has_more);
+    add(&mut total, page(false));
+    assert_eq!((total.received_count, total.documents.len(), total.has_more), (140, 100, false));
+    assert_eq!(total.warning_notice, "Later");
+}
+
+/// Takes every page. A page's cursor is saved only after the page is done.
 pub(in crate::modules::einvoicing) async fn receive(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -148,6 +177,7 @@ pub(in crate::modules::einvoicing) async fn receive(
         fetch,
     };
     let mut seen = std::collections::BTreeSet::new();
+    let mut total = api::ReceiveDocumentsResponse::default();
     loop {
         inbox.current().await?;
         let mut response = api::ReceiveDocumentsResponse::default();
@@ -158,8 +188,8 @@ pub(in crate::modules::einvoicing) async fn receive(
             .bind(schema_id).bind(channel.id)
             .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
             if !seen.insert(cursor.clone()) {
-                response.has_more = true;
-                return Ok(response);
+                total.has_more = true;
+                return Ok(total);
             }
             let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
             // Receive the whole page before an optional detail can use up the request budget.
@@ -187,20 +217,25 @@ pub(in crate::modules::einvoicing) async fn receive(
                     }
                 }
             }
-            checkpoint(db, schema_id, channel, cursor.as_deref(), &page, writer.actor, &mut response).await?;
+            match checkpoint(db, schema_id, channel, cursor.as_deref(), &page, writer.user(), &mut response).await {
+                // Another receive finished this page first. Go on from its cursor.
+                Err(error) if error.code() == tonic::Code::Aborted => {
+                    add(&mut total, response);
+                    continue;
+                }
+                saved => saved?,
+            }
         } else {
             // Acknowledgements change the listing. Restart from its head for the
-            // next batch and refuse to switch if the provider makes no progress.
+            // next batch and stop if the provider makes no progress.
             let waiting = provider.waiting(&channel.participant_id).await.map_err(provider_status)?;
             response.has_more = waiting.has_more;
-            if fetch == Fetch::BeforeSwitch {
-                match waiting.items.first() {
-                    Some(id) if seen.insert(Some(id.clone())) => response.has_more = true,
-                    None if !waiting.has_more => {}
-                    _ => {
-                        response.has_more = true;
-                        return Ok(response);
-                    }
+            match waiting.items.first() {
+                Some(id) if seen.insert(Some(id.clone())) => response.has_more |= fetch == Fetch::BeforeSwitch,
+                None if !waiting.has_more => {}
+                _ => {
+                    total.has_more = true;
+                    return Ok(total);
                 }
             }
             for id in waiting.items {
@@ -212,10 +247,12 @@ pub(in crate::modules::einvoicing) async fn receive(
             // is a stale request, even if it happened while processing one item.
             inbox.current().await?;
             response.has_more = true;
-            return Ok(response);
+            add(&mut total, response);
+            return Ok(total);
         }
-        if fetch == Fetch::Page || !response.has_more {
-            return Ok(response);
+        add(&mut total, response);
+        if !total.has_more {
+            return Ok(total);
         }
     }
 }
@@ -229,7 +266,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
     channel: &Channel,
     current: Option<&str>,
     page: &Page<InboxItem>,
-    actor: uuid::Uuid,
+    actor: Option<uuid::Uuid>,
     response: &mut api::ReceiveDocumentsResponse,
 ) -> Result<(), Status> {
     let next = next_cursor(page, current)?;
@@ -265,7 +302,7 @@ async fn checkpoint_attempt<'a>(
     next: Option<&str>,
     items: &'a [InboxItem],
     finished: bool,
-    actor: uuid::Uuid,
+    actor: Option<uuid::Uuid>,
 ) -> Result<(bool, Vec<Decision<'a>>), Status> {
     let mut tx = write_transaction::begin(db).await?;
     sqlx::query(
@@ -329,7 +366,7 @@ async fn checkpoint_attempt<'a>(
         .await
         .map_err(crate::error::internal)?;
     }
-    write_transaction::commit(tx, Some(actor)).await?;
+    write_transaction::commit(tx, actor).await?;
     Ok((complete, decisions))
 }
 
@@ -482,7 +519,7 @@ impl Inbox<'_> {
             xml,
         };
         storage::keep_received(&mut tx, received).await?;
-        write_transaction::commit(tx, Some(self.writer.actor)).await
+        write_transaction::commit(tx, self.writer.user()).await
     }
 }
 
@@ -565,7 +602,7 @@ impl Settlement<'_> {
             Err(error) => (None, error, None),
         };
         let archive_id = archive::store_received(
-            &mut tx, self.schema_id, channel, id, &claimed, Some(self.writer.actor),
+            &mut tx, self.schema_id, channel, id, &claimed, self.writer.user(),
         ).await.inspect_err(|error| {
             tracing::warn!(id, code = ?error.code(), "Received invoice awaits archival");
         })?;
@@ -582,7 +619,7 @@ impl Settlement<'_> {
         )
         .await?;
         let document = storage::received_summary(&mut tx, channel, id).await?;
-        write_transaction::commit(tx, Some(self.writer.actor)).await?;
+        write_transaction::commit(tx, self.writer.user()).await?;
         Ok(Some((document, pending)))
     }
 }
@@ -669,3 +706,4 @@ fn belongs(claimed: &storage::Claimed, provider: Kind) -> Result<Sender, String>
 
 #[cfg(test)]
 mod self_billing;
+pub(in crate::modules::einvoicing) mod background;

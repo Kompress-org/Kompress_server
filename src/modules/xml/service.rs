@@ -304,7 +304,7 @@ pub(crate) async fn import_kept_on(
             // Results that read the new rows are calculated here, so one that
             // refuses them rejects the document and the document is still kept.
             let inserted = match inserted {
-                Ok(inserted) => live_results::settle(&mut *tx, Some(writer.actor))
+                Ok(inserted) => live_results::settle(&mut *tx, writer.user())
                     .await
                     .map(|()| inserted),
                 rejected => rejected,

@@ -881,7 +881,7 @@ pub(crate) async fn receive_documents(
     if channel.participant_id.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-id"));
     }
-    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Page).await
+    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Everything).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than

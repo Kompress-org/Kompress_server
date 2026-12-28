@@ -180,7 +180,7 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
-    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.clone());
+    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.clone(), indexer_tx.clone());
     let company_updates = companies_service.start_reconciliation();
     let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
         None

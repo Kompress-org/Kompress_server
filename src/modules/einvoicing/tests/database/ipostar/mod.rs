@@ -27,6 +27,7 @@ mod report;
 mod compare;
 mod invoices;
 mod network;
+mod receiving;
 
 const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";

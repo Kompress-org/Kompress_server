@@ -1630,19 +1630,19 @@ pub(super) mod database {
             next_cursor: Some("first".into()), has_more: false,
         };
         let mut result = api::ReceiveDocumentsResponse::default();
-        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, None, &mut result).await.unwrap();
         assert!(result.has_more);
         sqlx::query("UPDATE e_inbox SET settled_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND channel_id = $2")
             .bind(schema).bind(channel.id).execute(&pool).await.unwrap();
-        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, None, &mut result).await.unwrap();
         assert!(!result.has_more);
-        assert!(checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.is_err());
+        assert!(checkpoint(&db, schema, &channel, None, &page, None, &mut result).await.is_err());
         page.next_cursor = Some("second".into());
         page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
         page.items[0].approval = Some(Approval::Pending);
         page.items[0].warnings = Some(vec![]);
         page.items[0].received_at = None;
-        checkpoint(&db, schema, &channel, Some("first"), &page, uuid::Uuid::nil(), &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, Some("first"), &page, None, &mut result).await.unwrap();
         let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
         }).await.unwrap();
@@ -2188,7 +2188,9 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn sapi_receive_reports_more_and_switch_collects_the_remaining_batches(pool: sqlx::PgPool) {
+    async fn sapi_refresh_and_switch_collect_every_batch(pool: sqlx::PgPool) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LISTED: AtomicUsize = AtomicUsize::new(2);
         use api::{ChannelChange as Change, WaitingPolicy as Waiting};
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
@@ -2202,13 +2204,14 @@ pub(super) mod database {
             let acknowledged = before.iter().filter(|item| item.path.ends_with("/acknowledge")).count();
             let page = request.query.split('&').find_map(|pair| pair.strip_prefix("pageToken="))
                 .map(|value| value.parse::<usize>().unwrap()).unwrap_or(0);
+            let listing = LISTED.load(Ordering::SeqCst);
             let mut body = serde_json::json!({"documents": []});
-            if page == 0 && acknowledged < 3 {
+            if page == 0 && acknowledged < listing {
                 body["documents"] = serde_json::json!([listed(&format!("in-{}", acknowledged + 1))]);
             }
-            // Two batches end on a nonempty continuation. After acknowledging
-            // each batch only a fresh listing can find the next invoice.
-            if acknowledged < 2 {
+            // A batch can end on a nonempty continuation. After acknowledging
+            // it only a fresh listing can find the next invoice.
+            if acknowledged + 1 < listing {
                 body["nextPageToken"] = (page + 1).to_string().into();
             }
             (200, body.to_string())
@@ -2219,8 +2222,9 @@ pub(super) mod database {
         let (schema, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
         let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
         let first = receive_documents(&db, writer.actor, &request).await.unwrap();
-        assert!(first.has_more && first.failures.is_empty());
-        assert_eq!(first.documents.len(), 1);
+        assert!(!first.has_more && first.failures.is_empty());
+        assert_eq!((first.documents.len(), first.received_count), (2, 2));
+        LISTED.store(3, Ordering::SeqCst);
         let mut next = outgoing_sapi_channel(endpoint);
         next.name = "Next".into();
         let selection = service::Selection {

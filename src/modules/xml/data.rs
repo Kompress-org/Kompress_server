@@ -277,6 +277,18 @@ pub(crate) struct Writer {
     pub timezone: String,
 }
 
+impl Writer {
+    /// The server's own work, such as receiving in the background.
+    pub(crate) fn system() -> Self {
+        Self { actor: Uuid::nil(), timezone: "UTC".into() }
+    }
+
+    /// Who to name in history. The server is nobody's account.
+    pub(crate) fn user(&self) -> Option<Uuid> {
+        (!self.actor.is_nil()).then_some(self.actor)
+    }
+}
+
 pub(crate) struct Inserted {
     pub(super) unfilled_links: Vec<super::links::UnfilledLink>,
     pub record_id: i64,
