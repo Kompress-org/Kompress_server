@@ -32,11 +32,21 @@ pub(super) async fn edit(
     id: i64,
     fields: &[(&str, CellWrite)],
 ) -> Result<rows::PutTableDataResponse> {
+    edit_in(f, YEAR, table, id, fields).await
+}
+
+async fn edit_in(
+    f: &Fixture,
+    profile: &str,
+    table: &str,
+    id: i64,
+    fields: &[(&str, CellWrite)],
+) -> Result<rows::PutTableDataResponse> {
     let old = get(f, table, id).await;
     tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         &f.api.db,
         rows::PutTableDataRequest {
-            profile_name: YEAR.into(),
+            profile_name: profile.into(),
             table_name: table.into(),
             id,
             expected_revision: old.data["row_revision"].parse().unwrap(),
@@ -1510,7 +1520,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     state("k").await;
     // The address follows its directory entry. An existing order keeps its copy.
     let register = async |field: &str, value: &str, expected: &str| {
-        edit(&f, "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
+        edit_in(&f, "global", "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
         assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
         state("k").await;
     };
