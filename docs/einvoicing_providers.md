@@ -420,8 +420,10 @@ An empty channel filter lists history across all postmen. Start
 `next_before_id` as `before_id`. `GetDeliveryXml` checks source permissions
 and returns the original submission, including a sandbox submission.
 `GetReceivedDocument` reads the saved XML and transfer evidence.
-`GetReceivedEnvelope` fetches the original Standard Business Document
-from `/inbox/{id}/sbd` using the saved postman, even after switching.
+`GetReceivedEnvelope` and `GetInvoicePdf` of a received document answer from the
+saved copy, without the postman. Only when there is none yet, or it is damaged,
+they fetch it from `/inbox/{id}/sbd` or `/inbox/{id}/pdf` with the postman the
+document came through, even after switching, and keep it.
 `TestChannel` returns the participant, environment and inbox access.
 `GetDeliveryEvidence`
 reads stored data without contacting the provider.
