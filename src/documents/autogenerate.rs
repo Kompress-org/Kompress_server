@@ -227,18 +227,23 @@ async fn update_draft(
     sources: DocumentSources,
     actor: Option<uuid::Uuid>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
-    if matches_input(head, template, &data, &sources) {
-        return Ok(head.clone());
-    }
     let run = head.document_run_id;
+    // A copy issued in another state cannot stand in for the issue that closes
+    // the record, even when the state is absent from the printed fields.
+    let unchanged = matches_input(head, template, &data, &sources);
     if head.state == repo::DocumentState::Draft && head.document_version > 1 {
         let issued = repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
             .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"))?;
-        if matches_input(&issued, template, &data, &sources) {
+        if matches_input(&issued, template, &data, &sources)
+            && super::issue::preview(tx, &issued).await.is_none()
+        {
             repo::retire_draft(tx, profile, head).await?;
             return repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
                 .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"));
         }
+    }
+    if unchanged && (head.state == repo::DocumentState::Draft || super::issue::preview(tx, head).await.is_none()) {
+        return Ok(head.clone());
     }
     validate(tx, template, &data).await?;
     let revision = repo::next_draft_revision(tx, profile, head).await?;

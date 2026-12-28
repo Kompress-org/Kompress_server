@@ -920,6 +920,34 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn partial_export_includes_the_posting_table_for_issuing_a_document(pool: PgPool) {
+    use common::proto::kompress::table_definition::ExportProfileBlueprintRequest;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, _) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+
+    let export = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: YEAR.into(),
+        table_names: vec!["orders".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+    let tables = file["tables"].as_array().unwrap();
+    assert!(tables.iter().any(|table| table["name"] == "decisions" && table["create"] != false));
+    assert!(!tables.iter().any(|table| table["name"] == "payments"));
+    setup::tests::import(&db, OTHER, export.blueprint_json, writer.actor).await;
+    let rules = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM doc_issue_rules r JOIN active_templates a ON a.id = r.enabled_id
+         JOIN schemas s ON s.id = a.schema_id WHERE s.name = $1",
+    ).bind(OTHER).fetch_one(&db).await.unwrap();
+    assert_eq!(rules, 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_writer(pool: PgPool) {
     use common::proto::kompress::{document_data as docs, table_definition as td};
     use docs::document_data_service_server::DocumentDataService;
@@ -977,6 +1005,66 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
          JOIN schemas s ON s.id = a.schema_id WHERE s.name = $1",
     ).bind(OTHER).fetch_one(db).await.unwrap();
     assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(pool: PgPool) {
+    use crate::documents::{self, FinalizeDocumentInput, finalize_document, get_document_output};
+    use common::proto::kompress::document_data::{self as docs, document_data_service_server::DocumentDataService};
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (profile, rule) = issue_profile();
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let order = f.insert(YEAR, "orders", &[("Number", text("1508"))]).await;
+    let posting = f.insert(YEAR, "decisions", &[
+        ("Order", link(order)), ("Value", text("k")), ("Day", Cell::Temporal("2027-01-03".into())),
+    ]).await;
+    let draft = documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
+        .await.unwrap().pop().unwrap();
+    let run = draft.document_run_id;
+    let input = |expected_version_number| FinalizeDocumentInput {
+        profile_name: YEAR.into(), document_run_id: run, expected_version_number,
+    };
+    let refresh = async || {
+        let current = documents::get_latest_snapshot_for_run(db, YEAR, run).await.unwrap().unwrap();
+        service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+            revision: Some(docs::DocumentRevisionRequest {
+                profile_name: YEAR.into(), document_id: run,
+                expected_version_number: current.history.last().unwrap().last_revision,
+            }),
+            apply_template_version_id: None,
+        })).await.unwrap().into_inner().document.unwrap()
+    };
+    let state = async |value: &str| {
+        edit(&f, "decisions", posting, &[("Value", text(value).to_proto().into())]).await.unwrap();
+    };
+    finalize_document(db, input(draft.version_number), actor, None, None).await.unwrap();
+    let copy = get_document_output(db, YEAR, run, draft.version_number).await.unwrap();
+    assert_eq!(refresh().await.version_number, draft.version_number);
+
+    state("f").await;
+    let closing = refresh().await;
+    assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+    assert_eq!(closing.document_version, 2);
+    assert_eq!(refresh().await.version_number, closing.version_number);
+    assert!(finalize_document(db, input(draft.version_number), actor, None, Some(rule.clone())).await.is_err());
+    state("k").await;
+    assert_eq!(refresh().await.version_number, draft.version_number);
+    state("f").await;
+    let fresh = refresh().await;
+    assert!(fresh.version_number > closing.version_number);
+    assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
+    finalize_document(db, input(fresh.version_number), actor, None, fresh.issue_closure).await.unwrap();
+    assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
+    assert_eq!(get_document_output(db, YEAR, run, draft.version_number).await.unwrap(), copy);
+    assert_eq!(get_document_output(db, YEAR, run, fresh.version_number).await.unwrap().content, copy.content);
+    assert_eq!(refresh().await.version_number, fresh.version_number);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1371,13 +1459,37 @@ async fn parcels(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn followed_dates_and_named_exceptions(pool: PgPool) {
+    use common::proto::kompress::table_definition as td;
+
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    crate::capabilities::runtime::configuration::set_configuration(
+        &db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName("global".into())),
+            }),
+            enabled_modules: vec![common::company_registry::DIRECTORY_MODULE.into()],
+            ..Default::default()
+        },
+    ).await.unwrap();
     setup::tests::import(&db, YEAR, include_str!("dates.json").into(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
     let (indexer, _rx) = tokio::sync::mpsc::channel(256);
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let flag = "Prijima eFakturu";
-    let buyer = f.insert(YEAR, "adresar", &[("Name", text("Buyer"))]).await;
+    let customer = async |name: &str, country: &str, number: &str| {
+        let company = f.insert("global", "company_directory", &[
+            ("name", text(name)), ("country_code", text(country)), ("registration_number", text(number)),
+        ]).await;
+        let address = f.insert("global", "adresar", &[("Firma", link(company))]).await;
+        (company, address)
+    };
+    let (company, buyer) = customer("Slovenská firma", "SK", "00123456").await;
+    let (foreign, czech) = customer("Česká firma", "CZ", "12345678").await;
+    let (_, person) = customer("Súkromná osoba", "SK", "").await;
+    assert_eq!(get(&f, "adresar", buyer).await.data[flag], "true");
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    assert_eq!(get(&f, "adresar", person).await.data[flag], "false");
     let order = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("10")), ("Odberatel", link(buyer))]).await;
     let tracked = async |name: &str| {
         sqlx::query_as::<_, (i64, i64)>(
@@ -1386,8 +1498,6 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         ).bind(name).bind(order).fetch_optional(&f.api.db).await.unwrap()
     };
     let (_, posting) = tracked("Stav podľa dátumov").await.unwrap();
-    let blank = f.insert(YEAR, "adresar", &[("Name", text("No preference"))]).await;
-    edit(&f, "adresar", blank, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
     let without_buyer = f.insert(YEAR, "Zakazka", &[
         ("C.Zakazky", text("11")), ("C.Faktury", text("23")),
         ("Datum_dodania", Cell::Temporal("2027-01-03".into())),
@@ -1432,12 +1542,36 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     set("C.Faktury", text("22")).await.unwrap();
     set(dates[3], day.clone()).await.unwrap();
     state("k").await;
-    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
+    // The address follows its directory entry. An existing order keeps its copy.
+    let register = async |field: &str, value: &str, expected: &str| {
+        edit(&f, "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
+        state("k").await;
+    };
+    register("registration_number", "   ", "false").await;
+    register("registration_number", "00123456", "true").await;
+    register("country_code", "CZ", "false").await;
+    register("country_code", "SK", "true").await;
+    for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
+        set("Odberatel", link(address)).await.unwrap();
+        state(expected).await;
+    }
+    // A foreign company with a Slovak establishment can be corrected explicitly.
+    edit(&f, "adresar", czech, &[(flag, CellWrite::manual(Cell::Boolean(true).to_proto()))]).await.unwrap();
+    set("Odberatel", link(czech)).await.unwrap();
     state("k").await;
-    set("Odberatel", link(blank)).await.unwrap();
-    set("Odberatel", link(buyer)).await.unwrap();
+    edit(&f, "adresar", czech, &[(flag, CellWrite::automatic())]).await.unwrap();
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    state("k").await;
+    // The fixture permits a temporarily empty link to exercise both missing inputs.
+    for (value, expected) in [(link(company), "true"), (Cell::Empty, "false"), (link(foreign), "false")] {
+        edit(&f, "adresar", czech, &[("Firma", value.to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", czech).await.data[flag], expected);
+    }
+    set("Odberatel", link(person)).await.unwrap();
     state("f").await;
-    set("Odberatel", link(blank)).await.unwrap();
+    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
+    set("Odberatel", link(buyer)).await.unwrap();
     state("k").await;
     assert!(edit(&f, "Fakturacia", posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
     edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
@@ -1508,4 +1642,21 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let orders = details.tables.iter().find(|table| table.name == "Zakazka").unwrap();
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["s"], "Zrušiť");
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["fs"], "Odoslané");
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1")
+        .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
+    for action in ["read", "update"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2) ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, "Fakturacia")).bind(action).execute(db).await.unwrap();
+    }
+    rbac::reload(db).await.unwrap();
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    assert!(!details.tables.iter().any(|table| table.name == "Zakazka"));
+    let writer = details.tables.iter().find(|table| table.name == "Fakturacia").unwrap();
+    let options = &writer.column_behaviors["Stav"].posting_options;
+    assert_eq!(options.len(), 1);
+    assert!(options[0].reserved && options[0].value == "Odoslané");
+    assert!(writer.columns.iter().find(|column| column.name == "Stav").unwrap().ledger_postings.is_empty());
 }
