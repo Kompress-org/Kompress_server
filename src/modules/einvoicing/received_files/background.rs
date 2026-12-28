@@ -21,8 +21,9 @@ use crate::modules::xml;
 /// from one address, and the connector spaces them for all connections
 /// together. A longer round would hold up a person and the other work.
 const ROUND: i64 = 20;
-/// Of these at most so many that the postman once said it does not have. They
-/// come last, so a large inbox with many deleted documents holds up nothing.
+/// Of these at most so many that the postman said it does not have, asked with
+/// the present key. They come last, so a large inbox with many deleted documents
+/// holds up nothing.
 const REPEATED: i64 = 4;
 /// Between two rounds, however often new documents arrive.
 const GAP: Duration = Duration::from_secs(60);
@@ -202,8 +203,9 @@ async fn round(
     Ok(round)
 }
 
-/// New files first, then the oldest, and at the end some of those the postman
-/// did not have, the longest due first.
+/// New files first, then the oldest, then those only a previous key could not
+/// see, and at the end some of those the postman did not have, the longest due
+/// first.
 async fn missing(
     db: &DatabaseContext,
     channel: &Channel,
@@ -216,9 +218,9 @@ async fn missing(
         .collect::<Vec<_>>();
     let rows = sqlx::query_as::<_, (i64, String, i32)>(
         "SELECT id, provider_document_id, kind FROM (
-             SELECT inbox.id, inbox.provider_document_id, wanted.kind, COALESCE(saved.missing, FALSE) AS repeated,
-                    row_number() OVER (PARTITION BY COALESCE(saved.missing, FALSE)
-                        ORDER BY inbox.settled_at > CURRENT_TIMESTAMP - INTERVAL '1 hour' DESC,
+             SELECT inbox.id, inbox.provider_document_id, wanted.kind, COALESCE(saved.missing AND saved.failures > 0, FALSE) AS repeated,
+                    row_number() OVER (PARTITION BY COALESCE(saved.missing AND saved.failures > 0, FALSE)
+                        ORDER BY inbox.settled_at > CURRENT_TIMESTAMP - INTERVAL '1 hour' DESC, COALESCE(saved.missing, FALSE),
                                  CASE WHEN saved.missing THEN saved.retry_at END, wanted.kind,
                                  COALESCE(details.received_at, inbox.received_at), inbox.id) AS place
              FROM e_inbox inbox CROSS JOIN unnest($2::INTEGER[]) AS wanted(kind)

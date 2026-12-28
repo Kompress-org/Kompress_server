@@ -408,6 +408,21 @@ async fn a_round_asks_for_new_files_first_and_for_few_missing_ones(pool: PgPool)
     );
     assert_eq!(round().await, ["12/sbd", "13/sbd"]);
     assert!(round().await.is_empty());
+
+    // Nobody knows yet what a new key can see, so it is asked about all of them
+    // at once. A file that was never asked for still comes first.
+    configure(&db, COMPANY, "ipk_new").await;
+    older(&db, actor, &[("22", "2026-03-01T10:00:00Z")]).await;
+    let mut expected = vec!["22/pdf", "22/sbd"];
+    expected.extend(every);
+    assert_eq!(round().await, expected);
+    assert!(round().await.is_empty());
+    // What it could not see either is repeated as slowly as before.
+    sqlx::query("UPDATE einvoicing_received_copies SET retry_at = CURRENT_TIMESTAMP")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(round().await, every[..4]);
 }
 
 /// Finished long ago, before there were details and copies.

@@ -232,7 +232,8 @@ async fn note_failure(
 }
 
 /// A new key may see what the previous one could not. Whatever is not deleted
-/// for good is asked for again, and the waiting starts over.
+/// for good is asked for again, and the waiting starts over. Without a failure
+/// of its own such a file is copied as fast as one nobody asked for yet.
 pub(super) async fn ask_again(connection: &mut PgConnection, channel: i64) -> Result<(), Status> {
     sqlx::query(
         "UPDATE einvoicing_received_copies copies SET retry_at = CURRENT_TIMESTAMP, failures = 0
