@@ -6,7 +6,7 @@ in **global** for every year. Follow the [sandbox example](einvoicing_providers.
 to try it with sample invoices.
 
 Create a row in `einvoices`. The **Type code** selects the XML layout.
-Use the saved header's record ID for **Check and send**. Review the XML
+Choose the invoice under **To send** to check and send it. Review the XML
 and both electronic addresses before sending.
 
 | Document | Type code | Sender |
@@ -69,7 +69,7 @@ supplier can exchange Self-Billing documents.
 4. Check the document. Its specification and process IDs contain
    `poacc:selfbilling`. The provider routes the document from buyer to seller.
 
-As a supplier receiving these documents, use [Receive now](receiving_invoices.md)
-with the current postman. The inbox accepts invoices and
+As a supplier you [receive these documents](receiving_invoices.md) through
+the current postman. The inbox accepts invoices and
 credit notes for both processes, retains their original XML and keeps the
 seller and buyer in their legal roles.

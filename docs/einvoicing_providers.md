@@ -373,7 +373,7 @@ channel and, except for a rename, the connection test.
 `ListChannels` pairs each channel with its account ID and environment.
 Anyone who can list the postmen can request previous account totals with
 `include_history`. The current account reports whether the caller can read
-the account panels and look up a participant. Both operations check these
+the credit of a submission, set the credit warning and look up a participant. Both operations check these
 permissions again when used.
 An empty channel filter lists history across all postmen. Start
 `ListDeliveries` with `before_id` zero, then pass each nonzero

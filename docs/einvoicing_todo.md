@@ -23,10 +23,8 @@ default column names on a database that registered the tables before
 ## Receiving
 
 - [ ] Retry: decide how a failed receive or import is retried.
-- [ ] Attachments: save embedded documents as files, not only base64 text.
 - [ ] Link the supplier to the companies tables.
 - [ ] SK TDD: confirm whether the receiver must report within 5 days.
-- [ ] Scheduled receiving: today it only runs on the Receive button.
 - [ ] Table names of module tables can't be renamed (only columns can).
 
 ## XML module (older items)

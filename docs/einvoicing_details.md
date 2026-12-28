@@ -72,16 +72,17 @@ to `einvoice_references` with **Purpose** set to `advance`.
 
 ## Attach a PDF or another supporting document
 
-Before **Check**, select the outgoing channel and saved record in the digital
-postman. Use the attachment button to choose a nonempty file up to 2 MiB.
-Give each file a distinct name. Repeat for additional files. The picker
-records the file’s media type. The [local validator](peppol_validation.md)
-checks whether Peppol permits that type during **Check**. The digital
-postman checks it again during **Send**.
+Under **To send**, choose the invoice and use **Attach file** before **Check**.
+The picker takes a PDF, PNG, JPEG, CSV, XLSX or ODS file and an optional
+description. Give each file a distinct name. Repeat for additional files.
+The provider's 5 MB limit counts the finished XML with all its files, where
+an encoded file takes a third more space. **Check** reports an invoice that
+is too large. The [local validator](peppol_validation.md) and the digital
+postman check the files again.
 
 The attachment rows are in `einvoice_attachments`.
 Each has a parent link and **Document ID**. The picker supplies **File name**,
-**MIME type** and base64 **Content**. Add a description if useful. For an
+**MIME type**, base64 **Content** and the **Description**. For an
 external reference use **URI** instead of file fields. A reference can
 also consist of the document ID alone. Leave **Document type code** empty
 for ordinary supporting files. Review the XML before sending. Embedded
