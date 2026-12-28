@@ -8,6 +8,10 @@ use uuid::Uuid;
 pub(super) struct Journal {
     pub decision: Decision,
     pub pending_decision: Option<Uuid>,
+    /// The entry with the present decision when it was kept here alone,
+    /// because the postman no longer had the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Uuid>,
     pub sandbox: Option<bool>,
     pub entries: Vec<Entry>,
 }
@@ -69,6 +73,13 @@ impl Journal {
 
     /// The list tells neither who decided nor why. Both stay with the decision they were saved for.
     pub fn tell(&mut self, told: ListedDecision) {
+        // The row of a document without its content waits for ever.
+        let waits = told.approval == Some(Approval::Pending) && !told.content_deleted;
+        let decided = matches!(told.approval, Some(Approval::Approved | Approval::Rejected));
+        if self.kept.is_some() && !waits && !decided {
+            return;
+        }
+        self.kept = None;
         let known = &mut self.decision;
         let same = known.approval == told.approval && known.approval_at.zip(told.approval_at)
             .is_none_or(|(known, told)| known.duration_since(told).abs() < SignedDuration::from_secs(1));
@@ -80,9 +91,30 @@ impl Journal {
     }
 
     pub fn can_decide(&self) -> bool {
-        self.decision.approval.is_some()
-            && self.pending_decision.is_none()
-            && self.unresolved().is_none()
+        self.decision.approval.is_some() && self.can_keep()
+    }
+
+    pub fn can_keep(&self) -> bool {
+        self.pending_decision.is_none() && self.unresolved().is_none()
+    }
+
+    /// A decision about a document the postman lost for good. Nothing is sent.
+    pub fn keep(&mut self, actor: Uuid, name: String, answer: Answer, note: Option<String>) {
+        let (attempt, now) = (Uuid::new_v4(), Timestamp::now());
+        let approval = if answer.status == AnswerStatus::Accepted { Approval::Approved } else { Approval::Rejected };
+        self.decision = Decision {
+            approval: Some(approval), approval_at: Some(now), approval_by: Some(name), approval_note: note,
+        };
+        self.kept = Some(attempt);
+        self.entries.push(Entry {
+            attempt: Some(attempt),
+            actor: Some(actor),
+            created_at: now,
+            answer,
+            receipt: Receipt::new(AnswerDelivery::NotFound),
+            saved_decision: Some(self.decision.clone()),
+            resolution: None,
+        });
     }
 
     pub fn allows(&self, next: AnswerStatus) -> bool {
@@ -164,7 +196,7 @@ impl Journal {
             return false;
         };
         if let Some(decision) = outcome.decision {
-            if self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
+            if self.kept.take().is_some() || self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
                 self.decision = decision.clone();
             }
             entry.saved_decision = Some(decision);

@@ -1,4 +1,4 @@
-use super::{Reply, json as response, mock, test_provider};
+use super::{COMPANY, Reply, json as response, mock, test_provider};
 use crate::{Approval, Kind, answers::*};
 use serde_json::json;
 
@@ -211,6 +211,36 @@ async fn the_history_reads_the_live_rows_and_an_unknown_shape_is_incomplete() {
     }
     let requests = calls.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/inbox/7/responses "));
+}
+
+#[tokio::test]
+async fn a_lost_document_is_told_from_one_that_can_not_be_asked() {
+    let (url, calls) = mock(vec![
+        Reply(404, "", "{}"),
+        Reply(410, "", "{}"),
+        Reply(503, "", "{}"),
+        response(r#"{"id":7,"read":true}"#),
+        response(r#"{"documents":[{"id":7,"approval":"pending","content_deleted":true}]}"#),
+        response(r#"{"documents":[{"id":7,"approval":"pending"}]}"#),
+        response(r#"{"documents":[{"id":7,"approval":"pending","updated_at":"2026-12-01T10:00:00Z","content_deleted":true},
+            {"id":8,"approval":"rejected","updated_at":"2026-12-01T10:00:00Z","content_deleted":true},
+            {"id":9,"approval":"pending","updated_at":"2026-12-01T10:00:00Z","content_deleted":false}],"hasMore":false,"nextCursor":"a"}"#),
+    ]).await;
+    let provider = test_provider(&url);
+    let mut lost = Vec::new();
+    for _ in 0..4 {
+        lost.push(provider.lacks_document("7").await);
+    }
+    assert_eq!(lost, [true, true, false, false]);
+    for deleted in [true, false] {
+        assert_eq!(provider.invoice_decision("7", None).await.unwrap().unwrap().content_deleted, deleted);
+    }
+    // Nobody can decide about a row without its document, so its pending state tells nothing.
+    let page = provider.inbox(COMPANY, None).await.unwrap();
+    assert_eq!(page.items.iter().map(|item| item.approval).collect::<Vec<_>>(),
+        [None, Some(Some(Approval::Rejected)), Some(Some(Approval::Pending))]);
+    let requests = calls.await.unwrap();
+    assert!(requests[0].starts_with("GET /api/v1/inbox/7?silentDownload=true "));
 }
 
 #[tokio::test]

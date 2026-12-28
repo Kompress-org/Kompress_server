@@ -1908,9 +1908,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         id: row.get("id"),
         channel: row.get("channel_name"),
         provider_document_id: row.get("provider_document_id"),
-        provider_approval: row.get::<Option<i32>, _>("provider_approval")
-            .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
-            .unwrap_or(api::ProviderApproval::Unspecified).into(),
+        provider_approval: super::answers::approval(row)?.into(),
         provider_updated_at: provider_updated_at.map(|at| at.to_jiff().to_string()).unwrap_or_default(),
         document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_default(),
         document_type_id: field("documentTypeId"),

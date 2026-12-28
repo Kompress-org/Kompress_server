@@ -123,6 +123,12 @@ impl Provider<'_> {
         Ok(body)
     }
 
+    /// The postman says itself that it has no such document. Any other failure
+    /// proves nothing.
+    pub async fn lacks_document(&self, id: &str) -> bool {
+        matches!(self.inbox_detail(id).await, Err(failure) if matches!(failure.http_status, 404 | 410))
+    }
+
     pub async fn invoice_warnings(&self, id: &str) -> Result<Option<Vec<InvoiceWarning>>, Failure> {
         Ok(warnings(self.inbox_detail(id).await?.get("warnings")))
     }

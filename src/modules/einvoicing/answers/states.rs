@@ -7,9 +7,11 @@
 use common::proto::kompress::einvoicing::ProviderApproval;
 
 /// The newest decision known here as a `ProviderApproval`, 0 without one. What
-/// came with the postman's list counts unless the journal has a newer one.
+/// came with the postman's list counts unless the journal has a newer one. A
+/// decision kept here alone was written to the row too, so the row is newer.
 pub(in crate::modules::einvoicing) const DECISION: &str = "COALESCE(CASE
-    WHEN inbox.provider_approval IS NOT NULL AND (answers.journal #>> '{decision,approvalAt}' IS NULL
+    WHEN answers.journal ? 'kept' AND inbox.provider_approval > 0 THEN inbox.provider_approval
+    WHEN NOT COALESCE(answers.journal ? 'kept', FALSE) AND inbox.provider_approval IS NOT NULL AND (answers.journal #>> '{decision,approvalAt}' IS NULL
          OR (answers.journal #>> '{decision,approvalAt}')::TIMESTAMPTZ <= inbox.provider_updated_at)
     THEN inbox.provider_approval
     ELSE CASE answers.journal #>> '{decision,approval}'
@@ -65,6 +67,12 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         Some(Approval::Rejected),
     ];
     let mut journals = vec![None];
+    for status in [AnswerStatus::Accepted, AnswerStatus::Rejected] {
+        let mut journal = Journal::default();
+        let answer = entry(status, AnswerDelivery::NotFound).answer;
+        journal.keep(uuid::Uuid::new_v4(), "anna".into(), answer, None);
+        journals.push(Some(journal));
+    }
     for approval in decisions {
         for approval_at in [None, Some(early), Some(late)] {
             let decision = Decision {

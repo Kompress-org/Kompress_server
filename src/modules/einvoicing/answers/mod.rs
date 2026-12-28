@@ -27,6 +27,11 @@ pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-invoice-answer-invalid")
 }
 
+/// The newest decision known here, the same the views go by.
+pub(super) fn approval(row: &sqlx::postgres::PgRow) -> Result<api::ProviderApproval, Status> {
+    Ok(wire::approval(store::journal(row)?.decision.approval))
+}
+
 pub(super) fn rejected(row: &sqlx::postgres::PgRow) -> Result<bool, Status> {
     Ok(store::journal(row)?.rejected())
 }
@@ -57,7 +62,7 @@ fn account_state(problem: Option<Problem>) -> State {
 
 fn failure(error: &Failure) -> State {
     match error.http_status {
-        404 => State::NotFound,
+        404 => State::Incomplete,
         _ if Problem::of(error).is_some() => account_state(Problem::of(error)),
         _ if error.kind == FailureKind::InvalidResponse => State::Incomplete,
         _ => State::Offline,
@@ -85,6 +90,7 @@ impl Invoice {
         }
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
+        let mut missing = false;
         self.history_read = match provider.invoice_answers(&self.remote).await {
             Ok(history) => {
                 next.include(history.answers);
@@ -92,7 +98,10 @@ impl Invoice {
             }
             Err(error) if error.http_status == 403 => HistoryRead::Forbidden,
             // Treat a missing route as such only if the invoice itself exists.
-            Err(error) if matches!(error.http_status, 404 | 405) => HistoryRead::NotOffered,
+            Err(error) if matches!(error.http_status, 404 | 405 | 410) => {
+                missing = error.http_status != 405;
+                HistoryRead::NotOffered
+            }
             Err(error) => {
                 // Transport failures, throttling and upstream outages can hide
                 // a newer portal decision. Never proceed to the POST.
@@ -102,13 +111,24 @@ impl Invoice {
             }
         };
         match provider.invoice_decision(&self.remote, self.search.as_deref()).await {
-            Ok(Some(told)) => next.tell(told),
+            Ok(Some(told)) => {
+                self.content_deleted = told.content_deleted;
+                next.tell(told);
+            }
             // The saved decision stays and is shown, but it may be an old one.
             // Nothing is offered until the present one is known.
             told => {
+                let gone = missing && provider.lacks_document(&self.remote).await;
+                // Nobody will ever tell what became of a lost decision.
+                if gone && next.pending_decision.is_some_and(|id| !sending::active(id)) {
+                    next.pending_decision = None;
+                }
                 self.replace_history(db, profile, next).await?;
                 if self.history_read == HistoryRead::NotOffered {
                     self.history_read = HistoryRead::Unspecified;
+                }
+                if gone {
+                    return Ok(State::NotFound);
                 }
                 let Err(error) = told else { return Ok(State::Incomplete) };
                 self.problem = Problem::of(&error);
@@ -127,6 +147,29 @@ impl Invoice {
             State::LimitedHistory
         })
     }
+
+    /// The postman lost the document for good, so nobody can decide about it
+    /// there. The decision counts here and nothing is sent.
+    async fn keep(
+        &mut self,
+        db: &DatabaseContext,
+        profile: &str,
+        confirmation: Confirmation,
+    ) -> Result<api::InvoiceAnswers, Status> {
+        let mut next = self.journal.clone();
+        if !next.can_keep() {
+            return Err(invalid());
+        }
+        let name = username(db, confirmation.actor).await?;
+        next.keep(confirmation.actor, name, confirmation.answer, confirmation.approval_note);
+        self.replace(db, profile, next).await?;
+        self.view(State::NotFound, true)
+    }
+}
+
+async fn username(db: &DatabaseContext, id: Uuid) -> Result<String, Status> {
+    sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id).fetch_one(db.pool()).await.map_err(crate::error::database)
 }
 
 pub(super) struct Confirmation {
@@ -189,14 +232,26 @@ pub(super) async fn open(
     let Some(confirmation) = confirmed else {
         return invoice.view(state, may_answer);
     };
-    if !matches!(state, State::Current | State::LimitedHistory) || !may_answer {
+    let gone = state == State::NotFound;
+    if !(gone || matches!(state, State::Current | State::LimitedHistory)) || !may_answer {
         return invoice.view(state, may_answer);
     }
     if invoice.revision != Some(confirmation.revision) {
         return invoice.view(State::Changed, true);
     }
+    if gone {
+        return match confirmation.notify_supplier {
+            // Whoever wants the supplier to know has to hear that nobody can pass it on.
+            true => invoice.view(state, true),
+            false => invoice.keep(db, profile, confirmation).await,
+        };
+    }
     let mut next = invoice.journal.clone();
     if !confirmation.notify_supplier {
+        // A reason comes only with a decision to keep here. The postman has the document again.
+        if confirmation.answer.reason_code.is_some() {
+            return invoice.view(State::Changed, true);
+        }
         if !next.can_decide() {
             return Err(invalid());
         }
@@ -212,11 +267,20 @@ pub(super) async fn open(
                 let mut saved = invoice.journal.clone();
                 saved.decision = decision;
                 saved.pending_decision = None;
+                saved.kept = None;
                 invoice.replace(db, profile, saved).await?;
                 return invoice.view(state, true);
             }
             Err(error) => {
                 drop(sending);
+                let gone = error.http_status == 410 || error.http_status == 404
+                    && (invoice.content_deleted || provider.lacks_document(&invoice.remote).await);
+                if gone {
+                    let mut same = invoice.journal.clone();
+                    same.pending_decision = None;
+                    invoice.replace(db, profile, same).await?;
+                    return invoice.keep(db, profile, confirmation).await;
+                }
                 let problem = Problem::of(&error);
                 let lost = error.kind == FailureKind::InvalidResponse
                     || problem.is_some_and(|problem| problem.kind == ProblemKind::NoAnswer);
@@ -232,6 +296,9 @@ pub(super) async fn open(
                 // Do not change the route or repeat the request.
                 let before = invoice.journal.decision.clone();
                 let read = invoice.refresh(db, profile, provider, sandbox).await?;
+                if read == State::NotFound {
+                    return invoice.view(read, true);
+                }
                 let changed = matches!(read, State::Current | State::LimitedHistory) && invoice.journal.decision != before;
                 let state = match (lost, changed) {
                     (true, true) if confirmation.decides(&invoice.journal.decision) => return invoice.view(read, true),
@@ -270,7 +337,7 @@ pub(super) async fn open(
             }),
         });
     let conflict = outcome.receipt.delivery == AnswerDelivery::Conflict;
-    let reread = conflict || (outcome.decision.is_none()
+    let reread = conflict || outcome.receipt.delivery == AnswerDelivery::NotFound || (outcome.decision.is_none()
         && outcome.receipt.delivery == AnswerDelivery::NotSupported);
     invoice.finish(db, attempt, outcome).await?;
     drop(_sending);
@@ -313,8 +380,7 @@ pub(super) async fn resolve(
     if invoice.revision != Some(revision) {
         return Err(postman::changed());
     }
-    let name = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = $1")
-        .bind(actor).fetch_one(db.pool()).await.map_err(crate::error::database)?;
+    let name = username(db, actor).await?;
     let mut next = invoice.journal.clone();
     next.resolve(history::Resolution { actor, name, recorded_at: Timestamp::now(), finding })?;
     invoice.replace_history(db, &document.profile_name, next).await?;

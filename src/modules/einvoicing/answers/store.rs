@@ -27,6 +27,8 @@ pub(super) struct Invoice {
     pub history_read: api::InvoiceHistoryRead,
     /// Why the postman could not be asked.
     pub problem: Option<Problem>,
+    /// The postman keeps only the row of the document in its list.
+    pub content_deleted: bool,
     approval: Option<i32>,
     updated: Option<Timestamp>,
 }
@@ -86,6 +88,7 @@ impl Invoice {
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,
             problem: None,
+            content_deleted: false,
             approval,
             updated: row
                 .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
@@ -198,7 +201,9 @@ impl Invoice {
         journal: Journal,
     ) -> Result<(), Status> {
         let approval = wire::approval(journal.decision.approval) as i32;
-        let at = journal.decision.approval_at;
+        // The time of the row is the postman's. What it tells later must not
+        // look older than a decision it never got.
+        let at = journal.decision.approval_at.filter(|_| journal.kept.is_none());
         if self.approval != Some(approval) || at > self.updated {
             sqlx::query(
                 "UPDATE e_inbox SET provider_approval = $3, provider_updated_at = GREATEST(provider_updated_at, $4)
@@ -250,9 +255,15 @@ fn with_listed(mut journal: Journal, listed: Option<i32>, updated: Option<Timest
             api::ProviderApproval::Rejected => Some(Approval::Rejected),
             api::ProviderApproval::Unspecified => None,
         };
-        if approval != journal.decision.approval && journal.decision.approval_at <= updated {
+        // Beside a decision kept here alone, anything else came from the list later.
+        let newer = match journal.kept {
+            Some(_) => approval.is_some(),
+            None => journal.decision.approval_at <= updated,
+        };
+        if approval != journal.decision.approval && newer {
             // Who decided and why belongs to the older one.
             journal.decision = Decision { approval, ..Default::default() };
+            journal.kept = None;
         }
     }
     Ok(journal)

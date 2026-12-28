@@ -121,6 +121,8 @@ pub struct ListedDecision {
     /// None: the invoice is outside the approval workflow.
     pub approval: Option<Approval>,
     pub approval_at: Option<Timestamp>,
+    /// The list keeps the row of a document whose content is gone.
+    pub content_deleted: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -374,7 +376,7 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
         StatusCode::CONFLICT => Conflict,
         StatusCode::FORBIDDEN => Forbidden,
         StatusCode::UNAUTHORIZED => Unauthorized,
-        StatusCode::NOT_FOUND => NotFound,
+        StatusCode::NOT_FOUND | StatusCode::GONE => NotFound,
         StatusCode::BAD_REQUEST => BadRequest,
         StatusCode::UNPROCESSABLE_ENTITY => Invalid,
         StatusCode::TOO_MANY_REQUESTS => RateLimited,
@@ -404,6 +406,7 @@ impl Provider<'_> {
             #[serde(default, deserialize_with = "crate::http::told_enum_string")]
             approval: Option<Option<Approval>>,
             approval_at: Option<Timestamp>,
+            content_deleted: Option<Value>,
         }
         let provider = self.native()?;
         let id = provider_id(id)?;
@@ -417,7 +420,8 @@ impl Provider<'_> {
             .find(|row| row["id"].as_u64().is_some_and(|listed| listed.to_string() == id));
         let Some(row) = row else { return Ok(None) };
         let row: Row = serde_json::from_value(row).map_err(|_| Failure::invalid_response())?;
-        Ok(row.approval.map(|approval| ListedDecision { approval, approval_at: row.approval_at }))
+        let content_deleted = row.content_deleted.is_some_and(|deleted| deleted.as_bool() == Some(true));
+        Ok(row.approval.map(|approval| ListedDecision { approval, approval_at: row.approval_at, content_deleted }))
     }
 
     pub async fn invoice_answers(&self, id: &str) -> Result<AnswerHistory, Failure> {

@@ -129,6 +129,7 @@ impl Ipostar<'_> {
             warnings: Option<Value>,
             read: Option<Value>,
             downloaded: Option<Value>,
+            content_deleted: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -144,7 +145,11 @@ impl Ipostar<'_> {
             .into_iter()
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
-                approval: document.approval,
+                // Of a document without its content only the row waits.
+                approval: document.approval.filter(|approval| {
+                    *approval != Some(Approval::Pending)
+                        || document.content_deleted.as_ref().and_then(Value::as_bool) != Some(true)
+                }),
                 download_state: crate::DownloadState {
                     read: document.read.and_then(|v| v.as_bool()),
                     downloaded: document.downloaded.and_then(|v| v.as_bool()),
