@@ -437,7 +437,7 @@ async fn prepare(
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
-        xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
+        super::prepared::export(tx, schema_id, &template, record_id, None).await?;
     let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {

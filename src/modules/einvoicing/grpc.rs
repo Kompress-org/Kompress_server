@@ -287,6 +287,15 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(draft))
     }
 
+    async fn list_prepared_invoices(
+        &self,
+        request: Request<ListPreparedInvoicesRequest>,
+    ) -> Result<Response<ListPreparedInvoicesResponse>, Status> {
+        let input = request.get_ref();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::prepared::page(&self.db_pool, &role, input).await?))
+    }
+
     async fn list_deliveries(
         &self,
         request: Request<ListDeliveriesRequest>,

@@ -69,7 +69,7 @@ impl Current {
             }
         }
         Ok(
-            xml::service::export_template_on(&mut tx, self.schema, &template, id)
+            super::super::prepared::export(&mut tx, self.schema, &template, id, Some(role))
                 .await?
                 .xml,
         )

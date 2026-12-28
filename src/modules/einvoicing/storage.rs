@@ -437,14 +437,17 @@ pub(super) async fn save_channel_if_current(
 }
 
 pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> Result<&str, Status> {
+    header_column(template, "InvoiceTypeCode").or_else(|| header_column(template, "CreditNoteTypeCode"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-header"))
+}
+
+/// The record's own column a field directly below the document's root is written from.
+pub(super) fn header_column<'t>(template: &'t crate::modules::xml::service::Template, local: &str) -> Option<&'t str> {
     use crate::modules::xml::service::Value;
-    let field = template.root.children.iter().find(|field| {
-        field.matches(Some(super::received::CBC), "InvoiceTypeCode")
-            || field.matches(Some(super::received::CBC), "CreditNoteTypeCode")
-    });
-    match field.and_then(|field| field.text.export.as_ref()) {
-        Some(Value::Column { physical, .. }) => Ok(physical),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-header")),
+    let field = template.root.children.iter().find(|field| field.matches(Some(super::received::CBC), local))?;
+    match field.text.export.as_ref() {
+        Some(Value::Column { physical, .. }) => Some(physical),
+        _ => None,
     }
 }
 

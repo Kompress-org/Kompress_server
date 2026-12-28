@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use tonic::Status;
 
 use super::data::{self, Writer};
+pub(crate) use super::data::load_headers;
 use super::imports::{self, Kept, Outcome};
 use super::infer::{Inferred, infer};
 use super::path::Path;
@@ -181,6 +182,16 @@ pub(crate) async fn export_template_on(
     template: &Template,
     record_id: i64,
 ) -> Result<ExportedRecord, Status> {
+    exported(template, load_template_on(connection, schema_id, template, record_id).await?)
+}
+
+/// What [`export_template_on`] renders, for a module that completes values first.
+pub(crate) async fn load_template_on(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    template: &Template,
+    record_id: i64,
+) -> Result<data::LoadedRecord, Status> {
     let table_id = template.scopes[0].table_id;
     let owner = crate::catalog::repo::tables::schema_id_by_id(&mut *connection, table_id)
         .await
@@ -192,15 +203,10 @@ pub(crate) async fn export_template_on(
             &[("v0", template.name.clone())],
         ));
     }
-    render_record_on(connection, template, record_id).await
+    data::load_record(connection, template, record_id).await
 }
 
-async fn render_record_on(
-    connection: &mut PgConnection,
-    template: &Template,
-    record_id: i64,
-) -> Result<ExportedRecord, Status> {
-    let loaded = data::load_record(connection, template, record_id).await?;
+pub(crate) fn exported(template: &Template, loaded: data::LoadedRecord) -> Result<ExportedRecord, Status> {
     Ok(ExportedRecord {
         xml: render(template, &loaded.record)?,
         table_id: template.scopes[0].table_id,
@@ -216,7 +222,7 @@ pub(crate) async fn export(
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
-    let exported = render_record_on(&mut tx, template, record_id).await?;
+    let exported = exported(template, data::load_record(&mut tx, template, record_id).await?)?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(exported.xml)
 }

@@ -247,6 +247,23 @@ pub(crate) struct LoadedRecord {
     pub linked_repeats: BTreeSet<(i64, Option<i64>)>,
 }
 
+/// Load a page of header values and direct links without reading any
+/// repeating groups (in particular, embedded files).
+pub(crate) async fn load_headers(
+    connection: &mut PgConnection,
+    template: &Template,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, Record>, Status> {
+    let mut header = template.clone();
+    header.scopes.truncate(1);
+    let mut loader = Loader { template: &header, readers: HashMap::new(), linked_repeats: BTreeSet::new() };
+    let rows = loader.reader(connection, header.scopes[0].table_id).await?
+        .rows(connection, "id", ids).await?;
+    let ids = rows.iter().map(|(_, id, _)| *id).collect::<Vec<_>>();
+    let records = loader.records(connection, 0, rows.into_iter().map(|(_, id, row)| (id, row)).collect()).await?;
+    Ok(ids.into_iter().zip(records).collect())
+}
+
 /// The record tree the template exports for one row of its table.
 pub(crate) async fn load_record(
     connection: &mut PgConnection,
