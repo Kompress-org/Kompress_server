@@ -181,6 +181,11 @@ impl Journal {
         self.entries.iter().rev().find(|entry| entry.attempt.is_some() && entry.receipt.delivery == delivery)
     }
 
+    /// The postman did not have the document for a decision or a message of ours.
+    pub fn not_found(&self) -> bool {
+        self.newest(AnswerDelivery::NotFound).is_some()
+    }
+
     fn open_attempt(&self) -> Option<&Entry> {
         self.newest(AnswerDelivery::Unknown)
     }

@@ -1313,13 +1313,40 @@ async fn an_older_decision_of_the_postman_never_replaces_one_kept_here(pool: PgP
         let view = IPOSTAR_TRANSPORT.scope(emptied, open(&db, &input, true, None)).await.unwrap();
         assert_eq!(view.decision.as_ref().unwrap().approval(), Rejected);
         assert_eq!(decisions(&view), both);
+        // It can still be changed here, but nobody can be told any more.
+        assert_eq!((view.state(), view.can_decide, view.allowed.is_empty()), (State::Current, true, true));
         assert_eq!(counted(&db).await, (0, 1, Rejected));
     }
     let later = IPOSTAR_TRANSPORT.scope(decided_later, open(&db, &input, true, None)).await.unwrap();
     assert_eq!(decisions(&later), both);
+    assert!(!later.allowed.is_empty());
     let decision = later.decision.unwrap();
     assert_eq!((decision.approval(), decision.decided_at.as_str()), (Approved, "2099-01-01T10:00:00Z"));
     assert_eq!(counted(&db).await, (0, 0, Approved));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_message_about_a_deleted_invoice_is_offered_only_until_the_postman_refuses_it(pool: PgPool) {
+    fn emptied(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/inbox" => (StatusCode::OK, json!({"documents":[
+                {"id":73,"approval":"approved","approval_at":"2026-01-10T10:00:00Z","content_deleted":true}
+            ]}).to_string()),
+            "/api/v1/inbox/73/approve" => (StatusCode::NOT_FOUND, "{}".into()),
+            _ => reply(path, body),
+        }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(emptied, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert_eq!((view.state(), view.can_decide, view.allowed.is_empty()), (State::Current, true, false));
+        let refused = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
+        for view in [refused, open(&db, &input, true, None).await.unwrap()] {
+            let entry = view.history.last().unwrap();
+            assert_eq!((entry.delivery(), entry.saved_decision.as_ref()), (api::AnswerDelivery::NotFound, None));
+            assert_eq!((view.state(), view.can_decide, view.allowed.is_empty()), (State::Current, true, true));
+        }
+    }).await;
 }
 
 #[sqlx::test(migrations = false)]

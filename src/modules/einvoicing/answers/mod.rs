@@ -74,6 +74,11 @@ impl Invoice {
         let mut view = self.journal.view(self.received, self.revision, state, may_answer)?;
         view.history_read = self.history_read.into();
         view.problem = self.problem.map(Problem::to_proto);
+        // The postman keeps only the row of the document and already answered
+        // that it does not have it. No message can ever go out.
+        if self.content_deleted && self.journal.not_found() {
+            view.allowed.clear();
+        }
         Ok(view)
     }
 
