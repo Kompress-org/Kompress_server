@@ -832,6 +832,25 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    // Checked before the first invoice, because a table with rows is never renamed.
+    let revision = sqlx::query_scalar(
+        "SELECT row_revision FROM table_definitions WHERE table_name = 'einvoices'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let renamed = definitions::put_table_definition(
+        db,
+        td::PutTableDefinitionRequest {
+            profile_name: PROFILE.into(),
+            table_name: "einvoices".into(),
+            new_table_name: "faktury_spolu".into(),
+            expected_row_version: revision,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(key(&renamed.unwrap_err()), "server-document-table-in-use");
     let first = case.order(YEAR, "F-1").await;
     // The copied year and an imported file go on with the same shared invoices.
     let file = super::super::export_blueprint(db, YEAR).await;
@@ -916,42 +935,26 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     .unwrap_err();
     assert_eq!(key(&error), "server-document-input-table");
     // The shared table keeps what the template reads until the last year lets go.
-    let table = |new_name: &str, removed: Option<i64>| {
-        let (db, new_name) = (db.clone(), new_name.to_owned());
-        async move {
-            let revision = sqlx::query_scalar(
-                "SELECT row_revision FROM table_definitions WHERE table_name = 'einvoices'",
-            )
-            .fetch_one(&*db)
-            .await
-            .unwrap();
-            definitions::put_table_definition(
-                &db,
-                td::PutTableDefinitionRequest {
-                    profile_name: PROFILE.into(),
-                    table_name: "einvoices".into(),
-                    new_table_name: new_name,
-                    expected_row_version: revision,
-                    remove_column_ids: removed.into_iter().collect(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map(|_| ())
-        }
+    let held = async || {
+        let mut tx = pool.begin().await.unwrap();
+        let (table, column): (i64, String) = sqlx::query_as(
+            "SELECT t.id, c.physical_name FROM table_definition_columns c
+             JOIN table_definitions t ON t.id = c.table_definition_id
+             WHERE t.table_name = 'einvoices' AND c.display_name = 'Tax inclusive total'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        documents::lifecycle::guard_column_removal(&mut tx, table, &[&column]).await
     };
-    let used = sqlx::query_scalar(
-        "SELECT c.id FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
-         WHERE t.table_name = 'einvoices' AND c.display_name = 'Tax inclusive total'",
-    ).fetch_one(&pool).await.unwrap();
-    assert!(table("einvoices", Some(used)).await.is_err());
-    assert_eq!(
-        key(&table("faktury", None).await.unwrap_err()),
-        "server-document-table-in-use"
-    );
     for year in [YEAR, NEXT, "z_blueprintu"] {
+        assert_eq!(
+            key(&held().await.unwrap_err()),
+            "server-document-column-in-use"
+        );
         detach(db, year, "Faktúra", version).await;
     }
+    held().await.unwrap();
     // An issued document stays readable.
     assert_eq!(case.text(&printed).await, expected("F-9"));
 }

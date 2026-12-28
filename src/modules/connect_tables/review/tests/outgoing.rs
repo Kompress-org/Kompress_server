@@ -1610,13 +1610,33 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         edit_in(&f, "global", "company_directory", changed, &[(field, text(value).to_proto().into())]).await.unwrap();
         assert_eq!(get(&f, "adresar", kept).await.data[flag], "true");
     }
+    // Another customer brings other copied values, so the person sees and confirms them first.
+    assert_eq!(set("Odberatel", link(czech)).await.unwrap_err().message(), crate::i18n::text("server-review-required"));
+    let pick = async |address: i64| {
+        let request = rows::PutTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: "Zakazka".into(),
+            id: order,
+            expected_revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+            data: HashMap::from([("Odberatel".into(), link(address).to_proto().into())]),
+        };
+        let review = async |token: String| {
+            let apply = !token.is_empty();
+            tables_data::operations::owner_move::run(
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None,
+                rows::OwnerMoveReview { preview_token: token, ..Default::default() }, apply,
+            ).await.unwrap().1.preview_token
+        };
+        let seen = review(String::new()).await;
+        review(seen).await;
+    };
     for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
-        set("Odberatel", link(address)).await.unwrap();
+        pick(address).await;
         state(expected).await;
     }
     // A foreign company with a Slovak establishment can be corrected explicitly.
     edit(&f, "adresar", czech, &[(flag, CellWrite::manual(Cell::Boolean(true).to_proto()))]).await.unwrap();
-    set("Odberatel", link(czech)).await.unwrap();
+    pick(czech).await;
     state("k").await;
     edit(&f, "adresar", czech, &[(flag, CellWrite::automatic())]).await.unwrap();
     assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
@@ -1626,10 +1646,10 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         edit(&f, "adresar", czech, &[("Firma", value.to_proto().into())]).await.unwrap();
         assert_eq!(get(&f, "adresar", czech).await.data[flag], expected);
     }
-    set("Odberatel", link(person)).await.unwrap();
+    pick(person).await;
     state("f").await;
     edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
-    set("Odberatel", link(buyer)).await.unwrap();
+    pick(buyer).await;
     state("k").await;
     assert!(edit(&f, "Fakturacia", posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
     edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
