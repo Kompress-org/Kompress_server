@@ -366,24 +366,8 @@ pub async fn get_profile_details(
             option_values_by_column.insert(row.column_id, vocabulary.values);
         }
     }
-    let option_alias_rows = sqlx::query!(
-        r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
-           FROM column_option_value_aliases alias
-           JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
-           WHERE column_definition.table_definition_id = ANY($1::bigint[])
-           ORDER BY alias.column_id, alias.canonical_value"#,
-        visible_table_ids.as_slice(),
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
-    let mut option_alias_overrides_by_column = HashMap::<i64, HashMap<String, String>>::new();
-    for row in option_alias_rows {
-        option_alias_overrides_by_column
-            .entry(row.column_id)
-            .or_default()
-            .insert(row.canonical_value, row.display_alias);
-    }
+    let mut option_alias_overrides_by_column =
+        crate::catalog::shared::option_aliases::load_column_aliases(db_pool, &visible_table_ids).await?;
     let mut module_semantics_by_table =
         HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
     for (identity, semantics) in module_column_metadata {
@@ -576,9 +560,7 @@ pub async fn get_profile_details(
                             company_source_options: if columns.iter().any(|column|
                                 column.name == column_name && column.field_type == common::field_type::FieldType::CompanySource)
                             {
-                                crate::modules::company_directory::source_options(
-                                    option_alias_overrides_by_column.get(&column_id),
-                                )
+                                crate::modules::company_directory::source_options()
                             } else {
                                 Vec::new()
                             },
@@ -589,6 +571,7 @@ pub async fn get_profile_details(
                                         &values,
                                         &option_alias_overrides_by_column
                                             .remove(&column_id)
+                                            .map(|column| column.aliases)
                                             .unwrap_or_default(),
                                     )
                                 })

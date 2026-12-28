@@ -145,6 +145,7 @@ pub(super) type RestoreSources = BTreeMap<String, (Option<RestoreCopy>, Option<R
 fn source_details(
     position: &LinkPosition,
     column: &str,
+    output: &TableColumnMapping,
     override_value: Option<&Cell>,
     copied: Option<&Cell>,
 ) -> RestoreCopy {
@@ -154,7 +155,7 @@ fn source_details(
         version: position.version,
         entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
         overridden,
-        underlying_value: if overridden { copied.map(Cell::to_proto) } else { None },
+        underlying_value: if overridden { copied.map(|value| output.preview_value(value)) } else { None },
         from_recreated_owner: false,
     }
 }
@@ -366,11 +367,11 @@ pub(super) fn underlying_changes(
         Some(DuplicateValueChange {
             column: column.display_name.clone(),
             field_type: row_history::public_type(&column.field_type).into(),
-            before: Some(old.copied.to_proto()),
-            after: Some(new.copied.to_proto()),
+            before: Some(column.preview_value(&old.copied)),
+            after: Some(column.preview_value(&new.copied)),
             // An explicitly re-entered old copy can become a new manual price
             // while the effective value stays identical.
-            retained_manual: new.manual.as_ref().map(Cell::to_proto),
+            retained_manual: new.manual.as_ref().map(|value| column.preview_value(value)),
             ..Default::default()
         })
     }).collect()
@@ -524,7 +525,7 @@ pub(super) async fn restore(
         let company = crate::modules::company_directory::is_company_link(&link.field_type);
         if root.mode == LinkMode::Copied && root_changed {
             plan.changed.insert(root.column.clone());
-            let details = |position: &LinkPosition| source_details(position, "", None, None);
+            let details = |position: &LinkPosition| source_details(position, "", link, None, None);
             plan.sources.insert(root.column.clone(), (current.map(details), previous.map(details)));
         }
         let mut writes_terms = false;
@@ -566,10 +567,10 @@ pub(super) async fn restore(
                 plan.changed.insert(term.output.clone());
                 let now = manual.get(&term.output);
                 let from = term.position(&live).map(|pos| source_details(
-                    pos, &term.source_column, now.and_then(|v| v.manual.as_ref()), now.map(|v| &v.copied),
+                    pos, &term.source_column, column, now.and_then(|v| v.manual.as_ref()), now.map(|v| &v.copied),
                 ));
                 let to = original.as_ref().map(|pos| source_details(
-                    pos, &term.source_column, original_manual.as_ref(), copied.get(&term.output),
+                    pos, &term.source_column, column, original_manual.as_ref(), copied.get(&term.output),
                 ));
                 plan.sources.insert(term.output.clone(), (from, to));
             }
@@ -742,6 +743,7 @@ async fn run_attempt(
             companions.insert(column.physical_name.clone());
         }
     }
+    let mut expected = Vec::new();
     for field in fields.iter().filter(|field| required.contains(&field.output)) {
         let name = &field.output;
         let column = table.columns.iter().find(|c| c.id == field.output_id).ok_or_else(unsupported)?;
@@ -759,6 +761,7 @@ async fn run_attempt(
         let next_copy = if refresh { latest_value } else { copied };
         let after = next_manual.as_ref().unwrap_or(next_copy);
         if !companions.contains(name) {
+            expected.push((name, after.clone()));
             result.fields.push(CopiedField {
                 column: column.display_name.clone(),
                 field_type: row_history::public_type(&column.field_type).into(),
@@ -766,10 +769,10 @@ async fn run_attempt(
                 source_id: position.id,
                 source_version: position.version,
                 latest_version: new.version,
-                copied: Some(copied.to_proto()),
-                manual: manual.map(Cell::to_proto),
-                latest: Some(latest_value.to_proto()),
-                after: Some(after.to_proto()),
+                copied: Some(column.preview_value(copied)),
+                manual: manual.map(|value| column.preview_value(value)),
+                latest: Some(column.preview_value(latest_value)),
+                after: Some(column.preview_value(after)),
                 source_entry_id: position.ledger_entry_ids.get(&field.source_column).copied().flatten(),
                 latest_entry_id: new.ledger_entry_ids.get(&field.source_column).copied().flatten(),
             });
@@ -816,9 +819,8 @@ async fn run_attempt(
     )).await?;
     super::live_results::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
-    for field in &result.fields {
-        let name = names.physical(&field.column)?;
-        if Some(after.values[name].to_proto()) != field.after { return Err(unsupported()) }
+    for (name, value) in expected {
+        if after.values[name] != value { return Err(unsupported()) }
         if let Some(change) = plan.replacements.get(name)
             && change.overridable
             && after.copies.get(name).is_none_or(|saved| {
@@ -867,6 +869,40 @@ mod tests {
     use super::*;
     use common::proto::kompress::tables_data::CopiedFieldSelection;
     use serde_json::json;
+
+    #[test]
+    fn duplicate_refresh_and_restore_previews_show_register_names() {
+        use common::proto::kompress::tables_data::RecordValueMode;
+        let column = TableColumnMapping {
+            id: 2, ordinal: 2, display_name: "Register".into(), physical_name: "2".into(),
+            field_type: common::field_type::FieldType::CompanySource,
+            currency: None, rounding: common::money::MoneyRounding::None, row_currency: Default::default(),
+            generated_from_physical_column: Some("1".into()), generated_role: Some("source".into()),
+        };
+        let sk = Cell::Text("sk".into());
+        let cz = Cell::Text("cz".into());
+        let slovakia = Some(Cell::Text("Slovakia (RPO)".into()).to_proto());
+        let czechia = Some(Cell::Text("Czechia (ARES)".into()).to_proto());
+        let change = super::super::ledger_correction::value_change(
+            &column, &sk, &cz, RecordValueMode::Copied, RecordValueMode::Copied,
+        ).unwrap();
+        assert_eq!(change.before, slovakia);
+        assert_eq!(change.after, czechia);
+        let copies = |copied: &Cell| HashMap::from([("2".into(), StoredCopy {
+            copied: copied.clone(), manual: Some(sk.clone()),
+        })]);
+        let changes = underlying_changes(std::slice::from_ref(&column), &copies(&sk), &copies(&cz));
+        assert_eq!(changes[0].before, slovakia);
+        assert_eq!(changes[0].after, czechia);
+        assert_eq!(changes[0].retained_manual, slovakia);
+        let position = serde_json::from_value(json!({
+            "table": 1, "id": 2, "version": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
+        })).unwrap();
+        let restored = source_details(&position, "2", &column, Some(&sk), Some(&cz));
+        assert_eq!(restored.underlying_value, czechia);
+        assert_eq!(sk, Cell::Text("sk".into()));
+        assert_eq!(cz, Cell::Text("cz".into()));
+    }
 
     #[test]
     fn selections_resolve_aliases_once_and_reject_duplicate_and_unpublished_names() {

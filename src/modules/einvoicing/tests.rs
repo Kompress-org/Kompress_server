@@ -272,6 +272,16 @@ pub(super) mod database {
              WHERE s.name = 'global' AND t.table_name = 'einvoices' AND t.is_global)"
         ).fetch_one(&pool).await.unwrap();
         assert!(shared);
+        let (names, allowed): (i64, Option<serde_json::Value>) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM column_option_value_aliases a WHERE a.column_id = c.id),
+                    v.config->'allowed_values'
+             FROM table_definitions t
+             JOIN table_definition_columns c ON c.table_definition_id = t.id
+             LEFT JOIN table_validation_rules v ON v.table_def_id = t.id AND v.data_key = c.physical_name
+             WHERE t.is_global AND t.table_name = 'einvoice_adresar' AND c.display_name = 'Firma source'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(names, 0);
+        assert!(allowed.is_none_or(|value| value.is_null()));
     }
 
     #[sqlx::test(migrations = false)]

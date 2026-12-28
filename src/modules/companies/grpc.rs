@@ -59,7 +59,7 @@ impl CompaniesService {
     async fn enabled(&self, profile: &str, directory: CompanyDirectory) -> Result<(), Status> {
         crate::capabilities::runtime::selection::for_profile(&self.pool, profile)
             .await?
-            .require_modules(required_modules(directory))
+            .require_modules(&required_modules(directory))
     }
 
     async fn czech_details(
@@ -137,9 +137,9 @@ impl Companies for CompaniesService {
         rbac::authorize(&self.pool, &request, &table_object(profile, DIRECTORY_TABLE), action::READ).await?;
         let enabled = crate::capabilities::runtime::selection::for_profile(&self.pool, profile).await?;
         enabled.require_modules(&[DIRECTORY_MODULE])?;
-        let directories = [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International, CompanyDirectory::Manual]
-            .into_iter()
-            .filter(|directory| required_modules(*directory).iter().all(|module| enabled.contains(module)))
+        let directories = crate::modules::company_directory::sources()
+            .map(|(directory, _)| directory)
+            .filter(|directory| directory.provider_module().is_some_and(|module| enabled.contains(module)))
             .map(i32::from)
             .collect();
         Ok(Response::new(ListCompanySourcesResponse { directories }))
@@ -418,7 +418,7 @@ impl CompaniesService {
         let mut tx = write_transaction::begin(&self.pool).await?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
-            .require_modules(required_modules(directory))?;
+            .require_modules(&required_modules(directory))?;
         let schema_id: i64 = crate::catalog::repo::profiles::id_by_name(&mut *tx, &input.profile_name)
             .await
             .and_then(crate::catalog::repo::required)
@@ -759,14 +759,8 @@ async fn store_company(
     Ok((id, saved.current_version))
 }
 
-fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
-    match directory {
-        CompanyDirectory::Sk => &[DIRECTORY_MODULE, crate::modules::companies_sk::MODULE],
-        CompanyDirectory::Cz => &[DIRECTORY_MODULE, "companies_cz"],
-        CompanyDirectory::International => &[DIRECTORY_MODULE, "companies"],
-        CompanyDirectory::Manual => &[DIRECTORY_MODULE],
-        CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
-    }
+fn required_modules(directory: CompanyDirectory) -> [&'static str; 2] {
+    [DIRECTORY_MODULE, directory.provider_module().expect("scope validated at boundary")]
 }
 
 fn scope_registry_table(directory: CompanyDirectory) -> Option<&'static str> {

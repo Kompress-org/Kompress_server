@@ -5378,26 +5378,6 @@
         "ICO",
         "Mesto"
       ],
-      "option_aliases": {
-        "Firma source": [
-          {
-            "canonical_value": "cz",
-            "display_alias": "Czechia (ARES)"
-          },
-          {
-            "canonical_value": "international",
-            "display_alias": "International (GLEIF)"
-          },
-          {
-            "canonical_value": "manual",
-            "display_alias": "Manual entry"
-          },
-          {
-            "canonical_value": "sk",
-            "display_alias": "Slovakia (RPO)"
-          }
-        ]
-      },
       "scripts": [
         {
           "column": "Electronic address",

@@ -41,7 +41,8 @@ pub(super) fn usable(values: &Values) -> bool {
             .all(|v| !v.is_empty() && !v.link_id().is_some_and(|id| id < 0))
 }
 
-pub(super) fn fit(value: Cell, c: &TableColumnMapping) -> Result<Cell> {
+pub(super) fn fit(mut value: Cell, c: &TableColumnMapping) -> Result<Cell> {
+    crate::catalog::shared::option_aliases::resolve_program_cell(&c.field_type, &mut value);
     if value.is_empty() {
         return Ok(Cell::Empty);
     }
@@ -227,9 +228,6 @@ impl Eval<'_, '_> {
     }
 
     async fn ask(&mut self, ask: &api::Ask, column: Option<&api::Column>) -> Result<Cell> {
-        if let Some(q) = self.questions.iter().find(|q| q.key == ask.key) {
-            return input(need(&q.value)?, None);
-        }
         let mapping = if let Some(c) = column {
             Some(
                 self.store
@@ -241,6 +239,13 @@ impl Eval<'_, '_> {
         } else {
             None
         };
+        if let Some(q) = self.questions.iter().find(|q| q.key == ask.key) {
+            let mut value = input(need(&q.value)?, None)?;
+            if let Some(column) = &mapping {
+                crate::catalog::shared::option_aliases::resolve_program_cell(&column.field_type, &mut value);
+            }
+            return Ok(value);
+        }
         let mut value = self
             .answer
             .inputs
@@ -278,7 +283,10 @@ impl Eval<'_, '_> {
                 .as_ref()
                 .map_or(FieldType::Numeric, |c| c.field_type.clone())
                 .to_string(),
-            value: Some(value.to_proto()),
+            value: Some(match &mapping {
+                Some(c) => c.preview_value(&value),
+                None => value.to_proto(),
+            }),
             missing: value.is_empty(),
         });
         Ok(value)

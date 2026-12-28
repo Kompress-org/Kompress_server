@@ -545,6 +545,11 @@ async fn plan(
                 .map(|name| (name.clone(), OverrideWrite::Manual)).collect::<HashMap<_, _>>();
             let mut stored_instants = HashSet::new();
             for (name, field_type) in &types {
+                if let Some(Cell::Text(value)) = data.get_mut(name)
+                    && let Some(label) = crate::catalog::shared::option_aliases::program_label(field_type, value)
+                {
+                    *value = label.to_owned();
+                }
                 if matches!(field_type, FieldType::Instant(_))
                     && let Some(Cell::Temporal(value)) = data.get(name)
                 {

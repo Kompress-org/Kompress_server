@@ -665,20 +665,7 @@ pub(crate) fn expand_generated_columns_with_modules(
             continue;
         }
         expanded.push(ExpandedColumn::declared(column));
-        let companions = match field_type {
-            FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
-            FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
-            FieldType::Link(ref target)
-                if common::alias::canonical_table_name(target) == common::company_registry::DIRECTORY_TABLE =>
-            {
-                Some(vec![(format!("{source_name} source"), FieldType::CompanySource, companion_role::SOURCE)])
-            }
-            _ => None,
-        };
-        let Some(companions) = companions else {
-            continue;
-        };
-
+        let companions = companion_fields(&field_type, &source_name);
         for (generated_name, companion_type, role) in companions {
             claimed.insert(generated_name.clone());
             // The default name is only a default: what this column is to its
@@ -718,6 +705,17 @@ pub(crate) fn expand_generated_columns_with_modules(
     )?;
     aliases.reject_unclaimed(&claimed)?;
     Ok(expanded)
+}
+
+pub(crate) fn companion_fields(field_type: &FieldType, source_name: &str) -> Vec<(String, FieldType, &'static str)> {
+    match field_type {
+        FieldType::Phone => phone_companion_fields(source_name).to_vec(),
+        FieldType::Iban => iban_companion_fields(source_name).to_vec(),
+        _ if crate::modules::company_directory::is_company_link(field_type) => {
+            vec![(format!("{source_name} source"), FieldType::CompanySource, companion_role::SOURCE)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The name a currency column takes when a money column does not choose one.
