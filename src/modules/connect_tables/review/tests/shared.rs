@@ -263,6 +263,30 @@ async fn deleting_an_order_lists_its_goods_and_entered_rates_but_no_made_rate(po
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_hidden_connection_names_only_the_readable_table_it_starts_from(pool: PgPool) {
+    use crate::{auth::rbac, modules::connect_tables::SetupService};
+    use api::connect_tables_setup_server::ConnectTablesSetup;
+    let f = orders_with_rates(pool).await;
+    let clerk = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('clerk', 'guest', 'SK') RETURNING id")
+        .fetch_one(&f.api.db).await.unwrap();
+    let service = SetupService { db: f.api.db.clone() };
+    let list = async |actor| {
+        let list = service.list_connections(request(actor, api::ConnectionsRequest { profile: YEAR.into() }))
+            .await.unwrap().into_inner();
+        let names = list.connections.into_iter().map(|connection| connection.name).collect::<Vec<_>>();
+        let starts = list.hidden_starts.into_iter().map(|table| table.name).collect::<Vec<_>>();
+        (names, starts)
+    };
+    assert_eq!(list(f.actor).await, (vec!["Totals by rate".into()], vec![]));
+    assert_eq!(list(clerk).await, (vec![], vec![]));
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('guest', $1, 'read')")
+        .bind(rbac::table_object(YEAR, "goods")).execute(&f.api.db).await.unwrap();
+    rbac::reload(&f.api.db).await.unwrap();
+    assert_eq!(list(clerk).await, (vec![], vec!["goods".into()]));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn last_source_removes_the_shared_row(pool: PgPool) {
     let (f, table) = setup(pool).await;
     let a = item(&f).await;
