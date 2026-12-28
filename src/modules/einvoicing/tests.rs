@@ -1062,6 +1062,32 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn invoice_pickers_show_the_party_and_identify_the_invoice_on_lines_and_vat(pool: sqlx::PgPool) {
+        async fn display(db: &DatabaseContext, table: &str, id: i64) -> Vec<String> {
+            crate::tables_data::operations::get_table_data(
+                db,
+                common::proto::kompress::tables_data::GetTableDataRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: table.into(),
+                    id,
+                },
+            ).await.unwrap().row_display_values
+        }
+
+        let (db, _) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        let buyer = values(&db, PROFILE, "einvoices", invoice, &["Buyer"]).await[0].parse().unwrap();
+        assert_eq!(display(&db, "einvoice_adresar", buyer).await, ["Odberateľ a.s.", "87654321", "Košice"]);
+
+        let line = child_ids(&db, "einvoice_lines", "Invoice", invoice).await[0];
+        let vat = child_ids(&db, "einvoice_vat", "Invoice", invoice).await[0];
+        let label = "FA-2027-0001 Odberateľ a.s. 2027-01-05 184.50";
+        assert_eq!(display(&db, "einvoice_lines", line).await, ["Consulting", "10", "HUR", "120.00", label]);
+        assert_eq!(display(&db, "einvoice_vat", vat).await, ["S", "23", "150.00", "34.50", label]);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn an_issued_party_is_a_snapshot_with_an_editable_address(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;

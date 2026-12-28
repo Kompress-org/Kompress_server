@@ -5373,6 +5373,11 @@
       ],
       "global": true,
       "name": "einvoice_adresar",
+      "row_display_columns": [
+        "Nazov",
+        "ICO",
+        "Mesto"
+      ],
       "scripts": [
         {
           "column": "Electronic address",
@@ -5798,6 +5803,13 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_lines",
+      "row_display_columns": [
+        "Item",
+        "Quantity",
+        "Unit",
+        "Line amount",
+        "Invoice"
+      ],
       "scripts": [
         {
           "column": "Line amount",
@@ -5936,6 +5948,13 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_vat",
+      "row_display_columns": [
+        "VAT category",
+        "VAT rate",
+        "Taxable amount",
+        "Tax amount",
+        "Invoice"
+      ],
       "scripts": [
         {
           "column": "Tax amount",
@@ -6492,6 +6511,12 @@
       ],
       "global": true,
       "name": "einvoices",
+      "row_display_columns": [
+        "Number",
+        "Buyer name",
+        "Issue date",
+        "Payable amount"
+      ],
       "scripts": [
         {
           "column": "Charge total",
@@ -7207,6 +7232,12 @@
       ],
       "global": true,
       "name": "received_invoices",
+      "row_display_columns": [
+        "Number",
+        "Seller name",
+        "Issue date",
+        "Payable amount"
+      ],
       "scripts": [
         {
           "column": "Counted amount",
@@ -7464,7 +7495,14 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "received_lines"
+      "name": "received_lines",
+      "row_display_columns": [
+        "Item",
+        "Quantity",
+        "Unit",
+        "Line amount",
+        "Invoice"
+      ]
     },
     {
       "columns": [
@@ -7584,7 +7622,14 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "VAT total"
       },
-      "name": "received_vat"
+      "name": "received_vat",
+      "row_display_columns": [
+        "VAT category",
+        "VAT rate",
+        "Taxable amount",
+        "Tax amount",
+        "VAT total"
+      ]
     },
     {
       "columns": [
@@ -7608,7 +7653,11 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "received_vat_totals"
+      "name": "received_vat_totals",
+      "row_display_columns": [
+        "Invoice",
+        "Tax amount"
+      ]
     }
   ],
   "version": 5
