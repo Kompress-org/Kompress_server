@@ -15,27 +15,19 @@ fn rule(path: &str, required: bool, allowed: &[&str], severity: api::Severity) -
 }
 
 #[test]
-fn postman_advice_keeps_codes_translation_and_retry_delay() {
+fn postman_advice_keeps_the_diagnostic_and_its_translation() {
     use digital_postman::{Failure, FailureKind, Kind};
     let failure = |http_status, message: &str| Failure {
-        kind: if http_status == 0 { FailureKind::Unavailable } else { FailureKind::Http },
+        kind: FailureKind::Http,
         http_status,
         message: message.to_owned(),
-        retryable: matches!(http_status, 0 | 429 | 503),
-        retry_after_seconds: (http_status == 429).then_some(37),
+        retryable: false,
+        retry_after_seconds: None,
     };
-    for http in [0, 429, 503] {
-        let status = super::provider_failed(failure(http, "RATE_LIMIT"));
-        assert_eq!(status.code(), tonic::Code::Unavailable);
-        assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-7d4b1e8a3c62");
-        assert!(status.message().contains("RATE_LIMIT"));
-        if http == 429 {
-            assert!(status.message().contains("37 s"));
-        }
-    }
-    let status = super::provider_failed(failure(403, "NO_SEND_PLAN"));
+    let status = super::provider_failed(failure(404, "HTTP 404"));
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
-    assert!(status.message().contains("NO_SEND_PLAN") && status.message().contains("permissions"));
+    assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-7d4b1e8a3c62");
+    assert!(status.message().contains("HTTP 404") && status.message().contains("could not find"));
     let error = failure(404, "HTTP 404: SAPI-PROC-002");
     assert_eq!(super::postman::routing::receive_error(Kind::SapiSk, error), "HTTP 404: SAPI-PROC-002");
 }
@@ -2118,7 +2110,7 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn interrupted_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
+    async fn an_interrupted_sapi_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let record_id = locked_invoice(&db).await;

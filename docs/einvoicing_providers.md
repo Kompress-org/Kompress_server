@@ -313,17 +313,27 @@ note or a 384 correction using a new number.
 
 Statuses 400, 402, 403, 422, 429 and 503 mean that iPoštár accepted nothing.
 Such an invoice is **not sent** and you can send it again, after the full
-waiting time from `Retry-After` when the provider names one. The next attempt
-gets a new key. If the provider reports a
+waiting time from `Retry-After` when the provider names one. It reads the
+same whether the account check, the validation or the submission was refused.
+While Kompress itself keeps a pause that iPoštár asked for, it says until when.
+The next attempt gets a new key. If the provider reports a
 duplicate pointing to a refusal or test tracked by iPoštár on the same
 record and channel, assign a new number. A manual decision alone leaves
 the duplicate unconfirmed. The server retries incomplete settlement
 automatically using the saved XML without sending the invoice again.
 
-A lost answer and `IDEMPOTENCY_IN_PROGRESS` are uncertain. Kompress then sends
+A lost answer and `IDEMPOTENCY_IN_PROGRESS` are uncertain. A broken connection,
+a timeout and statuses 500, 502 and 504 count as a lost answer. Kompress then sends
 the same bytes with the same key, which can never deliver the invoice twice.
-It asks once by itself and later when you choose **Send**. No new key is
-made for an invoice that was handed over, is uncertain or was accepted. An
+It asks once by itself and later when you choose **Send**.
+
+**Send** finishes on the server even if you close the desktop. If the server
+stops in the middle, nobody works on the submission any more. For iPoštár that
+counts as a lost answer too. The invoice returns to **To send** and the next
+**Send** repeats the same bytes and key. Nothing is repeated without that click.
+A submission that is still running stays protected from a second one.
+
+No new key is made for an invoice that was handed over, is uncertain or was accepted. An
 invoice tested in the sandbox needs a new number before it goes there again. The full 10 minute submission timeout must fit
 inside the original 30 day window. A retry has its own history row and never
 extends that window. SAPI-SK sends require reconciliation.
@@ -335,8 +345,10 @@ using **Record provider confirmation**. A duplicate invoice reference
 alone cannot confirm that the original XML matches. Supply the provider
 document ID for an acceptance and record the supporting reference. For
 iPoštár, Kompress also retrieves and matches the original XML and routing
-before applying the verified transfer result. A pending attempt becomes eligible for
-verification after 15 minutes. Time alone never releases it.
+before applying the verified transfer result. SAPI-SK has no safe repeat, so
+an interrupted SAPI-SK submission waits for a person. It becomes eligible for
+verification after 15 minutes. Time alone never releases it. The same goes for
+an uncertain iPoštár submission once the 30 days of its key are over.
 
 Submitted invoices stay locked until verification. You cannot record a
 result for them by hand.
@@ -388,7 +400,7 @@ reads stored data without contacting the provider.
 
 The [iPoštár API guide](https://ipostar.app/vyvojari) does not give a
 complete response schema for `GET /account`. The connector reads
-`peppol_id` or `peppolId` and can derive the Slovak ID from a ten-digit
+`peppol_id` and can derive the Slovak ID from a ten-digit
 `dic`. It reads `sandbox` or requests the environment from `GET /validator`.
 Missing or mismatched identity and unknown environments block exchange.
 

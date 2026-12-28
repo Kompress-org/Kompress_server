@@ -751,6 +751,8 @@ pub(crate) struct Reservation {
     pub id: i64,
     pub key: uuid::Uuid,
     pub retry: bool,
+    /// Held for as long as this server works on the submission.
+    pub sending: super::sending::Guard,
 }
 
 pub(super) async fn lock_source(
@@ -817,6 +819,7 @@ impl RecordAttempt {
 struct Attempt {
     document_sha256: String,
     status: String,
+    repeatable: bool,
     protocol: String,
     http_status: i32,
     provider_document_id: String,
@@ -826,11 +829,22 @@ struct Attempt {
 }
 
 impl Attempt {
+    /// What the person can do about a stored state. The database keeps only
+    /// the state itself, because the time of the key runs out on its own.
+    fn next_step(&self, state: RecordDelivery) -> RecordDelivery {
+        match state {
+            RecordDelivery::Unknown if self.repeatable => RecordDelivery::SendAgain,
+            RecordDelivery::Refused if self.submission.as_ref().is_some_and(|sent| sent.outside_invoice()) =>
+                RecordDelivery::NotSent,
+            state => state,
+        }
+    }
+
     fn outcome(self) -> Result<(RecordDelivery, String), Status> {
         let status = DeliveryStatus::parse(&self.status)?;
         let protocol = Protocol::parse(&self.protocol)?;
         let tracking = self.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
-        let advice = submission_advice(self.submission.as_deref(), status);
+        let advice = submission_advice(self.submission.as_deref(), status, self.repeatable);
         let empty = String::new();
         let (state, reason) = match status {
             DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
@@ -860,10 +874,14 @@ impl Attempt {
     }
 }
 
+/// Only a provider with a safe repeat gives a key a lifetime. The reservation
+/// leaves the whole time of a send before its end.
+const REPEATABLE: &str = "status = 'failed' AND NOT retried
+    AND COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE) AS repeatable";
+
 const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
     d.http_status, d.provider_document_id, d.response, d.route->'submission' AS submission,
-    (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
-    FROM einvoicing_deliveries d";
+    (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary";
 
 pub(crate) async fn record_delivery(
     connection: &mut PgConnection,
@@ -881,9 +899,12 @@ pub(crate) async fn record_delivery(
         return Ok(RecordAttempt::default());
     };
     let state = RecordDelivery::try_from(state).map_err(crate::error::internal)?;
-    let row = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!("{ATTEMPT} WHERE d.id = $1")))
+    let row = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!(
+        "{ATTEMPT}, {REPEATABLE} FROM einvoicing_deliveries d WHERE d.id = $1"
+    )))
         .bind(id).fetch_one(connection).await.map_err(crate::error::database)?;
     let document_sha256 = row.document_sha256.clone();
+    let state = row.next_step(state);
     let reason = if state == RecordDelivery::None { String::new() } else { row.outcome()?.1 };
     Ok(RecordAttempt { id, state, reason, document_sha256 })
 }
@@ -900,7 +921,9 @@ fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
 }
 
 pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> Result<(), Status> {
-    let attempt = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!("{ATTEMPT} WHERE d.id = $1")))
+    let attempt = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!(
+        "{ATTEMPT}, {REPEATABLE} FROM einvoicing_deliveries d WHERE d.id = $1"
+    )))
         .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::database)?;
     let (state, _) = attempt.outcome()?;
     sqlx::query("UPDATE einvoicing_deliveries SET record_delivery = $2 WHERE id = $1 AND record_delivery <> $2")
@@ -1005,8 +1028,10 @@ pub(crate) async fn begin_delivery(
         ).await?;
     }
     notify_delivery(&mut tx, id).await?;
+    // Before anybody else can see the reservation.
+    let sending = super::sending::Guard::start(key);
     tx.commit().await.map_err(crate::error::database)?;
-    Ok(Some(Reservation { id, key, retry }))
+    Ok(Some(Reservation { id, key, retry, sending }))
 }
 
 /// What a pending send came to.
@@ -1062,9 +1087,40 @@ pub(crate) async fn finish_delivery(
     Ok(())
 }
 
+/// A closed server or a broken request leaves a submission nobody works on. If
+/// the provider can safely be sent the same again, its answer counts as lost.
+/// The invoice comes back to the list and waits there for a person's click.
+pub(super) async fn release_abandoned(db: &DatabaseContext, profile: &str) {
+    let pending = sqlx::query_as::<_, (i64, uuid::Uuid)>(
+        "SELECT id, idempotency_key FROM einvoicing_deliveries
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+           AND NOT retried AND status = 'pending' AND route->>'protocol' = $2",
+    ).bind(profile).bind(Protocol::Ipostar.as_str()).fetch_all(db).await;
+    let pending = match pending {
+        Ok(rows) => rows,
+        Err(error) => return tracing::warn!(?error, "Could not list interrupted invoice submissions"),
+    };
+    for (id, _) in pending.into_iter().filter(|(_, key)| !super::sending::active(*key)) {
+        let released = async {
+            let mut tx = db.begin().await.map_err(crate::error::database)?;
+            let updated = sqlx::query("UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'pending'")
+                .bind(id).bind(DeliveryStatus::Failed.as_str())
+                .execute(&mut *tx).await.map_err(crate::error::database)?;
+            if updated.rows_affected() == 1 {
+                notify_delivery(&mut tx, id).await?;
+            }
+            tx.commit().await.map_err(crate::error::database)
+        };
+        if let Err(error) = released.await {
+            tracing::warn!(id, ?error, "Could not release an interrupted invoice submission");
+        }
+    }
+}
+
 /// A provider answer can outlive the process that saved it. The system finishes
 /// it, not the user whose request happens to run next.
 pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str) {
+    release_abandoned(db, profile).await;
     let pending = sqlx::query_as::<_, (i64, String)>(
         "SELECT d.id, d.status FROM einvoicing_deliveries d
          LEFT JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.source_table_id
@@ -1264,6 +1320,7 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    repeatable: bool,
     billing: Option<serde_json::Value>,
     submission: Option<sqlx::types::Json<Submission>>,
     channel_name: String,
@@ -1295,8 +1352,20 @@ struct DeliveryRow {
     created_at: jiff_sqlx::Timestamp,
 }
 
-fn submission_advice(submission: Option<&Submission>, status: DeliveryStatus) -> String {
-    submission.map(|submission| submission.advice(status, jiff::Timestamp::now())).unwrap_or_default()
+/// A lost answer names no reason, and neither does a submission nobody could finish.
+fn submission_advice(submission: Option<&Submission>, status: DeliveryStatus, repeatable: bool) -> String {
+    let now = jiff::Timestamp::now();
+    if status != DeliveryStatus::Failed {
+        return submission.map(|submission| submission.advice(status, now)).unwrap_or_default();
+    }
+    if !repeatable {
+        // The key is too old. Only a person can find out now.
+        return String::new();
+    }
+    match submission.filter(|submission| submission.issue.is_some()) {
+        Some(submission) => submission.advice(status, now),
+        None => Submission { issue: Some(digital_postman::SubmissionIssue::LostAnswer), ..Default::default() }.advice(status, now),
+    }
 }
 
 fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
@@ -1366,8 +1435,8 @@ pub(super) async fn delivery_page(
     before: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(
-        "SELECT channel.name AS channel_name, mapping.table_id AS channel_table,
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(format!(
+        "SELECT {REPEATABLE}, channel.name AS channel_name, mapping.table_id AS channel_table,
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
@@ -1381,7 +1450,7 @@ pub(super) async fn delivery_page(
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
          JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
          WHERE delivery.",
-    );
+    ));
     history.filter(&mut query);
     if let Some(record) = record_id {
         query.push(" AND delivery.record_id = ").push_bind(record);
@@ -1422,7 +1491,11 @@ pub(super) async fn delivery_page(
             let submission = row.submission.as_deref();
             Ok(api::Delivery {
                 receiver_not_in_peppol: submission.is_some_and(|submission| submission.receiver_not_in_peppol),
-                submission_advice: submission_advice(submission, status),
+                submission_advice: if row.retried && status == DeliveryStatus::Failed {
+                    crate::i18n::text("server-postman-repeated")
+                } else {
+                    submission_advice(submission, status, row.repeatable)
+                },
                 number: row.number.unwrap_or_default(),
                 billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried

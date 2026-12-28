@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::format::{Checked, Format, Issue, Severity};
 use super::local_validation::LocalCheck;
 use super::protocol::Protocol;
-use super::postman::routing;
+use super::postman::{problem::Problem, routing};
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
@@ -383,7 +383,9 @@ impl Prepared {
             delivery_reason: String::new(),
             provider_findings_omitted: 0,
         };
-        if self.delivery.state == RecordDelivery::Refused && self.delivery.document_sha256 != response.xml_sha256 {
+        if matches!(self.delivery.state, RecordDelivery::Refused | RecordDelivery::NotSent)
+            && self.delivery.document_sha256 != response.xml_sha256
+        {
             response.delivery_state = RecordDelivery::None.into();
         }
         response
@@ -625,8 +627,23 @@ pub(crate) async fn send_document(
     // Do not hold a database connection across a remote
     // check. Re-read under lock before reserving this exact submission.
     tx.rollback().await.map_err(crate::error::internal)?;
-    let (provider, sandbox) = postman::connect(db, &request.profile_name, prepared.schema_id, channel).await?;
-    let validation = routing::validate(&provider, &metadata.sender_participant_id, &prepared.xml).await?;
+    let approved = async {
+        let (provider, sandbox) = postman::connect(db, &request.profile_name, prepared.schema_id, channel).await?;
+        let validation = routing::validate(&provider, &metadata.sender_participant_id, &prepared.xml).await?;
+        Ok::<_, Status>((provider, sandbox, validation))
+    };
+    let (provider, sandbox, validation) = match approved.await {
+        Ok(approved) => approved,
+        // The same words as when the submission itself is refused. An earlier
+        // lost answer stays uncertain, whatever stops this try.
+        Err(error) => return match Problem::in_status(&error) {
+            Some(problem) => Ok(api::SendDocumentResponse {
+                problem: Some(problem.sending(prepared.delivery.state == RecordDelivery::SendAgain)),
+                ..unsent(check)
+            }),
+            None => Err(error),
+        },
+    };
     let apply_validation = |check: &mut api::CheckDocumentResponse| {
         check.can_send &= validation.accepted;
         check.issues.extend(validation.issues.iter().map(Issue::to_proto));
@@ -664,7 +681,7 @@ pub(crate) async fn send_document(
         }
         Ok((check, reservation))
     }).await?;
-    let Some(storage::Reservation { id, key, retry }) = reservation else {
+    let Some(storage::Reservation { id, key, retry, sending: _sending }) = reservation else {
         return Ok(unsent(check));
     };
     let mut billing = None;
@@ -684,6 +701,7 @@ pub(crate) async fn send_document(
         provider_document_id: String::new(),
         response: crate::i18n::text("server-postman-timeout"),
         tracking: None,
+        // Without a reason, like an answer that was lost.
         submission: Default::default(),
     });
     // Persist the external outcome before any archive or response work.
@@ -718,6 +736,7 @@ pub(crate) async fn send_document(
         check: Some(check),
         delivery: Some(delivery),
         archive_id,
+        problem: None,
     })
 }
 

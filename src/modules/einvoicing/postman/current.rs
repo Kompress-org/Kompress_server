@@ -1,4 +1,4 @@
-use super::{Channel, changed, connect, provider_failed, service, storage};
+use super::{Channel, changed, connect, problem::Problem, provider_failed, service, storage};
 use crate::{auth::rbac, db::DatabaseContext, modules::xml};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::Provider;
@@ -86,16 +86,19 @@ pub(in crate::modules::einvoicing) async fn lookup(
         api::ProviderCapability::ParticipantLookup,
     )
     .await?;
-    // The screen asks by itself. That nobody answered is a result, not a failure.
-    let unknown = || api::Participant { peppol_id: input.participant_id.clone(), ..Default::default() };
-    let (provider, _) = match current.provider(db).await {
-        Err(error) if error.code() == tonic::Code::Unavailable => return Ok(unknown()),
-        provider => provider?,
+    // The screen asks by itself. That the account could not ask is a result, not a failure.
+    let unknown = |problem: Problem| api::Participant {
+        peppol_id: input.participant_id.clone(), problem: Some(problem.to_proto()), ..Default::default()
     };
-    let answer = match provider.participant(&input.participant_id).await {
-        Err(error) if error.retryable => return Ok(unknown()),
-        answer => answer,
-    }.map_err(|error| {
+    let provider = match current.provider(db).await {
+        Ok((provider, _)) => provider,
+        Err(error) => return Problem::in_status(&error).map(unknown).ok_or(error),
+    };
+    let answer = provider.participant(&input.participant_id).await;
+    if let Some(problem) = answer.as_ref().err().and_then(Problem::of) {
+        return Ok(unknown(problem));
+    }
+    let answer = answer.map_err(|error| {
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-lookup-id")
         } else if error.kind == digital_postman::FailureKind::InvalidResponse {
@@ -116,5 +119,6 @@ pub(in crate::modules::einvoicing) async fn lookup(
         country: answer.country,
         registered_on: answer.registered_on.map(|day| day.to_string()),
         checked_at: answer.checked_at.to_string(),
+        problem: None,
     })
 }

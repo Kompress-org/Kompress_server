@@ -17,6 +17,7 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     if request.before_id < 0 {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-postman-page"));
     }
+    storage::release_abandoned(db, &request.profile_name).await;
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let schema = service::require_enabled(&mut tx, &request.profile_name).await?;
     let channel = storage::load_channel(&mut tx, schema, &request.channel).await?;
@@ -79,9 +80,19 @@ async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Templa
 
 async fn summarize(tx: &mut PgConnection, role: &str, template: &xml::service::Template, mut headers: Headers, target: &mut BTreeMap<i64, api::PreparedInvoice>) -> Result<(), Status> {
     addresses::complete(tx, template, Some(role), headers.values_mut().collect()).await?;
+    let number = storage::header_column(template, "ID");
     for (record_id, header) in headers {
-        let document = xml::parse(&xml::service::render(template, &header)?)?;
-        target.insert(record_id, summary(record_id, &document));
+        let document = xml::service::render(template, &header).and_then(|text| xml::parse(&text));
+        target.insert(record_id, match document {
+            Ok(document) => summary(record_id, &document),
+            // Only this invoice is broken. Check names the place.
+            Err(_) => api::PreparedInvoice {
+                record_id,
+                number: number.and_then(|column| header.values.get(column)).cloned().unwrap_or_default(),
+                unreadable: true,
+                ..Default::default()
+            },
+        });
     }
     Ok(())
 }
@@ -114,6 +125,7 @@ fn summary(record_id: i64, document: &xml::XmlElement) -> api::PreparedInvoice {
         total,
         issue_date: root.value("IssueDate").unwrap_or_default().into(),
         recipient_participant_id: routing::participant(document, party).unwrap_or_default(),
+        unreadable: false,
     }
 }
 

@@ -258,3 +258,26 @@ fn peppol_detection_uses_the_contract_even_if_type_is_missing() {
         &parse(&untyped.replace("poacc:billing:", "other:profile:")).unwrap()
     ));
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_record_xml_cannot_carry_stays_listed_and_check_names_the_place(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
+    service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
+    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
+        crate::auth::rbac::reload(&pool).await.unwrap();
+    }
+    let broken = fill_invoice(&db, PROFILE, "2020123456").await;
+    type_over(&db, "einvoices", broken, &[("Number", "BROKEN"), ("Buyer name", "Firma\u{b}s.r.o.")]).await;
+    fill_invoice(&db, PROFILE, "2020123456").await;
+    let listed = crate::modules::einvoicing::prepared::page(&db, crate::auth::rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), before_id: 0,
+    }).await.unwrap().invoices;
+    assert_eq!(listed.iter().map(|invoice| (invoice.number.as_str(), invoice.unreadable)).collect::<Vec<_>>(),
+        [("FA-2027-0001", false), ("BROKEN", true)]);
+    let refused = service::check_document(&db, &input(CHANNEL, broken), None, date(2027, 1, 10)).await.unwrap_err();
+    assert_eq!(refused.message(), crate::i18n::text_args("server-xml-character", &[
+        ("column", "Buyer name".into()), ("character", "U+000B".into()),
+    ]));
+}

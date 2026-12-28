@@ -285,7 +285,17 @@ pub(crate) async fn load_record(
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
     let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
-    Ok(LoadedRecord { record: records.remove(0), linked_repeats: loader.linked_repeats })
+    let record = records.remove(0);
+    if let Some((table, physical, character)) = super::write::unwritable(template, &record) {
+        let column = loader.readers.get(&table)
+            .and_then(|reader| reader.columns.iter().find(|(_, column)| column.physical_name == physical))
+            .map_or(physical, |(_, column)| column.display_name.as_str());
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-character", &[
+            ("column", column.to_string()),
+            ("character", format!("U+{:04X}", u32::from(character))),
+        ]));
+    }
+    Ok(LoadedRecord { record, linked_repeats: loader.linked_repeats })
 }
 
 /// Who writes imported rows.

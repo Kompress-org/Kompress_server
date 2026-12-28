@@ -1,13 +1,12 @@
 //! A buyer's answer belongs to one settled invoice and its original account.
 mod history;
 mod rules;
-mod sending;
 mod store;
 #[cfg(test)]
 mod tests;
 mod wire;
 
-use super::postman;
+use super::{postman, sending};
 use crate::db::DatabaseContext;
 use common::proto::kompress::einvoicing::{self as api, AnswerViewState as State};
 use digital_postman::{

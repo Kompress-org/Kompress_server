@@ -1,5 +1,6 @@
-//! An answer is reserved durably before calling the provider. While that
-//! call is alive a second window must not be able to resolve it manually.
+//! An invoice or an answer is reserved durably before calling the provider.
+//! While that call is alive nobody else may take it up. A reservation nobody
+//! works on any more, for example after a restart, has lost its answer.
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},
@@ -8,7 +9,7 @@ use uuid::Uuid;
 
 static ACTIVE: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
 
-pub(super) struct Guard(Uuid);
+pub(crate) struct Guard(Uuid);
 
 impl Guard {
     pub fn start(id: Uuid) -> Self {

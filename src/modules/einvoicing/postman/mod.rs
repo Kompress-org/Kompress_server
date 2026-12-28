@@ -13,6 +13,7 @@ use crate::db::DatabaseContext;
 pub(super) mod account;
 pub(super) mod current;
 pub(super) mod inbox;
+pub(super) mod problem;
 pub(super) mod routing;
 pub(super) mod pdf;
 pub(super) mod sandbox;

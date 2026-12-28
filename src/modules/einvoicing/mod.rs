@@ -26,6 +26,7 @@ mod providers;
 mod received;
 mod review;
 pub(crate) mod schema;
+mod sending;
 mod service;
 mod storage;
 mod submission;
@@ -113,18 +114,15 @@ fn retry_message(message: String, seconds: Option<u64>) -> String {
     }
 }
 
-/// Add account guidance to the provider's sanitized explanation. Keep the
-/// original diagnostic, translation metadata, retry status and wait time.
+/// Something wrong with the account or the connection has one meaning
+/// everywhere. The rest concerns only what was asked for, with its diagnostic.
 fn provider_failed(mut failure: digital_postman::Failure) -> tonic::Status {
+    if let Some(problem) = postman::problem::Problem::of(&failure) {
+        return problem.into();
+    }
     let advice = match failure.http_status {
-        401 => Some("server-postman-unauthorized"),
-        402 => Some("server-postman-no-credit"),
-        403 => Some("server-postman-denied"),
         404 => Some("server-postman-missing"),
-        429 => Some("server-postman-rate-limit"),
-        500..=599 => Some("server-postman-unavailable"),
         _ if failure.kind == digital_postman::FailureKind::InvalidResponse => Some("server-postman-unreadable"),
-        _ if failure.kind == digital_postman::FailureKind::Unavailable => Some("server-postman-no-response"),
         _ => None,
     };
     if let Some(key) = advice {

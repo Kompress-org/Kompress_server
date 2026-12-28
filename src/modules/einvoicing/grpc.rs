@@ -269,9 +269,11 @@ impl Einvoicing for EinvoicingService {
         let (actor, today) = self
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
-        Ok(Response::new(
-            service::send_document(&self.db_pool, input, Some(actor), today).await?,
-        ))
+        // A person already chose Send. It finishes here even if their
+        // program is closed or the connection to it breaks.
+        let (db, input) = (self.db_pool.clone(), request.into_inner());
+        let sent = tokio::spawn(async move { service::send_document(&db, &input, Some(actor), today).await });
+        Ok(Response::new(sent.await.map_err(crate::error::internal)??))
     }
 
     async fn create_invoice_draft(
@@ -305,6 +307,7 @@ impl Einvoicing for EinvoicingService {
         if input.before_id < 0 {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-page"));
         }
+        storage::release_abandoned(&self.db_pool, &input.profile_name).await;
         let mut before = (input.before_id > 0).then_some(input.before_id);
         const PAGE: usize = 50;
         let mut deliveries = Vec::new();
@@ -336,7 +339,7 @@ impl Einvoicing for EinvoicingService {
         } else {
             0
         };
-        Ok(Response::new(ListDeliveriesResponse { deliveries, next_before_id }))
+        Ok(Response::new(ListDeliveriesResponse { deliveries, next_before_id, problem: None }))
     }
 
     async fn get_delivery_xml(

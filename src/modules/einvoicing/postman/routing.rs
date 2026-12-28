@@ -6,6 +6,7 @@ use super::super::format::{Issue, Severity};
 use super::super::presets::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
 use super::super::received::{CAC, CBC};
 use super::super::ubl::Node;
+use super::problem::Problem;
 use crate::modules::xml::XmlElement;
 
 pub(crate) struct Metadata(digital_postman::Metadata);
@@ -135,10 +136,8 @@ pub(in crate::modules::einvoicing) async fn validate(
         .validate(participant, xml)
         .await
         .map_err(|failure| {
-            if provider.capabilities().credit
-                && (failure.retry_after_seconds.is_some() || matches!(failure.http_status, 401..=403))
-            {
-                return super::super::provider_failed(failure);
+            if provider.capabilities().credit && let Some(problem) = Problem::of(&failure) {
+                return problem.into();
             }
             if failure.retry_after_seconds.is_some() {
                 return super::super::provider_status(failure);
@@ -177,7 +176,7 @@ pub(in crate::modules::einvoicing) fn receive_error(provider: digital_postman::K
         FailureKind::TooLarge => crate::i18n::text("server-receipt-too-large"),
         FailureKind::InvalidEnvelope => crate::i18n::text("server-receipt-envelope"),
         FailureKind::Checksum => crate::i18n::text("server-receipt-checksum"),
-        FailureKind::Http | FailureKind::Unavailable if provider.capabilities().durable_cursor => {
+        FailureKind::Http | FailureKind::Unavailable | FailureKind::Paused if provider.capabilities().durable_cursor => {
             super::super::provider_failed(failure).message().into()
         }
         _ => failure.message,

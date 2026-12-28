@@ -2,6 +2,7 @@
 
 use super::super::{type_over, values};
 use super::*;
+use common::proto::kompress::tables_data::RecordDelivery;
 use reqwest::StatusCode;
 
 fn answer(path: &str, status: StatusCode, submission: &str) -> (StatusCode, String) {
@@ -27,6 +28,15 @@ fn invalid(path: &str, _: Option<&str>) -> (StatusCode, String) {
 
 fn accepted(path: &str, _: Option<&str>) -> (StatusCode, String) {
     answer(path, StatusCode::ACCEPTED, r#"{"id":27,"invoiceRef":"KEY-1","status":"QUEUED","sandbox":true}"#)
+}
+
+/// The refusal comes before the submission itself.
+fn busy(path: &str, _: Option<&str>) -> (StatusCode, String) {
+    match path {
+        "/api/v1/validate" => (StatusCode::SERVICE_UNAVAILABLE, "{}".into()),
+        "/api/v1/invoices" => panic!("Nothing may be submitted"),
+        _ => answer(path, StatusCode::OK, "{}"),
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -93,4 +103,57 @@ async fn a_second_key_needs_a_clear_refusal_or_a_new_number(pool: sqlx::PgPool) 
     assert_eq!(listed().await, ["KEY-2"]);
     let renumbered = check().await.unwrap();
     assert!(renumbered.can_send && !renumbered.already_sent);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
+        crate::auth::rbac::reload(&pool).await.unwrap();
+    }
+    let sender = "0245:1234567890";
+    configure(&db, sender, "fixture").await;
+    let date = today();
+    let doc = invoice(&db, sender, sender, "KEY-3", date, Case::Single, invoices::Validator::Fixture).await;
+    let fresh = invoice(&db, sender, sender, "KEY-4", date, Case::Single, invoices::Validator::Fixture).await;
+    let request = api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
+    };
+    let send = async |record_id: i64, xml_sha256: &str, respond: fn(&str, Option<&str>) -> (StatusCode, String)| {
+        digital_postman::IPOSTAR_TRANSPORT.scope(respond, service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, xml_sha256: xml_sha256.into(),
+        }, Some(actor), date)).await.unwrap()
+    };
+    let listed = async || {
+        crate::modules::einvoicing::prepared::page(&db, crate::auth::rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), before_id: 0,
+        }).await.unwrap().invoices.into_iter().map(|invoice| invoice.number).collect::<Vec<_>>()
+    };
+
+    // This server still works on it, so nobody else can send it.
+    let reservation = service::reserve_for_test(&db, PROFILE, CHANNEL, doc.id, true).await;
+    assert_eq!(listed().await, ["KEY-4"]);
+    assert!(send(doc.id, &doc.check.xml_sha256, accepted).await.delivery.is_none());
+
+    // A restart ends the work and leaves only the saved reservation.
+    let key = reservation.key;
+    drop(reservation);
+    assert_eq!(listed().await, ["KEY-4", "KEY-3"]);
+    let checked = super::super::local_gate::fixture_check(&db, &request, Some(actor), date).await.unwrap();
+    assert!(checked.can_send);
+    assert_eq!(checked.delivery_state(), RecordDelivery::SendAgain);
+    let uncertain = crate::i18n::text("server-postman-uncertain");
+    let history = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap();
+    assert_eq!(history[0].submission_advice, uncertain);
+
+    // The same refusal says more about an invoice nobody has seen yet.
+    let stopped = send(doc.id, &doc.check.xml_sha256, busy).await;
+    assert!(stopped.delivery.is_none() && stopped.check.unwrap().can_send);
+    assert!(stopped.problem.unwrap().message.starts_with(&uncertain));
+    let stopped = send(fresh.id, &fresh.check.xml_sha256, busy).await;
+    assert!(stopped.delivery.is_none() && stopped.check.unwrap().can_send);
+    assert!(stopped.problem.unwrap().message.starts_with(&crate::i18n::text("server-postman-not-sent")));
+
+    let sent = send(doc.id, &doc.check.xml_sha256, accepted).await.delivery.unwrap();
+    assert_eq!((sent.status(), sent.submission_key), (api::DeliveryStatus::Submitted, key.to_string()));
 }
