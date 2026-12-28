@@ -91,7 +91,6 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) generated_role: Option<String>,
     pub(crate) hidden_from_forms: bool,
     pub(crate) invoice_template_managed: bool,
-    pub(crate) option_aliases: Vec<common::blueprint::OptionAliasContract>,
 }
 
 #[derive(Debug)]

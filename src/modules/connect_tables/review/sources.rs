@@ -210,12 +210,14 @@ pub(super) async fn conditions(
             .values
             .iter()
             .map(|value| {
-                Cell::parse(
+                let mut cell = Cell::parse(
                     value,
                     &mapping.field_type,
                     mapping.currency.as_deref(),
                     &mapping.display_name,
-                )
+                )?;
+                crate::catalog::shared::option_aliases::resolve_program_cell(&mapping.field_type, &mut cell);
+                Ok(cell)
             })
             .collect::<Result<Vec<_>>>()?;
         tests.push((c.id, values));

@@ -119,6 +119,8 @@ impl TableReader {
                         Some(mapping),
                         "UTC",
                     )?;
+                    let value = crate::catalog::shared::option_aliases::program_label(&mapping.field_type, &value)
+                        .map(str::to_owned).unwrap_or(value);
                     values.insert(mapping.physical_name.clone(), value);
                 }
                 Ok((key, id, values))

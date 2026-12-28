@@ -5,7 +5,6 @@
 //! performed on the raw user input. Formatted mask values are strictly parsed
 //! back to raw input before validation.
 
-use crate::table_validation::config::deserialize_field_validation;
 use crate::table_validation::config::has_meaningful_validation;
 use crate::table_validation::repo;
 use common::proto::kompress::table_validation::{
@@ -40,13 +39,10 @@ pub async fn load_runtime_validations(
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {
         let physical_name = rule.data_key.clone();
-        let display_name = rule.display_name.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5")
-        })?;
-        let validation = deserialize_field_validation(display_name, rule.config).map_err(|e| {
+        let validation = rule.validation().map_err(|e| {
             crate::error::internal(format!(
                 "Stored validation config for column '{}' is invalid: {}",
-                rule.data_key, e
+                physical_name, e
             ))
         })?;
 

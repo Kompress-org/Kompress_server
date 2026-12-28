@@ -572,7 +572,7 @@ impl Plan {
                     Storage::of(&mapping.field_type),
                     Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
                 );
-            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| after.to_proto());
+            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| mapping.preview_value(&after));
             let ticked = eval
                 .answer
                 .accepted
@@ -591,7 +591,7 @@ impl Plan {
                 accepted: write && state == api::CellState::Different,
                 missing: empty && (eval.missing_result || required.contains(&column.id)),
                 unrounded,
-                before: before.as_ref().map(Cell::to_proto),
+                before: before.as_ref().map(|value| mapping.preview_value(value)),
                 after: offered,
                 ..Default::default()
             };

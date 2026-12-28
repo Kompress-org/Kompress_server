@@ -34,6 +34,20 @@ fn agreement_requires_one_row_without_conflicting_identifiers() {
 }
 
 #[test]
+fn connections_compare_registers_by_value_and_review_them_by_name() {
+    let source = crate::catalog::shared::column_mapping::TableColumnMapping {
+        id: 8, ordinal: 1, display_name: "Register".into(), physical_name: "2".into(),
+        field_type: common::field_type::FieldType::CompanySource,
+        currency: None, rounding: common::money::MoneyRounding::None, row_currency: Default::default(),
+        generated_from_physical_column: Some("1".into()), generated_role: Some("source".into()),
+    };
+    let value = evaluate::fit(text("Czechia (ARES)"), &source).unwrap();
+    assert_eq!(value, text("cz"));
+    assert_eq!(evaluate::fit(value.clone(), &source).unwrap(), value);
+    assert_eq!(source.preview_value(&value), text("Czechia (ARES)").to_proto());
+}
+
+#[test]
 fn columns_and_prices_use_their_own_rules() {
     use api::CellState::*;
     let before = Cell::Decimal(dec!(48));

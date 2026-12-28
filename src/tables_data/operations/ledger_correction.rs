@@ -98,7 +98,7 @@ pub(super) fn value_change(
     (old != new || before != after).then(|| DuplicateValueChange {
         column: column.display_name.clone(),
         field_type: row_history::public_type(&column.field_type).into(),
-        before: Some(old.to_proto()), after: Some(new.to_proto()),
+        before: Some(column.preview_value(old)), after: Some(column.preview_value(new)),
         mode_before: before.into(), mode_after: after.into(), retained_manual: None,
     })
 }

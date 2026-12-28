@@ -6,6 +6,16 @@
 use common::field_type::{EnumLedgerOptions, FieldPrecision, FieldType};
 use tonic::Status;
 
+/// Stored values and their public names, owned together by the column type.
+pub(crate) type ProgramOptions = &'static [(&'static str, &'static str)];
+
+pub(crate) fn program_options(field_type: &FieldType) -> Option<ProgramOptions> {
+    static TYPES: std::sync::LazyLock<Vec<&ColumnTypeSpec>> = std::sync::LazyLock::new(|| {
+        column_type_catalog().into_iter().filter(|spec| spec.program_options.is_some()).collect()
+    });
+    TYPES.iter().find(|spec| spec.describes(field_type))?.program_options.as_deref()
+}
+
 /// One entry of the client-facing column-type vocabulary.
 #[derive(Debug)]
 pub struct ColumnTypeSpec {
@@ -13,6 +23,7 @@ pub struct ColumnTypeSpec {
     /// no table for a link. A spec describes every column of its type
     /// whatever the arguments; see [`ColumnTypeSpec::describes`].
     pub kind: FieldType,
+    program_options: Option<Vec<(&'static str, &'static str)>>,
     pub required_modules: &'static [&'static str],
     /// False for companion types generated and managed by the server.
     pub declarable: bool,
@@ -42,6 +53,7 @@ impl ColumnTypeSpec {
     pub(crate) const fn declarable(kind: FieldType) -> Self {
         Self {
             kind,
+            program_options: None,
             required_modules: &[],
             declarable: true,
             compound: false,
@@ -80,6 +92,11 @@ impl ColumnTypeSpec {
         required_modules: &'static [&'static str],
     ) -> Self {
         self.required_modules = required_modules;
+        self
+    }
+
+    pub(crate) fn with_program_options(mut self, options: Vec<(&'static str, &'static str)>) -> Self {
+        self.program_options = Some(options);
         self
     }
 
@@ -212,7 +229,6 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .unique(),
     ColumnTypeSpec::declarable(FieldType::Currency).projection_atomic(),
     ColumnTypeSpec::generated(FieldType::PhoneExtension),
-    ColumnTypeSpec::generated(FieldType::CompanySource).requiring_modules(&["company_directory"]),
     ColumnTypeSpec::generated(FieldType::PhoneType),
     ColumnTypeSpec::generated(FieldType::PhoneCountry),
     ColumnTypeSpec::generated(FieldType::PhoneCallingCode),

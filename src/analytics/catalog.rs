@@ -125,20 +125,10 @@ pub async fn load_profile_catalog(
         })?
     };
 
-    let option_alias_rows = if table_ids.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query!(
-            r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
-               FROM column_option_value_aliases alias
-               JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
-               WHERE column_definition.table_definition_id = ANY($1::bigint[])"#,
-            table_ids.as_slice(),
-        )
-        .fetch_all(db_pool)
-        .await
-        .map_err(|error| AnalyticsError::Internal(format!("Option alias catalog lookup failed: {}", error)))?
-    };
+    let mut option_aliases_by_column =
+        crate::catalog::shared::option_aliases::load_column_aliases(db_pool, &table_ids)
+            .await
+            .map_err(|error| AnalyticsError::Internal(format!("Option alias catalog lookup failed: {}", error)))?;
 
     let link_rows = if table_ids.is_empty() {
         Vec::new()
@@ -165,13 +155,6 @@ pub async fn load_profile_catalog(
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
     let mut excluded_money_by_table = HashMap::<i64, Vec<String>>::new();
-    let mut option_aliases_by_column = HashMap::<i64, HashMap<String, String>>::new();
-    for row in option_alias_rows {
-        option_aliases_by_column
-            .entry(row.column_id)
-            .or_default()
-            .insert(row.canonical_value, row.display_alias);
-    }
     for row in column_rows {
         let field_type = common::field_type::FieldType::try_from(row.field_type).map_err(|error| {
             AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
@@ -203,7 +186,7 @@ pub async fn load_profile_catalog(
                 field_type,
                 rounding,
                 currency,
-                option_aliases: option_aliases_by_column.remove(&row.id).unwrap_or_default(),
+                option_aliases: option_aliases_by_column.remove(&row.id).map(|column| column.aliases).unwrap_or_default(),
             });
     }
 
