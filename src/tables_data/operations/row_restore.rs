@@ -94,7 +94,9 @@ async fn review_link(
     let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision FROM {} linked WHERE linked.id = $1 AND NOT linked.deleted",
         source.read_sql(),
-    ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
+    ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(|| {
+        crate::i18n::status_args(Code::FailedPrecondition, "server-row-restore-gone", &[("column", column.display_name.clone())])
+    })?;
     Ok((target, id, revision))
 }
 

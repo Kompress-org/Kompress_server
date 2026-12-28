@@ -136,6 +136,12 @@ impl Plan {
                 row,
                 created: edit.row.is_none(),
             });
+            if edit.row.is_none() && let Some(taken) = &self.taken {
+                let new = -(allowed.rows.len() as i64);
+                let keys = taken.rows.iter().flat_map(|line| &line.targets).filter(|(_, id)| **id == new);
+                self.made.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .extend(keys.map(|(key, _)| (key.clone(), row)));
+            }
         }
         let tracked: HashSet<_> = self.removals.iter().map(|(t, id)| (t.id, *id))
             .chain(self.shared.keys().copied()).collect();

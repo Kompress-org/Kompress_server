@@ -364,9 +364,25 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
     for target in [(table(&f, "goods").await.0, line), (table(&f, "rates").await.0, old)] {
         assert!(links.contains(&target), "{links:?}");
     }
-    // The unused rate is gone all the same, and the line can go too.
+    // The unused rate is gone all the same.
     totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
+    // Whenever the order was saved during the change, it knew that the connection made each rate.
+    let versions = saved(&f, order).await;
+    let rates = table(&f, "rates").await.0;
+    for group in versions.iter().flat_map(|(_, groups)| groups.as_array().unwrap()).filter(|group| group["table_id"] == rates) {
+        for row in group["rows"].as_array().unwrap() {
+            let id = row["id"].to_string();
+            assert!(group["made"].get(id.trim_matches('"')).is_some(), "{versions:?}");
+        }
+    }
+    // The line can go too. Restoring the newest version asks only about it and brings its rate back.
     delete(&f, "goods", line).await.unwrap();
+    totals(&f, order, &[]).await;
+    let newest = saved(&f, order).await.last().unwrap().0;
+    assert_eq!(restore(&f, order, newest).await, BTreeSet::from([("goods".to_owned(), line, RowRestoreIssue::Missing)]));
+    totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
+    let back = f.records(table(&f, "goods").await.0, 20).await[0].id;
+    delete(&f, "goods", back).await.unwrap();
     totals(&f, order, &[]).await;
 
     // The saved version still shows both as they were.
@@ -379,6 +395,32 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
     }, "UTC").await.unwrap().data;
     assert_eq!(rate["Rate"], "5");
     delete(&f, "orders", order).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_row_only_a_saved_version_shows_is_saved_before_it_goes(pool: PgPool) {
+    let f = orders_with_rates(pool).await;
+    fixture::table(&f.api.db, YEAR, "firms", &[("Name", "text")]).await;
+    fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Firm", "link(firms)")]).await;
+    let (old, new) = (f.insert(YEAR, "firms", &[("Name", text("Old"))]).await, f.insert(YEAR, "firms", &[("Name", text("New"))]).await);
+    let note = f.insert(YEAR, "notes", &[("Firm", link(old))]).await;
+    let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), table(&f, "notes").await.0, note)
+        .await.unwrap().unwrap();
+    tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
+        profile_name: YEAR.into(), table_name: "notes".into(), id: note, expected_revision,
+    }, f.actor).await.unwrap();
+    // The note still uses it.
+    assert!(delete(&f, "firms", old).await.is_err());
+    edit(&f, "notes", note, &[("Firm", link(new).to_proto().into())]).await.unwrap();
+    delete(&f, "firms", old).await.unwrap();
+    let kept = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
+        profile_name: YEAR.into(), table_name: "firms".into(), id: old, version: 1,
+    }, "UTC").await.unwrap().data;
+    assert_eq!(kept["Name"], "Old");
+    let versions: i64 = sqlx::query_scalar("SELECT count(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2")
+        .bind(table(&f, "firms").await.0).bind(old).fetch_one(&f.api.db).await.unwrap();
+    assert_eq!(versions, 1);
 }
 
 #[sqlx::test(migrations = false)]

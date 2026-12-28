@@ -892,13 +892,16 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
     Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
 }
 
-/// The record a connection is writing for, and the rows it had made from it until now.
+/// The record a connection is writing for, and the rows it has made from it until now.
 /// Their locks are released before the first write, and a version saved from then on still needs them.
 #[derive(Clone)]
 pub(super) struct Following {
     pub source: i64,
-    pub created: Arc<BTreeSet<(String, i64)>>,
+    pub created: Made,
 }
+
+/// Grows while the connection writes, because a version can be saved between two of its writes.
+pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
 
 tokio::task_local! {
     pub(super) static FOLLOWING: BTreeMap<i64, Following>;
@@ -931,7 +934,7 @@ async fn sync(
         source,
         ..Default::default()
     };
-    let created = Arc::new(previous.created.clone());
+    let created = Made::new(previous.created.clone().into());
     let purpose = plan::Purpose::Follow {
         previous,
         deleting,
@@ -942,6 +945,7 @@ async fn sync(
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
+    plan.made = created.clone();
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
     if path.insert(connection, Following { source, created }).is_some() {

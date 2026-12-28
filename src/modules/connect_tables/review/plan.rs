@@ -32,6 +32,7 @@ pub(super) struct Plan {
     pub removals: Vec<(api::Table, i64)>,
     pub shared: SharedRows,
     pub taken: Option<Taken>,
+    pub made: super::taken::Made,
     pub tracking_changed: bool,
     prior: Option<Line>,
     refresh_dates: bool,
