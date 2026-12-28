@@ -40,7 +40,7 @@ pub(super) fn summary(
     received: Option<Timestamp>,
 ) -> Result<Option<api::InvoiceAnswerSummary>, Status> {
     let protocol = super::protocol::Protocol::parse(row.get("answer_protocol"))?;
-    if !protocol.postman().capabilities().invoice_answers || !row.get::<bool, _>("settled") {
+    if !protocol.postman().capabilities().invoice_answers || !row.get::<bool, _>("settled") || !row.get::<bool, _>("fetched") {
         return Ok(None);
     }
     let mut journal = store::journal(row)?;

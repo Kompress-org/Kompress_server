@@ -1,5 +1,12 @@
 -- Keep the provider cursor and pending verifications durable across restarts.
 ALTER TABLE einvoicing_channels ADD COLUMN outgoing_cursor TEXT;
+-- What stops the automatic work on this connection, since when and why.
+-- NULL after its last success.
+ALTER TABLE einvoicing_channels
+    ADD COLUMN receiving_problem JSONB,
+    ADD COLUMN following_problem JSONB,
+    -- The sandbox account of this connection sends for real now.
+    ADD COLUMN activated BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE einvoicing_deliveries ADD COLUMN pending_change BYTEA;
 
 CREATE INDEX einvoicing_outgoing_id_idx

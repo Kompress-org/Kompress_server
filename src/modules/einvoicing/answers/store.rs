@@ -46,7 +46,7 @@ impl Invoice {
              FROM e_inbox i
              JOIN einvoicing_channels c ON c.schema_id = i.schema_id AND c.id = i.channel_id
              LEFT JOIN einvoicing_invoice_answers a ON a.inbox_id = i.id
-             WHERE i.schema_id = $1 AND i.id = $2 AND i.settled_at IS NOT NULL AND c.name = $3",
+             WHERE i.schema_id = $1 AND i.id = $2 AND i.settled_at IS NOT NULL AND i.fetched AND c.name = $3",
         ).bind(schema).bind(request.id).bind(&request.channel)
          .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
          .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-5e2a9c7d1b84"))?;

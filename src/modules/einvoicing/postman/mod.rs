@@ -136,10 +136,15 @@ pub(super) async fn test(
     let test = probe(channel).await?;
     if channel.protocol == Protocol::Ipostar {
         let mut tx = db.begin().await.map_err(crate::error::internal)?;
-        if channel.disabled {
-            check_environment(&mut tx, schema, channel.id, test.environment()).await?;
+        let environment = if channel.disabled {
+            check_environment(&mut tx, schema, channel.id, test.environment()).await
         } else {
-            pin_environment(&mut tx, schema, channel.id, test.environment()).await?;
+            pin_environment(&mut tx, schema, channel.id, test.environment()).await
+        };
+        if let Err(error) = environment {
+            drop(tx);
+            note_activation(db, schema, channel.id, &error).await;
+            return Err(error);
         }
         storage::lock_receiver(&mut tx, schema, channel).await?;
         tx.commit().await.map_err(crate::error::database)?;
@@ -158,8 +163,9 @@ pub(super) async fn pin_environment(
         api::ProviderEnvironment::Production => false,
         _ => return Err(wrong_account()),
     };
+    check_environment(connection, schema, id, expected).await?;
     let updated = sqlx::query(
-        "UPDATE einvoicing_channels SET sandbox = $3
+        "UPDATE einvoicing_channels SET sandbox = $3, activated = FALSE
          WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
     )
     .bind(schema).bind(id).bind(sandbox)
@@ -168,6 +174,29 @@ pub(super) async fn pin_environment(
         return Err(wrong_account());
     }
     Ok(())
+}
+
+/// An activated sandbox account is still the same account, only not a try any
+/// more. Sandbox and real invoices stay on separate connections.
+pub(super) fn is_activation(error: &Status) -> bool {
+    problem::Problem::in_status(error).is_some_and(|problem| problem.kind == api::PostmanProblemKind::Activated)
+}
+
+/// The saved key now sends for real. The mark lets the page offer the step,
+/// and nothing can finish the tries that are still open.
+pub(super) async fn note_activation(db: &DatabaseContext, schema: i64, id: i64, error: &Status) {
+    if is_activation(error) {
+        mark_activated(db, id).await;
+        storage::let_go(db, schema, id).await;
+    }
+}
+
+pub(super) async fn mark_activated(db: &DatabaseContext, id: i64) {
+    let marked = sqlx::query("UPDATE einvoicing_channels SET activated = TRUE WHERE id = $1 AND sandbox AND NOT activated")
+        .bind(id).execute(db.pool()).await;
+    if let Err(error) = marked {
+        tracing::warn!(id, ?error, "Could not mark an activated sandbox account");
+    }
 }
 
 pub(super) async fn check_environment(
@@ -185,6 +214,9 @@ pub(super) async fn check_environment(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(changed)?;
+    if pinned == Some(true) && expected == api::ProviderEnvironment::Production {
+        return Err(problem::Problem::activated().into());
+    }
     if pinned.is_some() && environment(pinned) != expected {
         return Err(wrong_account());
     }
@@ -277,7 +309,12 @@ async fn verify_account(
     if service::require_enabled(&mut tx, profile).await? != schema {
         return Err(changed());
     }
-    pin_environment(&mut tx, schema, channel.id, environment(Some(sandbox))).await?;
+    let pinned = pin_environment(&mut tx, schema, channel.id, environment(Some(sandbox))).await;
+    if let Err(error) = pinned {
+        drop(tx);
+        note_activation(db, schema, channel.id, &error).await;
+        return Err(error);
+    }
     storage::lock_receiver(&mut tx, schema, channel).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok(sandbox)

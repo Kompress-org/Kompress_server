@@ -14,6 +14,10 @@ Each new provider ID on a channel gets its own receipt, import and archive entry
 
 If you installed an earlier preset, open **Management → Admin → General**. Select **Global** under **Profiles** and `received_invoices` under **Tables**. Choose **Table settings → Columns**. Under **Unique together**, choose **Remove** for the group containing **Seller electronic address scheme**, **Seller electronic address**, **Number** and **Issue date**, then choose **Save** in that section. Until you do this, the old group can still reject the import. Use **Import again** on each affected receipt after removing the group.
 
+A document iPoštár lists but Kompress cannot fetch still gets its own line, with its iPoštár number, what is known about it and the reason. It may be too large, unreadable, addressed to another company or no longer offered. Later documents keep arriving. **Try again** asks for it once more and completes the same line. Such a document has no original, archive entry or answers yet.
+
+When receiving stops because of the connection, a pause iPoštár asked for or a refused key, nothing is skipped. **Received** shows since when, why and what to do until the next successful look.
+
 An invoice for another recipient stays in the inbox without being imported. An invoice sent by somebody else than its supplier is imported with a warning. If the mapping rejects the document, the reason appears in the inbox and XML import history. The provider's approval state is informational. Receiving creates no journal entry.
 
 The received mappings look up the seller and buyer by electronic address

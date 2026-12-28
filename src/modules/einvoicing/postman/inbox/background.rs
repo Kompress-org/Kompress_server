@@ -11,7 +11,7 @@ use tonic::Status;
 
 use super::super::super::{ID, service};
 use super::super::tracking::poll::Backoff;
-use super::super::{Protocol, changed};
+use super::super::Protocol;
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
 use crate::search::IndexCommand;
@@ -62,11 +62,16 @@ pub(in crate::modules::einvoicing) async fn collect(
             failures.0.insert(id, last);
             continue;
         }
-        if let Err(error) = receive(db, indexer, profile, channel).await {
-            let retry = Backoff::failed(last, revision, Timestamp::now());
-            failures.0.insert(id, retry);
-            tracing::warn!(id, code = ?error.code(), "Could not receive invoices in the background");
-        }
+        let until = match receive(db, indexer, profile, channel).await {
+            Ok(received) if received.failures.is_empty() && !received.has_more => continue,
+            // The page with an unfinished document is read again next time.
+            Ok(received) => received.problem.and_then(|problem| problem.until.parse().ok()),
+            Err(error) => {
+                tracing::warn!(id, code = ?error.code(), "Could not receive invoices in the background");
+                None
+            }
+        };
+        failures.0.insert(id, Backoff::failed(last, revision, Timestamp::now()).no_sooner(until));
     }
     Ok(())
 }
@@ -76,9 +81,7 @@ async fn receive(
     indexer: &mpsc::Sender<IndexCommand>,
     profile_name: String,
     channel: String,
-) -> Result<(), Status> {
+) -> Result<api::ReceiveDocumentsResponse, Status> {
     let request = api::ReceiveDocumentsRequest { profile_name, channel };
-    let received = service::receive_documents(db, indexer, &xml::Writer::system(), &request).await?;
-    // The page with an unfinished document is read again next time.
-    if received.failures.is_empty() && !received.has_more { Ok(()) } else { Err(changed()) }
+    service::receive_documents(db, indexer, &xml::Writer::system(), &request).await
 }

@@ -396,6 +396,7 @@ pub(super) async fn save_channel_if_current(
              sandbox = CASE WHEN NOT $11 THEN einvoicing_channels.sandbox END,
              inbox_cursor = CASE WHEN NOT $12 THEN einvoicing_channels.inbox_cursor END,
              outgoing_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.outgoing_cursor END,
+             receiving_problem = NULL, following_problem = NULL,
              updated_at = CURRENT_TIMESTAMP RETURNING id",
     )
     .bind(schema_id).bind(name).bind(format_id).bind(mapping_id).bind(endpoint)
@@ -451,7 +452,7 @@ pub(super) fn header_column<'t>(template: &'t crate::modules::xml::service::Temp
     }
 }
 
-const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.updated_at,
+const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, channel.sandbox, channel.activated, channel.updated_at,
             format.name AS format, mapping.name AS mapping, mapping.table_id,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('type_codes', l.type_codes, 'format', f.name, 'mapping', m.name) ORDER BY l.ordinal)
@@ -575,6 +576,7 @@ pub(super) async fn accounts(
             until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
             sent: (history && previous).then(|| summary.map(|row| row.get("sent")).unwrap_or(0)),
             received: (history && previous).then(|| summary.map(|row| row.get("received")).unwrap_or(0)),
+            activated: row.get("activated"),
         };
         Ok((channel(row)?, account))
     }).collect()
@@ -860,8 +862,13 @@ impl Attempt {
                 };
                 (RecordDelivery::Refused, reason)
             }
-            DeliveryStatus::Tested => (RecordDelivery::Tested,
-                if tracking.failure.is_empty() { tracking.mls_reason } else { tracking.failure }),
+            DeliveryStatus::Tested => (RecordDelivery::Tested, if !advice.is_empty() {
+                advice
+            } else if tracking.failure.is_empty() {
+                tracking.mls_reason
+            } else {
+                tracking.failure
+            }),
             DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Failed =>
                 (RecordDelivery::Undelivered, tracking.failure),
             DeliveryStatus::Accepted if tracking.mls() == api::MlsStatus::Rejected =>
@@ -1109,10 +1116,46 @@ pub(super) async fn release_abandoned(db: &DatabaseContext, profile: &str) {
             if updated.rows_affected() == 1 {
                 notify_delivery(&mut tx, id).await?;
             }
-            tx.commit().await.map_err(crate::error::database)
+            tx.commit().await.map_err(crate::error::database)?;
+            Ok::<_, Status>(())
         };
         if let Err(error) = released.await {
             tracing::warn!(id, ?error, "Could not release an interrupted invoice submission");
+        }
+    }
+}
+
+/// The sandbox account sends for real now, so nothing can finish its tries any
+/// more. They never issued anything. Their invoices and orders are free again.
+pub(super) async fn let_go(db: &DatabaseContext, schema: i64, channel: i64) {
+    let open = sqlx::query_as::<_, (i64, uuid::Uuid, String)>(
+        "SELECT d.id, d.idempotency_key, s.name FROM einvoicing_deliveries d JOIN schemas s ON s.id = d.schema_id
+         WHERE d.schema_id = $1 AND d.channel_id = $2 AND d.sandbox AND NOT d.retried
+           AND d.status IN ('pending', 'submitted', 'failed', 'unconfirmed')",
+    ).bind(schema).bind(channel).fetch_all(db).await;
+    let open = match open {
+        Ok(rows) => rows,
+        Err(error) => return tracing::warn!(?error, "Could not list the open sandbox submissions"),
+    };
+    for (id, _, profile) in open.into_iter().filter(|(_, key, _)| !super::sending::active(*key)) {
+        let released = async {
+            let mut tx = db.begin().await.map_err(crate::error::database)?;
+            let updated = sqlx::query(
+                "UPDATE einvoicing_deliveries SET status = $2, route = route || jsonb_build_object('submission', $3::jsonb)
+                 WHERE id = $1 AND status IN ('pending', 'submitted', 'failed', 'unconfirmed') AND NOT retried",
+            ).bind(id).bind(DeliveryStatus::Tested.as_str())
+                .bind(sqlx::types::Json(Submission { let_go: true, ..Default::default() }))
+                .execute(&mut *tx).await.map_err(crate::error::database)?;
+            if updated.rows_affected() == 1 {
+                notify_delivery(&mut tx, id).await?;
+            }
+            tx.commit().await.map_err(crate::error::database)?;
+            Ok::<_, Status>(updated.rows_affected() == 1)
+        };
+        match released.await {
+            Ok(true) => { settle_submission(db, &profile, None, id, DeliveryStatus::Tested).await; }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(id, ?error, "Could not let go of a sandbox submission"),
         }
     }
 }
@@ -1560,7 +1603,8 @@ pub(super) async fn lock_receiver(
     Ok(())
 }
 
-/// Keeps a received document unless it is kept already.
+/// Keeps a received document unless it is kept already. A document that could
+/// not be fetched before is complete from now on.
 pub(crate) async fn keep_received(
     connection: &mut PgConnection,
     received: NewReceived<'_>,
@@ -1570,7 +1614,12 @@ pub(crate) async fn keep_received(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
                               receiver, received_by, invoice_number, supplier_name, invoice_total, invoice_currency, xml_bytes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
+         ON CONFLICT (channel_id, provider_document_id) DO UPDATE
+         SET metadata = e_inbox.metadata || EXCLUDED.metadata, xml = EXCLUDED.xml, xml_sha256 = EXCLUDED.xml_sha256,
+             receiver = EXCLUDED.receiver, invoice_number = EXCLUDED.invoice_number, supplier_name = EXCLUDED.supplier_name,
+             invoice_total = EXCLUDED.invoice_total, invoice_currency = EXCLUDED.invoice_currency, xml_bytes = EXCLUDED.xml_bytes,
+             import_error = '', settled_at = NULL, fetched = TRUE
+         WHERE NOT e_inbox.fetched",
     )
     .bind(received.schema_id)
     .bind(received.channel_id)
@@ -1591,10 +1640,44 @@ pub(crate) async fn keep_received(
     Ok(())
 }
 
+/// Keeps what is known about a document that can not be fetched, and why.
+/// Nothing is left to finish, so the postman's next documents can follow.
+/// None: another receive has fetched it meanwhile.
+pub(super) async fn keep_unfetched(
+    connection: &mut PgConnection,
+    received: NewReceived<'_>,
+    reason: &str,
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar(
+        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
+                              receiver, received_by, import_error, settled_at, fetched)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP, FALSE)
+         ON CONFLICT (channel_id, provider_document_id) DO UPDATE
+         SET metadata = e_inbox.metadata || EXCLUDED.metadata, import_error = EXCLUDED.import_error
+         WHERE NOT e_inbox.fetched
+         RETURNING id",
+    )
+    .bind(received.schema_id).bind(received.channel_id).bind(received.provider_document_id)
+    .bind(received.metadata).bind(received.xml).bind(crate::digest::sha256_hex(received.xml.as_bytes()))
+    .bind(received.receiver).bind(received.actor).bind(reason)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::database)
+}
+
+/// The postman's number of a listed document that could not be fetched yet.
+pub(super) async fn unfetched(
+    connection: &mut PgConnection,
+    channel_id: i64,
+    id: i64,
+) -> Result<Option<String>, Status> {
+    sqlx::query_scalar("SELECT provider_document_id FROM e_inbox WHERE channel_id = $1 AND id = $2 AND NOT fetched")
+        .bind(channel_id).bind(id)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::database)
+}
+
 /// How far a listed document got here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
-    /// Never kept: it has to be fetched.
+    /// Never kept, or kept without its original: it has to be fetched.
     New,
     /// Kept, but the import or the archiving is still to be done.
     Kept(i64),
@@ -1607,18 +1690,18 @@ pub(crate) async fn received_progress(
     channel_id: i64,
     provider_document_id: &str,
 ) -> Result<Progress, Status> {
-    let row = sqlx::query!(
-        r#"SELECT id, settled_at IS NOT NULL AS "settled!" FROM e_inbox WHERE channel_id = $1 AND provider_document_id = $2"#,
-        channel_id,
-        provider_document_id,
+    let row = sqlx::query_as::<_, (i64, bool, bool)>(
+        "SELECT id, settled_at IS NOT NULL, fetched FROM e_inbox WHERE channel_id = $1 AND provider_document_id = $2",
     )
+    .bind(channel_id)
+    .bind(provider_document_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     Ok(match row {
-        None => Progress::New,
-        Some(row) if row.settled => Progress::Settled,
-        Some(row) => Progress::Kept(row.id),
+        None | Some((_, _, false)) => Progress::New,
+        Some((_, true, true)) => Progress::Settled,
+        Some((id, false, true)) => Progress::Kept(id),
     })
 }
 
@@ -1728,7 +1811,7 @@ const RECEIVED_COLUMNS: &str =
      (SELECT protocol FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_protocol,
      (SELECT sandbox FROM einvoicing_channels WHERE id = e_inbox.channel_id) AS answer_sandbox,
      (SELECT journal FROM einvoicing_invoice_answers WHERE inbox_id = e_inbox.id) AS journal,
-     import_error,
+     import_error, fetched,
      archive_id, received_at, settled_at IS NOT NULL AS settled";
 
 fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
@@ -1762,6 +1845,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         import_error: row.get("import_error"),
         unfilled_links: Vec::new(),
         warnings: super::received::provider_warnings(&metadata),
+        not_fetched: !row.get::<bool, _>("fetched"),
     })
 }
 

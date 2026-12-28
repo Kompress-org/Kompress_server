@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::format::{Checked, Format, Issue, Severity};
 use super::local_validation::LocalCheck;
 use super::protocol::Protocol;
-use super::postman::{problem::Problem, routing};
+use super::postman::{problem::{self, Problem, Work}, routing};
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
@@ -171,8 +171,8 @@ pub(super) async fn connect_channel<'a>(
         }
         (schema, channels)
     };
-    let previous = channels.iter().find(|c| c.id == selection.target);
-    match (selection.change, previous) {
+    let target = channels.iter().find(|c| c.id == selection.target);
+    match (selection.change, target) {
         (ChannelChange::Connect, None) if selection.target == 0 => {}
         (ChannelChange::UseAgain, Some(old)) if old.disabled || selection.expected.len() > 1 => {
             input = old.to_proto(&input.profile_name);
@@ -182,8 +182,18 @@ pub(super) async fn connect_channel<'a>(
             input = old.to_proto(&input.profile_name);
             input.credentials = keys;
         }
+        // The same account once more, under its own name. Sandbox and real
+        // invoices never share a connection.
+        (ChannelChange::GoLive, Some(old)) if old.protocol == Protocol::Ipostar => {
+            let (name, keys) = (input.name, input.credentials);
+            input = old.to_proto(&input.profile_name);
+            input.name = name;
+            input.credentials = old.credentials.clone().into_iter().collect();
+            input.credentials.extend(keys.into_iter().filter(|(_, key)| !key.trim().is_empty()));
+        }
         _ => return Err(postman::changed()),
     }
+    let previous = target.filter(|_| selection.change != ChannelChange::GoLive);
     input.disabled = true;
     let mut candidate = storage::proposed_channel(&input, previous)?;
     let mut result = postman::probe(&candidate).await?;
@@ -200,15 +210,33 @@ pub(super) async fn connect_channel<'a>(
     if input.participant_id.trim().is_empty() {
         return Ok(Outcome::ParticipantRequired(api::ParticipantRequired {}));
     }
+    if let Some(old) = target.filter(|old| old.protocol == Protocol::Ipostar) {
+        let same = {
+            let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+            postman::check_environment(&mut connection, schema, old.id, result.environment()).await
+        };
+        match (selection.change, same) {
+            (ChannelChange::GoLive, Err(error)) if postman::is_activation(&error) => {}
+            (ChannelChange::GoLive, Ok(())) => {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-not-activated"));
+            }
+            (change, Err(error)) => {
+                if change == ChannelChange::UseAgain {
+                    postman::note_activation(db, schema, old.id, &error).await;
+                } else if postman::is_activation(&error) {
+                    // The new key proves it for the account, not for the saved key.
+                    postman::mark_activated(db, old.id).await;
+                }
+                return Err(error);
+            }
+            (_, Ok(())) => {}
+        }
+    }
     if !result.inbox_readable {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-inbox"));
     }
     input.disabled = false;
     if selection.fetch_waiting() {
-        if let Some(old) = previous && old.protocol == Protocol::Ipostar {
-            let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-            postman::check_environment(&mut connection, schema, old.id, result.environment()).await?;
-        }
         let (indexer, writer) = authorize.await?;
         for old in channels.iter().filter(|c| selection.expected.contains(&c.id) && c.id != selection.target) {
             let page = postman::inbox::receive(
@@ -239,13 +267,17 @@ pub(super) async fn connect_channel<'a>(
     if previous.is_none() && storage::find_channel(&mut tx, schema, &input.name).await?.is_some() {
         return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-postman-duplicate"));
     }
-    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, updated_at = CURRENT_TIMESTAMP
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, receiving_problem = NULL, updated_at = CURRENT_TIMESTAMP
                  WHERE schema_id = $1 AND NOT disabled AND id <> $2")
-        .bind(schema).bind(selection.target).execute(&mut *tx).await.map_err(crate::error::database)?;
+        .bind(schema).bind(previous.map_or(0, |old| old.id)).execute(&mut *tx).await.map_err(crate::error::database)?;
     let verified = storage::VerifiedChannel { previous, environment: result.environment() };
     storage::save_channel_if_current(&mut tx, schema, &input, Some(verified)).await?;
     let saved = storage::load_channel(&mut tx, schema, &input.name).await?;
     tx.commit().await.map_err(crate::error::internal)?;
+    if selection.change == ChannelChange::GoLive {
+        postman::mark_activated(db, selection.target).await;
+        storage::let_go(db, schema, selection.target).await;
+    }
     Ok(Outcome::Saved(api::SavedChannel { channel: Some(saved.to_proto(&input.profile_name)), test: Some(result) }))
 }
 
@@ -910,7 +942,36 @@ pub(crate) async fn receive_documents(
     if channel.participant_id.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-id"));
     }
-    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Everything).await
+    let received = postman::inbox::receive(
+        db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Everything,
+    ).await;
+    // Only a durable feed is also read by itself, so only there somebody has
+    // to learn later that nothing arrives any more.
+    if !channel.protocol.postman().capabilities().durable_cursor {
+        return received;
+    }
+    let mut response = match received {
+        Ok(response) => response,
+        Err(error) if error.code() == tonic::Code::Aborted => return Err(error),
+        Err(error) => {
+            let problem = Work::Receiving.note(db, schema_id, &channel, Some(problem::of_status(&error))).await;
+            if Problem::in_status(&error).is_none() {
+                return Err(error);
+            }
+            return Ok(api::ReceiveDocumentsResponse { has_more: true, problem, ..Default::default() });
+        }
+    };
+    let failed = |failure: &api::ReceiveFailure| api::PostmanProblem {
+        message: crate::i18n::text_args("server-receipt-failed", &[
+            ("id", failure.provider_document_id.clone()), ("detail", failure.error.clone()),
+        ]),
+        ..Default::default()
+    };
+    let problem = response.problem.take().or_else(|| response.failures.first().map(failed));
+    if problem.is_some() || !response.has_more {
+        response.problem = Work::Receiving.note(db, schema_id, &channel, problem).await;
+    }
+    Ok(response)
 }
 
 /// Documents in a page unless the request asks for fewer; never more than
@@ -946,6 +1007,10 @@ pub(crate) async fn list_received(
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let scope = history(&mut tx, schema_id, &request.channel).await?;
     let before = (request.before_id > 0).then_some(request.before_id);
+    let problem = match before {
+        None => Work::Receiving.standing(&mut tx, schema_id, &scope).await?,
+        Some(_) => None,
+    };
     let mut documents = storage::received_page(&mut tx, scope, before, limit + 1).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     let next_before_id = if documents.len() as i64 > limit {
@@ -960,6 +1025,7 @@ pub(crate) async fn list_received(
     Ok(api::ListReceivedDocumentsResponse {
         documents,
         next_before_id,
+        problem,
     })
 }
 
@@ -999,6 +1065,18 @@ pub(crate) async fn list_deliveries(
     record_id: i64,
 ) -> Result<Vec<api::Delivery>, Status> {
     delivery_page(db, profile, channel, record_id, None, 50).await
+}
+
+/// Why sent invoices are not followed right now, until the next successful look.
+pub(super) async fn following_problem(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+) -> Result<Option<api::PostmanProblem>, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema = require_enabled(&mut tx, profile).await?;
+    let scope = history(&mut tx, schema, channel).await?;
+    Work::Following.standing(&mut tx, schema, &scope).await
 }
 
 pub(super) async fn delivery_page(

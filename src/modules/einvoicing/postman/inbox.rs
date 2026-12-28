@@ -3,13 +3,13 @@
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
 use super::super::{archive, provider_failed, provider_status, received, service};
-use super::{changed, routing};
+use super::{changed, problem::Problem, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
 use crate::search::IndexCommand;
 use crate::tables_data::write_transaction;
 use common::proto::kompress::einvoicing as api;
-use digital_postman::{Approval, Direction, InboxItem, Kind, Page, Provider};
+use digital_postman::{Approval, Direction, Failure, FailureKind, InboxItem, Kind, Page, Provider};
 use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -91,7 +91,7 @@ fn next_cursor<'a>(
         .filter(|value| !value.is_empty());
     if (page.has_more || !page.items.is_empty()) && (next.is_none() || next == current) {
         return Err(crate::i18n::status(
-            tonic::Code::Unavailable,
+            tonic::Code::FailedPrecondition,
             "server-postman-cursor",
         ));
     }
@@ -131,11 +131,12 @@ pub(in crate::modules::einvoicing) enum Fetch {
 const SHOWN: usize = 100;
 
 fn add(total: &mut api::ReceiveDocumentsResponse, page: api::ReceiveDocumentsResponse) {
-    total.received_count += page.documents.len() as u32;
+    total.received_count += page.documents.iter().filter(|document| !document.not_fetched).count() as u32;
     let room = SHOWN.saturating_sub(total.documents.len());
     total.documents.extend(page.documents.into_iter().take(room));
     total.failures = page.failures;
     total.has_more = page.has_more;
+    total.problem = page.problem;
     if !page.warning_notice.is_empty() {
         total.warning_notice = page.warning_notice;
     }
@@ -191,14 +192,28 @@ pub(in crate::modules::einvoicing) async fn receive(
                 total.has_more = true;
                 return Ok(total);
             }
-            let mut page = provider.inbox(&channel.participant_id, cursor.as_deref()).await.map_err(provider_failed)?;
+            let mut page = match provider.inbox(&channel.participant_id, cursor.as_deref()).await {
+                Ok(page) => page,
+                Err(failure) => {
+                    // The finished pages stay finished. The next look goes on from here.
+                    let problem = Problem::of(&failure).ok_or_else(|| provider_failed(failure))?;
+                    total.problem = Some(problem.to_proto());
+                    total.has_more = true;
+                    return Ok(total);
+                }
+            };
             // Receive the whole page before an optional detail can use up the request budget.
             for item in &page.items {
                 inbox.process(&item.id, Some(item), &mut response).await;
+                if response.problem.is_some() {
+                    break;
+                }
             }
-            if provider.capabilities().invoice_warnings {
+            if provider.capabilities().invoice_warnings && response.problem.is_none() {
                 for item in page.items.iter_mut().filter(|item| item.warnings.is_none()) {
-                    if response.failures.iter().any(|failure| failure.provider_document_id == item.id) {
+                    if response.failures.iter().any(|failure| failure.provider_document_id == item.id)
+                        || response.documents.iter().any(|document| document.not_fetched && document.provider_document_id == item.id)
+                    {
                         continue;
                     }
                     inbox.current().await?;
@@ -242,7 +257,7 @@ pub(in crate::modules::einvoicing) async fn receive(
                 inbox.process(&id, None, &mut response).await;
             }
         }
-        if !response.failures.is_empty() {
+        if !response.failures.is_empty() || response.problem.is_some() {
             // Individual failures are text in the response. A concurrent switch
             // is a stale request, even if it happened while processing one item.
             inbox.current().await?;
@@ -270,7 +285,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
     response: &mut api::ReceiveDocumentsResponse,
 ) -> Result<(), Status> {
     let next = next_cursor(page, current)?;
-    let finished = response.failures.is_empty();
+    let finished = response.failures.is_empty() && response.problem.is_none();
     let (complete, decisions) = write_transaction::retry(|| {
         checkpoint_attempt(db, schema, channel, current, next, &page.items, finished, actor)
     })
@@ -380,6 +395,33 @@ enum Taken {
     Busy,
 }
 
+/// Why a listed document is still to be taken up.
+enum Refused {
+    /// The account or the connection. The rest of the page waits with it.
+    Stop(Problem),
+    /// Only this document, for now.
+    Document(String),
+}
+
+impl From<Status> for Refused {
+    fn from(status: Status) -> Self {
+        Self::Document(status.message().into())
+    }
+}
+
+/// What the listing itself says about a document. Later pages keep it current.
+fn listed(mut metadata: serde_json::Value, item: Option<&InboxItem>) -> serde_json::Value {
+    if let Some(at) = item.and_then(|item| item.received_at) {
+        metadata["receivedAt"] = serde_json::json!(at);
+    }
+    if let Some(warnings) = item.and_then(|item| item.warnings.as_deref()) {
+        metadata["invoiceWarnings"] = serde_json::json!(warnings);
+    } else if let Some(fields) = metadata.as_object_mut() {
+        fields.remove("invoiceWarnings");
+    }
+    metadata
+}
+
 /// One receive on a channel.
 struct Inbox<'a> {
     db: &'a DatabaseContext,
@@ -419,8 +461,12 @@ impl Inbox<'_> {
                 }
                 return;
             }
-            Err(error) => {
+            Err(Refused::Document(error)) => {
                 response.failures.push(failed(error));
+                return;
+            }
+            Err(Refused::Stop(problem)) => {
+                response.problem = Some(problem.to_proto());
                 return;
             }
         }
@@ -446,34 +492,35 @@ impl Inbox<'_> {
 
     /// Keeps a document unless it is kept, then finishes it unless it is
     /// finished.
-    async fn take_up(&self, id: &str, item: Option<&InboxItem>) -> Result<Taken, String> {
-        let message = |status: Status| status.message().to_string();
-        let kept = match self.progress(id).await.map_err(message)? {
+    async fn take_up(&self, id: &str, item: Option<&InboxItem>) -> Result<Taken, Refused> {
+        let kept = match self.progress(id).await? {
             Progress::Settled => return Ok(Taken::Settled),
             Progress::Kept(kept) => kept,
             Progress::New => {
-                self.current().await.map_err(message)?;
-                let (mut metadata, xml) = self
-                    .provider
-                    .fetch(&self.channel.participant_id, id)
-                    .await
-                    .map_err(|error| routing::receive_error(self.provider.kind(), error))?;
-                if let Some(at) = item.and_then(|item| item.received_at) {
-                    metadata["receivedAt"] = serde_json::json!(at);
+                self.current().await?;
+                let (metadata, xml) = match self.provider.fetch(&self.channel.participant_id, id).await {
+                    Ok((metadata, xml)) => (listed(metadata, item), xml),
+                    // Without a durable cursor the document keeps waiting at the postman.
+                    Err(failure) if !self.provider.capabilities().durable_cursor => {
+                        return Err(Refused::Document(routing::receive_error(self.provider.kind(), failure)));
+                    }
+                    Err(failure) => return self.without_original(id, item, failure).await,
+                };
+                if self.provider.kind() == Kind::Ipostar && !matches_inbox_evidence(&metadata, id, self.sandbox) {
+                    let sandbox = metadata.pointer("/evidence/simulated").and_then(serde_json::Value::as_bool);
+                    let reason = crate::i18n::text(if (sandbox, self.sandbox) == (Some(true), Some(false)) {
+                        "server-receipt-sandbox"
+                    } else {
+                        "server-receipt-evidence"
+                    });
+                    return self.keep_unfetched(id, &metadata, &reason).await;
                 }
-                if let Some(warnings) = item.and_then(|item| item.warnings.as_deref()) {
-                    metadata["invoiceWarnings"] = serde_json::json!(warnings);
-                } else if let Some(fields) = metadata.as_object_mut() {
-                    fields.remove("invoiceWarnings");
-                }
-                write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml))
-                    .await
-                    .map_err(message)?;
+                write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml)).await?;
                 // A receive running at the same time may have kept it first.
-                match self.progress(id).await.map_err(message)? {
+                match self.progress(id).await? {
                     Progress::Kept(kept) => kept,
                     Progress::Settled => return Ok(Taken::Settled),
-                    Progress::New => return Err(crate::i18n::text("server-postman-not-kept")),
+                    Progress::New => return Err(Refused::Document(crate::i18n::text("server-postman-not-kept"))),
                 }
             }
         };
@@ -481,12 +528,76 @@ impl Inbox<'_> {
             db: self.db, indexer: self.indexer, writer: self.writer, profile: self.profile,
             schema_id: self.schema_id, channel: self.channel,
         };
-        match settlement.finish(kept).await.map_err(message)? {
+        match settlement.finish(kept).await? {
             Some(document) => Ok(Taken::Finished(document)),
-            None => match self.progress(id).await.map_err(message)? {
+            None => match self.progress(id).await? {
                 Progress::Settled => Ok(Taken::Settled),
                 _ => Ok(Taken::Busy),
             },
+        }
+    }
+
+    /// A passing failure leaves the document for the next look. A lasting one
+    /// belongs to this document alone, so it gets its line in the list and the
+    /// documents behind it can follow.
+    async fn without_original(&self, id: &str, item: Option<&InboxItem>, failure: Failure) -> Result<Taken, Refused> {
+        let passing = |failure: &Failure| Problem::of(failure).map(|problem| match failure.kind {
+            // The postman works, only not for this document right now.
+            FailureKind::Http if failure.http_status >= 500 => Refused::Document(problem.message()),
+            _ => Refused::Stop(problem),
+        });
+        if let Some(refused) = passing(&failure) {
+            return Err(refused);
+        }
+        let mut metadata = serde_json::json!({ "documentId": id });
+        let evidence = match self.provider.evidence(Direction::Incoming, id).await {
+            Ok(evidence) => Some(evidence),
+            Err(failure) => match passing(&failure) {
+                Some(refused) => return Err(refused),
+                None => None,
+            },
+        };
+        if let Some(evidence) = &evidence {
+            metadata["senderParticipantId"] = serde_json::json!(evidence.sender_id);
+            metadata["receiverParticipantId"] = serde_json::json!(evidence.receiver_id);
+            metadata["evidence"] = serde_json::from_str(&evidence.raw).unwrap_or_default();
+        }
+        let reason = match (failure.kind, &evidence) {
+            (FailureKind::TooLarge, _) => crate::i18n::text("server-receipt-size"),
+            (FailureKind::Http, _) if matches!(failure.http_status, 404 | 410) => crate::i18n::text("server-receipt-gone"),
+            (FailureKind::Http, _) => crate::i18n::text_args("server-receipt-refused", &[("detail", failure.message)]),
+            (FailureKind::AccountMismatch, Some(evidence)) => crate::i18n::text_args("server-postman-route-recipient", &[
+                ("recipient", evidence.receiver_id.clone()), ("account", self.channel.participant_id.clone()),
+            ]),
+            (_, None) => crate::i18n::text("server-receipt-evidence"),
+            (_, Some(_)) => crate::i18n::text("server-receipt-not-xml"),
+        };
+        self.keep_unfetched(id, &listed(metadata, item), &reason).await
+    }
+
+    async fn keep_unfetched(&self, id: &str, metadata: &serde_json::Value, reason: &str) -> Result<Taken, Refused> {
+        let kept = write_transaction::retry(|| async {
+            let mut tx = write_transaction::begin(self.db).await?;
+            storage::lock_receiver(&mut tx, self.schema_id, self.channel).await?;
+            let Some(kept) = storage::keep_unfetched(&mut tx, self.document(id, metadata, ""), reason).await? else {
+                return Ok(None);
+            };
+            let document = storage::received_summary(&mut tx, self.channel, kept).await?;
+            write_transaction::commit(tx, self.writer.user()).await?;
+            Ok(Some(document))
+        }).await?;
+        Ok(kept.map_or(Taken::Settled, Taken::Finished))
+    }
+
+    fn document<'d>(&'d self, id: &'d str, metadata: &'d serde_json::Value, xml: &'d str) -> NewReceived<'d> {
+        NewReceived {
+            schema_id: self.schema_id,
+            channel_id: self.channel.id,
+            actor: self.writer.actor,
+            receiver: &self.channel.participant_id,
+            provider_document_id: id,
+            metadata,
+            xml,
         }
     }
 
@@ -505,20 +616,11 @@ impl Inbox<'_> {
             )
             .bind(self.schema_id).bind(self.channel.id)
             .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-            if pinned != self.sandbox || !matches_inbox_evidence(metadata, id, pinned) {
+            if pinned != self.sandbox {
                 return Err(super::wrong_account());
             }
         }
-        let received = NewReceived {
-            schema_id: self.schema_id,
-            channel_id: self.channel.id,
-            actor: self.writer.actor,
-            receiver: &self.channel.participant_id,
-            provider_document_id: id,
-            metadata,
-            xml,
-        };
-        storage::keep_received(&mut tx, received).await?;
+        storage::keep_received(&mut tx, self.document(id, metadata, xml)).await?;
         write_transaction::commit(tx, self.writer.user()).await
     }
 }
@@ -645,6 +747,25 @@ pub(in crate::modules::einvoicing) async fn import_again(
 ) -> Result<api::ReceivedDocument, Status> {
     let profile = &request.profile_name;
     let (schema, channel) = service::load_channel(db, profile, &request.channel).await?;
+    let unfetched = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        storage::unfetched(&mut connection, channel.id, request.id).await?
+    };
+    if let Some(remote) = unfetched {
+        let (provider, sandbox) = super::authenticate(db, profile, schema, &channel).await?;
+        let inbox = Inbox {
+            db, indexer, writer, profile, schema_id: schema, channel: &channel, provider, sandbox, fetch: Fetch::Everything,
+        };
+        return match inbox.take_up(&remote, None).await {
+            Ok(Taken::Finished(document)) => Ok(document),
+            Ok(Taken::Settled | Taken::Busy) => {
+                let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+                storage::received_summary(&mut connection, &channel, request.id).await
+            }
+            Err(Refused::Stop(problem)) => Err(problem.into()),
+            Err(Refused::Document(message)) => Err(Status::failed_precondition(message)),
+        };
+    }
     let settlement = Settlement { db, indexer, writer, profile, schema_id: schema, channel: &channel };
     if let Some(document) = settlement.finish(request.id).await? {
         return Ok(document);

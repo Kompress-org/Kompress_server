@@ -7,9 +7,10 @@ use digital_postman::{MlsStatus, Outgoing, TransferStatus};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use tonic::Status;
+use tonic::{Code, Status};
 
 use super::poll::Backoff;
+use super::super::problem::{self, Problem, Work};
 use super::{
     Channel, DatabaseContext, Protocol, Summary, changed, provider_failed, service, storage,
     transport,
@@ -141,17 +142,21 @@ impl Accounts {
     }
 }
 
+/// Connections with something to follow. An activated sandbox account can not
+/// report on its tries any more.
+pub(in crate::modules::einvoicing::postman) const FOLLOWED: &str = "NOT c.activated
+    AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
+                WHERE d.channel_id = c.id AND NOT d.retried AND d.provider_document_id <> ''
+                  AND d.status IN ('submitted', 'accepted', 'tested'))";
+
 pub(super) async fn collect(
     db: &DatabaseContext, profiles: &[String], failures: &mut Accounts,
 ) -> sqlx::Result<()> {
-    let accounts = sqlx::query_as::<_, (String, String, i64, Option<String>, jiff_sqlx::Timestamp)>(
+    let accounts = sqlx::query_as::<_, (String, String, i64, Option<String>, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
         "SELECT s.name, c.name, c.id, c.outgoing_cursor, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON c.schema_id = s.id
-         WHERE s.name = ANY($1) AND c.protocol = $2
-           AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
-                       WHERE d.channel_id = c.id AND NOT d.retried AND d.provider_document_id <> ''
-                         AND d.status IN ('submitted', 'accepted', 'tested'))",
-    )
+         WHERE s.name = ANY($1) AND c.protocol = $2 AND {FOLLOWED}"
+    )))
     .bind(profiles)
     .bind(Protocol::Ipostar.as_str())
     .fetch_all(db.pool())
@@ -165,7 +170,8 @@ pub(super) async fn collect(
             continue;
         }
         if let Err((stage, error)) = refresh(db, &profile, &name, id, cursor).await {
-            let retry = Backoff::failed(last.map(|(retry, _)| retry), revision, Timestamp::now());
+            let retry = Backoff::failed(last.map(|(retry, _)| retry), revision, Timestamp::now())
+                .no_sooner(Problem::in_status(&error).and_then(|problem| problem.until));
             failures.0.insert(id, (retry, stage));
             tracing::warn!(id, code = ?error.code(), "Could not synchronize outgoing iPoštár changes");
         }
@@ -185,9 +191,20 @@ async fn refresh(
     if channel.id != id || !channel.protocol.postman().capabilities().outgoing_status {
         return Err(account(changed()));
     }
-    let (provider, sandbox) = super::super::authenticate(db, profile, schema, &channel).await.map_err(account)?;
-    let sandbox = sandbox.ok_or_else(|| account(changed()))?;
-    pages(db, schema, &channel, &provider, sandbox, cursor).await.map_err(|error| (Stage::Listing, error))
+    let followed = async {
+        let (provider, sandbox) = super::super::authenticate(db, profile, schema, &channel).await.map_err(account)?;
+        let sandbox = sandbox.ok_or_else(|| account(changed()))?;
+        pages(db, schema, &channel, &provider, sandbox, cursor).await.map_err(|error| (Stage::Listing, error))
+    }.await;
+    // A change of the connection meanwhile is no fault.
+    match &followed {
+        Ok(()) => { Work::Following.note(db, schema, &channel, None).await; }
+        Err((_, error)) if error.code() != Code::Aborted => {
+            Work::Following.note(db, schema, &channel, Some(problem::of_status(error))).await;
+        }
+        Err(_) => {}
+    }
+    followed
 }
 
 async fn pages(

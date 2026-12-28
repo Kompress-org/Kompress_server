@@ -187,6 +187,16 @@ Known invoices stay as they are. For another
 participant, provider or environment, use **Switch postman**. The sandbox
 account and all its invoices keep the **Sandbox** label.
 
+### Activate a sandbox account
+
+iPoštár can activate a sandbox account for real sending. Kompress notices it
+with the next question to that account, sends nothing and says so. **Digital
+Postman** then offers **Connect for real sending** with a name you can change.
+It connects the same account with the saved key as a new postman, so sandbox
+and real invoices never share a connection. The sandbox connection stays in
+the history. Its invoices that were still on their way are let go, because
+they issued nothing, and their orders are free again.
+
 ## Set up SAPI-SK
 
 Select a listed SAPI-SK access point or **Other SAPI-SK provider**. Check

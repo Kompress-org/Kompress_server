@@ -12,6 +12,9 @@ pub(crate) struct Submission {
     /// The end of the pause the provider asked for.
     pub wait_until: Option<jiff::Timestamp>,
     pub receiver_not_in_peppol: bool,
+    /// Only a try. Its sandbox account was activated before it finished.
+    #[serde(default)]
+    pub let_go: bool,
 }
 
 impl Submission {
@@ -23,6 +26,7 @@ impl Submission {
                 jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(seconds)).ok()
             }),
             receiver_not_in_peppol: outcome.receiver_not_in_peppol,
+            let_go: false,
         }
     }
 
@@ -37,6 +41,9 @@ impl Submission {
     /// Empty if the provider gave no typed reason. Its own words stay apart.
     pub(super) fn advice(&self, status: DeliveryStatus, now: jiff::Timestamp) -> String {
         use SubmissionIssue::*;
+        if self.let_go {
+            return crate::i18n::text("server-postman-let-go");
+        }
         let Some(issue) = self.issue else { return String::new() };
         let (plain, waiting) = match (status, issue) {
             (DeliveryStatus::Rejected, NumberTaken) => return crate::i18n::text("server-postman-number-used"),
@@ -84,7 +91,7 @@ fn a_refusal_can_be_sent_again_and_keeps_the_whole_wait() {
     let submission = |issue, wait: Option<i64>| Submission {
         issue: Some(issue),
         wait_until: wait.map(|seconds| now + jiff::SignedDuration::from_secs(seconds)),
-        receiver_not_in_peppol: false,
+        ..Default::default()
     };
     let busy = submission(SubmissionIssue::RateLimit, Some(3600));
     let text = busy.advice(DeliveryStatus::Rejected, now);

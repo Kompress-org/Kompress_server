@@ -339,7 +339,13 @@ impl Einvoicing for EinvoicingService {
         } else {
             0
         };
-        Ok(Response::new(ListDeliveriesResponse { deliveries, next_before_id, problem: None }))
+        // Only a person who sees a sent invoice needs to know that it is not followed.
+        let problem = if input.before_id == 0 && !deliveries.is_empty() {
+            service::following_problem(&self.db_pool, &input.profile_name, &input.channel).await?
+        } else {
+            None
+        };
+        Ok(Response::new(ListDeliveriesResponse { deliveries, next_before_id, problem }))
     }
 
     async fn get_delivery_xml(

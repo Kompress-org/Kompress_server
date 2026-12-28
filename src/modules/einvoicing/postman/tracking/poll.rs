@@ -25,6 +25,14 @@ impl Backoff {
         Self { revision, failed_at: now, delay }
     }
 
+    /// A pause the postman asked for is kept in full and not much longer.
+    pub(in crate::modules::einvoicing::postman) fn no_sooner(mut self, until: Option<Timestamp>) -> Self {
+        if let Some(until) = until {
+            self.delay = until.duration_since(self.failed_at).max(SignedDuration::from_secs(60));
+        }
+        self
+    }
+
     pub(in crate::modules::einvoicing::postman) fn waiting(self, now: Timestamp) -> bool {
         now.duration_since(self.failed_at) < self.delay
     }
@@ -149,7 +157,7 @@ pub(in crate::modules::einvoicing) async fn poll(
          JOIN schemas s ON s.id = d.schema_id
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
          WHERE s.name = ANY($1) AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
-           AND NOT d.retried AND d.provider_document_id <> ''
+           AND NOT c.activated AND NOT d.retried AND d.provider_document_id <> ''
            AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
                 AND (d.pending_change IS NOT NULL OR d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours')))",
     ).bind(&profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;

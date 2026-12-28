@@ -24,6 +24,7 @@ macro_rules! report_line {
 }
 
 mod report;
+mod activated;
 mod compare;
 mod invoices;
 mod keys;
@@ -1381,9 +1382,9 @@ async fn receive_finishes_the_page_before_limited_warning_details(pool: sqlx::Pg
     let first = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive()).await.unwrap();
     assert_eq!(first.documents.len(), 3);
     assert_eq!(first.documents[0].warnings.len(), 1);
-    assert!(first.warning_notice.contains("403") && first.failures.is_empty() && !first.has_more);
+    assert!(first.warning_notice.contains("denied access") && first.failures.is_empty() && !first.has_more);
     let second = digital_postman::IPOSTAR_TRANSPORT.scope(limited, receive()).await.unwrap();
-    assert!(second.warning_notice.contains("429") && second.failures.is_empty() && !second.has_more);
+    assert!(second.warning_notice.contains("Too many requests") && second.failures.is_empty() && !second.has_more);
     assert!(second.documents.is_empty());
 }
 

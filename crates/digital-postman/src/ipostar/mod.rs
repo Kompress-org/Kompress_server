@@ -175,6 +175,9 @@ impl<'a> Ipostar<'a> {
             };
             respond(url.path(), xml)
         }) {
+            if matches!(action, Request::Xml) && body.len() > XML_LIMIT {
+                return Err(Failure::too_large());
+            }
             let result = Response { status, body, replayed: false, retry_after: None };
             if !matches!(action, Request::Submit { .. } | Request::Answer(_)) && !action.accepts(status) {
                 return Err(result.failure());
