@@ -1276,6 +1276,7 @@ struct DeliveryRow {
     tracking: Option<Vec<u8>>,
     id: i64,
     record_id: i64,
+    number: Option<String>,
     status: String,
     http_status: i32,
     response: String,
@@ -1368,7 +1369,7 @@ pub(super) async fn delivery_page(
     let mut query = sqlx::QueryBuilder::<Postgres>::new(
         "SELECT channel.name AS channel_name, mapping.table_id AS channel_table,
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
-                record_id, status, http_status, response, document_sha256, provider_document_id,
+                record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
                 delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
@@ -1422,6 +1423,7 @@ pub(super) async fn delivery_page(
             Ok(api::Delivery {
                 receiver_not_in_peppol: submission.is_some_and(|submission| submission.receiver_not_in_peppol),
                 submission_advice: submission_advice(submission, status),
+                number: row.number.unwrap_or_default(),
                 billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
                     && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {

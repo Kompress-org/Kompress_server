@@ -79,7 +79,7 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
     assert!(second.can_send && second.xml_sha256 != first.xml_sha256);
     let sent = send(&second.xml_sha256, accepted).await.unwrap().delivery.unwrap();
     assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
-    assert_eq!(sent.document_sha256, second.xml_sha256);
+    assert_eq!((&sent.number, &sent.document_sha256), (&draft.number, &second.xml_sha256));
     let xml: String = sqlx::query_scalar("SELECT xml FROM einvoicing_deliveries").fetch_one(&pool).await.unwrap();
     assert_eq!(xml, second.xml);
     assert!(xml.contains(">36.90<") && xml.contains(">Customer<"));
