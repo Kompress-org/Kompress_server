@@ -268,9 +268,9 @@ async fn retirement_state(
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
-    if state.freeze_state == FreezeState::Sealed {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-sealed"));
-    }
+    row_locks::reject_sealed(
+        &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
+    )?;
     Ok(state)
 }
 
@@ -330,7 +330,7 @@ async fn open_row(
     for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
         match delivery_hold(&mut tx, lock).await? {
             DeliveryHold::Waiting => return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-waiting")),
-            DeliveryHold::Accepted => return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-lock-sealed-permanent")),
+            DeliveryHold::Accepted => return Err(row_locks::sealed(&lock.reason)),
             DeliveryHold::Rejected => {}
         }
         row_locks::release_row_lock(

@@ -919,7 +919,7 @@ async fn seal_profile_tables(
             "accounting",
             "profile_approval",
             Some(approved_by_user_id),
-            "accounting_profile_approved",
+            &crate::i18n::text("server-profile-approved-sealed"),
         )
         .await?;
         sealed_tables_count += 1;

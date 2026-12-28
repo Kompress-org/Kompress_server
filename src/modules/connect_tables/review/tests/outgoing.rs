@@ -1035,8 +1035,14 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     };
     let locked = async |id, item| {
         assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
-        assert!(edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.is_err());
-        assert!(edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.is_err());
+        // The refusal is the sentence stored with the lock, also for a row of the closed record.
+        let closed = crate::i18n::text("server-record-closed");
+        let refusal = edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), closed);
+        let refusal = edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), crate::i18n::text_args(
+            "server-owner-sealed", &[("table", "orders".into()), ("detail", closed)],
+        ));
         assert!(delete(&f, "goods", item).await.is_err());
         f.insert(YEAR, "payments", &[("Order", link(id)), ("Amount", money("7.00"))]).await;
     };
@@ -1099,7 +1105,8 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
     locked(a, goods).await;
     let changed = Cell::Temporal("2030-01-01".into());
-    assert!(edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.is_err());
+    let refusal = edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
     assert!(f.try_insert(YEAR, "goods", &[("Order", link(a)), ("Item", text("Late"))]).await.is_err());
     finalize_document(db, draft(a, "Delivery").await, actor, None, None).await.unwrap();
     for input in [paper, sibling] {

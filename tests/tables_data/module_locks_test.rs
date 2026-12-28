@@ -503,6 +503,14 @@ async fn profile_approval_seals_tables_and_refuses_new_rows_except_keep_open() {
             RowLockLevel::Sealed
         )));
     }
+    let changed = fixture
+        .put("notes", note, vec![("body", text("changed"))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        changed.message(),
+        "The profile's books are approved. You can no longer change this record."
+    );
     let inserted = fixture
         .post("notes", vec![("body", text("late"))])
         .await
