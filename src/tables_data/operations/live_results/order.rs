@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::super::write_pipeline::{RateInput, WriteSchema};
 use super::{Change, Changed, Local, Readers, Review, Saving, refresh};
 use crate::ledgers::{TouchedTarget, TouchedTargets};
+use crate::table_validation::calculated::{CheckSite, related};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Output {
@@ -239,9 +240,9 @@ impl Engine {
         let (ledgers, unchanged) = match (result, import_index) {
             (Err(status), Some(index)) => return Err(crate::tables_data::import::import_row_failure(status, index)),
             (Err(status), None) if !self.editing.contains(&work.row) => {
-                return Err(crate::table_validation::calculated::related(
-                    tx, self.actor, table, &schema.table.table_name, id, status,
-                ).await?);
+                return Err(related(
+                    tx, self.actor, table, &schema.table.table_name, CheckSite::Dependent(id), status,
+                ).await);
             }
             (result, _) => result?,
         };
@@ -447,9 +448,9 @@ pub(super) async fn run(
         let inputs = engine.causes.changed.remove(&key).unwrap();
         let schema = &engine.schemas[&table];
         if let Err(status) = row.finish(tx, schema, id, actor, review).await {
-            return Err(crate::table_validation::calculated::related(
-                tx, actor, table, &schema.table.table_name, id, status,
-            ).await?);
+            return Err(related(
+                tx, actor, table, &schema.table.table_name, CheckSite::Dependent(id), status,
+            ).await);
         }
         let posted = super::take(tx).await?;
         if !posted.is_empty() {

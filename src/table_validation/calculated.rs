@@ -1,7 +1,7 @@
 //! Explain a failed formula using the effective row and the formula's saved inputs.
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::grpc_error::{ERROR_REASON_METADATA_KEY, with_import_row_problem};
+use common::grpc_error::{COMPUTED_VALUE_MISMATCH_REASON, ERROR_REASON_METADATA_KEY, with_import_row_problem};
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::table_validation::CountMode;
 use common::proto::kompress::tables_data::ImportRowProblem;
@@ -59,6 +59,7 @@ pub(crate) enum Reason {
     Combination,
 }
 
+#[cfg(test)]
 pub(crate) fn is_failure(status: &Status) -> bool {
     status
         .metadata()
@@ -495,26 +496,52 @@ async fn record_key(
     Ok("server-calculated-number")
 }
 
-// A dependent row can also be rejected by a module or an ordinary rule.
+// A row the person is not saving can also be rejected by a module, an ordinary
+// rule or a unique value.
 pub(crate) async fn related(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
     table: i64,
     owner: &str,
-    id: i64,
+    site: CheckSite<'_>,
     original: Status,
-) -> Result<Status, Status> {
-    if is_failure(&original) || !matches!(original.code(), Code::InvalidArgument | Code::FailedPrecondition) {
-        return Ok(original);
+) -> Status {
+    let id = match site {
+        CheckSite::Current => return original,
+        CheckSite::New | CheckSite::Mapped { record: None, .. } => None,
+        CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => Some(id),
+    };
+    // A calculated failure already names its record. The other reasons ask the
+    // person to reload, review or confirm.
+    let reason = original.metadata().get(ERROR_REASON_METADATA_KEY);
+    if reason.is_some_and(|reason| reason != COMPUTED_VALUE_MISMATCH_REASON)
+        || !matches!(original.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::AlreadyExists)
+    {
+        return original;
     }
-    let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(actor).fetch_optional(&mut **tx).await.map_err(internal)?;
-    if let Some(role) = &role && !readable_table_definitions(&mut **tx, role, &[table]).await?.contains(&table) {
+    // A failed statement can have ended the transaction. Keep the reason then.
+    let Ok(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+        .bind(actor).fetch_optional(&mut **tx).await else { return original };
+    named(tx, role.as_deref(), table, owner, id, &original).await.unwrap_or(original)
+}
+
+async fn named(
+    tx: &mut Transaction<'_, Postgres>,
+    role: Option<&str>,
+    table: i64,
+    owner: &str,
+    id: Option<i64>,
+    original: &Status,
+) -> Result<Status, Status> {
+    if let Some(role) = role && !readable_table_definitions(&mut **tx, role, &[table]).await?.contains(&table) {
         return Ok(restricted(original.code()));
     }
     let mut args = vec![("table", owner.to_owned()), ("detail1", original.message().to_owned()),
         ("text", String::new()), ("detail2", String::new())];
-    let key = record_key(tx, role.as_deref(), table, id, &mut args).await?;
-    let problem = common::grpc_error::import_row_problem(&original).unwrap_or_default();
+    let key = match id {
+        Some(id) => record_key(tx, role, table, id, &mut args).await?,
+        None => "server-calculated-new",
+    };
+    let problem = common::grpc_error::import_row_problem(original).unwrap_or_default();
     Ok(failure(crate::i18n::status_args(original.code(), key, &args), problem))
 }

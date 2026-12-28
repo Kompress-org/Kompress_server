@@ -52,6 +52,21 @@ use super::link_projections::{self, LinkWrites, OverridableValue};
 use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
 
+/// Says which record failed when a write other than the person's own is refused.
+pub(super) async fn refused<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    profile: &str,
+    table: &str,
+    site: impl FnOnce(i64) -> CheckSite<'a>,
+    status: Status,
+) -> Status {
+    let found = crate::catalog::repo::tables::find_visible(&mut **tx, profile, table).await;
+    let Ok(Some(table)) = found else { return status };
+    let id = table.table_definition_id;
+    calculated::related(tx, actor, id, &table.table_name, site(id), status).await
+}
+
 struct Script {
     id: i64,
     target_column: String,

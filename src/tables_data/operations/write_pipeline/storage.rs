@@ -261,9 +261,15 @@ impl<'a> BoundWrite<'a> {
         };
         let query = sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), self.params);
         // A constraint violation aborts the transaction. Preserve access to the
-        // row and its permissions when a calculated unique key can fail.
-        let result = if !schema.scripts.is_empty() && (!schema.unique_groups.is_empty()
-            || schema.columns.iter().any(|c| c.unique && schema.derived.script(&c.name).is_some()))
+        // row and its permissions when a calculated unique key can fail, or any
+        // unique key of a record other than the one being saved.
+        let current = row.check_site == CheckSite::Current;
+        let result = if (!current || !schema.scripts.is_empty()) && (!schema.unique_groups.is_empty()
+            || schema.columns.iter().any(|c| c.unique && if current {
+                schema.derived.script(&c.name).is_some()
+            } else {
+                self.assignments.iter().any(|(name, _)| *name == c.name)
+            }))
         {
             let mut attempt = tx.begin().await.map_err(internal)?;
             let result = query.fetch_optional(&mut *attempt).await;

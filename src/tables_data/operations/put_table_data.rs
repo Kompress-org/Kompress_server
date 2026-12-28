@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 
 use super::owner_move::stale as stale_move;
 use super::row_stale_status;
-use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
+use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget, refused};
 
 /// Updates table data with validation through associated scripts.
 ///
@@ -377,6 +377,16 @@ pub(super) enum UpdatePurpose<'a> {
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
+impl<'a> UpdatePurpose<'a> {
+    fn site(self, row: crate::ledgers::TouchedTarget) -> CheckSite<'a> {
+        match self {
+            Self::Mapped(mapped, ..) => CheckSite::Mapped { record: Some(row.1), sources: mapped.sources },
+            Self::Restore { open, .. } | Self::CorrectLedgers([open, _]) if open != row => CheckSite::Dependent(row.1),
+            _ => CheckSite::Current,
+        }
+    }
+}
+
 enum PutStage {
     Early(PutTableDataResponse),
     Ready(Box<PreparedPut>),
@@ -590,12 +600,7 @@ async fn prepare_put(
     let target = WriteTarget::Update(ExistingRow {
         id: record_id, revision: current_revision, data: &current_row_data,
     });
-    let site = match purpose {
-        UpdatePurpose::Mapped(mapped, ..) => CheckSite::Mapped { record: Some(record_id), sources: mapped.sources },
-        UpdatePurpose::Restore { open, .. } | UpdatePurpose::CorrectLedgers([open, _])
-            if open != (table_def.id, record_id) => CheckSite::Dependent(record_id),
-        _ => CheckSite::Current,
-    };
+    let site = purpose.site((table_def.id, record_id));
     let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms, site).await?;
     let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
     // Only the exchange can construct Received. Its binding is verified on
@@ -908,11 +913,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         Some(transaction) => transaction,
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
-    let prepared = match Box::pin(prepare_put(
+    let prepared = Box::pin(prepare_put(
         transaction.as_mut(),
         owns_transaction,
         &profile_name,
-        table_name,
+        table_name.clone(),
         record_id,
         expected_revision,
         request.data,
@@ -926,10 +931,14 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         review,
         effects_review,
     ))
-    .await?
-    {
-        PutStage::Early(response) => return Ok(response),
-        PutStage::Ready(prepared) => prepared,
+    .await;
+    let prepared = match prepared {
+        Ok(PutStage::Early(response)) => return Ok(response),
+        Ok(PutStage::Ready(prepared)) => prepared,
+        Err(status) => return Err(Box::pin(refused(
+            transaction.as_mut(), selected_by_user_id, &profile_name, &table_name,
+            |table| purpose.site((table, record_id)), status,
+        )).await),
     };
     let PreparedPut {
         table_id,
