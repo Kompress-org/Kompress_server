@@ -27,6 +27,9 @@ pub(super) struct Invoice {
     pub history_read: api::InvoiceHistoryRead,
     /// Why the postman could not be asked.
     pub problem: Option<Problem>,
+    /// What the postman itself told now, also when a decision kept here outweighs
+    /// it. None: the invoice is outside its approvals.
+    pub told: Option<Approval>,
     /// The postman keeps only the row of the document in its list.
     pub content_deleted: bool,
     approval: Option<i32>,
@@ -89,6 +92,7 @@ impl Invoice {
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,
             problem: None,
+            told: None,
             content_deleted: false,
             approval,
             updated: row

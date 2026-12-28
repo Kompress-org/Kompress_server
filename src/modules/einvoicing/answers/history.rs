@@ -9,7 +9,7 @@ pub(super) struct Journal {
     pub decision: Decision,
     pub pending_decision: Option<Uuid>,
     /// The entry with the present decision when it was kept here alone,
-    /// because the postman no longer had the document.
+    /// because the postman could not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Uuid>,
     pub sandbox: Option<bool>,
@@ -140,23 +140,29 @@ impl Journal {
         self.pending_decision.is_none() && self.unresolved().is_none()
     }
 
-    /// A decision about a document the postman lost for good. Nothing is sent.
+    /// A decision the postman can not take. Nothing is sent.
     pub fn keep(&mut self, actor: Uuid, name: String, answer: Answer, note: Option<String>) {
-        let (attempt, now) = (Uuid::new_v4(), Timestamp::now());
-        let approval = if answer.status == AnswerStatus::Accepted { Approval::Approved } else { Approval::Rejected };
-        self.decision = Decision {
-            approval: Some(approval), approval_at: Some(now), approval_by: Some(name), approval_note: note,
+        let attempt = self.reserve(actor, answer);
+        self.decide(attempt, name, note);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.receipt = Receipt::new(AnswerDelivery::NotFound);
+        }
+    }
+
+    /// Accepting or rejecting is a decision too, and here it counts alone,
+    /// whatever becomes of the message.
+    pub fn decide(&mut self, attempt: Uuid, name: String, note: Option<String>) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt)) else { return };
+        let approval = match entry.answer.status {
+            AnswerStatus::Accepted => Approval::Approved,
+            AnswerStatus::Rejected => Approval::Rejected,
+            _ => return,
         };
+        self.decision = Decision {
+            approval: Some(approval), approval_at: Some(entry.created_at), approval_by: Some(name), approval_note: note,
+        };
+        entry.saved_decision = Some(self.decision.clone());
         self.kept = Some(attempt);
-        self.entries.push(Entry {
-            attempt: Some(attempt),
-            actor: Some(actor),
-            created_at: now,
-            answer,
-            receipt: Receipt::new(AnswerDelivery::NotFound),
-            saved_decision: Some(self.decision.clone()),
-            resolution: None,
-        });
     }
 
     pub fn allows(&self, next: AnswerStatus) -> bool {

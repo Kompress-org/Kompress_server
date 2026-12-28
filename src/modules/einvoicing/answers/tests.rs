@@ -1419,6 +1419,84 @@ async fn a_deleted_invoice_outside_the_approvals_is_decided_here(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_decision_kept_here_can_be_changed_and_told_outside_the_approvals(pool: PgPool) {
+    use api::ProviderApproval::{Approved, Rejected};
+    // The key sees the document again. The account uses no approvals, so only answers go out.
+    fn outside(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/inbox" => (StatusCode::OK, listed(json!(null)).to_string()),
+            "/api/v1/inbox/73/approve" | "/api/v1/inbox/73/reject" => (StatusCode::CONFLICT, "{}".into()),
+            "/api/v1/inbox/73/response" => {
+                let answer: serde_json::Value = serde_json::from_str(body.unwrap()).unwrap();
+                if answer["status"] == "AP" {
+                    assert_eq!(answer, json!({"status":"AP"}));
+                    return (StatusCode::CONFLICT, r#"{"error":"not_supported"}"#.into());
+                }
+                assert_eq!(answer, json!({"status":"RE","reasonCode":"PRI","reason":"Another price was agreed."}));
+                (StatusCode::ACCEPTED, r#"{"status":"SENT","id":88}"#.into())
+            }
+            _ => reply(path, body),
+        }
+    }
+    // Approved there once, without a time. A decision can be made there.
+    fn inside(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" { (StatusCode::OK, listed("approved".into()).to_string()) } else { deciding::<false>(path, body) }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    let reject = |view: &api::InvoiceAnswers| Confirmation {
+        answer: draft(AnswerStatus::Rejected), notify_supplier: false, ..accept(view, actor)
+    };
+    let mut view = IPOSTAR_TRANSPORT.scope(gone::<404>, open(&db, &input, true, None)).await.unwrap();
+    // It comes back before anything was kept. Then nobody can decide without a message, here or there.
+    for _ in 0..2 {
+        view = IPOSTAR_TRANSPORT.scope(outside, open(&db, &input, true, Some(reject(&view)))).await.unwrap();
+        assert_eq!((view.state(), view.history.len()), (State::Changed, 0));
+    }
+    IPOSTAR_TRANSPORT.scope(gone::<404>, open(&db, &input, true, Some(reject(&view)))).await.unwrap();
+    look(&db, None, None, "2026-12-01T10:00:00Z").await;
+    assert_eq!(counted(&db).await, (0, 1, Rejected));
+
+    let last = IPOSTAR_TRANSPORT.scope(outside, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert_eq!((view.state(), view.can_decide, view.decision.as_ref().unwrap().approval()), (State::Current, true, Rejected));
+        // Without a message, then with one to a supplier who takes no answers. The note stays here.
+        let silent = Confirmation { notify_supplier: false, approval_note: Some("Anna called them".into()), ..accept(&view, actor) };
+        let view = open(&db, &input, true, Some(silent)).await.unwrap();
+        let ended = |view: &api::InvoiceAnswers| {
+            let (decision, entry) = (view.decision.clone().unwrap(), view.history.last().unwrap());
+            assert_eq!((view.state(), view.can_decide, entry.saved_decision.as_ref()), (State::Current, true, Some(&decision)));
+            assert_eq!(decision.decided_by, "xml-test");
+            (decision.approval(), decision.note, entry.delivery())
+        };
+        assert_eq!(ended(&view), (Approved, "Anna called them".into(), api::AnswerDelivery::NotFound));
+        assert_eq!(counted(&db).await, (0, 0, Approved));
+        let told = Confirmation { approval_note: Some("Price checked".into()), ..accept(&view, actor) };
+        let view = open(&db, &input, true, Some(told)).await.unwrap();
+        assert_eq!(ended(&view), (Approved, "Price checked".into(), api::AnswerDelivery::NotSupported));
+
+        let answer = Answer {
+            reason_code: Some(AnswerReason::Price), reason: Some("Another price was agreed.".into()), ..draft(AnswerStatus::Rejected)
+        };
+        let view = open(&db, &input, true, Some(Confirmation { answer, ..accept(&view, actor) })).await.unwrap();
+        assert_eq!(ended(&view), (Rejected, String::new(), api::AnswerDelivery::Sent));
+        assert_eq!(counted(&db).await, (0, 1, Rejected));
+        view
+    }).await;
+    look(&db, None, None, "2026-12-02T10:00:00Z").await;
+    assert_eq!(counted(&db).await, (0, 1, Rejected));
+
+    // Where the postman takes decisions, it still gets them.
+    let decided = IPOSTAR_TRANSPORT.scope(inside, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        assert_eq!((view.decision.as_ref(), &view.history), (last.decision.as_ref(), &last.history));
+        open(&db, &input, true, Some(Confirmation { notify_supplier: false, ..accept(&view, actor) })).await.unwrap()
+    }).await;
+    let decision = decided.decision.unwrap();
+    assert_eq!((decision.approval(), decision.decided_by.as_str()), (Approved, "majiteľ (API)"));
+    assert_eq!(decided.history, last.history);
+}
+
+#[sqlx::test(migrations = false)]
 async fn nothing_is_kept_while_the_postman_may_still_have_the_document(pool: PgPool) {
     fn failing<const HTTP: u16>(path: &str, body: Option<&str>) -> (StatusCode, String) {
         match path {

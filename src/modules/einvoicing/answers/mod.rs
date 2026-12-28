@@ -116,6 +116,7 @@ impl Invoice {
         let emptied = matches!(&told, Ok(Some(told)) if told.content_deleted && told.approval.is_none());
         match told {
             Ok(Some(told)) if !emptied => {
+                self.told = told.approval;
                 self.content_deleted = told.content_deleted;
                 next.tell(told);
             }
@@ -152,13 +153,14 @@ impl Invoice {
         })
     }
 
-    /// The postman lost the document for good, so nobody can decide about it
-    /// there. The decision counts here and nothing is sent.
+    /// Nobody can decide about the document at the postman, because it lost it
+    /// for good or takes no decisions. This one counts here and nothing is sent.
     async fn keep(
         &mut self,
         db: &DatabaseContext,
         profile: &str,
         confirmation: Confirmation,
+        state: State,
     ) -> Result<api::InvoiceAnswers, Status> {
         let mut next = self.journal.clone();
         if !next.can_keep() {
@@ -170,7 +172,7 @@ impl Invoice {
         next.remember(earlier, at);
         next.keep(confirmation.actor, name, confirmation.answer, confirmation.approval_note);
         self.replace(db, profile, next).await?;
-        self.view(State::NotFound, true)
+        self.view(state, true)
     }
 }
 
@@ -250,13 +252,19 @@ pub(super) async fn open(
         return match confirmation.notify_supplier {
             // Whoever wants the supplier to know has to hear that nobody can pass it on.
             true => invoice.view(state, true),
-            false => invoice.keep(db, profile, confirmation).await,
+            false => invoice.keep(db, profile, confirmation, state).await,
         };
     }
     let mut next = invoice.journal.clone();
+    // The document is back, but outside the approvals. The postman refuses every
+    // decision there, so the one kept here is changed here.
+    let ours = next.kept.is_some() && invoice.told.is_none();
     if !confirmation.notify_supplier {
-        // A reason comes only with a decision to keep here. The postman has the document again.
-        if confirmation.answer.reason_code.is_some() {
+        if ours {
+            return invoice.keep(db, profile, confirmation, state).await;
+        }
+        // With a reason or outside the approvals it was meant to be kept here. The postman has the document again.
+        if confirmation.answer.reason_code.is_some() || next.decision.approval.is_none() {
             return invoice.view(State::Changed, true);
         }
         if !next.can_decide() {
@@ -286,7 +294,7 @@ pub(super) async fn open(
                     let mut same = invoice.journal.clone();
                     same.pending_decision = None;
                     invoice.replace(db, profile, same).await?;
-                    return invoice.keep(db, profile, confirmation).await;
+                    return invoice.keep(db, profile, confirmation, State::NotFound).await;
                 }
                 let problem = Problem::of(&error);
                 let lost = error.kind == FailureKind::InvalidResponse
@@ -324,15 +332,21 @@ pub(super) async fn open(
         return Err(invalid());
     }
 
+    let name = if ours { Some(username(db, confirmation.actor).await?) } else { None };
     let attempt = next.reserve(confirmation.actor, confirmation.answer.clone());
+    if let Some(name) = name {
+        next.decide(attempt, name, confirmation.approval_note.clone());
+    }
     let _sending = sending::Guard::start(attempt);
     invoice.replace(db, profile, next).await?;
     let outcome = provider
         .answer_invoice(
             &invoice.remote,
-            invoice.journal.decision.approval,
+            // Not our own decision, or a message would take the way of an approval that is not there.
+            invoice.told,
             &confirmation.answer,
-            confirmation.approval_note.as_deref(),
+            // The note belongs to the decision, and that one stays here.
+            confirmation.approval_note.as_deref().filter(|_| !ours),
         )
         .await
         .unwrap_or_else(|error| Outcome {
