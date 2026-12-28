@@ -342,6 +342,47 @@ async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(poo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(pool: PgPool) {
+    let f = orders_with_rates(pool).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    let line = good(&f, order, dec!(5), "40").await;
+    let old = rate_row(&f, order, dec!(5)).await;
+    let (breakdown, _) = table(&f, "breakdown").await;
+    let made = f.records(breakdown, 20).await[0].id;
+    // The line was changed today, but the row made from it is from yesterday.
+    sqlx::query(
+        "INSERT INTO table_row_data_changes (table_definition_id, row_id, changed_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP - INTERVAL '25 hours')
+         ON CONFLICT (table_definition_id, row_id) DO UPDATE SET changed_at = EXCLUDED.changed_at",
+    ).bind(breakdown).bind(made).execute(&f.api.db).await.unwrap();
+
+    // Its change saves it first, together with links to the line and the old rate.
+    edit(&f, "goods", line, &[("Rate", Cell::Decimal(dec!(23)).to_proto().into())]).await.unwrap();
+    let links: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT target_table_id, target_row_id FROM table_row_version_links ORDER BY target_table_id, target_row_id",
+    ).fetch_all(&f.api.db).await.unwrap();
+    for target in [(table(&f, "goods").await.0, line), (table(&f, "rates").await.0, old)] {
+        assert!(links.contains(&target), "{links:?}");
+    }
+    // The unused rate is gone all the same, and the line can go too.
+    totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
+    delete(&f, "goods", line).await.unwrap();
+    totals(&f, order, &[]).await;
+
+    // The saved version still shows both as they were.
+    let before = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
+        profile_name: YEAR.into(), table_name: "breakdown".into(), id: made, version: 1,
+    }, "UTC").await.unwrap();
+    assert_eq!(before.data["Amount"], "40.00");
+    let rate = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
+        profile_name: YEAR.into(), table_name: "rates".into(), id: old, version: 1,
+    }, "UTC").await.unwrap().data;
+    assert_eq!(rate["Rate"], "5");
+    delete(&f, "orders", order).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn deleting_an_order_lists_its_goods_and_entered_rates_but_no_made_rate(pool: PgPool) {
     let f = orders_with_rates(pool).await;
     let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;

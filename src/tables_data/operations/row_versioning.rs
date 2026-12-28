@@ -813,6 +813,7 @@ pub(super) async fn lookup_refusal(
     Ok(generic())
 }
 
+/// Whether a live record reads this version of the row.
 pub async fn row_version_has_references(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
@@ -822,7 +823,18 @@ pub async fn row_version_has_references(
     Ok(!profiles_using_version(tx, target, row_id, version)
         .await?
         .is_empty()
-        || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version], true).await?)
+        || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version], false, true).await?)
+}
+
+/// Whether a saved version or a document reads this version of the row. It goes
+/// on reading it when the row is gone, if that version was saved before.
+pub(super) async fn row_version_is_kept(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    row_id: i64,
+    version: i64,
+) -> Result<bool, Status> {
+    saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version], true, false).await
 }
 
 /// Register indirect reads of current versions in the same index used by
@@ -855,15 +867,16 @@ async fn saved_rows_reference(
     table_id: i64,
     ids: &[i64],
     versions: &[i64],
+    include_saved: bool,
     include_lookup_pins: bool,
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (
+        "SELECT ($5 AND EXISTS (
              SELECT 1 FROM table_row_version_links saved
              JOIN UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
                ON target.id = saved.target_row_id AND target.version = saved.target_version
              WHERE saved.target_table_id = $1
-         ) OR ($4 AND EXISTS (
+         )) OR ($4 AND EXISTS (
              SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
              JOIN table_row_link_positions copied
                ON copied.nested_pins @> jsonb_build_array(
@@ -881,6 +894,7 @@ async fn saved_rows_reference(
     .bind(ids)
     .bind(versions)
     .bind(include_lookup_pins)
+    .bind(include_saved)
     .fetch_one(&mut **tx)
     .await
     .map_err(internal("check saved row links"))
@@ -1022,7 +1036,7 @@ fn walk_impact<'a, 'c: 'a>(
         // A child can display its owner's label. Editing a sibling changes
         // membership only, never a scalar that label or a LOOKUP can read.
         let affects_lookup = changed.iter().any(|key| key != super::owned_history::CHILDREN);
-        if saved_rows_reference(tx, table_definition_id, &ids, &versions, affects_lookup).await? {
+        if saved_rows_reference(tx, table_definition_id, &ids, &versions, true, affects_lookup).await? {
             let Some(impact) = report.as_deref_mut() else {
                 return Ok(true);
             };
