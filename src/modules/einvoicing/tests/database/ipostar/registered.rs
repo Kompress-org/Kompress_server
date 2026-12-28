@@ -549,3 +549,54 @@ async fn a_customer_gone_since_the_lookup_is_named_right_after_sending(pool: sql
     )
     .await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn only_for_a_slovak_customer_a_no_means_not_registered(pool: sqlx::PgPool) {
+    // iPoštár knows the name and the day of registration and still says no.
+    fn directory(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        let answer = match path.strip_prefix("/api/v1/").unwrap() {
+            "account" => json!({"dic": "1234567890", "peppol_id": null, "sandbox": true}),
+            "participants/9925:be0123456789" => json!({
+                "peppolId": "9925:be0123456789", "registered": false, "receivesInvoices": false,
+                "name": "Foreign customer", "country": "BE", "registeredOn": "2026-04-14", "checkedAt": "2026-12-28T15:42:25Z"
+            }),
+            "participants/0208:0123456789" => json!({
+                "peppolId": "0208:0123456789", "registered": true, "receivesInvoices": true,
+                "name": "Foreign customer", "country": "BE", "registeredOn": "2026-04-14", "checkedAt": "2026-12-28T15:42:25Z"
+            }),
+            "participants/0245:9999999999" => json!({
+                "peppolId": CUSTOMER, "registered": false, "receivesInvoices": false,
+                "name": "Slovak customer", "country": "SK", "registeredOn": "2026-05-25", "checkedAt": "2026-12-28T15:42:22Z"
+            }),
+            _ => panic!("Unexpected request {path}"),
+        };
+        (StatusCode::OK, answer.to_string())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, SENDER, "fixture").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    for (id, found) in [
+        ("9925:be0123456789", None),
+        ("0208:0123456789", Some(true)),
+        (CUSTOMER, Some(false)),
+    ] {
+        let request = api::LookupParticipantRequest {
+            account: Some(api::PostmanAccount {
+                profile_name: PROFILE.into(),
+                channel: CHANNEL.into(),
+                channel_id: channel.id,
+            }),
+            participant_id: id.into(),
+        };
+        let answer = digital_postman::IPOSTAR_TRANSPORT
+            .scope(directory, postman::current::lookup(&db, &request))
+            .await
+            .unwrap();
+        assert_eq!(
+            (answer.registered, answer.receives_invoices),
+            (found, found),
+            "{id}"
+        );
+        assert!(answer.peppol_id == id && answer.name.is_some() && answer.problem.is_none());
+    }
+}
