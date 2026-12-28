@@ -136,9 +136,13 @@ impl Provider<'_> {
     pub async fn participant(&self, id: &str) -> Result<Participant, Failure> {
         let id = id.trim();
         let dic = id.strip_prefix("SK").unwrap_or(id);
-        let canonical = if dic.len() == 10 && dic.bytes().all(|c| c.is_ascii_digit()) {
+        let is_dic = |text: &str| text.len() == 10 && text.bytes().all(|c| c.is_ascii_digit());
+        let canonical = if is_dic(dic) {
             format!("0245:{dic}")
-        } else if id.len() <= 256 && sync::valid_participant(id) {
+        } else if id.len() <= 256 && sync::valid_participant(id)
+            // Under a mistyped number nobody is registered, which would hide the mistake.
+            && id.strip_prefix("0245:").is_none_or(is_dic)
+        {
             id.to_owned()
         } else {
             return Err(Failure::local("Enter a Peppol ID or Slovak tax number."));

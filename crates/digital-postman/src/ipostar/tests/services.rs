@@ -86,6 +86,18 @@ async fn a_registered_company_is_found_in_every_written_form() {
     assert!(server.await.unwrap()[3].starts_with("GET /api/v1/participants/2020123456 "));
 }
 
+/// iPoštár answers "not registered" to a number with a digit too few. The
+/// person would then send to nobody instead of correcting the number.
+#[tokio::test]
+async fn a_mistyped_slovak_number_is_refused_before_anybody_is_asked() {
+    let (url, server) = mock(vec![]).await;
+    let p = test_provider(&url);
+    for id in ["0245:202012345", "0245:20201234567", "0245:SK2020123456", "0245:not-a-number", "0245: 2020123456"] {
+        assert_eq!(p.participant(id).await.unwrap_err().kind, FailureKind::Configuration, "{id}");
+    }
+    assert!(server.await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn threshold_uses_the_documented_request() {
     let (url, server) = mock(vec![Reply(204, "", "")]).await;
