@@ -28,6 +28,7 @@ mod compare;
 mod invoices;
 mod keys;
 mod network;
+mod order;
 mod receiving;
 
 const PROFILE: &str = "global";
