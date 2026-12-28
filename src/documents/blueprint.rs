@@ -98,6 +98,22 @@ impl ProfileBlueprint for DocumentBlueprint {
         )]))
     }
 
+    async fn export_companions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<Vec<(i64, i64)>, Status> {
+        sqlx::query_as(
+            "SELECT DISTINCT active.root_table_definition_id, writer.table_definition_id
+             FROM active_templates active
+             JOIN doc_templates template ON template.id = active.template_id
+             JOIN doc_issue_rules rule ON rule.enabled_id = active.id
+             JOIN table_definition_columns writer ON writer.id = rule.posting_column_id
+             WHERE active.schema_id = $1 AND template.format = $2",
+        ).bind(schema_id).bind(self.0).fetch_all(&mut **tx).await
+            .map_err(internal("Failed to load document posting tables"))
+    }
+
     async fn table_dependencies(
         &self,
         tx: &mut Transaction<'_, Postgres>,

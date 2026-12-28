@@ -946,9 +946,14 @@ fn validate_blueprint_script_paths(blueprint: &Blueprint) -> Result<(), Status> 
     Ok(())
 }
 
-fn expand_families(all: &HashMap<i64, SourceTable>, selected: &mut HashSet<i64>) {
+fn expand_families(all: &HashMap<i64, SourceTable>, selected: &mut HashSet<i64>, companions: &[(i64, i64)]) {
     loop {
         let before = selected.len();
+        for &(source, companion) in companions {
+            if selected.contains(&source) && all.contains_key(&companion) {
+                selected.insert(companion);
+            }
+        }
         let roots = selected
             .iter()
             .filter_map(|id| all.get(id))
@@ -1061,7 +1066,13 @@ async fn build_blueprint(
         .iter()
         .map(|table| table.id)
         .collect::<HashSet<_>>();
-    expand_families(&all_local, &mut create_ids);
+    let selected = crate::capabilities::for_schema_on(&mut **tx, schema_id).await?;
+    let companions = if selected_names.is_empty() {
+        Vec::new()
+    } else {
+        selected.blueprint_export_companions(tx, schema_id).await?
+    };
+    expand_families(&all_local, &mut create_ids, &companions);
 
     let mut required_local = HashSet::new();
     let mut globals = HashSet::new();
@@ -1298,9 +1309,7 @@ async fn build_blueprint(
         &create_ids.iter().copied().collect::<Vec<_>>(),
     )
     .await?;
-    let modules = crate::capabilities::for_schema_on(&mut **tx, schema_id)
-        .await?
-        .ids()
+    let modules = selected.ids()
         .into_iter()
         .map(str::to_string)
         .collect();

@@ -856,6 +856,34 @@ fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn partial_export_includes_the_posting_table_for_issuing_a_document(pool: PgPool) {
+    use common::proto::kompress::table_definition::ExportProfileBlueprintRequest;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, _) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+
+    let export = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: YEAR.into(),
+        table_names: vec!["orders".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+    let tables = file["tables"].as_array().unwrap();
+    assert!(tables.iter().any(|table| table["name"] == "decisions" && table["create"] != false));
+    assert!(!tables.iter().any(|table| table["name"] == "payments"));
+    setup::tests::import(&db, OTHER, export.blueprint_json, writer.actor).await;
+    let rules = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM doc_issue_rules r JOIN active_templates a ON a.id = r.enabled_id
+         JOIN schemas s ON s.id = a.schema_id WHERE s.name = $1",
+    ).bind(OTHER).fetch_one(&db).await.unwrap();
+    assert_eq!(rules, 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_writer(pool: PgPool) {
     use common::proto::kompress::{document_data as docs, table_definition as td};
     use docs::document_data_service_server::DocumentDataService;
