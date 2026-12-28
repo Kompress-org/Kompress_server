@@ -146,7 +146,9 @@ async fn waiting(
         connect_tables::Waiting::open(&mut tx, reader.role, &review.profile, &review.connections)
             .await?;
     let mut waiting = Vec::new();
-    for batch in imported.chunks(100) {
+    // Whoever needs only one page stops early. A count needs them all at once.
+    let batch = enough.map_or(imported.len().max(1), |_| 500);
+    for batch in imported.chunks(batch) {
         let records = batch.iter().map(Imported::record).collect::<Vec<_>>();
         let records = open.of(&records).await?;
         waiting.extend(

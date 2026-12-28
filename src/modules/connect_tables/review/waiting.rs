@@ -25,8 +25,9 @@ impl<'a> Waiting<'a> {
         Ok(Self { store, scopes })
     }
 
-    /// Those of the given records, by table and row, that `waiting_only` of
-    /// `ListSources` lists for at least one of the connections.
+    /// Those of the given records, by table and row, that wait in at least one
+    /// of the connections by the rule of `waiting_only`, but in any year. An
+    /// inbox shows what is still to be taken over, not where it belongs.
     pub async fn of(&mut self, records: &[(i64, i64)]) -> Result<BTreeSet<(i64, i64)>> {
         let mut waiting = BTreeSet::new();
         for scope in &self.scopes {

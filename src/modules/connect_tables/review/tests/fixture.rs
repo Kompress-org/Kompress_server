@@ -53,6 +53,40 @@ pub(super) async fn table(db: &DatabaseContext, profile: &str, name: &str, field
     .unwrap();
 }
 
+/// Financial years that follow each other, each in its own profile.
+pub(super) async fn years(db: &DatabaseContext, years: &[(&str, &str)]) {
+    use common::proto::kompress::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
+    let mut previous_period_id = None;
+    for (profile, start) in years {
+        crate::capabilities::runtime::configuration::set_configuration(
+            db,
+            td::SetModuleConfigurationRequest {
+                scope: Some(td::ModuleScope {
+                    target: Some(td::module_scope::Target::ProfileName(profile.to_string())),
+                }),
+                enabled_modules: vec!["connect_tables".into(), "accounting".into()],
+                accounting_currency: "EUR".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let year = crate::modules::accounting::configure_accounting_period(
+            db.pool(),
+            ConfigureAccountingPeriodRequest {
+                profile_name: profile.to_string(),
+                period_start: start.to_string(),
+                period_type: AccountingPeriodType::Year.into(),
+                previous_period_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        previous_period_id = Some(year.id);
+    }
+}
+
 pub(super) async fn reviewer(db: &DatabaseContext) -> Uuid {
     let actor = sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country)

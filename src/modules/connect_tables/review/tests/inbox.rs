@@ -29,6 +29,7 @@ async fn connect(db: &DatabaseContext, profile: &str, name: &str, codes: [&str; 
     let definition = serde_json::from_value(serde_json::json!({
         "profile": profile, "name": name, "source": source,
         "conditions": [{"column": {"name": "Type code"}, "values": codes}],
+        "year_dates": [{"name": "Issue date"}],
         "groups": [{
             "key": "document", "main": "row", "link_back": {"name": "Original"},
             "targets": [{
@@ -97,6 +98,16 @@ impl Inbox {
 
     /// A finished receipt with its record in the received tables.
     async fn receive(&self, number: &str, code: &str, approval: postbox::ProviderApproval) -> i64 {
+        self.receive_from(number, code, approval, "2026-12-01").await
+    }
+
+    async fn receive_from(
+        &self,
+        number: &str,
+        code: &str,
+        approval: postbox::ProviderApproval,
+        issued: &str,
+    ) -> i64 {
         let record = self
             .f
             .insert(
@@ -111,6 +122,7 @@ impl Inbox {
                     ("Seller electronic address scheme", text("VAT")),
                     ("Currency code", text("EUR")),
                     ("Type code", text(code)),
+                    ("Issue date", Cell::Temporal(issued.into())),
                     ("Tax inclusive total", outgoing::money("10.50")),
                 ],
             )
@@ -333,6 +345,43 @@ async fn several_connections_count_each_waiting_document_once(pool: PgPool) {
         (listed.documents.len(), listed.counts.unwrap().to_import),
         (4, None)
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn what_belongs_to_a_later_year_waits_in_the_inbox_too(pool: PgPool) {
+    use postbox::ProviderApproval::Unspecified;
+    let inbox = Inbox::new(&pool).await;
+    let years = [(PROFILE, "2026-01-01"), (OTHER, "2027-01-01")];
+    fixture::years(&inbox.f.api.db, &years).await;
+    let present = inbox.receive_from("This-1", "380", Unspecified, "2026-12-30").await;
+    let later = inbox.receive_from("Next-2", "380", Unspecified, "2027-01-05").await;
+    let both = inbox.receive_from("Next-3", "384", Unspecified, "2027-01-06").await;
+    // The page of the connections leaves them to the year they belong to.
+    assert_eq!(inbox.sources(PROFILE, RECEIPTS).await, [present]);
+    assert_eq!(inbox.sources(OTHER, RECEIPTS).await, [both, later, present]);
+
+    let all = waiting(PROFILE, &[RECEIPTS, CREDITS]);
+    let page = inbox.list(all.clone()).await.unwrap();
+    assert_eq!(records(&page), [both, later, present]);
+    assert_eq!(page.counts.unwrap().to_import, Some(3));
+    // Next invoice goes through the same ones.
+    let mut request = postbox::ListReceivedDocumentsRequest {
+        page_size: 1,
+        ..all.clone()
+    };
+    for expected in [both, later, present] {
+        let page = inbox.list(request.clone()).await.unwrap();
+        assert_eq!(records(&page), [expected]);
+        request.before_id = page.next_before_id;
+    }
+    assert_eq!(request.before_id, 0);
+
+    // Taken over in its own year, it waits nowhere.
+    inbox.allow(OTHER, RECEIPTS, later).await;
+    let page = inbox.list(all).await.unwrap();
+    assert_eq!(records(&page), [both, present]);
+    assert_eq!(page.counts.unwrap().to_import, Some(2));
 }
 
 #[sqlx::test(migrations = false)]

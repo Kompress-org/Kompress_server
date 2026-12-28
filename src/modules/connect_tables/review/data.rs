@@ -77,6 +77,8 @@ pub(super) struct Filter {
     pub empty: Option<i64>,
     pub include_retired: bool,
     pub page: Option<(i64, usize)>,
+    /// Read only these columns.
+    pub only: Option<Vec<i64>>,
 }
 
 impl Filter {
@@ -114,6 +116,13 @@ impl Filter {
         }
         for (id, values) in self.tests {
             let column = relation.column(id)?;
+            // One value for any number of linked rows.
+            let links = values.iter().map(Cell::link_id).collect::<Option<Vec<_>>>().unwrap_or_default();
+            if !links.is_empty() && matches!(column.field_type, FieldType::Link(_)) {
+                args.add(links).map_err(crate::error::internal)?;
+                sql.push_str(&format!(" AND r.{} = ANY(${})", quote(&column.physical_name), args.len()));
+                continue;
+            }
             let bound = BoundColumn {
                 label: &column.display_name,
                 storage: Storage::of(&column.field_type).ok_or_else(invalid)?,
@@ -436,6 +445,7 @@ impl<'a> Store<'a> {
                 && filter.filled.is_empty()
                 && filter.empty.is_none()
                 && filter.page.is_none()
+                && filter.only.is_none()
         });
         if self.cache_reads
             && let Some(id) = pure_id
@@ -443,7 +453,7 @@ impl<'a> Store<'a> {
         {
             return Ok(hit.clone().into_iter().collect());
         }
-        let cache_key = (self.cache_reads && filter.ids.is_empty()).then(|| QueryKey {
+        let cache_key = (self.cache_reads && filter.ids.is_empty() && filter.only.is_none()).then(|| QueryKey {
             table,
             id: filter.id,
             tests: filter
@@ -463,11 +473,24 @@ impl<'a> Store<'a> {
         }
         let include_retired = filter.include_retired;
         let r = self.relation(table).await?;
+        let narrow = match &filter.only {
+            Some(only) => {
+                let columns = only.iter().map(|&id| r.column(id).cloned()).collect::<Result<Vec<_>>>()?;
+                let fields = columns.iter().map(|c| c.physical_name.clone()).collect::<HashSet<_>>();
+                let select = stored_row_select(self.db, table, &fields, &r.types, &columns, "r.").await?;
+                Some((columns, fields, select))
+            }
+            None => None,
+        };
+        let (columns, fields, select) = match &narrow {
+            Some((columns, fields, select)) => (columns, fields, select),
+            None => (&r.columns, &r.fields, &r.select),
+        };
         let (predicate, args) = filter.sql(&r)?;
         let mut sql = "SELECT r.id".to_string();
-        if !r.select.is_empty() {
+        if !select.is_empty() {
             sql.push_str(", ");
-            sql.push_str(&r.select);
+            sql.push_str(select);
         }
         sql.push_str(&format!(
             " FROM {} r WHERE {predicate}",
@@ -479,12 +502,11 @@ impl<'a> Store<'a> {
             .map_err(database)?
             .into_iter()
             .map(|row| {
-                let values = read_stored_row(&row, &r.fields, &r.types, &r.columns)?;
+                let values = read_stored_row(&row, fields, &r.types, columns)?;
                 Ok(Record {
                     table,
                     id: row.try_get("id").map_err(database)?,
-                    cells: r
-                        .columns
+                    cells: columns
                         .iter()
                         .filter_map(|c| values.get(&c.physical_name).map(|v| (c.id, v.clone())))
                         .collect(),
