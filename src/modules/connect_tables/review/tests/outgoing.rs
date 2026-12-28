@@ -1575,8 +1575,10 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let db = &f.api.db;
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = 'data:*'")
         .execute(db).await.unwrap();
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read') ON CONFLICT DO NOTHING")
-        .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
+    for table in ["Zakazka", "debts"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read') ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, table)).execute(db).await.unwrap();
+    }
     rbac::reload(db).await.unwrap();
     let details = crate::table_definition::operations::get_profile_details(db,
         request(actor, common::proto::kompress::table_definition::GetProfileDetailsRequest { profile_name: YEAR.into() }),
@@ -1585,6 +1587,12 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let orders = details.tables.iter().find(|table| table.name == "Zakazka").unwrap();
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["s"], "Zrušiť");
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["fs"], "Odoslané");
+    // A looked up state has the same names, as long as the person can see where it comes from.
+    let looked_up = |details: &td::GetProfileDetailsResponse| {
+        let table = details.tables.iter().find(|table| table.name == "debts").unwrap();
+        table.column_behaviors["Stav"].enum_labels.clone()
+    };
+    assert_eq!(looked_up(&details), orders.column_behaviors["Stav"].enum_labels);
 
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1")
         .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
@@ -1597,6 +1605,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
     ).await.unwrap().into_inner();
     assert!(!details.tables.iter().any(|table| table.name == "Zakazka"));
+    assert!(looked_up(&details).is_empty());
     let writer = details.tables.iter().find(|table| table.name == "Fakturacia").unwrap();
     let options = &writer.column_behaviors["Stav"].posting_options;
     assert_eq!(options.len(), 1);

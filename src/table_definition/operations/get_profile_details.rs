@@ -397,12 +397,23 @@ pub async fn get_profile_details(
     ).bind(&visible_table_ids).bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
         .fetch_all(db_pool).await.map_err(crate::error::internal)?;
     // Only the labels for states already public on the target cross the visibility boundary.
+    // A column that looks the state up shows the same labels.
     let labels = sqlx::query_as::<_, (i64, String, String, String)>(
-        "SELECT target.id, target.field_type, alias.canonical_value, alias.display_alias
+        "WITH RECURSIVE shown (column_id, target_id) AS (
+             SELECT id, id FROM table_definition_columns
+             WHERE table_definition_id = ANY($1) AND id IN (SELECT target_column_id FROM table_definition_ledger_postings)
+             UNION
+             SELECT output.id, shown.target_id FROM shown
+             JOIN table_definition_link_projections projection ON projection.source_column_id = shown.column_id
+             JOIN table_definition_columns output ON output.id = projection.output_column_id
+             WHERE output.table_definition_id = ANY($1)
+         )
+         SELECT shown.column_id, target.field_type, alias.canonical_value, alias.display_alias
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns target ON target.id = posting.target_column_id
+         JOIN shown ON shown.target_id = target.id
          JOIN column_option_value_aliases alias ON alias.column_id = posting.source_column_id
-         WHERE posting.date_column_id IS NOT NULL AND target.table_definition_id = ANY($1)
+         WHERE posting.date_column_id IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM table_definition_ledger_postings other
                            WHERE other.target_column_id = target.id AND other.source_column_id <> posting.source_column_id)",
     ).bind(&visible_table_ids).fetch_all(db_pool).await.map_err(crate::error::internal)?;
