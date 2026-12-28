@@ -1604,16 +1604,12 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     set("C.Faktury", text("22")).await.unwrap();
     set(dates[3], day.clone()).await.unwrap();
     state("k").await;
-    // The address follows its directory entry. An existing order keeps its copy.
-    let register = async |field: &str, value: &str, expected: &str| {
-        edit_in(&f, "global", "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
-        assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
-        state("k").await;
-    };
-    register("registration_number", "   ", "false").await;
-    register("registration_number", "00123456", "true").await;
-    register("country_code", "CZ", "false").await;
-    register("country_code", "SK", "true").await;
+    // The address keeps the company as it was picked. A later change in the directory moves nothing.
+    let (changed, kept) = customer("Zmenená firma", "SK", "87654321").await;
+    for (field, value) in [("registration_number", "   "), ("country_code", "CZ")] {
+        edit_in(&f, "global", "company_directory", changed, &[(field, text(value).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", kept).await.data[flag], "true");
+    }
     for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
         set("Odberatel", link(address)).await.unwrap();
         state(expected).await;
