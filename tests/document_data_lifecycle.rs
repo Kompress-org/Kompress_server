@@ -766,7 +766,6 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn stale_category_rename_cannot_undo_another_editors_archive() {
         scenario(|fixture| async move {
             let created = fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
@@ -788,7 +787,11 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), category: Some(book::Category { name: "Consulting renamed".into(), ..created }),
             });
             stale.extensions_mut().get_mut::<Claims>().unwrap().sub = other_actor;
-            assert_eq!(fixture.service.save_category(stale).await.unwrap_err().code(), Code::Aborted);
+            let refused = fixture.service.save_category(stale).await.unwrap_err();
+            assert_eq!(
+                refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+                common::grpc_error::ROW_STALE_REASON,
+            );
             let workspace = fixture.service.get_workspace(fixture.request(book::WorkspaceRequest {
                 profile_name: fixture.profile.clone(), period_id: String::new(),
             })).await.unwrap().into_inner();
@@ -810,21 +813,18 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn linked_category_only_posting_can_be_reversed_midyear() {
         scenario(|fixture| assert_midyear_category_only_reversal(fixture, false)).await;
     }
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn zero_valued_book_line_does_not_force_year_end_reversal() {
         scenario(|fixture| assert_midyear_category_only_reversal(fixture, true)).await;
     }
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn refunds_are_corrected_at_closing_and_closed_statements_remain_unchanged() {
         use book::PostingKind as K;
         scenario(|fixture| async move {
@@ -920,7 +920,6 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn negative_categories_close_without_reclassification_and_preserve_signed_amounts() {
         use book::PostingKind as K;
         scenario(|fixture| async move {
@@ -982,7 +981,6 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn currencies_transit_comparatives_and_next_year_preserve_separate_balances() {
         use book::PostingKind as K;
         scenario(|fixture| async move {
@@ -1225,7 +1223,6 @@ mod single_entry_scenarios {
     }
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn company_tables_inventory_and_document_modules_preserve_accounting_evidence() {
         use book::WorkflowField as F;
         use common::proto::kompress::tables_data::{GetTableDataCountRequest, PostTableDataRequest};
@@ -1336,7 +1333,9 @@ mod single_entry_scenarios {
             let summary = fixture.service.get_book_summary(fixture.request(book::StatementsRequest {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
-            let stock_line = summary.lines.iter().find(|line| line.item_id == stock.id).unwrap();
+            // Every book numbers its items on its own, a bank account can have the same number.
+            let stock_line = summary.lines.iter()
+                .find(|line| line.book == book::BookKind::Register as i32 && line.item_id == stock.id).unwrap();
             assert_eq!((shown(&stock_line.opening_accounting), shown(&stock_line.increases_accounting), shown(&stock_line.decreases_accounting), shown(&stock_line.closing_accounting)), ("50.00", "5.00", "10.00", "45.00"));
             assert_eq!((stock_line.opening_quantity.as_str(), stock_line.closing_quantity.as_str()), ("10", "9"));
             let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
@@ -1421,7 +1420,6 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn blueprint_carries_the_setup_into_another_profile() {
         scenario(|fixture| async move {
             fixture.categories().await;
@@ -1487,7 +1485,6 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn books_follow_the_profile_accounting_currency() {
         use book::PostingKind as K;
         scenario_in("CZK", |fixture| async move {
