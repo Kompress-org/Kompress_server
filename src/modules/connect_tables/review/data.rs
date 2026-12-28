@@ -205,6 +205,7 @@ pub(super) struct Store<'a> {
     pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
     links: HashMap<i64, Arc<HashMap<i64, RowLink>>>,
+    linked_sources: HashMap<i64, Arc<str>>,
     required: HashMap<i64, Arc<HashSet<i64>>>,
     by_id: HashMap<(i64, bool, i64), Option<Record>>,
     query_cache: HashMap<QueryKey, Vec<Record>>,
@@ -229,6 +230,7 @@ impl<'a> Store<'a> {
             today: jiff::Zoned::now().date(),
             relations,
             links: HashMap::new(),
+            linked_sources: HashMap::new(),
             required: HashMap::new(),
             by_id: HashMap::new(),
             query_cache: HashMap::new(),
@@ -256,6 +258,16 @@ impl<'a> Store<'a> {
         }
         let links = Arc::new(link_paths::row_links(self.db, table).await?);
         self.links.insert(table, links.clone());
+        Ok(links)
+    }
+
+    /// The same links are read for every record of a list.
+    pub async fn linked_sources(&mut self, column: i64) -> Result<Arc<str>> {
+        if let Some(links) = self.linked_sources.get(&column) {
+            return Ok(links.clone());
+        }
+        let links: Arc<str> = super::super::linked_sources(self.db, column).await?.into();
+        self.linked_sources.insert(column, links.clone());
         Ok(links)
     }
 

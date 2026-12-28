@@ -144,6 +144,13 @@ impl Document {
         }
     }
 
+    /// What waiting_only lists: not finished, not taken by another profile and
+    /// not waiting in a later year.
+    fn waits(&self) -> bool {
+        let row = &self.summary;
+        !self.waits_in_later_year && row.taken_by.is_empty() && row.rows != row.linked + row.left_out
+    }
+
     pub fn state(&self, group: &api::Group, row: &Record) -> api::RowState {
         if group.link_back.is_none() && !group.can_leave_out {
             return api::RowState::Waiting;
@@ -344,13 +351,13 @@ impl Scope {
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.
         for track in &self.tracks {
-            let links = super::super::linked_sources(store.db, track.back.id).await?;
+            let links = store.linked_sources(track.back.id).await?;
             if track.profile != self.definition.profile {
                 // Check ownership without loading another profile's records or row counts.
                 let taken: bool = if let Some((each, through)) = track.path.split_first() {
-                    let mut children = super::super::linked_sources(store.db, each.id).await?;
+                    let mut children = store.linked_sources(each.id).await?.to_string();
                     for column in through {
-                        let parents = super::super::linked_sources(store.db, column.id).await?;
+                        let parents = store.linked_sources(column.id).await?;
                         children = format!(
                             "SELECT child.id, parent.source_id FROM ({children}) child
                              JOIN ({parents}) parent ON parent.id = child.source_id"
@@ -510,24 +517,47 @@ impl Scope {
                     out.sources.push(doc.summary);
                     continue;
                 }
-                let row = doc.summary;
-                if request.waiting_only
-                    && (doc.waits_in_later_year
-                        || !row.taken_by.is_empty()
-                        || row.rows == row.linked + row.left_out)
-                {
+                if request.waiting_only && !doc.waits() {
                     continue;
                 }
                 if out.sources.len() == limit {
                     out.next_before = out.sources[limit - 1].id;
                     return Ok(out);
                 }
-                out.sources.push(row);
+                out.sources.push(doc.summary);
             }
             if page.len() <= limit {
                 return Ok(out);
             }
         }
+    }
+
+    /// Which of these records waiting_only would list.
+    pub async fn waiting(&self, store: &mut Store<'_>, ids: &[i64]) -> Result<Vec<i64>> {
+        let mut waiting = vec![];
+        if ids.is_empty() {
+            return Ok(waiting);
+        }
+        let mut taken = BTreeSet::new();
+        // Another profile's link to the record itself decides without reading
+        // the rest of it. Most of the earlier years end here.
+        for track in self.tracks.iter().filter(|t| t.profile != self.definition.profile && t.path.is_empty()) {
+            let links = store.linked_sources(track.back.id).await?;
+            let sql = format!("SELECT DISTINCT source_id FROM ({links}) links WHERE source_id = ANY($1)");
+            taken.extend(sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))
+                .bind(ids).fetch_all(&mut *store.db).await.map_err(database)?);
+        }
+        let ids = ids.iter().copied().filter(|id| !taken.contains(id)).collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(waiting);
+        }
+        let filter = Filter { ids, tests: self.conditions.clone(), filled: self.filled.clone(), ..Default::default() };
+        for root in store.rows(need(&self.definition.source)?.id, filter).await? {
+            if self.document(store, &root, false, None).await?.waits() {
+                waiting.push(root.id);
+            }
+        }
+        Ok(waiting)
     }
 
     pub async fn reopen(
