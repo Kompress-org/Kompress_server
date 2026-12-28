@@ -54,6 +54,7 @@ async fn years(pool: PgPool) {
                 choice: api::Choice::LeaveOut.into(),
                 ..Default::default()
             }],
+            ..Default::default()
         }
     };
     let list = async |doc: &api::ReviewRequest, waiting_only| {

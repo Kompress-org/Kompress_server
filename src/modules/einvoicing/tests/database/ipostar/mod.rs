@@ -28,6 +28,7 @@ mod activated;
 mod compare;
 mod invoices;
 mod keys;
+mod late_warnings;
 mod network;
 mod order;
 mod receiving;

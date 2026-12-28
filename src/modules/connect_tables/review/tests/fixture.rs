@@ -218,6 +218,7 @@ impl Fixture {
                 source_row,
                 ..Default::default()
             }],
+            ..Default::default()
         }
     }
 

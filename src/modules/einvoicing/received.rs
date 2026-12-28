@@ -81,6 +81,15 @@ async fn readable(connection: &mut PgConnection, role: &str, table: i64) -> Resu
     }
 }
 
+pub(super) async fn inbox_readable(connection: &mut PgConnection, role: &str, schema: i64) -> Result<bool, Status> {
+    let inbox = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, super::RECEIVED_TABLE)
+        .await.map_err(crate::error::database)?;
+    match inbox {
+        Some(id) => readable(connection, role, id).await,
+        None => Ok(false),
+    }
+}
+
 /// The provider's receipt is day zero. For older imports the network
 /// evidence may be the only original timestamp still available.
 pub(super) fn receipt_time(metadata: &serde_json::Value) -> Option<jiff::Timestamp> {
@@ -208,12 +217,7 @@ pub(super) async fn warnings(
     const SELLER: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID";
     const SCHEME: &str = "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID";
     let source = table_source::load(&mut *connection, table).await?;
-    let inbox = crate::catalog::repo::tables::id_in_schema(&mut *connection, source.schema_id, super::RECEIVED_TABLE)
-        .await.map_err(crate::error::database)?;
-    let can_read_inbox = match inbox {
-        Some(id) => readable(connection, role, id).await?,
-        None => false,
-    };
+    let can_read_inbox = inbox_readable(connection, role, source.schema_id).await?;
     let mut warnings = Vec::new();
     if can_read_inbox {
         let rows = sqlx::query(

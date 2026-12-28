@@ -21,13 +21,17 @@ const PAUSE: Duration = Duration::from_secs(300);
 
 /// Failures by connection. A saved change, such as a new key, starts over.
 #[derive(Default)]
-pub(in crate::modules::einvoicing) struct Failures(HashMap<i64, Backoff>);
+pub(in crate::modules::einvoicing) struct Failures(pub(super) HashMap<i64, Backoff>);
 
 pub(in crate::modules::einvoicing::postman) async fn run(db: &DatabaseContext, indexer: &mpsc::Sender<IndexCommand>) {
     let mut failures = Failures::default();
+    let mut unasked = Failures::default();
     loop {
         if let Err(error) = collect(db, indexer, &mut failures).await {
             tracing::warn!(?error, "Could not list the connections to receive from");
+        }
+        if let Err(error) = super::warnings::collect(db, &mut unasked).await {
+            tracing::warn!(?error, "Could not list the invoices to ask about again");
         }
         // A connection that failed waits a minute first, then longer.
         let pause = if failures.0.is_empty() { PAUSE } else { Duration::from_secs(60) };

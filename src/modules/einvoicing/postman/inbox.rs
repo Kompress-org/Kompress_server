@@ -342,7 +342,7 @@ async fn checkpoint_attempt<'a>(
             extra["receivedAt"] = serde_json::json!(at);
         }
         if let Some(warnings) = &item.warnings {
-            extra["invoiceWarnings"] = serde_json::json!(warnings);
+            storage::add_warnings(&mut tx, channel.id, &item.id, warnings).await?;
         }
         if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
             extra["downloadState"] = serde_json::json!(item.download_state);
@@ -414,7 +414,8 @@ fn listed(mut metadata: serde_json::Value, item: Option<&InboxItem>) -> serde_js
     if let Some(at) = item.and_then(|item| item.received_at) {
         metadata["receivedAt"] = serde_json::json!(at);
     }
-    if let Some(warnings) = item.and_then(|item| item.warnings.as_deref()) {
+    // An empty list says nothing yet, so it takes nothing back.
+    if let Some(warnings) = item.and_then(|item| item.warnings.as_deref()).filter(|warnings| !warnings.is_empty()) {
         metadata["invoiceWarnings"] = serde_json::json!(warnings);
     } else if let Some(fields) = metadata.as_object_mut() {
         fields.remove("invoiceWarnings");
@@ -720,6 +721,7 @@ impl Settlement<'_> {
             },
         )
         .await?;
+        warnings::expect_more(&mut tx, channel, id, &claimed.metadata).await?;
         let document = storage::received_summary(&mut tx, channel, id).await?;
         write_transaction::commit(tx, self.writer.user()).await?;
         Ok(Some((document, pending)))
@@ -828,3 +830,4 @@ fn belongs(claimed: &storage::Claimed, provider: Kind) -> Result<Sender, String>
 #[cfg(test)]
 mod self_billing;
 pub(in crate::modules::einvoicing) mod background;
+pub(in crate::modules::einvoicing) mod warnings;

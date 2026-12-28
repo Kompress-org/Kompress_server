@@ -73,6 +73,16 @@ impl Capability for EinvoicingCapability {
         super::received::warnings(connection, role, table, ids).await
     }
 
+    async fn recheck_warnings(
+        &self,
+        db: &crate::db::DatabaseContext,
+        role: &str,
+        table: i64,
+        id: i64,
+    ) -> Result<Vec<common::proto::kompress::common::RecordWarning>, Status> {
+        super::postman::inbox::warnings::recheck(db, role, table, id).await
+    }
+
     async fn row_input(
         &self,
         _connection: &mut sqlx::PgConnection,

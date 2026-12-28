@@ -81,7 +81,7 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     };
     let review = api::ReviewRequest {
         profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "SK2020123456", "VAT").await,
-        answers: vec![],
+        ..Default::default()
     };
     invoice("Ab-7", "SK2020123456", "0088").await;
     let first = f.preview(&review).await.unwrap();
@@ -168,8 +168,25 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
         .bind(table).execute(&pool).await.unwrap();
     check_saved().await;
     service::delete_mapping(&f.api.db, "global", "Incoming UBL").await.unwrap();
-    let final_review = check_saved().await;
+    let saved = check_saved().await;
+    // Its postman can not be asked right before Allow. The person sees that and can still go on.
+    use common::proto::kompress::common::{provider_warning::Code, record_warning::Kind};
+    sqlx::query("UPDATE einvoicing_channels SET protocol = 'ipostar'").execute(&pool).await.unwrap();
+    let recheck = api::ReviewRequest { recheck_warnings: true, ..review.clone() };
+    let final_review = digital_postman::IPOSTAR_TRANSPORT.scope(
+        |_, _| panic!("The connection has no key"), f.preview(&recheck),
+    ).await.unwrap();
+    let unchecked = |shown: &api::Review| shown.warnings.iter().any(|w| matches!(&w.kind, Some(Kind::UncheckedWarnings(_))));
+    assert!(unchecked(&final_review) && !unchecked(&saved));
+    assert_eq!((final_review.complete, &final_review.digest), (true, &saved.digest));
     assert_eq!(f.allow(&review, &final_review).await.unwrap().rows.len(), 1);
+    // The postman finds something only after the document was taken over.
+    sqlx::query("UPDATE e_inbox SET metadata = $1")
+        .bind(serde_json::json!({"invoiceWarnings": [{"code": "new_supplier", "message": "New"}]}))
+        .execute(&pool).await.unwrap();
+    assert!(f.preview(&review).await.unwrap().warnings.iter().any(|w| matches!(&w.kind,
+        Some(Kind::ProviderWarning(warning)) if warning.code() == Code::NewSupplier
+    )));
 }
 
 #[sqlx::test(migrations = false)]
@@ -248,7 +265,7 @@ async fn receive_preset(pool: PgPool) {
             profile: YEAR.into(),
             connection: saved.name.clone(),
             source: imported.record.expect("imported invoice").record_id,
-            answers: vec![],
+            ..Default::default()
         }
     };
     let xml = include_str!("../../../einvoicing/tests/database/ipostar/fixtures/foreign.xml")
@@ -629,7 +646,7 @@ async fn discounts(pool: PgPool) {
             profile: YEAR.into(),
             connection: saved.name.clone(),
             source: imported.record.unwrap().record_id,
-            answers: vec![],
+            ..Default::default()
         };
         let preview = f.preview(&request).await.unwrap();
         for row in preview.rows.iter().filter(|row| row.group == group.key) {
