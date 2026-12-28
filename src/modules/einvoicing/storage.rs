@@ -13,6 +13,7 @@ use crate::tables_data::operations::{row_batch::TransactionScope, row_lifecycle}
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
+use super::submission::Submission;
 use super::{channel_not_found, format_not_found};
 
 pub(crate) async fn save_format(
@@ -817,6 +818,7 @@ struct Attempt {
     provider_document_id: String,
     response: String,
     summary: Option<Vec<u8>>,
+    submission: Option<sqlx::types::Json<Submission>>,
 }
 
 impl Attempt {
@@ -824,12 +826,16 @@ impl Attempt {
         let status = DeliveryStatus::parse(&self.status)?;
         let protocol = Protocol::parse(&self.protocol)?;
         let tracking = self.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
+        let advice = submission_advice(self.submission.as_deref(), status);
         let empty = String::new();
         let (state, reason) = match status {
             DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
-            DeliveryStatus::Unconfirmed | DeliveryStatus::Failed => (RecordDelivery::Unknown, self.response),
+            DeliveryStatus::Unconfirmed | DeliveryStatus::Failed =>
+                (RecordDelivery::Unknown, if advice.is_empty() { self.response } else { advice }),
             DeliveryStatus::Rejected => {
-                let reason = if tracking.failure.is_empty() {
+                let reason = if !advice.is_empty() {
+                    advice
+                } else if tracking.failure.is_empty() {
                     delivery_response(status, protocol, self.http_status, &self.provider_document_id, self.response)
                 } else {
                     tracking.failure
@@ -851,7 +857,7 @@ impl Attempt {
 }
 
 const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
-    d.http_status, d.provider_document_id, d.response,
+    d.http_status, d.provider_document_id, d.response, d.route->'submission' AS submission,
     (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
     FROM einvoicing_deliveries d";
 
@@ -1001,6 +1007,7 @@ pub(crate) async fn begin_delivery(
 /// What a pending send came to.
 pub(crate) struct FinishDelivery<'a> {
     pub billing: Option<&'a digital_postman::SubmissionBilling>,
+    pub submission: Option<&'a Submission>,
     pub id: i64,
     pub status: DeliveryStatus,
     pub http_status: i32,
@@ -1030,7 +1037,7 @@ pub(crate) async fn finish_delivery(
                    AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
                    AND old.status IN ('rejected', 'tested')
              ) THEN 'rejected' ELSE $2 END,
-             route = CASE WHEN $8::jsonb IS NULL THEN d.route ELSE jsonb_set(d.route, '{billing}', $8) END,
+             route = d.route || jsonb_strip_nulls(jsonb_build_object('billing', $8::jsonb, 'submission', $9::jsonb)),
              http_status = $3, response = $4, provider_document_id = $5
          WHERE d.id = $1 AND d.status = 'pending' RETURNING status",
     )
@@ -1040,7 +1047,7 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
     .bind(duplicate).bind(Protocol::Ipostar.as_str())
-    .bind(delivery.billing.map(sqlx::types::Json))
+    .bind(delivery.billing.map(sqlx::types::Json)).bind(delivery.submission.map(sqlx::types::Json))
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -1243,6 +1250,7 @@ pub(super) async fn delivery_sources(
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
     billing: Option<serde_json::Value>,
+    submission: Option<sqlx::types::Json<Submission>>,
     channel_name: String,
     channel_table: i64,
     schema_id: i64,
@@ -1269,6 +1277,10 @@ struct DeliveryRow {
     resolved_by: Option<uuid::Uuid>,
     resolved_at: Option<jiff_sqlx::Timestamp>,
     created_at: jiff_sqlx::Timestamp,
+}
+
+fn submission_advice(submission: Option<&Submission>, status: DeliveryStatus) -> String {
+    submission.map(|submission| submission.advice(status, jiff::Timestamp::now())).unwrap_or_default()
 }
 
 fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
@@ -1343,7 +1355,7 @@ pub(super) async fn delivery_page(
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
-                delivery.route->'billing' AS billing, archive_id, delivery.created_at,
+                delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -1391,7 +1403,10 @@ pub(super) async fn delivery_page(
             let status = DeliveryStatus::parse(&row.status)?;
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
+            let submission = row.submission.as_deref();
             Ok(api::Delivery {
+                receiver_not_in_peppol: submission.is_some_and(|submission| submission.receiver_not_in_peppol),
+                submission_advice: submission_advice(submission, status),
                 billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
                     && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {

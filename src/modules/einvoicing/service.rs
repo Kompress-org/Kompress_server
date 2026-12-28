@@ -660,23 +660,22 @@ pub(crate) async fn send_document(
     let mut billing = None;
     let call = async {
         let mut reply = provider.send(&metadata, &submission, key, deadline).await;
+        if retry {
+            reply = reply.after_lost_answer();
+        }
         if reply.sandbox == sandbox {
             billing = reply.billing.take();
         }
         postman::initial(reply, sandbox)
     };
-    let mut outcome = tokio::time::timeout_at(deadline, call).await.unwrap_or_else(|_| transport::Outcome {
+    let outcome = tokio::time::timeout_at(deadline, call).await.unwrap_or_else(|_| transport::Outcome {
         status: DeliveryStatus::Failed,
         http_status: 0,
         provider_document_id: String::new(),
         response: crate::i18n::text("server-postman-timeout"),
         tracking: None,
+        submission: Default::default(),
     });
-    // An authentication or validation error on a retry cannot disprove
-    // acceptance of the earlier attempt.
-    if retry && outcome.status == DeliveryStatus::Rejected && outcome.http_status != 202 {
-        outcome.status = DeliveryStatus::Unconfirmed;
-    }
     // Persist the external outcome before any archive or response work.
     storage::finish_delivery(
         db,
@@ -685,6 +684,7 @@ pub(crate) async fn send_document(
         FinishDelivery {
             id,
             billing: billing.as_ref(),
+            submission: Some(&outcome.submission),
             status: outcome.status,
             http_status: outcome.http_status,
             response: &outcome.response,

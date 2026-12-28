@@ -546,6 +546,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         let first = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
         storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
             billing: None,
+            submission: None,
             id: first.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "27",
         }).await.unwrap();
         let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls, false);
@@ -629,6 +630,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 assert_ne!(first.key, real.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
                     billing: None,
+                    submission: None,
                     id: real.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "29",
                 }).await.unwrap();
                 let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None, false).await;
@@ -645,6 +647,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 assert_ne!(first.key, next.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
                     billing: None,
+                    submission: None,
                     id: next.id, status: Unconfirmed, http_status: 409, response: "Conflict", provider_document_id: provider_id,
                 }).await.unwrap();
                 let latest = history().await.unwrap().remove(0);
@@ -667,6 +670,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     }).await.unwrap().unwrap();
     storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
         billing: None,
+        submission: None,
         id: pending.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "30",
     }).await.unwrap();
     let history = || service::list_deliveries(&db, PROFILE, CHANNEL, doc.id);

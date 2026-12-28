@@ -534,6 +534,7 @@ async fn exercise(pool: PgPool) {
     let finish = async |id, status| {
         einvoicing::finish_delivery(&f.api.db, "global", Some(actor), einvoicing::FinishDelivery {
             billing: None,
+            submission: None,
             id,
             status,
             http_status: if status == DeliveryStatus::Failed { 0 } else { 202 },

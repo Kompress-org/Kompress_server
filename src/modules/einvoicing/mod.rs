@@ -27,6 +27,7 @@ mod review;
 pub(crate) mod schema;
 mod service;
 mod storage;
+mod submission;
 mod transport;
 mod ubl;
 

@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
+use super::super::submission::Submission;
 use super::super::{archive, provider_failed, service, transport};
 use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
@@ -210,10 +211,14 @@ pub(in crate::modules::einvoicing) fn initial(
     use digital_postman::DeliveryStatus as Remote;
     let status = match outcome.status {
         Remote::Accepted if sandbox.is_none() && outcome.sandbox.is_none() => DeliveryStatus::Accepted,
+        // The provider returned our exact XML for an earlier hand-over. Its
+        // state is read from that document, like after any other submission.
+        Remote::Accepted if outcome.transfer.is_none() && outcome.http_status == 409 => DeliveryStatus::Submitted,
         Remote::Rejected => DeliveryStatus::Rejected,
         Remote::Failed => DeliveryStatus::Failed,
         Remote::Accepted | Remote::Unconfirmed => DeliveryStatus::Unconfirmed,
     };
+    let submission = Submission::of(&outcome);
     let tracking = match (sandbox, outcome.transfer) {
         (Some(sandbox), Some(transfer)) if outcome.sandbox == Some(sandbox)
             && (200..300).contains(&outcome.http_status)
@@ -245,6 +250,7 @@ pub(in crate::modules::einvoicing) fn initial(
         http_status: outcome.http_status,
         response: super::super::retry_message(response, outcome.retry_after_seconds),
         provider_document_id: outcome.provider_document_id,
+        submission,
     }
 }
 
@@ -639,6 +645,8 @@ mod tests {
 
     fn accepted(sandbox: bool) -> digital_postman::Outcome {
         digital_postman::Outcome {
+            receiver_not_in_peppol: false,
+            issue: None,
             billing: None,
             status: digital_postman::DeliveryStatus::Accepted,
             http_status: 202,
@@ -763,6 +771,9 @@ mod tests {
         let mut missing = accepted(false);
         missing.provider_document_id.clear();
         assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
+        // The same number with the very same XML is our own earlier hand-over.
+        let ours = digital_postman::Outcome { transfer: None, sandbox: None, http_status: 409, ..accepted(false) };
+        assert_eq!(initial(ours, Some(false)).status, DeliveryStatus::Submitted);
         let mismatch = initial(accepted(true), Some(false));
         assert_eq!(mismatch.status, DeliveryStatus::Unconfirmed);
         assert!(mismatch.tracking.is_none());

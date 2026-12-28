@@ -127,8 +127,30 @@ pub enum DeliveryStatus {
     Unconfirmed,
 }
 
+/// The provider's reason for refusing a submission or requiring verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub enum SubmissionIssue {
+    InvalidDocument,
+    Unauthorized,
+    Credit,
+    SendPlan,
+    Participant,
+    Denied,
+    Validation,
+    QueueFull,
+    ValidationBusy,
+    RateLimit,
+    ValidatorUnavailable,
+    InProgress,
+    KeyReused,
+    DuplicateUnverified,
+    NumberTaken,
+}
+
 #[derive(Debug)]
 pub struct Outcome {
+    pub receiver_not_in_peppol: bool,
+    pub issue: Option<SubmissionIssue>,
     pub billing: Option<SubmissionBilling>,
     pub status: DeliveryStatus,
     pub http_status: i32,
@@ -146,6 +168,8 @@ impl Outcome {
             status,
             http_status,
             billing: None,
+            receiver_not_in_peppol: false,
+            issue: None,
             response,
             provider_document_id: String::new(),
             sandbox: None,
@@ -153,6 +177,22 @@ impl Outcome {
             transfer: None,
             retry_after_seconds: None,
         }
+    }
+
+    /// A refusal answers only the request that got it. Once an earlier answer
+    /// was lost, only a verdict on these very bytes proves that nothing was
+    /// accepted. Credit, access and load may be checked before the key is, so
+    /// they keep the original key.
+    pub fn after_lost_answer(mut self) -> Self {
+        use SubmissionIssue::*;
+        if self.status == DeliveryStatus::Rejected && !(200..300).contains(&self.http_status) {
+            self.status = match self.issue {
+                Some(InvalidDocument | Validation | NumberTaken) => DeliveryStatus::Rejected,
+                Some(KeyReused) => DeliveryStatus::Unconfirmed,
+                _ => DeliveryStatus::Failed,
+            };
+        }
+        self
     }
 }
 
