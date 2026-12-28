@@ -372,11 +372,10 @@ impl Einvoicing for EinvoicingService {
     async fn lookup_participant(
         &self, request: Request<LookupParticipantRequest>,
     ) -> Result<Response<Participant>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
         let input = request.get_ref();
         let account = input.account.as_ref().ok_or_else(postman::changed)?;
         self.authorize_document(&request, &account.profile_name, &account.channel).await?;
-        Ok(Response::new(postman::current::lookup(&self.db_pool, &role, input).await?))
+        Ok(Response::new(postman::current::lookup(&self.db_pool, input).await?))
     }
 
     async fn get_received_envelope(

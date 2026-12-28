@@ -1276,7 +1276,7 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool) {
-    use api::{einvoicing_server::Einvoicing, lookup_participant_request::Target};
+    use api::einvoicing_server::Einvoicing;
     use crate::auth::rbac;
     fn directory(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
         assert!(body.is_none());
@@ -1294,9 +1294,9 @@ async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool
     let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
     let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
     let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
-    let lookup = |target| user_request(actor, api::LookupParticipantRequest {
+    let lookup = |id: &str| user_request(actor, api::LookupParticipantRequest {
         account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
-        target: Some(target),
+        participant_id: id.into(),
     });
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
@@ -1304,35 +1304,33 @@ async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool
         .execute(&pool).await.unwrap();
     if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
     digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
-        for target in [Target::ParticipantId("2020123456".into()), Target::IssuedRecord(1)] {
-            let error = server.lookup_participant(lookup(target)).await.unwrap_err();
-            assert_eq!(error.code(), tonic::Code::PermissionDenied);
-        }
+        let error = server.lookup_participant(lookup("2020123456")).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
     }).await;
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'update')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
-        server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap();
+        server.lookup_participant(lookup("2020123456"))).await.unwrap();
     assert_eq!(result.into_inner().registered, Some(false));
     let invalid = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
-        server.lookup_participant(lookup(Target::ParticipantId("2020x".into())))).await.unwrap_err();
+        server.lookup_participant(lookup("2020x"))).await.unwrap_err();
     assert_eq!(invalid.message(), crate::i18n::text("server-postman-lookup-id"));
     let incomplete = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
         if path.contains("/participants/") {
             return (reqwest::StatusCode::OK, "{}".into());
         }
         directory(path, body)
-    }, server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap_err();
+    }, server.lookup_participant(lookup("2020123456"))).await.unwrap_err();
     assert_eq!(incomplete.message(), crate::i18n::text("server-postman-invalid-response"));
+    // Nobody answering must never read as "not registered".
     let outage = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
         if path.contains("/participants/") {
             return (reqwest::StatusCode::SERVICE_UNAVAILABLE, "{}".into());
         }
         directory(path, body)
-    }, server.lookup_participant(lookup(Target::ParticipantId("2020123456".into())))).await.unwrap_err();
-    assert_eq!(outage.code(), tonic::Code::Unavailable);
-    assert!(outage.message().contains("try again later"));
+    }, server.lookup_participant(lookup("2020123456"))).await.unwrap().into_inner();
+    assert_eq!((outage.registered, outage.receives_invoices), (None, None));
 }
 
 #[sqlx::test(migrations = false)]

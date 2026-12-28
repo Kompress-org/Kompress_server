@@ -1,4 +1,4 @@
-use super::{Channel, changed, connect, provider_failed, routing, service, storage};
+use super::{Channel, changed, connect, provider_failed, service, storage};
 use crate::{auth::rbac, db::DatabaseContext, modules::xml};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::Provider;
@@ -78,37 +78,28 @@ impl Current {
 
 pub(in crate::modules::einvoicing) async fn lookup(
     db: &DatabaseContext,
-    role: &str,
     input: &api::LookupParticipantRequest,
 ) -> Result<api::Participant, Status> {
-    use api::lookup_participant_request::Target;
     let current = Current::load(
         db,
         input.account.as_ref(),
         api::ProviderCapability::ParticipantLookup,
     )
     .await?;
-    let id = match input.target.as_ref().ok_or_else(changed)? {
-        Target::ParticipantId(id) => id.clone(),
-        Target::IssuedRecord(id) => {
-            let xml = current.issued(db, role, *id).await?;
-            routing::participants(&xml::parse(&xml)?)
-                .map_err(|_| {
-                    crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-addresses")
-                })?
-                .1
-        }
+    // The screen asks by itself. That nobody answered is a result, not a failure.
+    let unknown = || api::Participant { peppol_id: input.participant_id.clone(), ..Default::default() };
+    let (provider, _) = match current.provider(db).await {
+        Err(error) if error.code() == tonic::Code::Unavailable => return Ok(unknown()),
+        provider => provider?,
     };
-    let (provider, _) = current.provider(db).await?;
-    let answer = provider.participant(&id).await.map_err(|error| {
+    let answer = match provider.participant(&input.participant_id).await {
+        Err(error) if error.retryable => return Ok(unknown()),
+        answer => answer,
+    }.map_err(|error| {
         if error.http_status == 400 || error.kind == digital_postman::FailureKind::Configuration {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-lookup-id")
         } else if error.kind == digital_postman::FailureKind::InvalidResponse {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-invalid-response")
-        } else if error.retryable && error.http_status != 429 {
-            let mut error = error;
-            error.message = crate::i18n::text_args("server-postman-lookup-unknown", &[("detail", error.message)]);
-            super::super::provider_status(error)
         } else {
             provider_failed(error)
         }
