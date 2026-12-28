@@ -8,7 +8,7 @@ Use the name filter in either list to see invoices from a particular postman.
 **Switch postman** checks the new account and collects waiting invoices from
 the old one before switching. If collection fails, retry or choose **Switch
 anyway**. Invoices still waiting at the provider will need **Use again** and
-**Receive now**. A failed connection leaves the current account in place.
+then **Refresh** under **Received**. A failed connection leaves the current account in place.
 
 Open **Previous postmen** to see earlier invoices or to use an account again.
 Old deliveries still get status updates, proof of delivery and archive entries.
@@ -33,6 +33,10 @@ record to lock, including its lines, VAT and firm details.
 With no local validator or with checks disabled, **Check** can still lock the
 record. Self-Billing skips local validation. **Send** always asks the digital
 postman to validate the XML before submission.
+
+An invoice made from an order stays open after **Check** and keeps following
+the order. **Send** takes its final version and locks it. If the order changed
+after the check, nothing is sent and you look at the new version first.
 
 To change a checked record, use **Unlock**, review the old and new values
 and confirm. Check it again before sending. **Send** is a separate action
@@ -75,8 +79,8 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
    access. The test sends no invoice and does not establish that the
    account can send.
 4. Verify the company, Peppol ID and **Sandbox** or **Production** badge.
-   Production sends real invoices. Use **Received → Receive now** for
-   [inbox sync](receiving_invoices.md) and **To send** to check and send.
+   Production sends real invoices. Received invoices
+   [arrive by themselves](receiving_invoices.md). Use **To send** to check and send.
 
 Use **Rename** to update the name throughout both lists. The iPoštár
 address is fixed at `https://ipostar.app/api/v1`.
@@ -122,13 +126,11 @@ Credit notes start in the original invoice's currency. Import keeps
 the document currency and amounts. Link each imported line to its
 VAT row before sending that invoice.
 
-In **E-invoicing → To send**, confirm the postman name and enter the
-`einvoices` row's **Record ID**. **Check** builds and displays the XML
-locally. Verify the two matching endpoints and the **24.60 EUR** payable.
+In **E-invoicing → To send**, choose the invoice from the list of prepared
+invoices. **Check** builds and displays the XML locally. Verify the two matching endpoints and the **24.60 EUR** payable.
 **Send** transmits the XML to iPoštár for validation and submission.
-After simulated delivery, choose **Received documents → Receive now**
-and choose **Open record** or **Original XML**. **Refresh** reloads the stored
-list only. The invoice and its lines appear in the received tables.
+After simulated delivery, choose **Received → Refresh** and then
+**Open record** or **Original XML**. The invoice and its lines appear in the received tables.
 
 To generate this XML locally without an API key, use a SQLx test database
 and set `IPOSTAR_SANDBOX_XML_PATH` to a file that does not yet exist.
@@ -143,7 +145,7 @@ IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoici
 
 [Register a sandbox account](https://ipostar.app/zona/register?sandbox=1).
 Copy the Peppol ID from the account overview and generate a REST API key
-under **Prepojenie s ERP**. Sandbox accounts are deleted at the end of each month.
+under **Prepojenie s ERP**.
 
 Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
 The sandbox suite works without `KOMPRESS_PEPPOL_VALIDATORS`. To include
@@ -179,9 +181,9 @@ a copied profile starts with its iPoštár channels disabled and without keys.
 
 Before exchanging documents, Kompress checks the account's participant
 and pins its environment when connecting. Rotation for the same company and
-environment keeps the inbox cursor and delivery history. Give the
-replacement key the same visibility over incoming documents. A key with
-limited access can hide documents from synchronization. For another
+environment keeps the delivery history. A different key may see other
+received documents, so Kompress goes through the inbox again from the start.
+Known invoices stay as they are. For another
 participant, provider or environment, use **Switch postman**. The sandbox
 account and all its invoices keep the **Sandbox** label.
 
@@ -307,20 +309,28 @@ with a new number and issue date. Check and send on the same channel.
 
 The server saves the XML and attempt before transmission, then records the
 provider response before archiving. Correct issued invoices with a credit
-note or a 384 correction using a new number. After immediate refusal you can
-unlock, correct, check and manually send again. If the provider reports a
+note or a 384 correction using a new number.
+
+Statuses 400, 402, 403, 422, 429 and 503 mean that iPoštár accepted nothing.
+Such an invoice is **not sent** and you can send it again, after the full
+waiting time from `Retry-After` when the provider names one. The next attempt
+gets a new key. If the provider reports a
 duplicate pointing to a refusal or test tracked by iPoštár on the same
 record and channel, assign a new number. A manual decision alone leaves
 the duplicate unconfirmed. The server retries incomplete settlement
 automatically using the saved XML without sending the invoice again.
 
-An uncertain result blocks a new submission. An iPoštár
-submission with an unknown transport outcome can reuse the original key only with the same route, record
-and request bytes. The full 10 minute submission timeout must fit
+A lost answer and `IDEMPOTENCY_IN_PROGRESS` are uncertain. Kompress then sends
+the same bytes with the same key, which can never deliver the invoice twice.
+It asks once by itself and later when you choose **Send**. No new key is
+made for an invoice that was handed over, is uncertain or was accepted. An
+invoice tested in the sandbox needs a new number before it goes there again. The full 10 minute submission timeout must fit
 inside the original 30 day window. A retry has its own history row and never
 extends that window. SAPI-SK sends require reconciliation.
 
-For an unconfirmed attempt, check the original provider's records before
+For `DUPLICATE_INVOICE_REF` Kompress downloads the document with the returned ID.
+The same XML means it is this sent invoice. A different one means that the number
+is already used. For an unconfirmed attempt, check the original provider's records before
 using **Record provider confirmation**. A duplicate invoice reference
 alone cannot confirm that the original XML matches. Supply the provider
 document ID for an acceptance and record the supporting reference. For
