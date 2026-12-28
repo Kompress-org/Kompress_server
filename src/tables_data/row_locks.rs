@@ -1371,19 +1371,30 @@ pub(crate) async fn guard_owner_on_delete(
     row_id: i64,
 ) -> Result<Option<OwnerChain>, Status> {
     let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
+    let mut followed = None;
     for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
         let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
-        let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND {})",
+        let used: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE {} = $1 AND NOT deleted AND {}",
             child.physical_relation(), quote(&column), child.scope_predicate(),
         )))
         .bind(row_id)
-        .fetch_one(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        if used {
+        if used.is_empty() { continue }
+        let made = crate::capabilities::registry().made_rows(tx, child_id, &used).await?.rows;
+        if made.len() < used.len() {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-children"));
         }
+        followed = made.into_values().next().map(|row| row.source.0);
+    }
+    // Nobody can delete these children. They go only with the record they were made from.
+    if let Some(table) = followed {
+        let table = crate::catalog::shared::table_source::load(&mut **tx, table).await?.relation;
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
+        ));
     }
     Ok(owners)
 }

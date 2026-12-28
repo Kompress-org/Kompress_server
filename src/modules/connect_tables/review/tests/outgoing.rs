@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
@@ -51,6 +51,25 @@ pub(super) async fn edit(
         None,
     )
     .await
+}
+
+// What the delete dialog names as something to delete first.
+pub(super) async fn blockers(f: &Fixture, table: &str, id: i64) -> BTreeMap<String, Vec<i64>> {
+    use rows::tables_data_server::TablesData;
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(),
+        indexer_tx: f.api.indexer.clone(),
+    };
+    let input = rows::DeletionBlockersRequest {
+        profile_name: YEAR.into(),
+        table_name: table.into(),
+        id,
+        ..Default::default()
+    };
+    let found = service.list_deletion_blockers(request(f.actor, input)).await.unwrap().into_inner();
+    assert!(!found.restricted);
+    assert!(found.groups.iter().all(|group| group.count == group.ids.len() as i64));
+    found.groups.into_iter().map(|group| (group.table_name, group.ids)).collect()
 }
 
 pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
@@ -1280,7 +1299,11 @@ async fn dispatch(pool: PgPool) {
         assert_eq!(get(&f, "stock_cards", other).await.data["Available"], ink);
     }
     let vat = f.insert(YEAR, "vat", &[("Dispatch", link(header)), ("Rate", Cell::Decimal(dec!(23)))]).await;
+    // The dispatch line follows the order line, so only the rows entered by hand can be deleted first.
+    assert!(tracked().await.created.contains(&("item".into(), movement)));
     let discount = f.insert(YEAR, "discounts", &[("Dispatch", link(header)), ("VAT row", link(vat))]).await;
+    assert_eq!(blockers(&f, "dispatches", header).await,
+        BTreeMap::from([("discounts".to_owned(), vec![discount]), ("vat".to_owned(), vec![vat])]));
     edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
     for (name, row) in [("vat", vat), ("discounts", discount)] {
         let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, name).await.unwrap();

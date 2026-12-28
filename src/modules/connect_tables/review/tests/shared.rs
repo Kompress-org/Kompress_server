@@ -1,13 +1,13 @@
 use super::*;
 use super::{
     nested::save,
-    outgoing::{delete, edit, money},
+    outgoing::{blockers, delete, edit, money},
 };
 use common::proto::kompress::tables_data::{self as rows, RowRestoreAction, RowRestoreIssue};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::types::Json;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 async fn setup(pool: PgPool) -> (Fixture, i64) {
     let f = Fixture::new(pool).await;
@@ -240,6 +240,25 @@ async fn restoring_an_order_asks_only_about_its_goods_and_keeps_each_rate_once(p
     totals(&f, order, &initial[..2]).await;
     assert_eq!(restore(&f, order, version).await, decided(&[("goods", entered, Missing), ("rates", manual, Missing)]));
     totals(&f, order, &initial).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn deleting_an_order_lists_its_goods_and_entered_rates_but_no_made_rate(pool: PgPool) {
+    let f = orders_with_rates(pool).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    let line = good(&f, order, dec!(23), "10").await;
+    let manual = f.insert(YEAR, "rates", &[("Order", link(order)), ("Rate", Cell::Decimal(dec!(19)))]).await;
+    let (goods, rates) = (("goods".to_owned(), vec![line]), ("rates".to_owned(), vec![manual]));
+    assert_eq!(blockers(&f, "orders", order).await, BTreeMap::from([goods.clone(), rates]));
+    delete(&f, "rates", manual).await.unwrap();
+    totals(&f, order, &[(dec!(23), "10", "2.30")]).await;
+    assert_eq!(blockers(&f, "orders", order).await, BTreeMap::from([goods]));
+    assert!(delete(&f, "orders", order).await.is_err());
+    // The rate disappears with its line, and nothing is left to delete first.
+    delete(&f, "goods", line).await.unwrap();
+    assert!(blockers(&f, "orders", order).await.is_empty());
+    delete(&f, "orders", order).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
