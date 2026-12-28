@@ -22,6 +22,7 @@ struct AliasChangeHistoryRow {
     old_alias: Option<String>,
     new_alias: Option<String>,
     current_alias: Option<String>,
+    field_type: Option<String>,
     changed_by_user_id: Option<Uuid>,
     changed_by_user_name: Option<String>,
     changed_at: jiff_sqlx::Timestamp,
@@ -76,8 +77,10 @@ pub async fn get_alias_change_history(
                   history.table_definition_id, history.table_name, history.column_id, history.column_name,
                   history.option_value, history.old_alias, history.new_alias,
                   current_option.display_alias AS "current_alias?", history.changed_by_user_id,
-                  history.changed_by_user_name, history.changed_at AS "changed_at: jiff_sqlx::Timestamp"
+                  history.changed_by_user_name, history.changed_at AS "changed_at: jiff_sqlx::Timestamp",
+                  c.field_type AS "field_type?"
            FROM alias_change_history history
+           LEFT JOIN table_definition_columns c ON c.id = history.column_id
            LEFT JOIN column_option_value_aliases current_option
              ON current_option.column_id = history.column_id
             AND current_option.canonical_value = history.option_value
@@ -102,6 +105,14 @@ pub async fn get_alias_change_history(
     let entries = rows
         .into_iter()
         .map(|mut row| {
+            if let (Some(kind), Some(value)) = (&row.field_type, &row.option_value) {
+                let field_type = crate::table_definition::models::decode_field_type(kind, "field_type")
+                    .map_err(crate::error::internal)?;
+                if crate::column_types::registry::program_options(&field_type).is_some() {
+                    row.current_alias = crate::catalog::shared::option_aliases::program_label(&field_type, value)
+                        .map(str::to_owned);
+                }
+            }
             if row.current_alias.is_some() {
                 if row.old_alias == row.option_value {
                     row.old_alias = None;
@@ -110,7 +121,7 @@ pub async fn get_alias_change_history(
                     row.new_alias = None;
                 }
             }
-            AliasChangeHistoryEntry {
+            Ok(AliasChangeHistoryEntry {
                 id: row.id,
                 change_set_id: row.change_set_id.to_string(),
                 alias_kind: match row.alias_kind {
@@ -128,9 +139,9 @@ pub async fn get_alias_change_history(
                 changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
                 changed_by_user_name: row.changed_by_user_name,
                 changed_at: row.changed_at.to_jiff().to_string(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, Status>>()?;
 
     Ok(GetAliasChangeHistoryResponse {
         profile_name,

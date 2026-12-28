@@ -67,6 +67,31 @@ impl Capability for ConnectTablesCapability {
         Ok(())
     }
 
+    async fn reserved_postings(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        use common::proto::kompress::{common::cell_value, connect_tables::{Connection, value}};
+        use sqlx::types::Json;
+
+        let definitions = sqlx::query_scalar::<_, Json<Connection>>(
+            "SELECT definition FROM table_connections WHERE schema_id = $1",
+        ).bind(schema).fetch_all(connection).await.map_err(internal)?;
+        let mut reserved = Vec::new();
+        for Json(def) in definitions {
+            for pair in def.groups.iter().flat_map(|g| &g.targets).flat_map(|t| &t.on_seal) {
+                if let Some(column) = &pair.column
+                    && let Some(value::Kind::Fixed(cell)) = pair.value.as_ref().and_then(|v| v.kind.as_ref())
+                    && let Some(cell_value::Kind::Text(text)) = &cell.kind
+                {
+                    reserved.push((column.id, text.clone()));
+                }
+            }
+        }
+        Ok(reserved)
+    }
+
     async fn column_lock_source(
         &self,
         db: &mut PgConnection,
@@ -95,6 +120,14 @@ impl Capability for ConnectTablesCapability {
         }
     }
 
+    async fn column_lock_inputs(
+        &self,
+        db: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        super::review::lock_inputs(db, lock).await
+    }
+
     async fn record_inputs(
         &self,
         db: &mut PgConnection,
@@ -118,6 +151,15 @@ impl Capability for ConnectTablesCapability {
                ))",
         )
         .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
+    }
+
+    async fn made_rows(
+        &self,
+        db: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> Result<crate::capabilities::contracts::MadeRows, Status> {
+        super::review::made_rows(db, table, rows).await
     }
 
     fn record_event(

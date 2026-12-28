@@ -42,7 +42,7 @@ async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) ->
         }
         DocumentFormat::PlainText => None,
     };
-    server::documents::finalize_document(pool, input, actor, pdf).await
+    server::documents::finalize_document(pool, input, actor, pdf, None).await
 }
 
 async fn edit_source(
@@ -1352,7 +1352,10 @@ mod single_entry_scenarios {
                 renderer_version: server::modules::documents_text::template::VERSION.into(), created_by: Some(fixture.actor),
             }).await.unwrap();
             apply_invoice_template_table(&fixture.db, ApplyInvoiceTemplateTableRequest {
+                issue_closure: None,
+                clear_issue_closure: false,
                 profile_name: fixture.profile.clone(), template_name: template_name.clone(), template_version_id: template.id,
+                existing_tables: None, detach: false,
                 tables: vec![InvoiceTemplateTableDefinition { collection_path: String::new(), definition: Some(PostTableDefinitionRequest {
                     profile_name: fixture.profile.clone(), table_name: "statement_evidence".into(),
                     columns: ["income", "inventory", "assets"].into_iter().map(|name| ColumnDefinition {
@@ -1656,9 +1659,12 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     let applied = apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile_name.clone(),
             template_name: template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
                 definition: Some(PostTableDefinitionRequest {
@@ -1905,9 +1911,12 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         apply_invoice_template_table(
             &pool,
             ApplyInvoiceTemplateTableRequest {
+                issue_closure: None,
+                clear_issue_closure: false,
                 profile_name,
                 template_name: typst.template_name,
                 template_version_id: typst.id,
+                existing_tables: None, detach: false,
                 tables: vec![],
                 field_bindings: vec![],
             }
@@ -2021,9 +2030,12 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
     apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile_name.clone(),
             template_name: template.template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
                 definition: Some(PostTableDefinitionRequest {
@@ -2204,9 +2216,12 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         buyer.source_table_name = shared_table.clone();
         buyer.source_column_name = "Company Name".into();
         let request = ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
                 profile_name: profile.clone(),
                 template_name: template_name.clone(),
                 template_version_id: template.id,
+                existing_tables: None, detach: false,
                 tables: vec![InvoiceTemplateTableDefinition {
                     collection_path: String::new(),
                     definition: Some(PostTableDefinitionRequest {
@@ -2498,9 +2513,12 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         apply_invoice_template_table(
             &pool,
             ApplyInvoiceTemplateTableRequest {
+                issue_closure: None,
+                clear_issue_closure: false,
                 profile_name: profile.clone(),
                 template_name: template.template_name.clone(),
                 template_version_id: template.id,
+                existing_tables: None, detach: false,
                 tables: vec![InvoiceTemplateTableDefinition {
                     collection_path: String::new(),
                     definition: Some(PostTableDefinitionRequest {
@@ -2778,9 +2796,12 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile.clone(),
             template_name: template.template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
                 definition: Some(PostTableDefinitionRequest {
@@ -2943,9 +2964,12 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
         created_by: None,
     };
     let apply = |id| ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(),
         template_name: template.template_name.clone(),
         template_version_id: id,
+        existing_tables: None, detach: false,
         tables: vec![],
         field_bindings: vec![],
     };
@@ -3072,9 +3096,12 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         apply_invoice_template_table(
             &pool,
             ApplyInvoiceTemplateTableRequest {
+                issue_closure: None,
+                clear_issue_closure: false,
                 profile_name: profile.clone(),
                 template_name: template.template_name.clone(),
                 template_version_id: template.id,
+                existing_tables: None, detach: false,
                 tables: vec![InvoiceTemplateTableDefinition {
                     collection_path: String::new(),
                     definition: Some(PostTableDefinitionRequest {
@@ -3140,11 +3167,11 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             reviewed.rendered_pdf(b"%PDF-1.7 truncated".to_vec(), template.renderer_version.clone()),
             swapped,
         ] {
-            assert!(server::documents::finalize_document(&pool, revision(1), actor, Some(invalid)).await.is_err());
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, Some(invalid), None).await.is_err());
             assert!(server::documents::get_document_output(&pool, &profile, run, 1).await.is_err());
         }
         if format == DocumentFormat::Typst {
-            assert!(server::documents::finalize_document(&pool, revision(1), actor, None).await.is_err());
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, None, None).await.is_err());
         }
         finalize_document(&pool, revision(1)).await.unwrap();
         let original = server::documents::get_document_output(&pool, &profile, run, 1).await.unwrap();
@@ -3164,7 +3191,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         if format == DocumentFormat::Typst {
             assert_eq!(first.content, b"%PDF-1.7\nrevision 1\n%%EOF\n");
             let old = reviewed.rendered_pdf(first.content.clone(), template.renderer_version.clone());
-            let error = server::documents::finalize_document(&pool, revision(2), actor, Some(old)).await.unwrap_err();
+            let error = server::documents::finalize_document(&pool, revision(2), actor, Some(old), None).await.unwrap_err();
             assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::FailedPrecondition);
             assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
         } else {
@@ -3255,9 +3282,12 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
     apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile.clone(),
             template_name: template.template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
                 definition: Some(PostTableDefinitionRequest {
@@ -3440,9 +3470,12 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         binding.source_table_name = "orders".into();
         binding.source_column_name = "Buyer".into();
         let result = apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile.clone(),
             template_name: template.template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
                 definition: Some(table("invoices", vec![column("Number", "text"), ColumnDefinition {
@@ -3526,7 +3559,10 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     binding.source_table_name = "buyers".into();
     binding.source_column_name = "Name".into();
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(), template_name: name.clone(), template_version_id: original.id,
+        existing_tables: None, detach: false,
         tables: vec![InvoiceTemplateTableDefinition {
             collection_path: String::new(),
             definition: Some(table("invoices", ColumnDefinition {
@@ -3546,7 +3582,10 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     assert_eq!(draft.data["buyer"]["name"], "First");
     let other = register_document_template_version(&db, layout("New {{buyer.name}}")).await.unwrap();
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(), template_name: name.clone(), template_version_id: other.id,
+        existing_tables: None, detach: false,
         tables: vec![], field_bindings: vec![],
     }).await.unwrap();
 
@@ -3655,7 +3694,10 @@ async fn template_design_changes_keep_the_bound_data() {
             }).await.unwrap()
         };
         let apply = |version: i64| apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile.clone(), template_name: name.clone(), template_version_id: version,
+            existing_tables: None, detach: false,
             tables: vec![], field_bindings: vec![],
         });
         let bindings = async |profile: &str, version: i64| {
@@ -3671,7 +3713,10 @@ async fn template_design_changes_keep_the_bound_data() {
         buyer_name.source_table_name = "buyers".into();
         buyer_name.source_column_name = "Name".into();
         apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile.clone(), template_name: name.clone(), template_version_id: full.id,
+            existing_tables: None, detach: false,
             tables: vec![
                 InvoiceTemplateTableDefinition {
                     collection_path: String::new(),
@@ -3721,6 +3766,7 @@ async fn template_design_changes_keep_the_bound_data() {
         }.rendered_pdf(b"%PDF-1.7\n%%EOF\n".to_vec(), full.renderer_version.clone()));
         let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
         documents.finalize_document(as_writer(writer, FinalizeDocumentRequest {
+            expected_closure: None,
             revision: Some(revision(&issued)), pdf: issue_pdf,
         })).await.unwrap();
         let output = server::documents::get_document_output(
@@ -3857,8 +3903,11 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
     stock.source_table_name = "goods".into();
     stock.source_column_name = "stock".into();
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(), template_name: template.template_name.clone(),
         template_version_id: template.id,
+        existing_tables: None, detach: false,
         tables: vec![
             InvoiceTemplateTableDefinition {
                 collection_path: String::new(),
@@ -3972,9 +4021,12 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     let lines = "invoice.lines[]";
     let taxes = "invoice.lines[].details.taxes[]";
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(),
         template_name: template.template_name.clone(),
         template_version_id: template.id,
+        existing_tables: None, detach: false,
         tables: vec![
             table("invoices", "", vec![column("number", "text")]),
             table("positions", lines, vec![column("invoice", "link(invoices)")]),
@@ -4107,9 +4159,12 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     let response = apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
+            issue_closure: None,
+            clear_issue_closure: false,
             profile_name: profile_name.clone(),
             template_name: template_name.clone(),
             template_version_id: template.id,
+            existing_tables: None, detach: false,
             tables: vec![
                 InvoiceTemplateTableDefinition {
                     collection_path: String::new(),
@@ -4474,8 +4529,11 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         }),
     };
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
         profile_name: profile.clone(), template_name: template.template_name.clone(),
         template_version_id: template.id,
+        existing_tables: None, detach: false,
         tables: vec![
             table("invoices", "", vec![column("Number", "text", true)]),
             table("items", "lines[]", vec![
@@ -4573,3 +4631,6 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
     assert_eq!(draft.id, other.id);
     assert_eq!(draft.data, other.data);
 }
+
+#[path = "document_data_lifecycle/attach_text_template/mod.rs"]
+mod attach_text_template;

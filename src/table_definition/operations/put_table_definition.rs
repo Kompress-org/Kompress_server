@@ -420,6 +420,22 @@ async fn rename_table(
         ));
     }
     crate::table_interaction::repo::guard_table_rename(&mut **tx, table.id, old_name).await?;
+    crate::capabilities::registry()
+        .definition(
+            tx,
+            crate::capabilities::DefinitionPhase::BeforeRename,
+            crate::capabilities::DefinitionContext {
+                schema_id: resolved.schema_id,
+                profile_name: &resolved.schema_name,
+                table_definition_id: Some(table.id),
+                table_name: old_name,
+                global: resolved.is_global,
+                profile_is_new: false,
+            },
+            &[],
+            None,
+        )
+        .await?;
     rename_script_tables(tx, resolved.schema_id, table.id, old_name, new_name).await?;
 
     // Indexes are schema-scoped, so leaving their old table prefix behind

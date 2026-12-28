@@ -1,0 +1,51 @@
+ ____________________________________________________________________________
+                      FAKTURA c.: 1508          VS :20272508
+_____________________________________________________________________________
+Predavajuci:     ICO:  xxx        Danova povinnost :2027-01-20   KS 0008
+DIC:2120000773,IcDPH:SK2120000773 Datum vyhotovenia:2027-01-22
+                                  Splatna           2027-02-05
+sidlo: WWW.KOMPRESS.SK, s.r.o., Moyzesova 3, 811 05 Bratislava
+Obchodny register OS Bratislava, oddiel:Sro, vlozka c.111111/B
+banka: CSOB a.s.,c.uctu-IBAN: SK05 0000 0000 0000 0000 0000, BIC: BIC_KOD
+tel.kontakt: +421944 111 111
+_____________________________________________________________________________
+Kupujuci  :          ICO:    99875011   |    Postova adresa kupujuceho: :
+DIC:2029770021,    IcDPH:SK2029770021   |
+                                        |
+Javor, s. r. o.                         |    Javor, s. r. o.
+Brezova 7                               |    Brezova 7
+94901   Nitra                           |    94901   Nitra
+-----------------------------------------------------------------------------
+Adresa skladu kupujuceho: 
+                                                              
+Objednavka: OBJ/4708
+_____________________________________________________________________________
+    DPH Tovar          Sarza     EXP         KOD      MJ    JCzaMJ    Pocet
+                                                            bezDPH
+    23% Jedalenska stolicka z masivneho duboveho dreva s calunenym sedadlom
+                       A15       2029-03-31  501      4     150.00    2
+    5 % Kniha o dreve
+                       B26                   502      12    9.90      3
+
+
+SPZ  : 
+Vodic: 
+Podpis vodica:
+
+
+Kupujuci potvrdzuje prevzatie tovaru dna 2027-01-20
+Prevzal: 
+c.OP   : 
+Podpis :                                          Zaklad          DPH
+                                        23%       300.00          69.00
+                                        5 %       29.70           1.49
+                                      Spolu       329.70          70.49
+                                  ___________________________________
+                                 |                                   |
+                                 | K uhrade 400.19       EUR         |
+Vyhotovil: xxx                   |___________________________________|
+_____________________________________________________________________________
+Tento doklad sluzi tiez ako dodaci list.  Peciatka a podpis predavajuceho:
+
+Ak bola k tejto zakazke odoslana eFaktura,
+fakturou je eFaktura a toto je jej citatelna kopia.

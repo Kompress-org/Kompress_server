@@ -1,0 +1,182 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "warehouse",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [
+      {
+        "name": "Stav podľa dátumov",
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "groups": [
+          {
+            "key": "dates",
+            "label": "Dátumy a číslo faktúry",
+            "main": "entry",
+            "targets": [
+              {
+                "key": "entry",
+                "label": "Fakturacia",
+                "table": {"name": "Fakturacia"},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}},
+                  {"column": {"name": "Datum"}, "value": {"kind": {"Ask": {"key": "day", "label": "Datum", "initial": {"kind": {"Today": {}}}}}}},
+                  {"column": {"name": "Datum_dodania"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_dodania"}}}, "lock_empty": true},
+                  {
+                    "column": {"name": "Datum_vystavenia"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_vystavenia"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "Datum_splatnosti"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_splatnosti"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "Datum_potvrdenia"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_potvrdenia"}}},
+                    "lock_empty": true
+                  },
+                  {"column": {"name": "Prijima eFakturu"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Prijima eFakturu"}}}, "lock_empty": true},
+                  {"column": {"name": "C.Faktury"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}}, "lock_empty": true}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Drafts",
+        "seal_source": true,
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "conditions": [{"column": {"name": "Stav"}, "values": ["k"]}],
+        "groups": [
+          {
+            "key": "drafts",
+            "main": "invoice",
+            "targets": [
+              {
+                "key": "invoice",
+                "table": {"name": "drafts"},
+                "can_create": true,
+                "pairs": [{"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}}}]
+              },
+              {
+                "key": "posting",
+                "label": "Fakturácia",
+                "table": {"name": "Fakturacia"},
+                "find": [{"pairs": [{"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+                "on_seal": [{"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fs"}}}}}],
+                "seal_date": {"name": "Datum"}
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Debts",
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "conditions": [{"column": {"name": "Stav"}, "values": ["k", "f", "fs", "s"]}],
+        "groups": [
+          {
+            "key": "debt",
+            "main": "debt",
+            "targets": [{"key": "debt", "table": {"name": "debts"}, "can_create": true, "pairs": [{"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}}]}]
+          }
+        ]
+      }
+    ]
+  },
+  "tables": [
+    {
+      "name": "Zakazka",
+      "columns": [
+        {"name": "C.Zakazky", "field_type": "text", "required": true},
+        {"name": "Datum_dodania", "field_type": "date"},
+        {"name": "Datum_vystavenia", "field_type": "date"},
+        {"name": "Datum_splatnosti", "field_type": "date"},
+        {"name": "Datum_potvrdenia", "field_type": "date"},
+        {"name": "Stav", "field_type": "enum_ledger(e, p, v, k, f, s, fs!)"},
+        {"name": "C.Faktury", "field_type": "text"},
+        {"name": "Obsah", "field_type": "text"},
+        {"name": "Odberatel", "field_type": "link(adresar)"},
+        {"name": "Prijima eFakturu", "linked_value": {"link_column": "Odberatel", "source_column": "Prijima eFakturu", "mode": "Copied", "overridable": true}}
+      ]
+    },
+    {
+      "name": "adresar",
+      "global": true,
+      "columns": [
+        {"name": "Firma", "field_type": "link(company_directory)"},
+        {"name": "Stat", "linked_value": {"link_column": "Firma", "source_column": "country_code"}},
+        {"name": "ICO", "linked_value": {"link_column": "Firma", "source_column": "registration_number"}},
+        {"name": "Prijima eFakturu", "field_type": "boolean"}
+      ],
+      "scripts": [
+        {
+          "column": "Prijima eFakturu",
+          "script": "(if (has-var? \"Stat\") (if (has-var? \"ICO\") (and (string=? (steel_get_column \"Stat\") \"SK\") (not (string=? (trim (steel_get_column \"ICO\")) \"\"))) #f) #f)",
+          "enforcement": "overridable",
+          "description": "Program nastaví áno, ak je v poli Stat kód SK a v poli ICO je vyplnené IČO. Inak nastaví nie. Údaj môžete opraviť ručne, ak register nepozná všetky okolnosti, napríklad keď má zahraničná firma prevádzkareň na Slovensku."
+        }
+      ]
+    },
+    {
+      "name": "Fakturacia",
+      "columns": [
+        {"name": "Zakazka", "field_type": "link(Zakazka)", "required": true, "unique": true},
+        {"name": "Datum", "field_type": "date", "required": true},
+        {"name": "Stav", "field_type": "text", "ledger_postings": [{"link_column": "Zakazka", "target_column": "Stav", "date_column": "Datum"}]},
+        {"name": "Datum_dodania", "field_type": "date"},
+        {"name": "Datum_vystavenia", "field_type": "date"},
+        {"name": "Datum_splatnosti", "field_type": "date"},
+        {"name": "Datumy_zakazky", "field_type": "text"},
+        {"name": "Datum_potvrdenia", "field_type": "date"},
+        {"name": "C.Faktury", "field_type": "text"},
+        {"name": "Prijima eFakturu", "field_type": "boolean"}
+      ],
+      "scripts": [
+        {
+          "column": "Stav",
+          "enforcement": "overridable",
+          "script": "(if (has-var? \"Datum_dodania\") (if (and (has-var? \"Datum_vystavenia\") (has-var? \"Datum_splatnosti\")) (if (has-var? \"Prijima eFakturu\") (if (steel_get_column \"Prijima eFakturu\") \"k\" \"f\") \"k\") \"v\") (if (has-var? \"Datum_potvrdenia\") \"p\" \"e\"))",
+          "description": "Dátumy na zákazke určia stav. Ručná voľba platí až do obnovenia automatického výpočtu."
+        },
+        {
+          "column": "Datumy_zakazky",
+          "script": "(if (member (steel_get_column \"Stav\") (list \"k\" \"f\")) (if (has-var? \"Datum_dodania\") (if (has-var? \"Datum_vystavenia\") (if (has-var? \"Datum_splatnosti\") (if (has-var? \"C.Faktury\") (if (string=? (trim (steel_get_column \"C.Faktury\")) \"\") \"Chýba C.Faktury\" \"ano\") \"Chýba C.Faktury\") \"Chýba Datum_splatnosti\") \"Chýba Datum_vystavenia\") \"Chýba Datum_dodania\") \"ano\")",
+          "description": "V tabuľke Zakazka vyplňte dátum dodania (Datum_dodania), vystavenia (Datum_vystavenia), splatnosti (Datum_splatnosti) a číslo faktúry (C.Faktury). Samotné medzery nestačia."
+        }
+      ],
+      "validations": [
+        {"column": "Datumy_zakazky", "changes": {"allowed_values": {"values": ["ano"], "allow_empty": false, "case_insensitive": false}}},
+        {"column": "Stav", "changes": {"allowed_values": {"values": ["e", "p", "v", "k", "f", "s", "fs"], "allow_empty": false, "case_insensitive": false}}}
+      ],
+      "hidden_from_forms": ["Datumy_zakazky"],
+      "option_aliases": {
+        "Stav": [
+          {"canonical_value": "e", "display_alias": "Nová zákazka"},
+          {"canonical_value": "p", "display_alias": "Rezervovať"},
+          {"canonical_value": "v", "display_alias": "Vydať tovar"},
+          {"canonical_value": "k", "display_alias": "Fakturovať (eFaktúra)"},
+          {"canonical_value": "f", "display_alias": "Fakturovať bez eFaktúry"},
+          {"canonical_value": "s", "display_alias": "Zrušiť"},
+          {"canonical_value": "fs", "display_alias": "Odoslané"}
+        ]
+      }
+    },
+    {"name": "drafts", "columns": [{"name": "Number", "field_type": "text"}]},
+    {"name": "debts", "columns": [
+      {"name": "Order", "field_type": "link(Zakazka)"},
+      {"name": "Stav", "linked_value": {"link_column": "Order", "source_column": "Stav"}}
+    ]},
+    {"name": "payments", "columns": [{"name": "Debt", "field_type": "link(debts)"}]}
+  ]
+}

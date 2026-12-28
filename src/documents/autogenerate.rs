@@ -66,23 +66,22 @@ async fn generate(
         return Ok(());
     };
     let table = context.table.table_definition_id;
-    let enabled = sqlx::query!(
+    // An attachment is reviewed on demand. A missing value or a rendering
+    // limit must never prevent a sale or a line from being saved.
+    let enabled = sqlx::query_as::<_, (i64, i64)>(
         "SELECT applied_template_version_id, root_table_definition_id FROM active_templates
-         WHERE schema_id = $1 AND (root_table_definition_id = $2
+         WHERE schema_id = $1 AND existing_tables IS NULL AND (root_table_definition_id = $2
              OR EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
          ORDER BY root_table_definition_id, applied_template_version_id",
-        context.table.schema_id,
-        table,
     )
+    .bind(context.table.schema_id).bind(table)
     .fetch_all(&mut **tx)
     .await?;
     if enabled.is_empty() {
         return Ok(());
     }
     let profile = repo::profile_context(tx, context.table.profile_name).await?;
-    for enabled in enabled {
-        let template_id = enabled.applied_template_version_id;
-        let root = enabled.root_table_definition_id;
+    for (template_id, root) in enabled {
         let plan = load_plan(tx, profile.schema_id, template_id, root, MoneyOutput::Text).await?;
         let scopes = &plan.scopes;
         let links = &plan.links;
@@ -119,6 +118,11 @@ async fn generate(
         }
         let qualified = load(&mut **tx, root).await?.read_sql();
         for root_record in roots {
+            if crate::tables_data::operations::row_lifecycle::FINAL_POSTING
+                .try_with(|closing| closing.root == (root, root_record)).unwrap_or(false)
+            {
+                continue;
+            }
             // Lock the root so concurrent writes of one invoice create only one document.
             let deleted: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT deleted FROM {qualified} WHERE id = $1 FOR UPDATE"
@@ -161,17 +165,28 @@ async fn generate(
                     refresh(tx, &profile, &head, version, context.actor_id).await?;
                 }
             } else {
-                let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-                validate(tx, template_id, &data).await?;
-                let run = sqlx::query_scalar!(
-                    "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
-                    context.actor_id, profile.schema_id,
-                ).fetch_one(&mut **tx).await?;
-                repo::insert_snapshot(tx, &profile, run, 1, template_id, &sources, &data, context.actor_id).await?;
+                create_draft(tx, &profile, &plan, template_id, root_record, context.actor_id).await?;
             }
         }
     }
     Ok(())
+}
+
+async fn create_draft(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    plan: &DocumentPlan,
+    template: i64,
+    record: i64,
+    actor: Option<uuid::Uuid>,
+) -> Result<repo::DocumentDataSnapshotRow> {
+    let (data, sources) = prepare_data(tx, plan, record).await?;
+    validate(tx, template, &data).await?;
+    let run = sqlx::query_scalar!(
+        "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+        actor, profile.schema_id,
+    ).fetch_one(&mut **tx).await?;
+    repo::insert_snapshot(tx, profile, run, 1, template, &sources, &data, actor).await
 }
 
 async fn validate(tx: &mut Transaction<'_, Postgres>, template: i64, data: &Value) -> Result<()> {
@@ -212,18 +227,23 @@ async fn update_draft(
     sources: DocumentSources,
     actor: Option<uuid::Uuid>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
-    if matches_input(head, template, &data, &sources) {
-        return Ok(head.clone());
-    }
     let run = head.document_run_id;
+    // A copy issued in another state cannot stand in for the issue that closes
+    // the record, even when the state is absent from the printed fields.
+    let unchanged = matches_input(head, template, &data, &sources);
     if head.state == repo::DocumentState::Draft && head.document_version > 1 {
         let issued = repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
             .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"))?;
-        if matches_input(&issued, template, &data, &sources) {
+        if matches_input(&issued, template, &data, &sources)
+            && super::issue::preview(tx, &issued).await.is_none()
+        {
             repo::retire_draft(tx, profile, head).await?;
             return repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
                 .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"));
         }
+    }
+    if unchanged && (head.state == repo::DocumentState::Draft || super::issue::preview(tx, head).await.is_none()) {
+        return Ok(head.clone());
     }
     validate(tx, template, &data).await?;
     let revision = repo::next_draft_revision(tx, profile, head).await?;
@@ -252,6 +272,30 @@ pub(super) async fn refresh(
     update_draft(tx, profile, head, template, data, sources, actor).await
 }
 
+pub(super) fn lock_error(error: sqlx::Error) -> Status {
+    if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+        stale_review()
+    } else {
+        crate::error::database(error)
+    }
+}
+
+fn stale_review() -> Status {
+    crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"))
+}
+
+pub(super) async fn lock_reviewed_source(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &crate::catalog::shared::table_source::TableSource,
+    record: i64,
+) -> Result<(), Status> {
+    let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
+        source.physical_relation(), source.scope_predicate());
+    sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record)
+        .fetch_optional(&mut **tx).await.map_err(lock_error)?.ok_or_else(stale_review)?;
+    Ok(())
+}
+
 /// The run is locked. Avoid waiting on a writer that already holds an invoice
 /// or line and is about to refresh this same run. Never issue a stale preview.
 pub(super) async fn preserve_reviewed_sources(
@@ -263,7 +307,6 @@ pub(super) async fn preserve_reviewed_sources(
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
 
-    let stale = || crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"));
     let mut tables = BTreeMap::new();
     let mut locked = HashSet::new();
     for record in &draft.source_records {
@@ -271,7 +314,7 @@ pub(super) async fn preserve_reviewed_sources(
         if !tables.contains_key(&table) {
             let target = resolve_visible_table(&mut **tx, &profile.profile_name, &record.table_name).await?;
             if target.table_definition_id != table || target.schema_name != record.profile_name {
-                return Err(stale().into());
+                return Err(stale_review().into());
             }
             tables.insert(table, (target, load(&mut **tx, table).await?));
         }
@@ -279,16 +322,7 @@ pub(super) async fn preserve_reviewed_sources(
         if record.row_version.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
-        let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
-            source.physical_relation(), source.scope_predicate());
-        let result = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record.record_id)
-            .fetch_optional(&mut **tx).await;
-        match result {
-            Err(error) if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") => {
-                return Err(stale().into());
-            }
-            result => { result?.ok_or_else(stale)?; }
-        }
+        lock_reviewed_source(tx, source, record.record_id).await?;
     }
     let (data, sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
     if !matches_input(draft, draft.template_version_id, &data, &sources) {
@@ -338,6 +372,7 @@ async fn load_plan(
     root: i64,
     money: MoneyOutput,
 ) -> Result<DocumentPlan> {
+    let attachment = repo::attachment(tx, schema_id, template_id).await?;
     let rows = sqlx::query!(
         r#"SELECT b.field_path, b.table_definition_id, b.column_definition_id,
                   b.source_table_definition_id, b.source_column_definition_id
@@ -348,6 +383,10 @@ async fn load_plan(
     )
     .fetch_all(&mut **tx)
     .await?;
+    if attachment.is_some() && rows.is_empty() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
+    }
+    let mut routes = repo::source_routes(tx, schema_id, template_id).await?;
     let mut scopes = BTreeMap::new();
     scopes.insert(
         String::new(),
@@ -373,12 +412,14 @@ async fn load_plan(
         let source_table: Option<i64> = row.source_table_definition_id;
         let source_column: Option<i64> = row.source_column_definition_id;
         let source = match (source_table, source_column) {
-            (Some(table), Some(column)) => {
-                let route = repo::linked_path(tx, schema_id, &path, repo::SourceColumn { table, column }).await?;
-                let mut steps = Vec::with_capacity(route.len());
+            (Some(_), Some(_)) => {
+                let Some(route) = routes.remove(&path).filter(|route| !route.lost) else {
+                    return Err(repo::lost_column(tx, template_id, attachment.is_some(), &path).await.into());
+                };
+                let mut steps = Vec::with_capacity(route.columns.len());
                 let mut owner = repo::SourceColumn { table: row.table_definition_id, column: row.column_definition_id };
                 let mut frozen = false;
-                for target in route {
+                for target in route.columns {
                     // Resolve the mode once per path, even for a collection with many rows.
                     if let std::collections::hash_map::Entry::Vacant(entry) = links_by_table.entry(owner.table) {
                         entry.insert(link_paths::row_links(tx, owner.table).await?);
@@ -411,6 +452,14 @@ async fn load_plan(
         let scope = &scopes[&path];
         let parent = scope.parent.clone();
         let expected = scopes.get(&parent).map(|scope| scope.table);
+        if let Some(tables) = &attachment {
+            let list = tables.lists.iter().find(|list| list.collection_path == path)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c490d938d980"))?;
+            let parent = expected.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+            let link = super::table_definition::existing_parent_link(tx, scope.table, parent, list).await?;
+            links.insert(path, link);
+            continue;
+        }
         let (table, link) = collection_parent(tx, scope.table, expected, root).await?;
         links.insert(path, link);
         // A collection containing only subcollections has no binding of its own.
@@ -454,6 +503,71 @@ async fn prepare_data(
     Ok((data, sources))
 }
 
+async fn authorize_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    plan: &DocumentPlan,
+) -> Result<HashSet<i64>> {
+    let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
+    let linked: HashSet<_> = plan.bindings.iter()
+        .flat_map(|binding| binding.source.iter().map(|source| source.target.table))
+        .collect();
+    for &table in tables.union(&linked) {
+        crate::auth::rbac::authorize_catalogue_read_on(tx, role, table).await?;
+    }
+    Ok(tables)
+}
+
+pub(super) async fn authorize_attachment(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    schema: i64,
+    version: i64,
+    root: i64,
+) -> Result<()> {
+    let attached = sqlx::query_scalar::<_, bool>(
+        "SELECT a.existing_tables IS NOT NULL FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
+         WHERE a.schema_id = $1 AND v.id = $2",
+    ).bind(schema).bind(version).fetch_optional(&mut **tx).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4"))?;
+    if attached {
+        let plan = load_plan(tx, schema, version, root, MoneyOutput::Text).await?;
+        authorize_plan(tx, role, &plan).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn open_attachment(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    role: &str,
+    actor: Option<uuid::Uuid>,
+    request: &PrepareDocumentRequest,
+    root: i64,
+    snapshot: Option<repo::DocumentDataSnapshotRow>,
+) -> Result<repo::DocumentDataSnapshotRow> {
+    // A detached template loses its bindings. When reattached, an old draft
+    // may have no mapping of its own.
+    let mut version = request.expected_template_version_id;
+    if let Some(head) = &snapshot
+        && head.template_version_id != version
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
+        ).bind(profile.schema_id).bind(head.template_version_id).fetch_one(&mut **tx).await?
+    {
+        version = head.template_version_id;
+    }
+    let plan = load_plan(tx, profile.schema_id, version, root, MoneyOutput::Text).await?;
+    authorize_plan(tx, role, &plan).await?;
+    // This is the automatic preview normally produced by a row save. Only
+    // issuing or explicitly editing a document requires an update grant.
+    if let Some(head) = snapshot {
+        let (data, sources) = prepare_data(tx, &plan, request.record_id).await?;
+        return update_draft(tx, profile, &head, version, data, sources, actor).await;
+    }
+    create_draft(tx, profile, &plan, version, request.record_id, actor).await
+}
+
 pub(super) async fn prepare_document(
     db: &sqlx::PgPool,
     role: &str,
@@ -474,15 +588,7 @@ pub(super) async fn prepare_document(
         super::DocumentFormat::Typst => MoneyOutput::WithCurrency,
     };
     let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
-    let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
-    let linked: HashSet<_> = plan.bindings.iter()
-        .flat_map(|binding| binding.source.iter().map(|source| source.target.table))
-        .collect();
-    for &table in tables.union(&linked) {
-        if table != root {
-            crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
-        }
-    }
+    let tables = authorize_plan(&mut tx, role, &plan).await?;
     let template = templates::get_on(&mut tx, version).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     repo::ensure_format(&profile, &template)?;
@@ -722,28 +828,31 @@ fn cell(
     let name = column.physical_name.as_str();
     use crate::catalog::shared::cell::Cell;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
+    let render = |cell: Cell| document_value(cell, &column.field_type, include_currency);
     if let Some(pin) = position {
         if let Some(captured) = pin.cells.get(name) {
-            return document_value(captured.read(column)?, include_currency);
+            return render(captured.read(column)?);
         }
         if pin.versioned.as_ref().is_some_and(|names| !names.contains(name)) {
-            return document_value(Cell::Empty, include_currency);
+            return render(Cell::Empty);
         }
     }
     let currency = crate::column_types::row_currency::currency_on_row(
         row, &column.field_type, column.currency.as_deref(), &column.row_currency,
     )?;
-    document_value(Cell::read(row, name, &column.field_type, currency.as_deref())?, include_currency)
+    render(Cell::read(row, name, &column.field_type, currency.as_deref())?)
 }
 
 // Convert to the template contract once, after resolving any historical pin.
-fn document_value(value: crate::catalog::shared::cell::Cell, include_currency: bool) -> Result<Value> {
+fn document_value(value: crate::catalog::shared::cell::Cell, field_type: &FieldType, include_currency: bool) -> Result<Value> {
     use crate::catalog::shared::cell::Cell;
     match (include_currency, value) {
         (true, Cell::Empty) => Ok(Value::Null),
         (true, Cell::Money(amount)) => Ok(common::iso_money::serde::to_value(&amount)),
         (true, _) => anyhow::bail!("Expected a money cell for the document binding"),
-        (false, value) => Ok(Value::String(value.to_string())),
+        (false, value) => Ok(Value::String(
+            crate::catalog::shared::option_aliases::public_program_cell(field_type, &value).to_string(),
+        )),
     }
 }
 
@@ -891,6 +1000,13 @@ fn has_pinned_values(position: &crate::tables_data::operations::link_positions::
 mod tests {
     use super::*;
     use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn documents_use_register_names_only_for_register_values() {
+        let value = crate::catalog::shared::cell::Cell::Text("cz".into());
+        assert_eq!(document_value(value.clone(), &FieldType::CompanySource, false).unwrap(), "Czechia (ARES)");
+        assert_eq!(document_value(value, &FieldType::Text, false).unwrap(), "cz");
+    }
 
     #[test]
     fn collection_limit_rejects_overflow_without_truncating() {

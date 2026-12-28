@@ -334,8 +334,8 @@ pub(super) async fn records(
             };
             let warning = ValueOverride {
                 column: names.alias(name)?.to_owned(),
-                expected_value: expected.to_string(),
-                actual_value: values[name].to_string(),
+                expected_value: crate::catalog::shared::option_aliases::public_program_cell(&types[name], &expected).to_string(),
+                actual_value: crate::catalog::shared::option_aliases::public_program_cell(&types[name], &values[name]).to_string(),
                 overridden_at: entry.overridden_at.to_jiff().to_string(),
                 overridden_by: entry.overridden_by.map(|actor| actor.to_string()),
                 source: source.into(),

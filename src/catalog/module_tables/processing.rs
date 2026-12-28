@@ -971,6 +971,7 @@ pub(crate) async fn export_customizations(
                 .then_some(hidden),
                 option_aliases: aliases
                     .into_iter()
+                    .filter(|_| crate::column_types::registry::program_options(&field_types[&physical]).is_none())
                     .map(|alias| common::blueprint::OptionAliasContract {
                         canonical_value: alias.canonical_value,
                         display_alias: alias.display_alias,
@@ -1005,7 +1006,7 @@ pub(crate) async fn export_customizations(
                     stored.required,
                 );
                 let changes =
-                    crate::table_validation::config::field_validation_changes(&base, &stored)?;
+                    crate::table_validation::config::field_validation_changes(field_type, &base, &stored)?;
                 if !changes.is_empty() || locked {
                     validations.push(ValidationDeclaration {
                         column: data_key,
@@ -1261,8 +1262,9 @@ pub(crate) async fn restore_validation_changes(
     validation: &ValidationDeclaration,
 ) -> Result<(), Status> {
     let row = sqlx::query!(
-        r#"SELECT column_meta.field_type, rule.config AS "config?"
+        r#"SELECT column_meta.field_type, definition.table_name, rule.config AS "config?"
          FROM table_definition_columns column_meta
+         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
          LEFT JOIN table_validation_rules rule ON rule.table_def_id = column_meta.table_definition_id AND rule.data_key = column_meta.physical_name
          WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2"#,
         table_id,
@@ -1273,6 +1275,11 @@ pub(crate) async fn restore_validation_changes(
     .map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(crate::error::internal)?;
+    if validation.changes.contains_key("allowed_values") {
+        crate::catalog::shared::option_aliases::require_declarable_options(
+            &field_type, &row.table_name, &validation.column,
+        )?;
+    }
     let mut base = match row.config {
         Some(config) => {
             crate::table_validation::config::deserialize_field_validation(physical.to_owned(), config)
@@ -1284,6 +1291,7 @@ pub(crate) async fn restore_validation_changes(
             false,
         ),
     };
+    crate::table_validation::config::omit_program_options(&field_type, &mut base);
     // A changed requirement carries the intrinsic options' empty value with
     // it, as setting it directly does; export leaves that pairing implied.
     if let Some(required) = validation

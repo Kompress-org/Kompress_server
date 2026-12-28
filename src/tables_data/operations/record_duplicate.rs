@@ -545,6 +545,11 @@ async fn plan(
                 .map(|name| (name.clone(), OverrideWrite::Manual)).collect::<HashMap<_, _>>();
             let mut stored_instants = HashSet::new();
             for (name, field_type) in &types {
+                if let Some(Cell::Text(value)) = data.get_mut(name)
+                    && let Some(label) = crate::catalog::shared::option_aliases::program_label(field_type, value)
+                {
+                    *value = label.to_owned();
+                }
                 if matches!(field_type, FieldType::Instant(_))
                     && let Some(Cell::Temporal(value)) = data.get(name)
                 {
@@ -604,6 +609,22 @@ async fn plan(
         }
     }
 
+    if copies.rows.len() > 1 {
+        let mut tree = BTreeMap::<i64, Vec<i64>>::new();
+        for &(table, id) in copies.ids.keys() { tree.entry(table).or_default().push(id); }
+        let (mut regenerated, mut searched) = (HashSet::new(), HashSet::new());
+        for (&table, ids) in &tree {
+            let made = crate::capabilities::registry().made_rows(tx, table, ids).await?;
+            // Saving a copied record looks for its row in this table, so the entered rows have to be there first.
+            if made.searched_from.iter().any(|source| tree.contains_key(source)) { searched.insert(table); }
+            // Children made by an omitted row are left out with it.
+            regenerated.extend(made.rows.into_iter().filter(|(_, row)| copies.ids.contains_key(&row.source))
+                .map(|(id, _)| (table, id)));
+        }
+        // Keep the omitted IDs so links cannot point back into the original tree.
+        copies.rows.retain(|row| row.owner.is_none() || !regenerated.contains(&row.key));
+        copies.rows.sort_by_key(|row| !searched.contains(&row.key.0));
+    }
     copies.include_omitted_targets(tx).await?;
     let mut inserted_rows = Vec::new();
     for mut item in copies.ordered() {

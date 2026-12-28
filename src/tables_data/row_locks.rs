@@ -261,8 +261,8 @@ async fn acquire_row_lock_changing(
             "server-row-lock-row-missing",
         ));
     }
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT lock_level FROM table_row_locks
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT lock_level, reason FROM table_row_locks
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = $4 AND owner_ref = $5
          FOR UPDATE",
     )
@@ -274,13 +274,10 @@ async fn acquire_row_lock_changing(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if let Some(level) = existing
+    if let Some((level, reason)) = existing
         && RowLockLevel::parse(&level)? == RowLockLevel::Sealed
     {
-        return Err(crate::i18n::status(
-            Code::FailedPrecondition,
-            "server-row-lock-sealed-permanent",
-        ));
+        return Err(sealed(&reason));
     }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO table_row_locks
@@ -360,8 +357,8 @@ pub(crate) async fn release_row_lock_changing(
     let current_state = lock_physical_row(tx, source, row_id)
         .await?
         .map(|(_, state)| state);
-    let level: String = sqlx::query_scalar(
-        "SELECT lock_level FROM table_row_locks
+    let (level, reason): (String, String) = sqlx::query_as(
+        "SELECT lock_level, reason FROM table_row_locks
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = $4 AND owner_ref = $5
          FOR UPDATE",
     )
@@ -375,10 +372,7 @@ pub(crate) async fn release_row_lock_changing(
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-row-lock-not-found"))?;
     if RowLockLevel::parse(&level)? == RowLockLevel::Sealed {
-        return Err(crate::i18n::status(
-            Code::FailedPrecondition,
-            "server-row-lock-sealed-permanent",
-        ));
+        return Err(sealed(&reason));
     }
     sqlx::query(
         "DELETE FROM table_row_locks
@@ -469,8 +463,8 @@ pub(crate) async fn acquire_with_lookups(
     if row_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let held = sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT lock_level FROM table_row_locks
+    let held = sqlx::query_as::<_, (String, String)>(
+        "SELECT DISTINCT lock_level, reason FROM table_row_locks
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3) AND owner_module = $4 AND owner_ref = $5",
     )
     .bind(schema_id)
@@ -482,18 +476,17 @@ pub(crate) async fn acquire_with_lookups(
     .await
     .map_err(crate::error::internal)?
     .iter()
-    .map(|level| RowLockLevel::parse(level))
-    .collect::<Result<Vec<_>, _>>()?;
-    if spec.lock_level != RowLockLevel::Sealed && held.contains(&RowLockLevel::Sealed) {
-        return Err(crate::i18n::status(
-            Code::FailedPrecondition,
-            "server-row-lock-sealed-permanent",
-        ));
+    .map(|(level, reason)| Ok((RowLockLevel::parse(level)?, reason.clone())))
+    .collect::<Result<Vec<_>, Status>>()?;
+    if spec.lock_level != RowLockLevel::Sealed
+        && let Some((_, reason)) = held.iter().find(|(level, _)| *level == RowLockLevel::Sealed)
+    {
+        return Err(sealed(reason));
     }
     // A column lock needs the row locked only when it captures LOOKUPs
     // or replaces a stronger lock of the same owner.
     let changes_state = spec.lock_level != RowLockLevel::Columns
-        || held.iter().any(|level| *level != RowLockLevel::Columns);
+        || held.iter().any(|(level, _)| *level != RowLockLevel::Columns);
     let suspend = spec.lock_level != RowLockLevel::Columns || hold != LookupHold::Manual;
     let live: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} WHERE id = ANY($1) AND deleted = FALSE AND {} ORDER BY id{}",
@@ -672,8 +665,8 @@ pub(crate) async fn release_module_locks(
     owner_ref: &str,
 ) -> Result<TreeRows, Status> {
     let mut released = TreeRows::new();
-    let locks: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT table_definition_id, row_id, lock_level FROM table_row_locks
+    let locks: Vec<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT table_definition_id, row_id, lock_level, reason FROM table_row_locks
          WHERE schema_id = $1 AND owner_module = $2 AND owner_ref = $3
          ORDER BY table_definition_id, row_id",
     )
@@ -684,18 +677,13 @@ pub(crate) async fn release_module_locks(
     .await
     .map_err(crate::error::internal)?;
     let mut by_table = std::collections::BTreeMap::<i64, BTreeSet<i64>>::new();
-    for (table_definition_id, row_id, level) in locks {
+    for (table_definition_id, row_id, level, reason) in locks {
         let level = RowLockLevel::parse(&level)?;
         if level != RowLockLevel::Sealed {
             released.push((table_definition_id, vec![row_id]));
         }
         match level {
-            RowLockLevel::Sealed => {
-                return Err(crate::i18n::status(
-                    Code::FailedPrecondition,
-                    "server-row-lock-sealed-permanent",
-                ));
-            }
+            RowLockLevel::Sealed => return Err(sealed(&reason)),
             // Only a frozen lock can leave the row's state behind.
             RowLockLevel::Frozen => {
                 by_table.entry(table_definition_id).or_default().insert(row_id);
@@ -840,6 +828,16 @@ pub async fn guard_row_mutation(
                 Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
             ));
         }
+        // A closed record also holds the columns of the posting that closed it.
+        let closed: Option<String> = sqlx::query_scalar(
+            "SELECT reason FROM table_row_locks
+             WHERE schema_id = $1 AND owner_module = $2 AND owner_ref = $3 AND lock_level = $4 LIMIT 1",
+        )
+        .bind(schema_id).bind(&lock.owner_module).bind(&lock.owner_ref).bind(RowLockLevel::Sealed.as_str())
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some(reason) = closed {
+            return Err(sealed(&reason));
+        }
         if let Some(column) = column {
             return Err(column_locked(tx, table_definition_id, lock, column).await);
         }
@@ -944,16 +942,21 @@ pub fn immutability_status(error: &sqlx::Error) -> Option<Status> {
     ))
 }
 
-fn reject_sealed(locks: &[RowLockRecord]) -> Result<(), Status> {
+/// Refuses with the sentence stored with a sealed lock. The person reads why
+/// the record is closed, never who holds the lock.
+pub(crate) fn sealed(reason: &str) -> Status {
+    if reason.is_empty() {
+        return crate::i18n::status(Code::FailedPrecondition, "server-record-closed");
+    }
+    Status::failed_precondition(reason)
+}
+
+pub(crate) fn reject_sealed(locks: &[RowLockRecord]) -> Result<(), Status> {
     if let Some(lock) = locks
         .iter()
         .find(|lock| lock.lock_level == RowLockLevel::Sealed)
     {
-        return Err(crate::i18n::status_args(
-            Code::FailedPrecondition,
-            "server-row-lock-sealed",
-            &[("owner", lock.owner())],
-        ));
+        return Err(sealed(&lock.reason));
     }
     Ok(())
 }
@@ -1242,17 +1245,18 @@ async fn lock_owners(
                 if access == OwnerAccess::CheckEditable {
                     return Ok(None);
                 }
+                let mut args = vec![("table", source.relation.clone()), ("row", id.to_string())];
                 let key = if retired {
                     "server-owner-retired"
                 } else if state == FreezeState::Sealed {
+                    let locks = list_row_locks(&mut *tx, source.schema_id, table_id, id).await?;
+                    let refusal = reject_sealed(&locks).err().unwrap_or_else(|| sealed(""));
+                    args.push(("detail", refusal.message().to_owned()));
                     "server-owner-sealed"
                 } else {
                     "server-owner-locked"
                 };
-                return Err(crate::i18n::status_args(
-                    Code::FailedPrecondition, key,
-                    &[("table", source.relation.clone()), ("row", id.to_string())],
-                ));
+                return Err(crate::i18n::status_args(Code::FailedPrecondition, key, &args));
             }
             if parent.is_some() {
                 let parent_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;
@@ -1363,25 +1367,34 @@ pub(crate) async fn guard_owner_on_delete(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     table_id: i64,
-    policy: &TableLifecyclePolicy,
     row_id: i64,
-) -> Result<Option<OwnerChain>, Status> {
-    let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
+) -> Result<(), Status> {
+    let mut followed = None;
     for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
         let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
-        let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND {})",
+        let used: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE {} = $1 AND NOT deleted AND {}",
             child.physical_relation(), quote(&column), child.scope_predicate(),
         )))
         .bind(row_id)
-        .fetch_one(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        if used {
+        if used.is_empty() { continue }
+        let made = crate::capabilities::registry().made_rows(tx, child_id, &used).await?.rows;
+        if made.len() < used.len() {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-children"));
         }
+        followed = made.into_values().next().map(|row| row.source.0);
     }
-    Ok(owners)
+    // Nobody can delete these children. They go only with the record they were made from.
+    if let Some(table) = followed {
+        let table = crate::catalog::shared::table_source::load(&mut **tx, table).await?.relation;
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
+        ));
+    }
+    Ok(())
 }
 
 /// Keep the same definition locks for deletion and history, including links

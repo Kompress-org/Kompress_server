@@ -68,7 +68,16 @@ impl Capability for TextCapability {
         _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
         _state: Option<&()>,
     ) -> Result<(), Status> {
-        lifecycle::before_table_delete(tx, phase, table).await
+        lifecycle::before_table_delete(tx, phase, table).await?;
+        lifecycle::before_table_rename(tx, phase, table).await
+    }
+    async fn remove_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_definition_id: i64,
+        physicals: &[&str],
+    ) -> Result<(), Status> {
+        lifecycle::guard_column_removal(tx, table_definition_id, physicals).await
     }
     async fn validate_deactivation(
         &self,
@@ -92,6 +101,13 @@ impl Capability for TextCapability {
     ) -> Result<(), Status> {
         lifecycle::copy(tx, phase, context, DocumentFormat::PlainText).await
     }
+    async fn reserved_postings(
+        &self,
+        db: &mut sqlx::PgConnection,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        crate::documents::issue::reserved_postings(db, schema).await
+    }
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -99,6 +115,7 @@ impl Capability for TextCapability {
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
         if phase == RowPhase::AfterWrite && context.record_id.is_some() {
+            crate::documents::issue::guard_posting(tx, context).await?;
             crate::documents::autogenerate::row_written(tx, context).await?;
         }
         Ok(None)

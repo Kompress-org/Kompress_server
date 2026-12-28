@@ -5,7 +5,7 @@
 //! performed on the raw user input. Formatted mask values are strictly parsed
 //! back to raw input before validation.
 
-use crate::table_validation::config::deserialize_field_validation;
+use crate::table_validation::calculated::Reason;
 use crate::table_validation::config::has_meaningful_validation;
 use crate::table_validation::repo;
 use common::proto::kompress::table_validation::{
@@ -40,13 +40,10 @@ pub async fn load_runtime_validations(
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {
         let physical_name = rule.data_key.clone();
-        let display_name = rule.display_name.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5")
-        })?;
-        let validation = deserialize_field_validation(display_name, rule.config).map_err(|e| {
+        let validation = rule.validation().map_err(|e| {
             crate::error::internal(format!(
                 "Stored validation config for column '{}' is invalid: {}",
-                rule.data_key, e
+                physical_name, e
             ))
         })?;
 
@@ -58,29 +55,53 @@ pub async fn load_runtime_validations(
     Ok(validations)
 }
 
-pub fn validate_post_input(
-    validations: &HashMap<String, FieldValidation>,
+struct Violation {
+    reason: Option<Reason>,
+    status: Status,
+}
+
+impl Violation {
+    fn rule(reason: Reason, status: Status) -> Self {
+        Self { reason: Some(reason), status }
+    }
+}
+
+impl From<Status> for Violation {
+    fn from(status: Status) -> Self {
+        Self { reason: None, status }
+    }
+}
+
+pub(crate) struct FieldFailure<'a> {
+    pub column: &'a str,
+    pub reason: Option<Reason>,
+    pub status: Status,
+}
+
+pub(crate) fn validate_post_input<'a>(
+    validations: &'a HashMap<String, FieldValidation>,
     column_types: &HashMap<String, Storage>,
     request_data: &HashMap<String, Cell>,
-) -> Result<(), Status> {
+) -> Result<(), FieldFailure<'a>> {
     for (field_name, validation) in validations {
+        let failure = |Violation { reason, status }| FieldFailure { column: field_name, reason, status };
         let storage = *column_types.get(field_name).ok_or_else(|| {
-            crate::error::internal(format!(
+            failure(crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
-            ))
+            )).into())
         })?;
 
         if validation.required && !request_data.contains_key(field_name) {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(failure(Violation::rule(Reason::Required, validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-63eac22b0b25",
                 &[("v0", format!("{}", validation.data_key))],
-            ), "server-import-value-required", &validation.data_key, None, String::new()));
+            ), "server-import-value-required", &validation.data_key, None, String::new()))));
         }
 
         if let Some(value) = request_data.get(field_name) {
-            validate_field_value(&validation.data_key, storage, value, validation)?;
+            validate_field_value(&validation.data_key, storage, value, validation).map_err(failure)?;
         }
     }
 
@@ -92,7 +113,7 @@ fn validate_field_value(
     storage: Storage,
     value: &Cell,
     validation: &FieldValidation,
-) -> Result<(), Status> {
+) -> Result<(), Violation> {
     if matches!(value, Cell::Empty) {
         return validate_empty_value(field_name, validation);
     }
@@ -117,34 +138,36 @@ fn validate_field_value(
                 return common::grpc_error::with_import_row_problem(status, &problem);
             }
             status
-        })?
+        }).map_err(|status| Violation::rule(Reason::Mask, status))?
     } else {
         stored_value.clone()
     };
 
     if let Some(limits) = &validation.limits {
-        let count = count_text(&raw_value, limits.count_mode)?;
+        let mode = CountMode::try_from(limits.count_mode)
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-1d5ecc6f3f16"))?;
+        let count = count_text(&raw_value, mode);
 
         if limits.min > 0 && count < limits.min as usize {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(Violation::rule(Reason::TooShort(limits.min, mode), validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-f68f607ac40f",
                 &[
                     ("v0", format!("{}", field_name)),
                     ("v1", format!("{}", limits.min)),
                 ],
-            ), "server-import-value-short", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-min", field_name, limits.min, limits.count_mode)));
+            ), "server-import-value-short", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-min", field_name, limits.min, limits.count_mode))));
         }
 
         if limits.max > 0 && count > limits.max as usize {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(Violation::rule(Reason::TooLong(limits.max, mode), validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-327eda8768b4",
                 &[
                     ("v0", format!("{}", field_name)),
                     ("v1", format!("{}", limits.max)),
                 ],
-            ), "server-import-value-long", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-max", field_name, limits.max, limits.count_mode)));
+            ), "server-import-value-long", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-max", field_name, limits.max, limits.count_mode))));
         }
     }
 
@@ -155,7 +178,7 @@ fn validate_field_value(
                 return common::grpc_error::with_import_row_problem(status, &problem);
             }
             status
-        })?;
+        }).map_err(|status| Violation::rule(Reason::Pattern, status))?;
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
@@ -172,33 +195,33 @@ fn validate_field_value(
         };
 
         if !matches {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(Violation::rule(Reason::Allowed, validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-bd763efeaab0",
-                &[("v0", format!("{}", field_name))],
-            ), "server-import-value-option", field_name, Some(stored_value.to_owned()), crate::i18n::text_args("server-import-rule-options", &[("column", field_name.to_owned()), ("values", allowed_values.values.join(", "))])));
+                &[("v0", field_name.to_owned()), ("value", stored_value.chars().take(120).collect())],
+            ), "server-import-value-option", field_name, Some(stored_value.to_owned()), crate::i18n::text_args("server-import-rule-options", &[("column", field_name.to_owned()), ("values", allowed_values.values.join(", "))]))));
         }
     }
 
     Ok(())
 }
 
-fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Result<(), Status> {
+fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Result<(), Violation> {
     if validation.required {
-        return Err(validation_problem(crate::i18n::status_args(
+        return Err(Violation::rule(Reason::Required, validation_problem(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-63eac22b0b25",
             &[("v0", format!("{}", field_name))],
-        ), "server-import-value-required", field_name, Some(String::new()), String::new()));
+        ), "server-import-value-required", field_name, Some(String::new()), String::new())));
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
         if !allowed_values.allow_empty {
-            return Err(validation_problem(crate::i18n::status_args(
+            return Err(Violation::rule(Reason::Empty, validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-ed5b348e1899",
                 &[("v0", format!("{}", field_name))],
-            ), "server-import-value-empty", field_name, Some(String::new()), String::new()));
+            ), "server-import-value-empty", field_name, Some(String::new()), String::new())));
         }
     }
 
@@ -225,17 +248,14 @@ pub(crate) fn validation_problem(status: Status, title: &str, column: &str, rece
     })
 }
 
-fn count_text(text: &str, count_mode: i32) -> Result<usize, Status> {
-    let count_mode = CountMode::try_from(count_mode)
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-1d5ecc6f3f16"))?;
-
+fn count_text(text: &str, count_mode: CountMode) -> usize {
     let core_mode = match count_mode {
         CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
         CountMode::Bytes => CoreCountMode::Bytes,
         CountMode::DisplayWidth => CoreCountMode::DisplayWidth,
     };
 
-    Ok(count_core_text(text, core_mode))
+    count_core_text(text, core_mode)
 }
 
 fn compile_mask(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const POSTMAN: &str = "Fixture postman";
 
@@ -34,11 +34,21 @@ pub(super) async fn edit(
     id: i64,
     fields: &[(&str, CellWrite)],
 ) -> Result<rows::PutTableDataResponse> {
+    edit_in(f, YEAR, table, id, fields).await
+}
+
+async fn edit_in(
+    f: &Fixture,
+    profile: &str,
+    table: &str,
+    id: i64,
+    fields: &[(&str, CellWrite)],
+) -> Result<rows::PutTableDataResponse> {
     let old = get(f, table, id).await;
     tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         &f.api.db,
         rows::PutTableDataRequest {
-            profile_name: YEAR.into(),
+            profile_name: profile.into(),
             table_name: table.into(),
             id,
             expected_revision: old.data["row_revision"].parse().unwrap(),
@@ -53,6 +63,25 @@ pub(super) async fn edit(
         None,
     )
     .await
+}
+
+// What the delete dialog names as something to delete first.
+pub(super) async fn blockers(f: &Fixture, table: &str, id: i64) -> BTreeMap<String, Vec<i64>> {
+    use rows::tables_data_server::TablesData;
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(),
+        indexer_tx: f.api.indexer.clone(),
+    };
+    let input = rows::DeletionBlockersRequest {
+        profile_name: YEAR.into(),
+        table_name: table.into(),
+        id,
+        ..Default::default()
+    };
+    let found = service.list_deletion_blockers(request(f.actor, input)).await.unwrap().into_inner();
+    assert!(!found.restricted);
+    assert!(found.groups.iter().all(|group| group.count == group.ids.len() as i64));
+    found.groups.into_iter().map(|group| (group.table_name, group.ids)).collect()
 }
 
 pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
@@ -547,6 +576,8 @@ async fn exercise(pool: PgPool) {
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
+    assert!(edit(&f, fields["order"], source, &[(fields["date"], Cell::Empty.to_proto().into())]).await.is_err());
+    assert!(edit(&f, fields["line"], first, &[(fields["quantity"], Cell::Decimal(dec!(4)).to_proto().into())]).await.is_err());
     let later = Cell::Temporal("2026-12-02".into());
     edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
     edit(&f, fields["posting"], posting, &[(fields["date"], date.to_proto().into())]).await.unwrap();
@@ -825,6 +856,401 @@ async fn exercise(pool: PgPool) {
     assert!(detached);
 }
 
+fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
+    use common::proto::kompress::document_data::IssueClosure;
+    use serde_json::json;
+
+    let rule = IssueClosure {
+        state_column: "State".into(), when_state: "f".into(), posting_table: "decisions".into(),
+        link_column: "Order".into(), posting_column: "Value".into(), final_state: "fs".into(),
+    };
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("issue.json")).unwrap();
+    let mut settings = json!({"templates": [], "enabled_templates": [], "invoice_bindings": []});
+    for name in ["Domestic", "Export", "Delivery"] {
+        let source = format!("{name} {{{{number}}}}");
+        let digest = crate::digest::sha256_hex(source.as_bytes());
+        settings["templates"].as_array_mut().unwrap().push(json!({
+            "name": name, "input_table_name": "orders", "source_code": source,
+            "source_sha256": digest, "renderer_version": common::text_template::VERSION
+        }));
+        settings["enabled_templates"].as_array_mut().unwrap().push(json!({
+            "template_name": name, "template_source_sha256": digest, "input_table_name": "orders",
+            "root_table": "orders", "issue_closure": rule
+        }));
+        if name == "Delivery" {
+            settings["enabled_templates"].as_array_mut().unwrap().last_mut().unwrap()
+                .as_object_mut().unwrap().remove("issue_closure");
+        }
+        settings["invoice_bindings"].as_array_mut().unwrap().push(json!({
+            "template_name": name, "template_source_sha256": digest, "field_path": "number",
+            "ordinal": 0, "table": "orders", "column": "Number", "source_global": false
+        }));
+    }
+    profile["profile"]["documents_text"] = settings;
+    (profile, rule)
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool: PgPool) {
+    use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput, FinalizeDocumentInput};
+    use common::proto::kompress::{document_data as docs, table_definition as td};
+    use docs::document_data_service_server::DocumentDataService;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, rule) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    profile["profile"]["documents_text"] = serde_json::json!({
+        "templates": [], "enabled_templates": [], "invoice_bindings": []
+    });
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let attach = async |source: &str| {
+        let version = documents::register_document_template_version(db, DocumentTemplateVersionInput {
+            template_name: "Paper".into(), input_table_name: "orders".into(),
+            format: DocumentFormat::PlainText, source_code: source.into(),
+            renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: Some(actor),
+        }).await.unwrap();
+        crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
+            profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: version.id,
+            existing_tables: Some(docs::TextTemplateAttachment { root_table: "orders".into(), lists: vec![] }),
+            ..Default::default()
+        }).await.unwrap();
+        version.id
+    };
+    let first = attach("Invoice {{ orders.Number }}").await;
+    crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
+        profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: first,
+        issue_closure: Some(rule.clone()), ..Default::default()
+    }).await.unwrap();
+    let updated = attach("Updated {{ orders.Number }}").await;
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    let decisions = details.tables.iter().find(|table| table.name == "decisions").unwrap();
+    assert!(decisions.column_behaviors["Value"].posting_options.iter()
+        .any(|choice| choice.state == "fs" && choice.reserved));
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    for (number, state, after) in [("A", "f", "fs"), ("B", "k", "k")] {
+        let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
+        let posting = f.insert(YEAR, "decisions", &[
+            ("Order", link(id)), ("Value", text(state)), ("Day", Cell::Temporal("2027-01-03".into())),
+        ]).await;
+        assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
+        assert!(documents::list_documents(db, YEAR, Some("Paper"), Some(YEAR), Some("orders"), Some(id), 2)
+            .await.unwrap().is_empty());
+        let draft = service.get_record_document(request(actor, docs::PrepareDocumentRequest {
+            profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_version_id: updated, record_id: id,
+        })).await.unwrap().into_inner().document.unwrap();
+        assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
+        documents::finalize_document(db, FinalizeDocumentInput {
+            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
+        }, actor, None, draft.issue_closure).await.unwrap();
+        assert_eq!(get(&f, "orders", id).await.data["State"], after);
+        if state == "k" {
+            // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
+            edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
+            let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+                revision: Some(docs::DocumentRevisionRequest {
+                    profile_name: YEAR.into(), document_id: draft.document_id, expected_version_number: draft.version_number,
+                }),
+                apply_template_version_id: None,
+            })).await.unwrap().into_inner().document.unwrap();
+            assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+            documents::finalize_document(db, FinalizeDocumentInput {
+                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_version_number: closing.version_number,
+            }, actor, None, closing.issue_closure).await.unwrap();
+            assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn partial_export_includes_the_posting_table_for_issuing_a_document(pool: PgPool) {
+    use common::proto::kompress::table_definition::ExportProfileBlueprintRequest;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, _) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+
+    let export = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: YEAR.into(),
+        table_names: vec!["orders".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+    let tables = file["tables"].as_array().unwrap();
+    assert!(tables.iter().any(|table| table["name"] == "decisions" && table["create"] != false));
+    assert!(!tables.iter().any(|table| table["name"] == "payments"));
+    setup::tests::import(&db, OTHER, export.blueprint_json, writer.actor).await;
+    let rules = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM doc_issue_rules r JOIN active_templates a ON a.id = r.enabled_id
+         JOIN schemas s ON s.id = a.schema_id WHERE s.name = $1",
+    ).bind(OTHER).fetch_one(&db).await.unwrap();
+    assert_eq!(rules, 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_writer(pool: PgPool) {
+    use common::proto::kompress::{document_data as docs, table_definition as td};
+    use docs::document_data_service_server::DocumentDataService;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (mut profile, rule) = issue_profile();
+    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["profile"].as_object_mut().unwrap().remove("table_connections");
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    let decisions = details.tables.iter().find(|table| table.name == "decisions").unwrap();
+    assert!(decisions.column_behaviors["Value"].posting_options.iter()
+        .any(|choice| choice.state == "fs" && choice.reserved));
+    let order = f.insert(YEAR, "orders", &[("Number", text("A"))]).await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let refused = f.try_insert(YEAR, "decisions", &[
+        ("Order", link(order)), ("Value", text("fs")), ("Day", day.clone()),
+    ]).await.unwrap_err();
+    assert!(refused.message().contains("decisions"), "{refused}");
+    let posting = f.insert(YEAR, "decisions", &[
+        ("Order", link(order)), ("Value", text("f")), ("Day", day),
+    ]).await;
+    assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
+    let draft = crate::documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
+        .await.unwrap().pop().unwrap();
+    let input = crate::documents::FinalizeDocumentInput {
+        profile_name: YEAR.into(), document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
+    };
+    crate::documents::finalize_document(db, input, actor, None, Some(rule)).await.unwrap();
+    assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
+
+    let other = f.insert(YEAR, "orders", &[("Number", text("B"))]).await;
+    let draft = crate::documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(other), 2)
+        .await.unwrap().pop().unwrap();
+    delete(&f, "orders", other).await.unwrap();
+    let service = crate::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let viewed = service.get_document_version(request(actor, docs::GetDocumentVersionRequest {
+        profile_name: YEAR.into(), document_id: draft.document_run_id, version_number: draft.version_number,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert!(viewed.issue_closure.is_none());
+
+    crate::table_definition::operations::copy_profile(&f.api.db, td::CopyProfileRequest {
+        source_profile_name: YEAR.into(), target_profile_name: OTHER.into(), table_names: vec!["orders".into()],
+    }).await.unwrap();
+    let versions = crate::documents::list_enabled_document_templates(db, OTHER).await.unwrap();
+    assert_eq!(versions.len(), 3);
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM doc_issue_rules r JOIN active_templates a ON a.id = r.enabled_id
+         JOIN schemas s ON s.id = a.schema_id WHERE s.name = $1",
+    ).bind(OTHER).fetch_one(db).await.unwrap();
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(pool: PgPool) {
+    use crate::documents::{self, FinalizeDocumentInput, finalize_document, get_document_output};
+    use common::proto::kompress::document_data::{self as docs, document_data_service_server::DocumentDataService};
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (profile, rule) = issue_profile();
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let order = f.insert(YEAR, "orders", &[("Number", text("1508"))]).await;
+    let posting = f.insert(YEAR, "decisions", &[
+        ("Order", link(order)), ("Value", text("k")), ("Day", Cell::Temporal("2027-01-03".into())),
+    ]).await;
+    let draft = documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
+        .await.unwrap().pop().unwrap();
+    let run = draft.document_run_id;
+    let input = |expected_version_number| FinalizeDocumentInput {
+        profile_name: YEAR.into(), document_run_id: run, expected_version_number,
+    };
+    let refresh = async || {
+        let current = documents::get_latest_snapshot_for_run(db, YEAR, run).await.unwrap().unwrap();
+        service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+            revision: Some(docs::DocumentRevisionRequest {
+                profile_name: YEAR.into(), document_id: run,
+                expected_version_number: current.history.last().unwrap().last_revision,
+            }),
+            apply_template_version_id: None,
+        })).await.unwrap().into_inner().document.unwrap()
+    };
+    let state = async |value: &str| {
+        edit(&f, "decisions", posting, &[("Value", text(value).to_proto().into())]).await.unwrap();
+    };
+    finalize_document(db, input(draft.version_number), actor, None, None).await.unwrap();
+    let copy = get_document_output(db, YEAR, run, draft.version_number).await.unwrap();
+    assert_eq!(refresh().await.version_number, draft.version_number);
+
+    state("f").await;
+    let closing = refresh().await;
+    assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+    assert_eq!(closing.document_version, 2);
+    assert_eq!(refresh().await.version_number, closing.version_number);
+    assert!(finalize_document(db, input(draft.version_number), actor, None, Some(rule.clone())).await.is_err());
+    state("k").await;
+    assert_eq!(refresh().await.version_number, draft.version_number);
+    state("f").await;
+    let fresh = refresh().await;
+    assert!(fresh.version_number > closing.version_number);
+    assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
+    finalize_document(db, input(fresh.version_number), actor, None, fresh.issue_closure).await.unwrap();
+    assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
+    assert_eq!(get_document_output(db, YEAR, run, draft.version_number).await.unwrap(), copy);
+    assert_eq!(get_document_output(db, YEAR, run, fresh.version_number).await.unwrap().content, copy.content);
+    assert_eq!(refresh().await.version_number, fresh.version_number);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool: PgPool) {
+    use crate::documents::{DocumentState, FinalizeDocumentInput, finalize_document, list_documents};
+    use crate::tables_data::{operations::row_batch::TransactionScope, row_locks};
+    use common::proto::kompress::document_data::IssueClosure;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (profile, rule) = issue_profile();
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let order = async |number: &str, state: &str| {
+        let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
+        let item = f.insert(YEAR, "goods", &[("Order", link(id)), ("Item", text("Old"))]).await;
+        let posting = f.insert(YEAR, "decisions", &[
+            ("Order", link(id)), ("Value", text(state)), ("Day", Cell::Temporal("2027-01-03".into())),
+        ]).await;
+        (id, item, posting)
+    };
+    let draft = async |id, name: &str| {
+        let doc = list_documents(db, YEAR, Some(name), Some(YEAR), Some("orders"), Some(id), 2)
+            .await.unwrap().pop().unwrap();
+        assert_eq!(doc.state, DocumentState::Draft);
+        FinalizeDocumentInput {
+            profile_name: YEAR.into(), document_run_id: doc.document_run_id, expected_version_number: doc.version_number,
+        }
+    };
+    let locked = async |id, item| {
+        assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
+        // The refusal is the sentence stored with the lock, also for a row of the closed record.
+        let closed = crate::i18n::text("server-record-closed");
+        let refusal = edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), closed);
+        let refusal = edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), crate::i18n::text_args(
+            "server-owner-sealed", &[("table", "orders".into()), ("detail", closed)],
+        ));
+        assert!(delete(&f, "goods", item).await.is_err());
+        f.insert(YEAR, "payments", &[("Order", link(id)), ("Amount", money("7.00"))]).await;
+    };
+
+    let versions = crate::documents::list_enabled_document_templates(db, YEAR).await.unwrap();
+    let domestic = versions.iter().find(|t| t.template_name == "Domestic").unwrap();
+    let configure = |value: Option<IssueClosure>| crate::table_definition::apply_invoice_template_table(
+        &f.api.db,
+        common::proto::kompress::table_definition::ApplyInvoiceTemplateTableRequest {
+            profile_name: YEAR.into(), template_name: domestic.template_name.clone(),
+            template_version_id: domestic.id, clear_issue_closure: value.is_none(), issue_closure: value,
+            ..Default::default()
+        },
+    );
+    let mut invalid = rule.clone();
+    invalid.final_state = "k".into();
+    assert!(configure(Some(invalid)).await.is_err());
+    configure(None).await.unwrap();
+    configure(Some(rule.clone())).await.unwrap();
+
+    let (a, goods, posting) = order("A", "f").await;
+    let (b, other_goods, other_posting) = order("B", "k").await;
+    let paper = draft(a, "Domestic").await;
+    let sibling = draft(a, "Export").await;
+    let issue = |input| finalize_document(db, input, actor, None, Some(rule.clone()));
+    assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
+    assert!(finalize_document(db, paper.clone(), actor, None, None).await.is_err());
+
+    // A concurrent save already holds the source and could be waiting for this document run.
+    let mut saving = db.begin().await.unwrap();
+    let root = crate::catalog::shared::table_resolution::resolve_visible_table(&mut *saving, YEAR, "orders")
+        .await.unwrap().table_definition_id;
+    let source = crate::catalog::shared::table_source::load(&mut *saving, root).await.unwrap();
+    row_locks::lock_physical_row(&mut saving, &source, a).await.unwrap().unwrap();
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(5), issue(paper.clone()))
+        .await.unwrap().unwrap_err();
+    assert_eq!(crate::documents::status(refused).message(), crate::i18n::text("server-eaf7a715ee6a"));
+    saving.rollback().await.unwrap();
+
+    // Refuse the posting after output storage. The same reviewed draft must still be usable.
+    let mut tx = db.begin().await.unwrap();
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, YEAR, "decisions")
+        .await.unwrap().table_definition_id;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
+    row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, posting, row_locks::RowLockSpec {
+        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Frozen,
+        locked_columns: vec![], locked_by: Some(actor), reason: "Review".into(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(issue(paper.clone()).await.is_err());
+    assert_eq!(get(&f, "orders", a).await.data["State"], "f");
+    assert_eq!(get(&f, "decisions", posting).await.data["Value"], "f");
+    assert!(crate::documents::get_document_output(db, YEAR, paper.document_run_id, paper.expected_version_number).await.is_err());
+    assert_eq!(draft(a, "Domestic").await.expected_version_number, paper.expected_version_number);
+    let mut tx = db.begin().await.unwrap();
+    row_locks::release_row_lock(&mut tx, &source, source.schema_id, table, posting, "manual", "freeze", Some(actor)).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let (left, right) = tokio::join!(issue(paper.clone()), issue(sibling.clone()));
+    assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
+    locked(a, goods).await;
+    let changed = Cell::Temporal("2030-01-01".into());
+    let refusal = edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
+    assert!(f.try_insert(YEAR, "goods", &[("Order", link(a)), ("Item", text("Late"))]).await.is_err());
+    finalize_document(db, draft(a, "Delivery").await, actor, None, None).await.unwrap();
+    for input in [paper, sibling] {
+        let refusal = crate::documents::status(issue(input).await.unwrap_err());
+        assert_eq!(refusal.message(), crate::i18n::text("server-document-closed"));
+    }
+    let copy = draft(b, "Domestic").await;
+    finalize_document(db, copy, actor, None, None).await.unwrap();
+    assert_eq!(get(&f, "orders", b).await.data["State"], "k");
+    edit(&f, "orders", b, &[("Note", text("Still open").to_proto().into())]).await.unwrap();
+    let (table, record) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT target_table, target_id FROM table_connection_reviews WHERE source_id = $1",
+    ).bind(b).fetch_one(db).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    record_event(&mut TransactionScope::Borrowed(&mut tx), table, record,
+        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now() },
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    locked(b, other_goods).await;
+    assert!(edit(&f, "decisions", other_posting, &[("Day", changed.to_proto().into())]).await.is_err());
+    let before = get(&f, "orders", b).await.data;
+    let decision = get(&f, "decisions", other_posting).await.data;
+    for name in ["Export", "Delivery"] {
+        finalize_document(db, draft(b, name).await, actor, None, None).await.unwrap();
+    }
+    assert_eq!(get(&f, "orders", b).await.data, before);
+    assert_eq!(get(&f, "decisions", other_posting).await.data, decision);
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn outgoing_dispatch(pool: PgPool) {
@@ -969,7 +1395,11 @@ async fn dispatch(pool: PgPool) {
         assert_eq!(get(&f, "stock_cards", other).await.data["Available"], ink);
     }
     let vat = f.insert(YEAR, "vat", &[("Dispatch", link(header)), ("Rate", Cell::Decimal(dec!(23)))]).await;
+    // The dispatch line follows the order line, so only the rows entered by hand can be deleted first.
+    assert!(tracked().await.created.contains(&("item".into(), movement)));
     let discount = f.insert(YEAR, "discounts", &[("Dispatch", link(header)), ("VAT row", link(vat))]).await;
+    assert_eq!(blockers(&f, "dispatches", header).await,
+        BTreeMap::from([("discounts".to_owned(), vec![discount]), ("vat".to_owned(), vec![vat])]));
     edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
     for (name, row) in [("vat", vat), ("discounts", discount)] {
         let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, name).await.unwrap();
@@ -1086,4 +1516,218 @@ async fn parcels(pool: PgPool) {
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-cycle");
     assert_eq!(get(&f, "cards", card).await.data["Issued"], "0");
     assert_eq!(get(&f, "orders", order).await.data["State"], "s");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn followed_dates_and_named_exceptions(pool: PgPool) {
+    use common::proto::kompress::table_definition as td;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    crate::capabilities::runtime::configuration::set_configuration(
+        &db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName("global".into())),
+            }),
+            enabled_modules: vec![common::company_registry::DIRECTORY_MODULE.into()],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    setup::tests::import(&db, YEAR, include_str!("dates.json").into(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(256);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let flag = "Prijima eFakturu";
+    let customer = async |name: &str, country: &str, number: &str| {
+        let company = f.insert("global", "company_directory", &[
+            ("name", text(name)), ("country_code", text(country)), ("registration_number", text(number)),
+        ]).await;
+        let address = f.insert("global", "adresar", &[("Firma", link(company))]).await;
+        (company, address)
+    };
+    let (company, buyer) = customer("Slovenská firma", "SK", "00123456").await;
+    let (foreign, czech) = customer("Česká firma", "CZ", "12345678").await;
+    let (_, person) = customer("Súkromná osoba", "SK", "").await;
+    assert_eq!(get(&f, "adresar", buyer).await.data[flag], "true");
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    assert_eq!(get(&f, "adresar", person).await.data[flag], "false");
+    let order = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("10")), ("Odberatel", link(buyer))]).await;
+    let tracked = async |name: &str| {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT r.target_table, r.target_id FROM table_connection_reviews r
+             JOIN table_connections c ON c.id = r.connection_id WHERE c.name = $1 AND r.source_id = $2",
+        ).bind(name).bind(order).fetch_optional(&f.api.db).await.unwrap()
+    };
+    let (_, posting) = tracked("Stav podľa dátumov").await.unwrap();
+    let without_buyer = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("11")), ("C.Faktury", text("23")),
+        ("Datum_dodania", Cell::Temporal("2027-01-03".into())),
+        ("Datum_vystavenia", Cell::Temporal("2027-01-03".into())),
+        ("Datum_splatnosti", Cell::Temporal("2027-01-10".into())),
+    ]).await;
+    assert_eq!(get(&f, "Zakazka", without_buyer).await.data["Stav"], "k");
+    let empty_posting = sqlx::query_scalar::<_, i64>(
+        "SELECT r.target_id FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
+         WHERE c.name = $1 AND r.source_id = $2",
+    ).bind("Stav podľa dátumov").bind(without_buyer).fetch_one(&f.api.db).await.unwrap();
+    assert!(edit(&f, "Fakturacia", empty_posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
+    let state = async |expected: &str| {
+        assert_eq!(get(&f, "Zakazka", order).await.data["Stav"], expected);
+        assert_eq!(tracked("Drafts").await.is_some(), matches!(expected, "k" | "fs"));
+    };
+    let day = Cell::Temporal("2031-06-02".into());
+    let set = async |key: &str, value: Cell| {
+        edit(&f, "Zakazka", order, &[(key, value.to_proto().into())]).await
+    };
+    let choose = async |value: &str| {
+        edit(&f, "Fakturacia", posting, &[("Stav", CellWrite::manual(text(value).to_proto()))]).await
+    };
+    state("e").await;
+    let dates = ["Datum_potvrdenia", "Datum_dodania", "Datum_vystavenia", "Datum_splatnosti"];
+    for field in dates.into_iter().chain(["C.Faktury"]) {
+        let value = if field == "C.Faktury" { text("22") } else { day.clone() };
+        assert!(edit(&f, "Fakturacia", posting, &[(field, value.to_proto().into())]).await.is_err());
+    }
+    assert!(choose("s").await.is_err());
+    assert!(choose("Odoslané").await.is_err());
+    assert!(choose("Fakturovať bez eFaktúry").await.unwrap_err().message().contains(dates[1]));
+    for (field, expected) in dates.into_iter().zip(["p", "v", "v"]) {
+        set(field, day.clone()).await.unwrap();
+        state(expected).await;
+    }
+    assert!(set(dates[3], day.clone()).await.unwrap_err().message().contains("C.Faktury"));
+    state("v").await;
+    set("C.Faktury", text("   ")).await.unwrap();
+    assert!(set(dates[3], day.clone()).await.unwrap_err().message().contains("C.Faktury"));
+    state("v").await;
+    set("C.Faktury", text("22")).await.unwrap();
+    set(dates[3], day.clone()).await.unwrap();
+    state("k").await;
+    // The address follows its directory entry. An existing order keeps its copy.
+    let register = async |field: &str, value: &str, expected: &str| {
+        edit_in(&f, "global", "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
+        state("k").await;
+    };
+    register("registration_number", "   ", "false").await;
+    register("registration_number", "00123456", "true").await;
+    register("country_code", "CZ", "false").await;
+    register("country_code", "SK", "true").await;
+    for (address, expected) in [(czech, "f"), (buyer, "k"), (person, "f")] {
+        set("Odberatel", link(address)).await.unwrap();
+        state(expected).await;
+    }
+    // A foreign company with a Slovak establishment can be corrected explicitly.
+    edit(&f, "adresar", czech, &[(flag, CellWrite::manual(Cell::Boolean(true).to_proto()))]).await.unwrap();
+    set("Odberatel", link(czech)).await.unwrap();
+    state("k").await;
+    edit(&f, "adresar", czech, &[(flag, CellWrite::automatic())]).await.unwrap();
+    assert_eq!(get(&f, "adresar", czech).await.data[flag], "false");
+    state("k").await;
+    // The fixture permits a temporarily empty link to exercise both missing inputs.
+    for (value, expected) in [(link(company), "true"), (Cell::Empty, "false"), (link(foreign), "false")] {
+        edit(&f, "adresar", czech, &[("Firma", value.to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "adresar", czech).await.data[flag], expected);
+    }
+    set("Odberatel", link(person)).await.unwrap();
+    state("f").await;
+    edit(&f, "adresar", buyer, &[(flag, CellWrite::manual(Cell::Empty.to_proto()))]).await.unwrap();
+    set("Odberatel", link(buyer)).await.unwrap();
+    state("k").await;
+    assert!(edit(&f, "Fakturacia", posting, &[(flag, Cell::Boolean(false).to_proto().into())]).await.is_err());
+    edit(&f, "Zakazka", order, &[(flag, CellWrite::manual(Cell::Boolean(false).to_proto()))]).await.unwrap();
+    state("f").await;
+    assert!(set("C.Faktury", Cell::Empty).await.is_err());
+    assert!(set("C.Faktury", text("   ")).await.is_err());
+    choose("Zrušiť").await.unwrap();
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Stav"], "Zrušiť");
+    set(dates[3], Cell::Empty).await.unwrap();
+    state("s").await;
+    edit(&f, "Fakturacia", posting, &[("Stav", CellWrite::automatic())]).await.unwrap();
+    state("v").await;
+    for (field, expected) in dates[..3].iter().rev().zip(["v", "p", "e"]) {
+        set(field, Cell::Empty).await.unwrap();
+        state(expected).await;
+        assert!(edit(&f, "Fakturacia", posting, &[(*field, day.to_proto().into())]).await.is_err());
+    }
+    let mut all = dates.map(|key| (key, CellWrite::from(day.to_proto()))).to_vec();
+    all.push((flag, CellWrite::manual(Cell::Boolean(true).to_proto())));
+    edit(&f, "Zakazka", order, &all).await.unwrap();
+    state("k").await;
+    // The pending delivery owns a frozen destination until the provider answers.
+    let (table, draft) = tracked("Drafts").await.unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
+    use crate::tables_data::row_locks;
+    row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, draft, row_locks::RowLockSpec {
+        owner_module: einvoicing::ID.into(), owner_ref: "pending".into(),
+        lock_level: row_locks::RowLockLevel::Frozen, locked_columns: vec![], locked_by: Some(actor),
+        reason: "Sending".into(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    for field in &dates[1..] {
+        assert!(set(field, Cell::Empty).await.is_err());
+    }
+    assert!(choose("Zrušiť").await.is_err());
+    state("k").await;
+    let mut tx = f.api.db.begin().await.unwrap();
+    row_locks::release_row_lock(&mut tx, &source, source.schema_id, table, draft, einvoicing::ID, "pending", Some(actor)).await.unwrap();
+    tx.commit().await.unwrap();
+    let (_, debt) = tracked("Debts").await.unwrap();
+    let payment = f.insert(YEAR, "payments", &[("Debt", link(debt))]).await;
+    let refused = set(dates[3], Cell::Empty).await.unwrap_err();
+    assert!(refused.message().contains("payments") && refused.message().contains(&payment.to_string()), "{refused}");
+    state("k").await;
+    let (table, draft) = tracked("Drafts").await.unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    record_event(&mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
+        table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
+        pool: f.api.db.pool(), at: jiff::Timestamp::now(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    state("fs").await;
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Stav"], "Odoslané");
+    assert!(edit(&f, "Fakturacia", posting, &[("Datum", day.to_proto().into())]).await.is_err());
+
+    use crate::auth::rbac;
+    let db = &f.api.db;
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = 'data:*'")
+        .execute(db).await.unwrap();
+    for table in ["Zakazka", "debts"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read') ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, table)).execute(db).await.unwrap();
+    }
+    rbac::reload(db).await.unwrap();
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, common::proto::kompress::table_definition::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    assert!(!details.tables.iter().any(|table| table.name == "Fakturacia"));
+    let orders = details.tables.iter().find(|table| table.name == "Zakazka").unwrap();
+    assert_eq!(orders.column_behaviors["Stav"].enum_labels["s"], "Zrušiť");
+    assert_eq!(orders.column_behaviors["Stav"].enum_labels["fs"], "Odoslané");
+    // A looked up state has the same names, as long as the person can see where it comes from.
+    let looked_up = |details: &td::GetProfileDetailsResponse| {
+        let table = details.tables.iter().find(|table| table.name == "debts").unwrap();
+        table.column_behaviors["Stav"].enum_labels.clone()
+    };
+    assert_eq!(looked_up(&details), orders.column_behaviors["Stav"].enum_labels);
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1")
+        .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
+    for action in ["read", "update"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2) ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, "Fakturacia")).bind(action).execute(db).await.unwrap();
+    }
+    rbac::reload(db).await.unwrap();
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    assert!(!details.tables.iter().any(|table| table.name == "Zakazka"));
+    assert!(looked_up(&details).is_empty());
+    let writer = details.tables.iter().find(|table| table.name == "Fakturacia").unwrap();
+    let options = &writer.column_behaviors["Stav"].posting_options;
+    assert_eq!(options.len(), 1);
+    assert!(options[0].reserved && options[0].value == "Odoslané");
+    assert!(writer.columns.iter().find(|column| column.name == "Stav").unwrap().ledger_postings.is_empty());
 }

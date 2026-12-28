@@ -499,7 +499,9 @@ pub(crate) async fn verify_import_assertions(
                     ..Default::default()
                 }));
         };
-        let expected = projection_text(expected_cell);
+        let expected = projection_text(&crate::catalog::shared::option_aliases::public_program_cell(
+            &projection.field_type, expected_cell,
+        ));
         let supplied = projection_text(&supplied);
         // A copied link reads as the linked row's display value everywhere a
         // user sees it, so an import may name the row by it, as a link column can.

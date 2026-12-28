@@ -1,0 +1,1259 @@
+use super::*;
+use common::field_type::FieldType::{self, Date, Link, Money, Numeric, Text};
+use common::proto::kompress::{document_data as docs, table_definition as td};
+use common::proto::kompress::document_data::{
+    Document, PrepareDocumentRequest, TextTemplateAttachment, TextTemplateList,
+    document_data_service_server::DocumentDataService,
+};
+use server::auth::{jwt::Claims, rbac};
+use server::db::DatabaseContext;
+use server::documents::grpc::DocumentDataServiceImpl;
+use tonic::{Code, Request, Status};
+
+struct Fixture {
+    db: DatabaseContext,
+    profile: String,
+    writer: uuid::Uuid,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let db = setup_isolated_db().await;
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+        let writer = test_support::data_writer(&db, &profile).await;
+        Self {
+            db,
+            profile,
+            writer,
+        }
+    }
+
+    async fn another_year(&self) -> Self {
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&self.db, &profile, &["documents_text"]).await;
+        Self { db: self.db.clone(), profile, writer: self.writer }
+    }
+
+    async fn table(&self, name: &str, columns: &[(&str, FieldType)]) {
+        let definition = PostTableDefinitionRequest {
+            profile_name: self.profile.clone(),
+            table_name: name.into(),
+            row_display_columns: vec![columns[0].0.into()],
+            columns: columns
+                .iter()
+                .map(|(name, kind)| ColumnDefinition {
+                    name: (*name).into(),
+                    field_type: kind.to_string(),
+                    currency: if kind.is_money() {
+                        "EUR".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        post_table_definition(&self.db, definition).await.unwrap();
+    }
+
+    async fn insert(&self, name: &str, values: &[(&str, Kind)]) -> i64 {
+        insert_source_row(&self.db, &self.profile, name, values)
+            .await
+            .record_id
+    }
+
+    async fn rename(&self, table: &str, old: &str, new: &str) {
+        test_support::set_single_column_alias(&self.db, test_support::SingleColumnAliasChange {
+            profile_name: self.profile.clone(), table_name: table.into(),
+            old_column_name: old.into(), new_column_name: new.into(),
+        }).await.unwrap();
+    }
+
+    // Gives an empty table another name, or takes one of its columns away.
+    async fn redefine(&self, table: &str, new_name: &str, removed: Option<&str>) -> Result<(), Status> {
+        let (revision, column) = sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT t.row_revision, c.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+             LEFT JOIN table_definition_columns c ON c.table_definition_id = t.id AND c.display_name = $3
+             WHERE s.name = $1 AND t.table_name = $2",
+        ).bind(&self.profile).bind(table).bind(removed).fetch_one(&self.db).await.unwrap();
+        server::table_definition::put_table_definition(&self.db, td::PutTableDefinitionRequest {
+            profile_name: self.profile.clone(), table_name: table.into(), new_table_name: new_name.into(),
+            expected_row_version: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
+        }).await.map(|_| ())
+    }
+
+    async fn template(
+        &self,
+        name: &str,
+        source: &str,
+        lists: Vec<TextTemplateList>,
+    ) -> ApplyInvoiceTemplateTableRequest {
+        let template = register_document_template_version(
+            &self.db,
+            DocumentTemplateVersionInput {
+                template_name: name.into(),
+                input_table_name: "Zakazka".into(),
+                format: DocumentFormat::PlainText,
+                source_code: source.into(),
+                renderer_version: common::text_template::VERSION.into(),
+                pdf_layout: None,
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: self.profile.clone(),
+            template_name: template.template_name,
+            template_version_id: template.id,
+            existing_tables: Some(TextTemplateAttachment {
+                root_table: "Zakazka".into(),
+                lists,
+            }),
+            ..Default::default()
+        }
+    }
+
+    async fn open(
+        &self,
+        template: &ApplyInvoiceTemplateTableRequest,
+        record_id: i64,
+    ) -> Result<Document, Status> {
+        let request = self.request(PrepareDocumentRequest {
+            profile_name: self.profile.clone(),
+            template_name: template.template_name.clone(),
+            expected_template_version_id: template.template_version_id,
+            record_id,
+        });
+        let service = DocumentDataServiceImpl {
+            db_pool: self.db.pool().clone(),
+        };
+        Ok(service
+            .get_record_document(request)
+            .await?
+            .into_inner()
+            .document
+            .unwrap())
+    }
+
+    fn request<T>(&self, message: T) -> Request<T> {
+        let mut request = Request::new(message);
+        request.extensions_mut().insert(Claims {
+            sub: self.writer,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        request
+    }
+
+    async fn issue(&self, draft: &Document) -> anyhow::Result<jiff::Timestamp> {
+        finalize_document(
+            &self.db,
+            FinalizeDocumentInput {
+                profile_name: self.profile.clone(),
+                document_run_id: draft.document_id,
+                expected_version_number: draft.version_number,
+            },
+        )
+        .await
+    }
+
+    async fn output(&self, draft: &Document) -> Vec<u8> {
+        server::documents::get_document_output(
+            &self.db,
+            &self.profile,
+            draft.document_id,
+            draft.version_number,
+        )
+        .await
+        .unwrap()
+        .content
+    }
+}
+
+fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
+    TextTemplateList {
+        collection_path: path.into(),
+        table_name: table.into(),
+        parent_link: link.into(),
+    }
+}
+
+fn link(id: i64) -> Kind {
+    Kind::Link(LinkValue { id, version: None })
+}
+
+fn text(value: &str) -> Kind {
+    Kind::Text(value.into())
+}
+
+fn eur(amount: &str) -> Kind {
+    Kind::Money(common::proto::kompress::common::Money {
+        amount: amount.into(),
+        currency: "EUR".into(),
+    })
+}
+
+// The order fields and totals are already saved. The document only reads them.
+async fn saved_orders(f: &Fixture) -> (i64, i64, i64) {
+    post_table_definition(
+        &f.db,
+        PostTableDefinitionRequest {
+            global: true,
+            table_name: "adresar".into(),
+            row_display_columns: vec!["Nazov".into()],
+            columns: [
+                "Nazov", "ICO", "DIC", "IC DPH", "Ulica", "PSC", "Mesto", "Stat",
+            ]
+            .map(|name| ColumnDefinition {
+                name: name.into(),
+                field_type: Text.to_string(),
+                ..Default::default()
+            })
+            .to_vec(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')",
+    )
+    .bind(rbac::table_object("global", "adresar"))
+    .execute(&f.db)
+    .await
+    .unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    f.table("Dodacia_adresa", &[("Nazov", Text)]).await;
+    f.table(
+        "Zakazka",
+        &[
+            ("C.Zakazky", Text),
+            ("C.Faktury", Text),
+            ("ObjObj", Text),
+            ("Obj", Text),
+            ("Datum_dodania", Date),
+            ("Datum_vystavenia", Date),
+            ("Datum_splatnosti", Date),
+            ("Odberatel", Link("adresar".into())),
+            ("Dodacia_adresa", Link("Dodacia_adresa".into())),
+            ("Dodanie Ulica", Text),
+            ("Dodanie PSC", Text),
+            ("Dodanie Mesto", Text),
+            ("Dodanie Stat", Text),
+            ("SPZ", Text),
+            ("Sofer", Text),
+            ("c.OP", Text),
+            ("Spolu bez DPH", Money),
+            ("Spolu DPH", Money),
+            ("Spolu s DPH", Money),
+        ],
+    )
+    .await;
+    f.table("Skladova_karta", &[("C.Karty", Text), ("Tovar", Text)])
+        .await;
+    f.table(
+        "Tovar",
+        &[
+            ("Sarza", Text),
+            ("C.Zakazky", Link("Zakazka".into())),
+            ("C.Karty", Link("Skladova_karta".into())),
+            ("DPH %", Numeric),
+            ("Expiracia", Date),
+            ("Ks v Kart", Text),
+            ("JPC", Money),
+            ("PocetMJ", Numeric),
+        ],
+    )
+    .await;
+    f.table(
+        "DPH_zakazky",
+        &[
+            ("Sadzba", Numeric),
+            ("Zakazka", Link("Zakazka".into())),
+            ("Zaklad", Money),
+            ("DPH", Money),
+        ],
+    )
+    .await;
+    let javor = insert_source_row(
+        &f.db,
+        "global",
+        "adresar",
+        &[
+            ("Nazov", text("Javor, s. r. o.")),
+            ("ICO", text("99875011")),
+            ("DIC", text("2029770021")),
+            ("IC DPH", text("SK2029770021")),
+            ("Ulica", text("Brezova 7")),
+            ("PSC", text("94901")),
+            ("Mesto", text("Nitra")),
+            ("Stat", text("SK")),
+        ],
+    )
+    .await;
+    let buk = insert_source_row(
+        &f.db,
+        "global",
+        "adresar",
+        &[
+            ("Nazov", text("Buk, s. r. o.")),
+            ("ICO", text("99875012")),
+            ("DIC", text("99875012")),
+            ("IC DPH", text("CZ99875012")),
+            ("Ulica", text("Lipova 12")),
+            ("PSC", text("60200")),
+            ("Mesto", text("Brno")),
+            ("Stat", text("CZ")),
+        ],
+    )
+    .await;
+    let place = f
+        .insert("Dodacia_adresa", &[("Nazov", text("Sklad Sever"))])
+        .await;
+    let domestic = f
+        .insert(
+            "Zakazka",
+            &[
+                ("C.Zakazky", text("2508")),
+                ("C.Faktury", text("1508")),
+                ("Odberatel", link(javor.record_id)),
+                ("ObjObj", text("OBJ")),
+                ("Obj", text("4708")),
+                ("Datum_dodania", Kind::Temporal("2027-01-20".into())),
+                ("Datum_vystavenia", Kind::Temporal("2027-01-22".into())),
+                ("Datum_splatnosti", Kind::Temporal("2027-02-05".into())),
+                ("Spolu bez DPH", eur("329.7")),
+                ("Spolu DPH", eur("70.49")),
+                ("Spolu s DPH", eur("400.19")),
+            ],
+        )
+        .await;
+    let eu = f
+        .insert(
+            "Zakazka",
+            &[
+                ("C.Zakazky", text("2509")),
+                ("C.Faktury", text("1509")),
+                ("Odberatel", link(buk.record_id)),
+                ("ObjObj", text("OBJ")),
+                ("Obj", text("4709")),
+                ("Datum_dodania", Kind::Temporal("2027-01-20".into())),
+                ("Datum_vystavenia", Kind::Temporal("2027-01-22".into())),
+                ("Datum_splatnosti", Kind::Temporal("2027-02-05".into())),
+                ("Spolu bez DPH", eur("551")),
+                ("Spolu DPH", eur("0")),
+                ("Spolu s DPH", eur("551")),
+                ("Dodacia_adresa", link(place)),
+                ("Dodanie Ulica", text("Skladni 5")),
+                ("Dodanie PSC", text("77900")),
+                ("Dodanie Mesto", text("Olomouc")),
+                ("Dodanie Stat", text("CZ")),
+                ("SPZ", text("BA123XY")),
+                ("Sofer", text("Jan Novy")),
+                ("c.OP", text("AB123456")),
+            ],
+        )
+        .await;
+    for (order, rate, base, tax) in [
+        (domestic, "23", "300", "69"),
+        (eu, "0", "551", "0"),
+        (domestic, "5", "29.7", "1.49"),
+    ] {
+        f.insert(
+            "DPH_zakazky",
+            &[
+                ("Zakazka", link(order)),
+                ("Sadzba", Kind::Decimal(rate.into())),
+                ("Zaklad", eur(base)),
+                ("DPH", eur(tax)),
+            ],
+        )
+        .await;
+    }
+    let card = async |code: &str, product: &str| {
+        f.insert(
+            "Skladova_karta",
+            &[("C.Karty", text(code)), ("Tovar", text(product))],
+        )
+        .await
+    };
+    let chair = card(
+        "501",
+        "Jedalenska stolicka z masivneho duboveho dreva s calunenym sedadlom",
+    )
+    .await;
+    let book = card("502", "Kniha o dreve").await;
+    let desk = card("503", "Dubovy stol").await;
+    for (order, product, rate, batch, expiry, pack, price) in [
+        (domestic, chair, "23", "A15", "2029-03-31", "4", "150"),
+        (eu, desk, "0", "C37", "2028-07-15", "2", "275.5"),
+    ] {
+        f.insert(
+            "Tovar",
+            &[
+                ("C.Zakazky", link(order)),
+                ("C.Karty", link(product)),
+                ("DPH %", Kind::Decimal(rate.into())),
+                ("Sarza", text(batch)),
+                ("Expiracia", Kind::Temporal(expiry.into())),
+                ("Ks v Kart", text(pack)),
+                ("JPC", eur(price)),
+                ("PocetMJ", Kind::Decimal("2".into())),
+            ],
+        )
+        .await;
+    }
+
+    (domestic, eu, book)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn both_invoice_files_print_existing_orders_2508_and_2509_exactly() {
+    let f = Fixture::new().await;
+    let (domestic, eu, book) = saved_orders(&f).await;
+
+    // Attaching must not change the table family, column ownership or schema revision.
+    let catalog = async || {
+        sqlx::query_as::<_, (i64, i64, Option<i64>, bool)>(
+            "SELECT t.id, t.row_revision, t.root_table_definition_id, c.invoice_template_managed
+             FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id
+             JOIN schemas s ON s.id = t.schema_id
+             WHERE s.name = $1 OR t.is_global ORDER BY t.id, c.id",
+        ).bind(&f.profile).fetch_all(&f.db).await.unwrap()
+    };
+    let before = catalog().await;
+    let lists = vec![
+        list("items[]", "Tovar", "C.Zakazky"),
+        list("rates[]", "DPH_zakazky", "Zakazka"),
+    ];
+    let invoice = f
+        .template("faktura", include_str!("faktura.txt"), lists.clone())
+        .await;
+    let invoice_eu = f
+        .template("faktura_eu", include_str!("faktura_eu.txt"), lists)
+        .await;
+    for request in [&invoice, &invoice_eu] {
+        let result = apply_invoice_template_table(&f.db, request.clone())
+            .await
+            .unwrap();
+        assert!(result.tables.is_empty());
+    }
+    assert_eq!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_eq!(catalog().await, before);
+    let first = f.open(&invoice, domestic).await.unwrap();
+
+    // A second line arrived while the first preview was open.
+    f.insert(
+        "Tovar",
+        &[
+            ("C.Zakazky", link(domestic)),
+            ("C.Karty", link(book)),
+            ("DPH %", Kind::Decimal("5".into())),
+            ("Sarza", text("B26")),
+            ("Ks v Kart", text("12")),
+            ("JPC", eur("9.9")),
+            ("PocetMJ", Kind::Decimal("3".into())),
+        ],
+    )
+    .await;
+    let stale = f.issue(&first).await.unwrap_err();
+    assert_eq!(
+        stale.downcast_ref::<Status>().unwrap().code(),
+        Code::Aborted
+    );
+    let revised = f.open(&invoice, domestic).await.unwrap();
+    assert_eq!(revised.document_id, first.document_id);
+    assert!(revised.version_number > first.version_number);
+    f.issue(&revised).await.unwrap();
+    let european = f.open(&invoice_eu, eu).await.unwrap();
+    f.issue(&european).await.unwrap();
+    assert_eq!(
+        f.output(&revised).await,
+        include_bytes!("printed_faktura_2508.txt")
+    );
+    assert_eq!(
+        f.output(&european).await,
+        include_bytes!("printed_faktura_eu_2509.txt")
+    );
+
+    edit_source(&f.db, &revised.source_records[0], "Obj", "changed").await;
+    apply_invoice_template_table(
+        &f.db,
+        ApplyInvoiceTemplateTableRequest {
+            existing_tables: None,
+            detach: true,
+            ..invoice
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.output(&revised).await,
+        include_bytes!("printed_faktura_2508.txt")
+    );
+}
+
+const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items }}";
+
+#[tokio::test]
+#[serial_test::serial]
+async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_again() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let order = f.insert("Zakazka", &[("Number", text("2507"))]).await;
+    let template = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let draft = f.open(&template, order).await.unwrap();
+    edit_source(&f.db, &draft.source_records[0], "Number", "2508").await;
+    let first = f.open(&template, order).await.unwrap();
+    f.issue(&first).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template.clone()
+    }).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let revision = docs::DocumentRevisionRequest {
+        profile_name: f.profile.clone(), document_id: first.document_id, expected_version_number: first.version_number,
+    };
+    let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(revision.clone()), apply_template_version_id: None,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    let printed = service.get_document_output(f.request(revision.clone())).await.unwrap().into_inner();
+    assert_eq!(printed.content, b"2508");
+    let earlier = service.get_document_version(f.request(docs::GetDocumentVersionRequest {
+        profile_name: f.profile.clone(), document_id: draft.document_id, version_number: draft.version_number,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(earlier.state(), docs::DocumentState::Draft);
+    assert!(earlier.data_json.contains("2507"));
+    let text_of_draft = service.get_document_template_version(f.request(docs::GetDocumentTemplateVersionRequest {
+        profile_name: f.profile.clone(), document_id: draft.document_id,
+        version_number: draft.version_number, template_version_id: draft.template_version_id,
+    })).await.unwrap().into_inner().template_version;
+    assert!(text_of_draft.is_some());
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let next = f.insert("Zakazka", &[("Number", text("2509"))]).await;
+    let preview = f.open(&template, next).await.unwrap();
+    assert_eq!(preview.template_version_id, template.template_version_id);
+
+    // Attach a changed file after another detach. The issue still has its old version.
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    let changed = f.template("invoice", "No. {{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, changed.clone()).await.unwrap();
+    let draft = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(revision), apply_template_version_id: Some(changed.template_version_id),
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(draft.state(), docs::DocumentState::Draft);
+    assert_eq!(draft.template_version_id, changed.template_version_id);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reader_can_open_and_refresh_the_first_preview_but_cannot_issue_it() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action <> 'read'")
+        .execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let first = f.open(&template, order).await.unwrap();
+    f.insert("Tovar", &[("Name", text("Book")), ("Order", link(order))]).await;
+    let revised = f.open(&template, order).await.unwrap();
+    assert_eq!(first.document_id, revised.document_id);
+    assert!(revised.version_number > first.version_number);
+    assert!(revised.data_json.contains("Book"));
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let error = service.finalize_document(f.request(docs::FinalizeDocumentRequest {
+        revision: Some(docs::DocumentRevisionRequest {
+            profile_name: f.profile.clone(), document_id: revised.document_id, expected_version_number: revised.version_number,
+        }),
+        ..Default::default()
+    })).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen() {
+    let f = Fixture::new().await;
+    f.table("Company", &[("Name", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Firma", Link("Company".into()))]).await;
+    f.table("Stock", &[("Tovar", Text)]).await;
+    let projected = |name: &str, link: &str, target: &str| vec![
+        ColumnDefinition { name: link.into(), field_type: Link(target.into()).to_string(), ..Default::default() },
+        ColumnDefinition {
+            name: name.into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: link.into(), source_column: name.into(), mode: td::LinkMode::Lookup as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    let mut goods = projected("Tovar", "C.Karty", "Stock");
+    goods.push(ColumnDefinition { name: "Order".into(), field_type: Link("Zakazka".into()).to_string(), ..Default::default() });
+    for (table, columns) in [("Zakazka", projected("Firma", "Customer", "Buyer")), ("Tovar", goods)] {
+        post_table_definition(&f.db, PostTableDefinitionRequest {
+            profile_name: f.profile.clone(), table_name: table.into(), row_display_columns: vec![columns[1].name.clone()],
+            columns, ..Default::default()
+        }).await.unwrap();
+    }
+    let company = f.insert("Company", &[("Name", text("ABC"))]).await;
+    let buyer = f.insert("Buyer", &[("Name", text("Shop")), ("Firma", link(company))]).await;
+    let product = f.insert("Stock", &[("Tovar", text("Book"))]).await;
+    let order = f.insert("Zakazka", &[("Customer", link(buyer))]).await;
+    f.insert("Tovar", &[("Order", link(order)), ("C.Karty", link(product))]).await;
+    // The projected company is itself a link, so the paper would show only its number.
+    let number = f.template("invoice", "{{ Zakazka.Firma }}", vec![]).await;
+    let error = apply_invoice_template_table(&f.db, number).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-input-link");
+    let template = f.template("invoice",
+        "{{ Zakazka.Customer.Name }} {{ Zakazka.Firma.Name }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
+        vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Stock")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    assert_eq!(f.open(&template, order).await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action = 'deny_read'")
+        .execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let first = f.open(&template, order).await.unwrap();
+    let stock = first.source_records.iter().find(|source| source.table_name == "Stock").unwrap();
+    edit_source(&f.db, stock, "Tovar", "Paper").await;
+    f.rename("Buyer", "Firma", "Owner").await;
+    f.rename("Company", "Name", "Title").await;
+    let updated = f.open(&template, order).await.unwrap();
+    assert!(updated.version_number > first.version_number);
+    f.issue(&updated).await.unwrap();
+    edit_source(&f.db, stock, "Tovar", "Pen").await;
+    let owner = updated.source_records.iter().find(|source| source.table_name == "Company").unwrap();
+    edit_source(&f.db, owner, "Title", "XYZ").await;
+    assert_eq!(f.output(&updated).await, b"Shop ABC Paper");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_the_plan() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("First", Link("Zakazka".into())), ("Second", Link("Zakazka".into()))]).await;
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    f.insert("Tovar", &[("Name", text("Book")), ("Second", link(order))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Second")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    test_support::set_single_column_alias(&f.db, test_support::SingleColumnAliasChange {
+        profile_name: f.profile.clone(), table_name: "Tovar".into(),
+        old_column_name: "Second".into(), new_column_name: "Order".into(),
+    }).await.unwrap();
+    let preview = f.open(&template, order).await.unwrap();
+    assert!(preview.data_json.contains("Book"));
+    let exported = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![],
+    }).await.unwrap();
+    let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    let templates = &mut blueprint["profile"]["documents_text"];
+    assert_eq!(templates["templates"][0]["source_code"], LINES);
+    let link = &mut templates["enabled_templates"][0]["existing_tables"]["lists"][0]["parent_link"];
+    assert_eq!(*link, "Order");
+    *link = json!("First");
+    let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: f.profile.clone(), blueprint_json: blueprint.to_string(), keep_existing_tables: vec![],
+    }).await.unwrap();
+    assert!(!plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("/enabled-template/invoice")));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprint() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let source = [LINES, "{{ Zakazka.Customer.Country.Code }}"].join(" ");
+    let template = f.template("invoice", &source, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    for (table, old, new) in [
+        ("Zakazka", "Number", "Label"), ("Tovar", "Name", "Goods"), ("Buyer", "Country", "Land"), ("Country", "Code", "Short"),
+    ] {
+        f.rename(table, old, new).await;
+    }
+
+    // Only the page setup of the same text changes. Its old names are not looked up again.
+    let layout = common::text_pdf::TextPdfLayout {
+        margin_top_mm: 11, margin_bottom_mm: 11, margin_left_mm: 20, margin_right_mm: 20, ..Default::default()
+    };
+    let revision = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "invoice".into(), input_table_name: "Zakazka".into(), format: DocumentFormat::PlainText,
+        source_code: source, renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: Some(layout.clone()), created_by: None,
+    }).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        template_version_id: revision.id, existing_tables: None, ..template
+    }).await.unwrap();
+
+    let copied = unique_profile_name();
+    let copy = async |tables: &[&str]| server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
+        source_profile_name: f.profile.clone(), target_profile_name: copied.clone(),
+        table_names: tables.iter().map(|table| table.to_string()).collect(),
+    }).await;
+    let error = copy(&["Zakazka", "Buyer", "Country"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-31871f2ef07c");
+    copy(&[]).await.unwrap();
+    let blueprint_json = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![],
+    }).await.unwrap().blueprint_json;
+    let imported = unique_profile_name();
+    let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), blueprint_json: blueprint_json.clone(), keep_existing_tables: vec![],
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+    }, f.writer).await.unwrap();
+
+    for year in [copied, imported] {
+        let enabled = list_enabled_document_templates(&f.db, &year).await.unwrap();
+        assert_eq!(enabled[0].pdf_layout.as_ref(), Some(&layout));
+        let columns = sqlx::query_as::<_, (String, String)>(
+            "SELECT b.field_path, c.display_name FROM doc_bindings b JOIN schemas s ON s.id = b.schema_id
+             JOIN table_definition_columns c
+               ON c.id = COALESCE(b.later_column_ids[1], b.source_column_definition_id, b.column_definition_id)
+             JOIN table_definitions t ON t.id = c.table_definition_id AND t.schema_id = s.id
+             WHERE s.name = $1 ORDER BY b.field_path COLLATE \"C\"",
+        ).bind(&year).fetch_all(&f.db).await.unwrap();
+        assert_eq!(columns, [
+            ("Zakazka.Customer.Country.Code", "Short"), ("Zakazka.Number", "Label"), ("items[].Tovar.Name", "Goods"),
+        ].map(|(field, column)| (field.to_owned(), column.to_owned())));
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_copied_template_reads_the_tables_a_year_already_had_by_column_name() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text), ("Name", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let source = [LINES, "{{ Zakazka.Customer.Name }}{{ Zakazka.Customer.Country.Code }}"].join(" ");
+    let template = f.template("invoice", &source, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template).await.unwrap();
+    let copy = async |year: &Fixture, tables: &[&str]| server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
+        source_profile_name: f.profile.clone(), target_profile_name: year.profile.clone(),
+        table_names: tables.iter().map(|table| table.to_string()).collect(),
+    }).await;
+
+    // The same columns were created in another order here.
+    let year = f.another_year().await;
+    year.table("Country", &[("Name", Text), ("Code", Text)]).await;
+    year.table("Buyer", &[("Country", Link("Country".into())), ("Name", Text)]).await;
+    copy(&year, &["Zakazka", "Tovar"]).await.unwrap();
+    let columns = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT b.field_path, first.display_name, last.display_name FROM doc_bindings b
+         JOIN schemas s ON s.id = b.schema_id
+         JOIN table_definition_columns first ON first.id = COALESCE(b.source_column_definition_id, b.column_definition_id)
+         JOIN table_definition_columns last
+           ON last.id = COALESCE(b.later_column_ids[1], b.source_column_definition_id, b.column_definition_id)
+         WHERE s.name = $1 ORDER BY b.field_path COLLATE \"C\"",
+    ).bind(&year.profile).fetch_all(&f.db).await.unwrap();
+    assert_eq!(columns, [
+        ("Zakazka.Customer.Country.Code", "Country", "Code"), ("Zakazka.Customer.Name", "Name", "Name"),
+        ("Zakazka.Number", "Number", "Number"), ("items[].Tovar.Name", "Name", "Name"),
+    ].map(|(field, first, last)| (field.to_owned(), first.to_owned(), last.to_owned())));
+
+    let lacking = f.another_year().await;
+    lacking.table("Country", &[("Name", Text)]).await;
+    lacking.table("Buyer", &[("Country", Link("Country".into())), ("Name", Text)]).await;
+    let error = copy(&lacking, &["Zakazka", "Tovar"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-copy-column");
+    assert!(error.message().contains("Country") && error.message().contains("Code"));
+
+    // Goods the year already had do not belong to the copied orders.
+    let goods = f.another_year().await;
+    goods.table("Tovar", &[("Name", Text), ("Order", Text)]).await;
+    let error = copy(&goods, &["Zakazka", "Buyer", "Country"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-list-link");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_single_exported_table_is_imported_with_or_without_its_template() {
+    let f = Fixture::new().await;
+    let year = f.another_year().await;
+    for target in [&f, &year] {
+        target.table("Zakazka", &[("Number", Text)]).await;
+    }
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let invoice = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, invoice).await.unwrap();
+    let label = year.template("label", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&year.db, label).await.unwrap();
+
+    let export = async |table: &str| server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![table.into()],
+    }).await.unwrap().blueprint_json;
+    let plan = async |target: &str, blueprint_json: String| server::table_definition::plan_profile_blueprint_import(
+        &f.db, td::PlanProfileBlueprintImportRequest {
+            target_profile_name: target.into(), blueprint_json, keep_existing_tables: vec![],
+        },
+    ).await.unwrap();
+    // The goods leave the template of the order out, the order takes the goods along.
+    for (table, templates) in [("Tovar", vec!["label"]), ("Zakazka", vec!["invoice", "label"])] {
+        let blueprint_json = export(table).await;
+        let plan = plan(&year.profile, blueprint_json.clone()).await;
+        assert!(plan.can_import, "{:?}", plan.actions);
+        server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
+            target_profile_name: year.profile.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+        }, f.writer).await.unwrap();
+        let mut enabled = list_enabled_document_templates(&f.db, &year.profile).await.unwrap()
+            .into_iter().map(|template| template.template_name).collect::<Vec<_>>();
+        enabled.sort();
+        assert_eq!(enabled, templates);
+    }
+
+    // The review already refuses a file without the list table.
+    let mut lacking: serde_json::Value = serde_json::from_str(&export("Zakazka").await).unwrap();
+    lacking["tables"].as_array_mut().unwrap().retain(|table| table["name"] != "Tovar");
+    assert!(!plan(&unique_profile_name(), lacking.to_string()).await.can_import);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    let first = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    let second = f.insert("Zakazka", &[("Number", text("2509"))]).await;
+    let invoice = f.template("invoice", "{{ Zakazka.Number }}{{ Zakazka.Customer.Country.Code }}", vec![]).await;
+    let label = f.template("label", "{{ Zakazka.Number }}", vec![]).await;
+    for template in [&invoice, &label] {
+        apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    }
+    let issued = f.open(&invoice, first).await.unwrap();
+    f.issue(&issued).await.unwrap();
+    f.open(&invoice, second).await.unwrap();
+    let other = f.open(&label, second).await.unwrap();
+
+    // Removing a used column is refused, so make its catalogue entry disappear directly.
+    sqlx::query("UPDATE doc_bindings SET later_column_ids = '{0}' WHERE field_path = 'Zakazka.Customer.Country.Code'")
+        .execute(&f.db).await.unwrap();
+    let error = f.open(&invoice, second).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-lost-column");
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let mut listed = service.get_documents(f.request(docs::GetDocumentsRequest {
+        profile_name: f.profile.clone(), ..Default::default()
+    })).await.unwrap().into_inner().documents.iter().map(|document| document.document_id).collect::<Vec<_>>();
+    listed.sort();
+    assert_eq!(listed, [issued.document_id, other.document_id]);
+    let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(docs::DocumentRevisionRequest {
+            profile_name: f.profile.clone(), document_id: issued.document_id, expected_version_number: issued.version_number,
+        }),
+        apply_template_version_id: None,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    assert_eq!(f.output(&issued).await, b"2508");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Label", Text), ("Number", Text), ("Note", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let remove = async |table: &str, column: &str| f.redefine(table, table, Some(column)).await;
+    for (table, column) in [("Zakazka", "Number"), ("Tovar", "Order")] {
+        let error = remove(table, column).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-column-in-use");
+        assert!(error.message().contains("invoice"));
+    }
+    remove("Zakazka", "Note").await.unwrap();
+
+    // A profile can already have lost its columns before they were protected.
+    sqlx::query(r#"UPDATE active_templates SET existing_tables = '[{"collection_path":"items[]","link_column_id":0}]'"#)
+        .execute(&f.db).await.unwrap();
+    sqlx::query("DELETE FROM doc_bindings WHERE field_path = 'Zakazka.Number'").execute(&f.db).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let listed = service.list_enabled_document_templates(f.request(docs::ListEnabledDocumentTemplatesRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner().templates;
+    assert_eq!(listed[0].template_name, "invoice");
+    assert_eq!(listed[0].lost_fields, ["Zakazka.Number", "items[]"]);
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    remove("Tovar", "Order").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_new_column_with_an_old_name_from_the_text_can_be_removed() {
+    let f = Fixture::new().await;
+    f.table("Buyer", &[("Name", Text)]).await;
+    post_table_definition(&f.db, PostTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "Zakazka".into(), row_display_columns: vec!["Number".into()],
+        columns: vec![
+            ColumnDefinition { name: "Number".into(), field_type: Text.to_string(), ..Default::default() },
+            ColumnDefinition { name: "Customer".into(), field_type: Link("Buyer".into()).to_string(), ..Default::default() },
+            ColumnDefinition {
+                name: "Name".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Customer".into(), source_column: "Name".into(), mode: td::LinkMode::Lookup as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let template = f.template("invoice", "{{ Zakazka.Customer.Name }} {{ Zakazka.Name }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template).await.unwrap();
+    // The text names the shown column, which reads the link of the template.
+    let error = f.redefine("Zakazka", "Zakazka", Some("Name")).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-column-in-use");
+
+    f.rename("Zakazka", "Customer", "Client").await;
+    f.rename("Zakazka", "Name", "Label").await;
+    let text_column = |name: &str| ColumnDefinition { name: name.into(), field_type: Text.to_string(), ..Default::default() };
+    server::table_definition::add_table_columns(&f.db, td::AddTableColumnsRequest {
+        profile_name: f.profile.clone(), table_name: "Zakazka".into(),
+        columns: vec![text_column("Customer"), text_column("Name")], ..Default::default()
+    }).await.unwrap();
+    for column in ["Customer", "Name"] {
+        f.redefine("Zakazka", "Zakazka", Some(column)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_main_table_is_renamed_only_after_the_template_is_detached() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    f.redefine("Tovar", "Goods", None).await.unwrap();
+    let error = f.redefine("Zakazka", "Objednavka", None).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-table-in-use");
+    assert!(error.message().contains("Zakazka") && error.message().contains("invoice"));
+    assert_eq!(list_enabled_document_templates(&f.db, &f.profile).await.unwrap().len(), 1);
+
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    f.redefine("Zakazka", "Objednavka", None).await.unwrap();
+    // A template name belongs to one table name, so the new text gets its own.
+    let input = |name: &str| DocumentTemplateVersionInput {
+        template_name: name.into(), input_table_name: "Objednavka".into(), format: DocumentFormat::PlainText,
+        source_code: "{{ Objednavka.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None, created_by: None,
+    };
+    assert!(register_document_template_version(&f.db, input("invoice")).await.is_err());
+    let renamed = register_document_template_version(&f.db, input("order")).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: "order".into(), template_version_id: renamed.id,
+        existing_tables: Some(TextTemplateAttachment { root_table: "Objednavka".into(), lists: vec![] }),
+        ..Default::default()
+    }).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn attached_field_follows_each_link_from_the_bound_table() {
+    let f = Fixture::new().await;
+    f.table("Countries", &[("C.Name", Text)]).await;
+    f.table(
+        "Buyer",
+        &[("Name", Text), ("Country", Link("Countries".into()))],
+    )
+    .await;
+    f.table(
+        "Zakazka",
+        &[("Number", Text), ("Customer", Link("Buyer".into()))],
+    )
+    .await;
+    let country = f
+        .insert("Countries", &[("C.Name", text("Slovensko"))])
+        .await;
+    let buyer = f
+        .insert(
+            "Buyer",
+            &[("Name", text("ABC")), ("Country", link(country))],
+        )
+        .await;
+    let order = f
+        .insert(
+            "Zakazka",
+            &[("Number", text("15")), ("Customer", link(buyer))],
+        )
+        .await;
+    let bad = f
+        .template("invoice", "{{ Zakazka.Customer.Country.Missing }}", vec![])
+        .await;
+    assert_eq!(
+        apply_invoice_template_table(&f.db, bad)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    let invoice = f
+        .template(
+            "invoice",
+            r#"{{ Zakazka.Customer.Country."C.Name" }}"#,
+            vec![],
+        )
+        .await;
+    apply_invoice_template_table(&f.db, invoice.clone())
+        .await
+        .unwrap();
+    let draft = f.open(&invoice, order).await.unwrap();
+    let data: serde_json::Value = serde_json::from_str(&draft.data_json).unwrap();
+    assert_eq!(
+        data["Zakazka"]["Customer"]["Country"]["C.Name"],
+        "Slovensko"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn list_without_a_link_cannot_be_attached() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Text)]).await;
+    let request = f
+        .template("invoice", LINES, vec![list("items[]", "Tovar", "Order")])
+        .await;
+    let error = apply_invoice_template_table(&f.db, request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(
+        error.metadata().get("kompress-message-key").unwrap(),
+        "server-document-list-link"
+    );
+    for invalid in [
+        "{{ Zakazka.Number }} {{ Tovar.Name }}",
+        "{{ Zakazka.Missing }}",
+        "{{ Zakazka.Number.Name }}",
+        "{{ Zakazka.Number }} {{ #items }}hello{{ /items }}",
+    ] {
+        let request = f.template("invoice", invalid, vec![]).await;
+        assert_eq!(
+            apply_invoice_template_table(&f.db, request)
+                .await
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+    }
+    assert!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn two_links_require_a_choice_and_keep_it_after_a_layout_change() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table(
+        "Tovar",
+        &[
+            ("Name", Text),
+            ("First", Link("Zakazka".into())),
+            ("Second", Link("Zakazka".into())),
+        ],
+    )
+    .await;
+    let a = f.insert("Zakazka", &[("Number", text("A"))]).await;
+    let b = f.insert("Zakazka", &[("Number", text("B"))]).await;
+    f.insert(
+        "Tovar",
+        &[
+            ("Name", text("Book")),
+            ("First", link(a)),
+            ("Second", link(b)),
+        ],
+    )
+    .await;
+    let mut request = f
+        .template("invoice", LINES, vec![list("items[]", "Tovar", "")])
+        .await;
+    assert!(
+        apply_invoice_template_table(&f.db, request.clone())
+            .await
+            .is_err()
+    );
+    request.existing_tables.as_mut().unwrap().lists[0].parent_link = "Second".into();
+    apply_invoice_template_table(&f.db, request.clone())
+        .await
+        .unwrap();
+    let data = async |template: &ApplyInvoiceTemplateTableRequest, id| {
+        let doc = f.open(template, id).await.unwrap();
+        serde_json::from_str::<serde_json::Value>(&doc.data_json).unwrap()
+    };
+    assert_eq!(data(&request, a).await["items"], json!([]));
+    let mut revision = f
+        .template("invoice", &format!("Invoice {LINES}"), vec![])
+        .await;
+    revision.existing_tables = None;
+    apply_invoice_template_table(&f.db, revision.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        data(&revision, b).await["items"],
+        json!([{"Tovar": {"Name": "Book"}}])
+    );
+    let updated = f
+        .template(
+            "invoice",
+            &[LINES, "{{ #other }}{{ Tovar.Name }}{{ /other }}"].join(" "),
+            vec![
+                list("items[]", "Tovar", "Second"),
+                list("other[]", "Tovar", "First"),
+            ],
+        )
+        .await;
+    apply_invoice_template_table(&f.db, updated.clone())
+        .await
+        .unwrap();
+    let c = f.insert("Zakazka", &[("Number", text("C"))]).await;
+    f.insert("Tovar", &[("Name", text("Chair")), ("First", link(c))])
+        .await;
+    let changed = data(&updated, c).await;
+    assert_eq!(changed["items"], json!([]));
+    assert_eq!(changed["other"], json!([{"Tovar": {"Name": "Chair"}}]));
+    apply_invoice_template_table(
+        &f.db,
+        ApplyInvoiceTemplateTableRequest {
+            existing_tables: None,
+            detach: true,
+            ..updated
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        list_enabled_document_templates(&f.db, &f.profile)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let saved = server::tables_data::get_table_data(
+        &f.db,
+        common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(),
+            table_name: "Zakazka".into(),
+            id: b,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.data["Number"], "B");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_list() {
+    let f = Fixture::new().await;
+    f.table("Buyer", &[("Name", Text)]).await;
+    f.table(
+        "Zakazka",
+        &[
+            ("Number", Text),
+            ("Customer", Link("Buyer".into())),
+            ("Issued", Date),
+        ],
+    )
+    .await;
+    f.table(
+        "Tovar",
+        &[("Name", Text), ("Order", Link("Zakazka".into()))],
+    )
+    .await;
+    let source = [LINES, "{{ Zakazka.Customer.Name }} {{ Zakazka.Issued }}"].join(" ");
+    let invoice = f
+        .template("invoice", &source, vec![list("items[]", "Tovar", "Order")])
+        .await;
+    apply_invoice_template_table(&f.db, invoice.clone())
+        .await
+        .unwrap();
+    let order = f
+        .insert("Zakazka", &[("Number", Kind::Empty(Default::default()))])
+        .await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Tovar")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    assert_eq!(
+        f.open(&invoice, order).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+    let docs = server::documents::list_documents(&f.db, &f.profile, None, None, None, None, 10)
+        .await
+        .unwrap();
+    assert!(docs.is_empty());
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'row_writer' AND action = 'deny_read'")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    let preview = f.open(&invoice, order).await.unwrap();
+    let data: serde_json::Value = serde_json::from_str(&preview.data_json).unwrap();
+    assert_eq!(
+        data,
+        json!({"Zakazka": {"Number": "", "Customer": {"Name": ""}, "Issued": ""}, "items": []})
+    );
+    // The empty customer has no entry in source_records. A saved draft still
+    // requires the right to read its table, including on direct and list reads.
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Buyer")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    use common::proto::kompress::document_data::{GetDocumentRequest, GetDocumentsRequest};
+    let service = DocumentDataServiceImpl {
+        db_pool: f.db.pool().clone(),
+    };
+    let denied = service
+        .get_document(f.request(GetDocumentRequest {
+            profile_name: f.profile.clone(),
+            document_id: preview.document_id,
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    let docs = service
+        .get_documents(f.request(GetDocumentsRequest {
+            profile_name: f.profile.clone(),
+            ..Default::default()
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(docs.documents.is_empty());
+}

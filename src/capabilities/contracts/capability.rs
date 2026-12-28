@@ -391,6 +391,15 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Stored posting values that only this module may set.
+    async fn reserved_postings(
+        &self,
+        _connection: &mut PgConnection,
+        _schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
+    }
+
     /// The table where a user can change the value held by this module's lock.
     async fn column_lock_source(
         &self,
@@ -398,6 +407,15 @@ pub(crate) trait Capability {
         _lock: &crate::tables_data::row_locks::RowLockRecord,
     ) -> Result<Option<i64>, Status> {
         Ok(None)
+    }
+
+    /// Where a user fills in the values this module's lock keeps blank.
+    async fn column_lock_inputs(
+        &self,
+        _connection: &mut PgConnection,
+        _lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        Ok(Vec::new())
     }
 
     /// Suggested text columns for review labels when the table has no display columns.
@@ -427,6 +445,16 @@ pub(crate) trait Capability {
         _columns: &BTreeSet<(i64, String)>,
     ) -> Result<Vec<(i64, String)>, Status> {
         Ok(Vec::new())
+    }
+
+    /// What the module makes by itself in one table, and which of `_rows` it made.
+    async fn made_rows(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+        _rows: &[i64],
+    ) -> Result<super::MadeRows, Status> {
+        Ok(super::MadeRows::default())
     }
 
     async fn record_event(

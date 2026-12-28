@@ -6,6 +6,8 @@ CREATE TABLE active_templates (
     template_name TEXT NOT NULL,
     input_table_name TEXT NOT NULL,
     root_table_definition_id BIGINT NOT NULL,
+    -- For existing tables, keep each list's path and parent link column ID.
+    existing_tables JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
     FOREIGN KEY (root_table_definition_id, schema_id)
@@ -15,6 +17,16 @@ CREATE TABLE active_templates (
 
 CREATE UNIQUE INDEX enabled_document_templates_name
     ON active_templates (schema_id, lower(btrim(template_name)));
+
+-- Identity stays with the profile attachment across layout revisions.
+CREATE TABLE doc_issue_rules (
+    enabled_id BIGINT PRIMARY KEY REFERENCES active_templates(id) ON DELETE CASCADE,
+    state_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    link_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    posting_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    when_state TEXT NOT NULL,
+    final_state TEXT NOT NULL
+);
 
 CREATE FUNCTION protect_shared_enabled_document_template()
 RETURNS TRIGGER
@@ -29,6 +41,9 @@ DECLARE
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        IF OLD.existing_tables IS NOT NULL THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
     END IF;
     SELECT template_name, input_table_name
@@ -58,6 +73,7 @@ BEGIN
         NEW.template_name,
         NEW.input_table_name,
         NEW.root_table_definition_id,
+        NEW.existing_tables IS NULL,
         NEW.deleted,
         NEW.created_at
     ) IS DISTINCT FROM ROW(
@@ -67,6 +83,7 @@ BEGIN
         OLD.template_name,
         OLD.input_table_name,
         OLD.root_table_definition_id,
+        OLD.existing_tables IS NULL,
         OLD.deleted,
         OLD.created_at
     ) THEN
@@ -198,6 +215,8 @@ CREATE TABLE doc_bindings (
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     source_table_definition_id BIGINT,
     source_column_definition_id BIGINT,
+    -- A longer name goes on through these columns, each one in the table that the previous one links to.
+    later_column_ids BIGINT[] NOT NULL DEFAULT '{}',
     module_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT document_template_bindings_source_pair CHECK (

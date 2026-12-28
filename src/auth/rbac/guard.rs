@@ -220,8 +220,8 @@ pub async fn visible_table_definitions(
 
 /// A stream, like a row read, requires read permission on the family root.
 /// A table visible only for import or export must not receive events.
-pub(crate) async fn readable_table_definitions(
-    pool: &PgPool,
+pub(crate) async fn readable_table_definitions<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     role: &str,
     table_definition_ids: &[i64],
 ) -> Result<HashSet<i64>, Status> {
@@ -230,8 +230,23 @@ pub(crate) async fn readable_table_definitions(
     }).await
 }
 
-async fn permitted_definitions(
-    pool: &PgPool,
+pub(crate) async fn may_write_definition(
+    pool: impl sqlx::PgExecutor<'_>,
+    role: &str,
+    table: i64,
+) -> Result<bool, Status> {
+    Ok(permitted_definitions(pool, &[table], |object| {
+        for act in [action::INSERT, action::UPDATE, action::IMPORT] {
+            if enforce(role, object, act).map_err(|error| crate::error::internal(error.to_string()))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }).await?.contains(&table))
+}
+
+async fn permitted_definitions<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     table_definition_ids: &[i64],
     permitted: impl Fn(&str) -> Result<bool, Status>,
 ) -> Result<HashSet<i64>, Status> {

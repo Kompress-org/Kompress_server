@@ -1,6 +1,7 @@
 mod data;
 mod evaluate;
 pub(crate) mod grpc;
+mod made;
 mod plan;
 mod reduced;
 mod select;
@@ -8,12 +9,14 @@ mod sources;
 mod taken;
 mod write;
 
-pub(super) use taken::{lock_owner, record_event};
+pub(super) use made::made_rows;
+pub(super) use taken::{lock_inputs, lock_owner, record_event};
 
 #[cfg(test)]
 mod tests;
 
 use crate::catalog::shared::cell::Cell;
+use crate::table_validation::calculated::{InputSource, blank};
 use common::proto::kompress::connect_tables as api;
 use tonic::{Code, Status};
 
