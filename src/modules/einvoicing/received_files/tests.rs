@@ -367,6 +367,70 @@ async fn older_documents_are_copied_oldest_first_until_the_postman_wants_a_pause
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_refused_kind_of_file_does_not_hold_the_other_one(pool: PgPool) {
+    static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn refusing(refused: &str, path: &str, body: Option<&str>) -> Reply {
+        if let Some(file) = path.strip_prefix("/api/v1/inbox/") {
+            ASKED.lock().unwrap().push(file.into());
+        }
+        if path.ends_with(refused) {
+            return (StatusCode::FORBIDDEN, "{}".into());
+        }
+        serving(path, body)
+    }
+    fn no_envelope(path: &str, body: Option<&str>) -> Reply {
+        refusing("/sbd", path, body)
+    }
+    fn no_pdf(path: &str, body: Option<&str>) -> Reply {
+        refusing("/pdf", path, body)
+    }
+    let asked = || std::mem::take(&mut *ASKED.lock().unwrap());
+    let (db, actor) = profile(&pool).await;
+    configure(&db, COMPANY, "ipk_mock_only").await;
+    older(&db, actor, &[("10", "2026-01-01T10:00:00Z")]).await;
+    let mut failures = Failures::default();
+    IPOSTAR_TRANSPORT
+        .scope(no_envelope, copy(&db, &mut failures))
+        .await
+        .unwrap();
+    assert_eq!(asked(), ["10/pdf", "10/sbd"]);
+    assert_eq!(states(&db).await, [[Saved, Waiting]]);
+    // The next invoice comes while the envelopes still wait.
+    older(&db, actor, &[("20", "2026-02-01T10:00:00Z")]).await;
+    IPOSTAR_TRANSPORT
+        .scope(no_envelope, copy(&db, &mut failures))
+        .await
+        .unwrap();
+    assert_eq!(asked(), ["20/pdf"]);
+    assert_eq!(states(&db).await, [[Saved, Waiting]; 2]);
+
+    // The same the other way round, already in the round of the refusal.
+    sqlx::query("DELETE FROM einvoicing_received_copies")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut failures = Failures::default();
+    for expected in [vec!["10/pdf", "10/sbd", "20/sbd"], vec![]] {
+        IPOSTAR_TRANSPORT
+            .scope(no_pdf, copy(&db, &mut failures))
+            .await
+            .unwrap();
+        assert_eq!(asked(), expected);
+        assert_eq!(states(&db).await, [[Waiting, Saved]; 2]);
+    }
+    // A saved change of the connection starts over.
+    sqlx::query("UPDATE einvoicing_channels SET updated_at = CURRENT_TIMESTAMP")
+        .execute(&pool)
+        .await
+        .unwrap();
+    IPOSTAR_TRANSPORT
+        .scope(no_envelope, copy(&db, &mut failures))
+        .await
+        .unwrap();
+    assert_eq!(asked(), ["20/pdf"]);
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_damaged_copy_is_refused(pool: PgPool) {
     let (db, id) = received(&pool).await;
     IPOSTAR_TRANSPORT

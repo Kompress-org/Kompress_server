@@ -13,7 +13,7 @@ use tonic::Status;
 use super::super::postman::{self, Backoff, problem::Problem};
 use super::super::storage::Channel;
 use super::super::{ID, RECEIVED_TABLE, received_list, service};
-use super::File;
+use super::{File, KINDS};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 
@@ -32,9 +32,10 @@ pub(in crate::modules::einvoicing) fn wake() {
     FINISHED.notify_one();
 }
 
-/// Failures by connection. A saved change, such as a new key, starts over.
+/// Failures by connection, and by the kind of file when only that kind is
+/// refused. A saved change, such as a new key, starts over.
 #[derive(Default)]
-pub(in crate::modules::einvoicing) struct Failures(HashMap<i64, Backoff>);
+pub(in crate::modules::einvoicing) struct Failures(HashMap<(i64, Option<CopyKind>), Backoff>);
 
 pub(in crate::modules::einvoicing) async fn run(db: &DatabaseContext) {
     let mut failures = Failures::default();
@@ -66,56 +67,73 @@ pub(in crate::modules::einvoicing) async fn copy(
     )
     .bind([ID, xml::ID]).bind(2_i64)
     .fetch_all(db.pool()).await?;
-    let mut previous = std::mem::take(&mut failures.0);
+    failures.0.retain(|(id, _), last| {
+        connections
+            .iter()
+            .any(|(_, _, known, revision)| known == id && revision.to_jiff() == last.revision)
+    });
     for (profile, channel, id, revision) in connections {
-        let revision = revision.to_jiff();
-        let last = previous
-            .remove(&id)
-            .filter(|last| last.revision == revision);
-        if let Some(last) = last
-            && last.waiting(Timestamp::now())
-        {
-            failures.0.insert(id, last);
+        let waits = |kind| {
+            let last = failures.0.get(&(id, kind));
+            last.is_some_and(|last| last.waiting(Timestamp::now()))
+        };
+        if waits(None) {
             continue;
         }
-        let (last, until) = match round(db, &profile, &channel).await {
-            Ok(Round { stopped: None, .. }) => continue,
-            Ok(Round {
-                copied,
-                stopped: Some(problem),
-            }) => (last.filter(|_| !copied), problem.until),
-            Err(error) => {
+        let kinds = KINDS
+            .into_iter()
+            .filter(|kind| !waits(Some(*kind)))
+            .collect::<Vec<_>>();
+        let round = round(db, &profile, &channel, &kinds)
+            .await
+            .unwrap_or_else(|error| {
                 tracing::warn!(id, code = ?error.code(), "Could not copy the files of received documents");
-                (
-                    last,
-                    Problem::in_status(&error).and_then(|problem| problem.until),
-                )
-            }
-        };
-        failures.0.insert(
-            id,
-            Backoff::failed(last, revision, Timestamp::now()).no_sooner(until),
-        );
+                let problem = Problem::in_status(&error);
+                Round {
+                    failed: vec![(None, problem.and_then(|problem| problem.until))],
+                    ..Default::default()
+                }
+            });
+        if !round.copied.is_empty() || round.failed.iter().all(|(kind, _)| kind.is_some()) {
+            failures.0.remove(&(id, None));
+        }
+        for kind in round.copied {
+            failures.0.remove(&(id, Some(kind)));
+        }
+        for (kind, until) in round.failed {
+            let last = failures.0.remove(&(id, kind));
+            let next = Backoff::failed(last, revision.to_jiff(), Timestamp::now()).no_sooner(until);
+            failures.0.insert((id, kind), next);
+        }
     }
     Ok(())
 }
 
 #[derive(Default)]
 struct Round {
-    copied: bool,
-    /// The account or the connection. The other files wait with this one.
-    stopped: Option<Problem>,
+    copied: Vec<CopyKind>,
+    /// What waits, and until when if the postman said so. None is the whole
+    /// connection. A key may be refused one kind of file and still get the other.
+    failed: Vec<(Option<CopyKind>, Option<Timestamp>)>,
 }
 
-async fn round(db: &DatabaseContext, profile: &str, channel: &str) -> Result<Round, Status> {
+async fn round(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+    kinds: &[CopyKind],
+) -> Result<Round, Status> {
     let (schema, channel) = service::load_channel(db, profile, channel).await?;
-    let missing = missing(db, &channel).await?;
+    let missing = missing(db, &channel, kinds).await?;
     let mut round = Round::default();
     if missing.is_empty() {
         return Ok(round);
     }
     let (provider, _) = postman::authenticate(db, profile, schema, &channel).await?;
     for (id, remote, kind) in missing {
+        if round.failed.iter().any(|(failed, _)| *failed == Some(kind)) {
+            continue;
+        }
         let failure = match kind {
             CopyKind::Pdf => match provider
                 .pdf(Direction::Incoming, &remote, PdfSource::Auto)
@@ -123,7 +141,7 @@ async fn round(db: &DatabaseContext, profile: &str, channel: &str) -> Result<Rou
             {
                 Ok(file) => {
                     super::store(db, id, File::Pdf(PdfSource::Auto, &file.bytes)).await?;
-                    round.copied = true;
+                    round.copied.push(kind);
                     continue;
                 }
                 Err(failure) => failure,
@@ -131,7 +149,7 @@ async fn round(db: &DatabaseContext, profile: &str, channel: &str) -> Result<Rou
             _ => match provider.received_envelope(&remote).await {
                 Ok(xml) => {
                     super::store(db, id, File::Envelope(&xml)).await?;
-                    round.copied = true;
+                    round.copied.push(kind);
                     continue;
                 }
                 Err(failure) => failure,
@@ -149,15 +167,27 @@ async fn round(db: &DatabaseContext, profile: &str, channel: &str) -> Result<Rou
             let lasting = matches!(failure.http_status, 404 | 410);
             super::note_failure(db, id, kind, &failure.message, lasting).await?;
         }
-        // An answered failure of the postman's own server concerns this file.
-        let answered = failure.kind == FailureKind::Http;
-        round.stopped =
-            problem.filter(|problem| !(answered && problem.kind == PostmanProblemKind::NoAnswer));
-        if round.stopped.is_some() {
-            break;
+        match problem {
+            // An answered failure of the postman's own server concerns this file.
+            Some(problem)
+                if failure.kind == FailureKind::Http
+                    && problem.kind == PostmanProblemKind::NoAnswer => {}
+            Some(problem)
+                if matches!(
+                    problem.kind,
+                    PostmanProblemKind::Access | PostmanProblemKind::Credit
+                ) =>
+            {
+                round.failed.push((Some(kind), problem.until));
+            }
+            Some(problem) => {
+                round.failed.push((None, problem.until));
+                break;
+            }
+            None => {}
         }
     }
-    if round.copied {
+    if !round.copied.is_empty() {
         show(db, schema).await?;
     }
     Ok(round)
@@ -166,9 +196,11 @@ async fn round(db: &DatabaseContext, profile: &str, channel: &str) -> Result<Rou
 async fn missing(
     db: &DatabaseContext,
     channel: &Channel,
+    kinds: &[CopyKind],
 ) -> Result<Vec<(i64, String, CopyKind)>, Status> {
     let kinds = super::offered(channel.protocol)
         .into_iter()
+        .filter(|kind| kinds.contains(kind))
         .map(i32::from)
         .collect::<Vec<_>>();
     let rows = sqlx::query_as::<_, (i64, String, i32)>(
