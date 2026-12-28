@@ -38,6 +38,8 @@ mod accounting_tests;
 #[cfg(test)]
 mod api_tests;
 #[cfg(test)]
+mod bug_hunt_tests;
+#[cfg(test)]
 mod calculation_tests;
 #[cfg(test)]
 mod configuration_tests;
