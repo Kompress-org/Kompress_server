@@ -73,7 +73,7 @@ impl Subject {
             Self::Delivery(id) => {
                 let (table, record) = sqlx::query_as::<_, (i64, i64)>(
                     "SELECT source_table_id, record_id FROM einvoicing_deliveries
-                     WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT sandbox AND NOT retried",
+                     WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT sandbox AND NOT retried FOR UPDATE",
                 )
                 .bind(schema)
                 .bind(id)
@@ -81,6 +81,12 @@ impl Subject {
                 .await
                 .map_err(database)?
                 .ok_or_else(crate::modules::einvoicing::archive::delivery_not_found)?;
+                if attached::issued_with(tx, table, &[record])
+                    .await?
+                    .contains_key(&record)
+                {
+                    return Err(refused("server-printed-exists"));
+                }
                 return Ok(Invoice {
                     table,
                     record,
@@ -261,13 +267,18 @@ pub(in crate::modules::einvoicing) async fn issue(
         if !law::may_issue(&invoice.issues) {
             return Err(refused("server-printed-errors"));
         }
-        attached::authorize_draft(&mut tx, role, &input, invoice.table, invoice.record).await?;
-        // The draft can be one of another year, or of a template that is gone.
+        let version =
+            attached::authorize_draft(&mut tx, role, &input, invoice.table, invoice.record).await?;
+        // The draft can be one of another year, or of a template that is gone or changed.
         let offer = super::offers(&mut tx, role, invoice.table, &[invoice.record]).await?;
         let offered = offer
             .values()
             .flat_map(|offer| &offer.templates)
-            .any(|template| template.may_use && template.profile_name == input.profile_name);
+            .any(|template| {
+                template.may_use
+                    && template.profile_name == input.profile_name
+                    && template.template_version_id == version
+            });
         if !offered {
             return Err(refused("server-printed-template"));
         }
@@ -282,8 +293,12 @@ pub(in crate::modules::einvoicing) async fn issue(
         )
         .await
         .map_err(documents::status)?;
-        if let (Some(at), Subject::Record(_)) = (at, subject) {
-            close(&mut tx, db, &invoice, input.document_run_id, at, actor).await?;
+        match (at, subject) {
+            (Some(at), Subject::Record(_)) => {
+                close(&mut tx, db, &invoice, input.document_run_id, at, actor).await?;
+            }
+            (Some(_), Subject::Delivery(id)) => storage::notify_delivery(&mut tx, id).await?,
+            (None, _) => {}
         }
         let printed = attached::issued_runs(&mut tx, &[input.document_run_id])
             .await?
@@ -365,7 +380,7 @@ async fn issue_accepted(db: &DatabaseContext, delivery: i64) -> Result<(), Statu
         "SELECT source_table_id, record_id, route->'printed'->>'profile', route->'printed'->>'template',
                 (route->'printed'->>'actor')::uuid
          FROM einvoicing_deliveries
-         WHERE id = $1 AND status = 'accepted' AND NOT sandbox AND NOT retried AND route ? 'printed'",
+         WHERE id = $1 AND status = 'accepted' AND NOT sandbox AND NOT retried AND route ? 'printed' FOR UPDATE",
     )
     .bind(delivery)
     .fetch_optional(&mut *tx)
@@ -385,24 +400,27 @@ async fn issue_accepted(db: &DatabaseContext, delivery: i64) -> Result<(), Statu
         .into_iter()
         .find(|attached| attached.profile == profile && attached.template == name)
         .ok_or_else(|| refused("server-printed-template"))?;
+    // The template can have changed since the person sent the invoice with it.
+    let by = actor.unwrap_or_default();
+    let role = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+        .bind(by)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?
+        .unwrap_or_default();
+    if !attached::may_use(&mut tx, &role, &attached, table).await? {
+        return Err(refused("server-printed-template"));
+    }
     let template = api::InvoiceTemplate {
         profile_name: attached.profile,
         template_name: attached.template,
         template_version_id: attached.version,
         may_use: true,
     };
-    // The rights were checked when the person chose the template and sent the invoice.
-    let draft = open(
-        &mut tx,
-        crate::auth::rbac::SUPERADMIN,
-        actor,
-        &template,
-        record,
-    )
-    .await?;
-    let by = actor.unwrap_or_default();
+    let draft = open(&mut tx, &role, actor, &template, record).await?;
     documents::finalize_on(&mut tx, db.pool(), &draft, by, None, None, IssuedBy::Module)
         .await
         .map_err(documents::status)?;
+    storage::notify_delivery(&mut tx, delivery).await?;
     write_transaction::commit(tx, actor).await
 }

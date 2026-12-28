@@ -1071,7 +1071,7 @@ pub(super) async fn stored_lists(
              JOIN table_definitions t ON t.id = c.table_definition_id
              JOIN table_definition_links l ON l.column_id = c.id
              WHERE (t.schema_id = $1 OR t.is_global) AND t.table_name = $2 AND c.display_name = $3
-               AND NOT t.deleted AND c.child_link_column_id IS NULL",
+               AND NOT t.deleted AND c.child_link_column_id IS NULL ORDER BY t.is_global LIMIT 1",
         ).bind(schema).bind(&list.table_name).bind(&list.parent_link)
             .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"))?;

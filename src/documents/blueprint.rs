@@ -1296,7 +1296,7 @@ async fn apply_enabled_templates(
             for list in enabled.existing_tables.iter().flat_map(|tables| &tables.lists) {
                 shared_table_id(tx, schema_id, &list.table_name, Place::List).await?;
             }
-            shared_table_id(tx, schema_id, &enabled.root_table, Place::Main).await?
+            shared_table_id(tx, 0, &enabled.root_table, Place::Main).await?
         } else {
             table_id(table_ids, false, &enabled.root_table)?
         };
@@ -1352,7 +1352,7 @@ async fn apply_invoice_bindings(
             })?;
         let target_table_id = if binding.table_global {
             let place = if binding.field_path.contains("[]") { Place::List } else { Place::Main };
-            shared_table_id(tx, schema_id, &binding.table, place).await?
+            shared_table_id(tx, 0, &binding.table, place).await?
         } else {
             table_id(table_ids, false, &binding.table)?
         };

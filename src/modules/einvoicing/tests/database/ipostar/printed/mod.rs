@@ -312,6 +312,44 @@ impl Case {
             .await
     }
 
+    async fn check_sent(
+        &self,
+        delivery: &api::Delivery,
+        template: &api::InvoiceTemplate,
+    ) -> Result<docs::DocumentRevisionRequest, Status> {
+        let request = api::CheckPrintedInvoiceRequest {
+            profile_name: PROFILE.into(),
+            template: Some(template.clone()),
+            invoice: Some(api::check_printed_invoice_request::Invoice::DeliveryId(
+                delivery.id,
+            )),
+        };
+        let checked = self
+            .service
+            .check_printed_invoice(self.asks(self.actor, request))
+            .await?;
+        Ok(checked.into_inner().revision.unwrap())
+    }
+
+    async fn issue_sent(
+        &self,
+        delivery: &api::Delivery,
+        revision: docs::DocumentRevisionRequest,
+    ) -> Result<api::PrintedInvoice, Status> {
+        let request = api::IssuePrintedInvoiceRequest {
+            profile_name: PROFILE.into(),
+            revision: Some(revision),
+            invoice: Some(api::issue_printed_invoice_request::Invoice::DeliveryId(
+                delivery.id,
+            )),
+        };
+        let issued = self
+            .service
+            .issue_printed_invoice(self.asks(self.actor, request))
+            .await?;
+        Ok(issued.into_inner())
+    }
+
     async fn text(&self, printed: &api::PrintedInvoice) -> String {
         let output = documents::get_document_output(
             &self.db,
@@ -763,52 +801,69 @@ async fn only_an_accepted_efaktura_brings_its_pdf(pool: sqlx::PgPool) {
     case.closed(late, "fs").await;
     assert!(case.delivery(late).await.printed.is_none());
     attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    // Two people reviewed it, each with another template. The first PDF is the only one.
+    attach(db, YEAR, "Faktúra EN", "INVOICE {{ einvoices.Number }}")
+        .await
+        .unwrap();
     let delivery = case.delivery(late).await;
-    let check = case
-        .service
-        .check_printed_invoice(case.asks(
-            actor,
-            api::CheckPrintedInvoiceRequest {
-                profile_name: PROFILE.into(),
-                template: delivery.templates.first().cloned(),
-                invoice: Some(api::check_printed_invoice_request::Invoice::DeliveryId(
-                    delivery.id,
-                )),
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    let printed = case
-        .service
-        .issue_printed_invoice(case.asks(
-            actor,
-            api::IssuePrintedInvoiceRequest {
-                profile_name: PROFILE.into(),
-                revision: check.revision,
-                invoice: Some(api::issue_printed_invoice_request::Invoice::DeliveryId(
-                    delivery.id,
-                )),
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
+    let [first, second] = delivery.templates.as_slice() else {
+        panic!("{:?}", delivery.templates)
+    };
+    let seen = case.check_sent(&delivery, first).await.unwrap();
+    let other = case.check_sent(&delivery, second).await.unwrap();
+    let printed = case.issue_sent(&delivery, seen).await.unwrap();
     assert_eq!(case.text(&printed).await, expected("F-4"));
+    for again in [
+        case.issue_sent(&delivery, other).await.map(|_| ()),
+        case.check_sent(&delivery, second).await.map(|_| ()),
+    ] {
+        assert_eq!(key(&again.unwrap_err()), "server-printed-exists");
+    }
     assert_eq!(case.delivery(late).await.printed, Some(printed));
     case.closed(late, "fs").await;
 
     // Two templates and none named. Nothing goes out.
-    let second = attach(db, YEAR, "Faktúra EN", "INVOICE {{ einvoices.Number }}")
-        .await
-        .unwrap();
     let choice = case.order(YEAR, "F-5").await;
     let error = case
         .send(choice, |path, _| panic!("Nothing may go out: {path}"))
         .await
         .unwrap_err();
     assert_eq!(key(&error), "server-printed-choose-template");
-    detach(db, YEAR, "Faktúra EN", second).await;
+    detach(db, YEAR, "Faktúra EN", second.template_version_id).await;
+
+    // The sender lost the right to read the invoice before the acceptance came.
+    let lost = case.order(YEAR, "F-6").await;
+    let sent = case.send(lost, answer::<6, false>).await.unwrap();
+    let reads = async |change: &'static str| {
+        sqlx::query(change).execute(&pool).await.unwrap();
+        rbac::reload(db).await.unwrap();
+    };
+    reads("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'read'").await;
+    case.settle(sent.id, false).await;
+    reads("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')").await;
+    let delivery = case.delivery(lost).await;
+    assert!(delivery.printed.is_none() && delivery.templates.len() == 1);
+    case.closed(lost, "fs").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_corrected_template_is_printed_and_the_old_draft_is_not(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let before = case.offered(order).await.templates.remove(0);
+    let seen = case.check(actor, order, &before).await.unwrap();
+
+    attach(db, YEAR, "Faktúra", "OPRAVENA {{ einvoices.Number }}")
+        .await
+        .unwrap();
+    let error = case.issue(actor, order, &seen.revision.unwrap()).await;
+    assert_eq!(key(&error.unwrap_err()), "server-printed-template");
+    assert_eq!(case.state(order).await, "k");
+    let printed = case.print(order).await.unwrap();
+    assert_eq!(case.text(&printed).await.trim_end(), "OPRAVENA F-1");
+    case.closed(order, "fv").await;
 }
 
 #[sqlx::test(migrations = false)]

@@ -547,10 +547,12 @@ pub(super) async fn open_attachment(
     snapshot: Option<repo::DocumentDataSnapshotRow>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
     // A detached template loses its bindings. When reattached, an old draft
-    // may have no mapping of its own.
+    // may have no mapping of its own. A record that its module issues always
+    // takes the current text, no page asks a person to renew that draft.
     let mut version = request.expected_template_version_id;
     if let Some(head) = &snapshot
         && head.template_version_id != version
+        && !crate::capabilities::registry().issued_tables(tx).await?.roots.contains(&root)
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
         ).bind(profile.schema_id).bind(head.template_version_id).fetch_one(&mut **tx).await?

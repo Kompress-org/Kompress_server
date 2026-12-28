@@ -153,9 +153,14 @@ fn tax(root: Node<'_>, found: &mut Findings) {
         .one(CAC, "AccountingSupplierParty")
         .and_then(|node| node.one(CAC, "Party"))
         .is_ok_and(|party| {
-            party
-                .children(CAC, "PartyTaxScheme")
-                .any(|scheme| scheme.value("CompanyID").is_ok())
+            party.children(CAC, "PartyTaxScheme").any(|scheme| {
+                scheme.value("CompanyID").is_ok()
+                    && scheme
+                        .one(CAC, "TaxScheme")
+                        .and_then(|tax| tax.value("ID"))
+                        .ok()
+                        == Some("VAT")
+            })
         });
     // A seller without IČ DPH who charges no tax has nothing to state.
     if rates.is_empty() && registered {
@@ -170,6 +175,7 @@ fn tax(root: Node<'_>, found: &mut Findings) {
         let percent = category.and_then(|category| amount(category, "Percent"));
         // Outside the scope of the tax there is no rate to state.
         if amount(rate, "TaxableAmount").is_none()
+            || amount(rate, "TaxAmount").is_none()
             || code.is_empty()
             || (percent.is_none() && code != "O")
         {
@@ -251,6 +257,7 @@ fn the_law_decides_what_a_printed_invoice_needs() {
     assert_eq!(found(&paper), []);
     assert_eq!(found(&without("<cbc:EndpointID", "</cbc:EndpointID>")), []);
 
+    let vat = r#"<cbc:TaxAmount currencyID="EUR">34.50</cbc:TaxAmount>"#;
     for (xml, key) in [
         (without("<cbc:ID>FA", "</cbc:ID>"), "server-printed-number"),
         (
@@ -272,6 +279,18 @@ fn the_law_decides_what_a_printed_invoice_needs() {
         (
             without("<cac:TaxSubtotal>", "</cac:TaxSubtotal>"),
             "server-printed-vat",
+        ),
+        (
+            EXPECTED.replace(
+                &format!("150.00</cbc:TaxableAmount>\n      {vat}"),
+                "150.00</cbc:TaxableAmount>",
+            ),
+            "server-printed-vat",
+        ),
+        // A DIČ does not make the seller a VAT payer.
+        (
+            EXPECTED.replacen(">VAT<", ">TAX<", 1),
+            "server-printed-seller-vat",
         ),
         (
             without("<cbc:PayableAmount", "</cbc:PayableAmount>"),

@@ -176,9 +176,14 @@ pub(crate) async fn issued_with(
         .fetch_all(db)
         .await
         .map_err(database)?;
-    let mut first = BTreeMap::new();
+    let mut first = BTreeMap::<i64, Issued>::new();
     for issued in rows {
-        first.entry(issued.record).or_insert(issued);
+        let earlier = first
+            .get(&issued.record)
+            .is_some_and(|known| known.at.to_jiff() <= issued.at.to_jiff());
+        if !earlier {
+            first.insert(issued.record, issued);
+        }
     }
     Ok(first)
 }
@@ -281,14 +286,14 @@ pub(super) async fn require_closed(
 }
 
 /// The draft must be one of exactly this record, and the person has to be able
-/// to read what it shows.
+/// to read what it shows. Returns the version of the template it was made with.
 pub(crate) async fn authorize_draft(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     input: &repo::FinalizeDocumentInput,
     root: i64,
     record: i64,
-) -> Result<(), Status> {
+) -> Result<i64, Status> {
     let context = repo::profile_context(tx, &input.profile_name)
         .await
         .map_err(repo::status)?;
@@ -317,5 +322,6 @@ pub(crate) async fn authorize_draft(
         root,
     )
     .await
-    .map_err(repo::status)
+    .map_err(repo::status)?;
+    Ok(draft.template_version_id)
 }
