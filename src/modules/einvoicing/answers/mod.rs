@@ -96,16 +96,19 @@ impl Invoice {
                 return Ok(account_state(self.problem));
             }
         };
-        next.decision = match provider.invoice_decision(&self.remote).await {
-            Ok(decision) => decision,
-            Err(error) => {
+        match provider.invoice_decision(&self.remote, self.search.as_deref()).await {
+            Ok(Some(told)) => next.tell(told),
+            // The saved decision stays and is shown, but it may be an old one.
+            // Nothing is offered until the present one is known.
+            told => {
                 if self.history_read == HistoryRead::NotOffered {
                     self.history_read = HistoryRead::Unspecified;
                 }
+                let Err(error) = told else { return Ok(State::Incomplete) };
                 self.problem = Problem::of(&error);
                 return Ok(failure(&error));
             }
-        };
+        }
         // A private decision never creates an unresolved supplier message.
         // After a lost reply, read the decision before another person can edit it.
         if next.pending_decision.is_some_and(|id| !sending::active(id)) {

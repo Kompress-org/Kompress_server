@@ -1,6 +1,6 @@
 use super::rules;
 use digital_postman::{Approval, answers::*};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -47,6 +47,18 @@ impl Entry {
 }
 
 impl Journal {
+    /// The list tells neither who decided nor why. Both stay with the decision they were saved for.
+    pub fn tell(&mut self, told: ListedDecision) {
+        let known = &mut self.decision;
+        let same = known.approval == told.approval && known.approval_at.zip(told.approval_at)
+            .is_none_or(|(known, told)| known.duration_since(told).abs() < SignedDuration::from_secs(1));
+        if !same {
+            *known = Decision { approval: told.approval, approval_at: told.approval_at, ..Default::default() };
+        } else if known.approval_at.is_none() {
+            known.approval_at = told.approval_at;
+        }
+    }
+
     pub fn can_decide(&self) -> bool {
         self.decision.approval.is_some()
             && self.pending_decision.is_none()

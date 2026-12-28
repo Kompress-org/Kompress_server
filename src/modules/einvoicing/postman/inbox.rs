@@ -105,7 +105,7 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
             download_state: Default::default(),
             warnings: None,
             id: "4".into(),
-            approval: Some(Approval::Pending),
+            approval: Some(Some(Approval::Pending)),
             received_at: None,
             updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
         }],
@@ -296,7 +296,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
             .iter_mut()
             .find(|row| row.provider_document_id == id)
         {
-            document.provider_approval = approval;
+            document.provider_approval = approval.unwrap_or(api::ProviderApproval::Unspecified as i32);
             document.provider_updated_at = updated.to_string();
             document.warnings = received::provider_warnings(&warnings);
         }
@@ -306,7 +306,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
 }
 
 /// The provider's latest decision on a settled document.
-type Decision<'a> = (&'a str, i32, jiff::Timestamp, serde_json::Value);
+type Decision<'a> = (&'a str, Option<i32>, jiff::Timestamp, serde_json::Value);
 
 /// Whether the whole page is settled, and what the provider decided on it.
 async fn checkpoint_attempt<'a>(
@@ -347,9 +347,9 @@ async fn checkpoint_attempt<'a>(
         if item.download_state.read.is_some() || item.download_state.downloaded.is_some() {
             extra["downloadState"] = serde_json::json!(item.download_state);
         }
-        let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp, serde_json::Value)>(
+        let state = sqlx::query_as::<_, (Option<i32>, jiff_sqlx::Timestamp, serde_json::Value)>(
             "UPDATE e_inbox
-             SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
+             SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE COALESCE($4, provider_approval) END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END
              WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
@@ -358,7 +358,7 @@ async fn checkpoint_attempt<'a>(
              )",
         )
         .bind(schema).bind(channel.id).bind(&item.id)
-        .bind(approval(item.approval) as i32).bind(at.to_sqlx())
+        .bind(item.approval.map(|told| approval(told) as i32)).bind(at.to_sqlx())
         .bind(extra)
         .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let Some((approval, updated, warnings)) = state else {

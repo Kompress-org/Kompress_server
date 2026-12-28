@@ -115,6 +115,14 @@ pub struct Decision {
     pub approval_note: Option<String>,
 }
 
+/// The present decision as the inbox list tells it, without a person or a note.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ListedDecision {
+    /// None: the invoice is outside the approval workflow.
+    pub approval: Option<Approval>,
+    pub approval_at: Option<Timestamp>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Receipt {
     pub delivery: AnswerDelivery,
@@ -333,8 +341,33 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
 }
 
 impl Provider<'_> {
-    pub async fn invoice_decision(&self, id: &str) -> Result<Decision, Failure> {
-        serde_json::from_value(self.inbox_detail(id).await?).map_err(|_| Failure::invalid_response())
+    /// The detail of an invoice leaves its approval out, so only the list is
+    /// asked. `search` is the invoice number or the sender's Peppol ID. The
+    /// newest matches come first. None: the list did not tell the approval.
+    pub async fn invoice_decision(&self, id: &str, search: Option<&str>) -> Result<Option<ListedDecision>, Failure> {
+        #[derive(Deserialize)]
+        struct Listing {
+            documents: Vec<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default, deserialize_with = "crate::http::told_enum_string")]
+            approval: Option<Option<Approval>>,
+            approval_at: Option<Timestamp>,
+        }
+        let provider = self.native()?;
+        let id = provider_id(id)?;
+        let mut url = provider.url(&["inbox"]);
+        if let Some(search) = search {
+            url.query_pairs_mut().append_pair("q", search);
+        }
+        url.query_pairs_mut().append_pair("includePending", "true").append_pair("limit", "500");
+        let listing: Listing = object(&provider.request(url, Request::Get).await?.body)?;
+        let row = listing.documents.into_iter()
+            .find(|row| row["id"].as_u64().is_some_and(|listed| listed.to_string() == id));
+        let Some(row) = row else { return Ok(None) };
+        let row: Row = serde_json::from_value(row).map_err(|_| Failure::invalid_response())?;
+        Ok(row.approval.map(|approval| ListedDecision { approval, approval_at: row.approval_at }))
     }
 
     pub async fn invoice_answers(&self, id: &str) -> Result<AnswerHistory, Failure> {

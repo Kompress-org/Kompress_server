@@ -19,6 +19,8 @@ pub(super) struct Invoice {
     id: i64,
     pub channel: Channel,
     pub remote: String,
+    /// What finds the invoice in the postman's list.
+    pub search: Option<String>,
     pub received: Option<Timestamp>,
     pub revision: Option<Uuid>,
     pub journal: Journal,
@@ -43,7 +45,7 @@ impl Invoice {
         let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
         // Never resolve the current/default postman for an older invoice.
         let row = sqlx::query(
-            "SELECT i.channel_id, c.name, c.sandbox, i.receiver, i.provider_document_id, i.metadata,
+            "SELECT i.channel_id, c.name, c.sandbox, i.receiver, i.provider_document_id, i.metadata, i.invoice_number,
                     i.provider_approval, i.provider_updated_at, a.revision, a.journal
              FROM e_inbox i
              JOIN einvoicing_channels c ON c.schema_id = i.schema_id AND c.id = i.channel_id
@@ -69,12 +71,17 @@ impl Invoice {
         {
             return Err(postman::changed());
         }
+        let metadata: serde_json::Value = row.get("metadata");
+        let number = row.get::<Option<String>, _>("invoice_number");
+        let search = [number.as_deref(), metadata["senderParticipantId"].as_str()].into_iter().flatten()
+            .map(str::trim).find(|text| !text.is_empty()).map(str::to_owned);
         Ok(Self {
             schema,
             id: request.id,
             channel,
             remote: row.get("provider_document_id"),
-            received: super::super::received::receipt_time(&row.get("metadata")),
+            search,
+            received: super::super::received::receipt_time(&metadata),
             revision: row.get("revision"),
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,
@@ -127,10 +134,9 @@ impl Invoice {
         if version != self.revision || approval != self.approval || updated != self.updated {
             return Err(postman::changed());
         }
-        if version.is_none()
-            || journal != self.journal
-            || approval != Some(wire::approval(journal.decision.approval) as i32)
-        {
+        let decided = matches!(save, Save::WithDecision)
+            && approval != Some(wire::approval(journal.decision.approval) as i32);
+        if version.is_none() || journal != self.journal || decided {
             match save {
                 Save::WithDecision => self.persist(&mut tx, journal).await?,
                 Save::HistoryOnly => self.save_history(&mut tx, journal).await?,

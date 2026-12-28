@@ -437,14 +437,14 @@ async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls()
     let provider = test_provider(&url);
     let first = provider.inbox(COMPANY, None).await.unwrap();
     assert!(first.has_more);
-    assert_eq!(first.items[0].approval, Some(Approval::Pending));
+    assert_eq!(first.items[0].approval, Some(Some(Approval::Pending)));
     assert_eq!(first.items[0].received_at, Some("2026-11-27T18:00:00Z".parse().unwrap()));
     let last = provider
         .inbox(COMPANY, first.next_cursor.as_deref())
         .await
         .unwrap();
     assert_eq!(last.next_cursor.as_deref(), Some("last"));
-    assert_eq!(last.items[0].approval, Some(Approval::Approved));
+    assert_eq!(last.items[0].approval, Some(Some(Approval::Approved)));
     let (metadata, xml) = provider.fetch(COMPANY, "15").await.unwrap();
     assert_eq!(metadata["senderParticipantId"], "0245:9999999997");
     assert_eq!(metadata["evidence"]["id"], 15);

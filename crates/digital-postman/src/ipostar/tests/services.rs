@@ -14,6 +14,8 @@ async fn warnings_from_list_and_silent_detail_keep_unknown_codes() {
     assert_eq!(warnings[1].code, WarningCode::NewSupplier);
     assert_eq!(warnings[2].code, WarningCode::SenderMismatch);
     assert!(list.items[1].warnings.is_none());
+    // Neither row tells its approval. That is not the same as having none.
+    assert!(list.items.iter().all(|item| item.approval.is_none()));
     let detail = provider.invoice_warnings("7").await.unwrap().unwrap();
     assert_eq!(detail[0].code, WarningCode::Unknown("later".into()));
     assert_eq!(detail[0].message, "Keep this");

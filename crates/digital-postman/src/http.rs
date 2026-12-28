@@ -234,6 +234,15 @@ where
         .transpose()
 }
 
+/// Keeps a field that says null apart from one that is missing.
+pub(crate) fn told_enum_string<'de, D, T>(input: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    optional_enum_string(input).map(Some)
+}
+
 // Validation reports require named fields. Serde structs also accept positional
 // arrays by default. Forward only maps, retaining Serde's duplicate-field checks.
 pub(crate) struct JsonObject<T>(pub(crate) T);
