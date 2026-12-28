@@ -411,6 +411,7 @@ async fn follow(pool: PgPool) {
         &mut crate::capabilities::contracts::RecordEvent::Sealed {
             pool: f.api.db.pool(),
             at: jiff::Timestamp::now(),
+            by: SealedBy::Delivery,
         },
     )
     .await

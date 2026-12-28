@@ -1254,7 +1254,9 @@ pub(super) async fn settle_submission(
                 seal.locked_at
             };
             let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(crate::error::database)?;
-            let event = crate::capabilities::contracts::RecordEvent::Sealed { pool: db.pool(), at };
+            let event = crate::capabilities::contracts::RecordEvent::Sealed {
+                pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery,
+            };
             let posted = crate::capabilities::registry()
                 .record_event(&mut TransactionScope::Borrowed(&mut savepoint), table, record, event).await;
             let pending = match posted {

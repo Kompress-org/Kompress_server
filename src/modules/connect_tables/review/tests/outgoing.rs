@@ -1237,7 +1237,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     ).bind(b).fetch_one(db).await.unwrap();
     let mut tx = db.begin().await.unwrap();
     record_event(&mut TransactionScope::Borrowed(&mut tx), table, record,
-        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now() },
+        &mut crate::capabilities::contracts::RecordEvent::Sealed { pool: db, at: jiff::Timestamp::now(), by: SealedBy::Delivery },
     ).await.unwrap();
     tx.commit().await.unwrap();
     locked(b, other_goods).await;
@@ -1683,7 +1683,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let mut tx = f.api.db.begin().await.unwrap();
     record_event(&mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
         table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
-        pool: f.api.db.pool(), at: jiff::Timestamp::now(),
+        pool: f.api.db.pool(), at: jiff::Timestamp::now(), by: SealedBy::Delivery,
     }).await.unwrap();
     tx.commit().await.unwrap();
     state("fs").await;
