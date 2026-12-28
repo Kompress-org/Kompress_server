@@ -70,6 +70,14 @@ fn down(_: &str, _: Option<&str>) -> (StatusCode, String) {
     (StatusCode::BAD_GATEWAY, "{}".into())
 }
 
+/// The account works, only this document cannot be opened.
+fn broken(path: &str, body: Option<&str>) -> (StatusCode, String) {
+    if path == "/api/v1/account" {
+        return detail(path, "");
+    }
+    down(path, body)
+}
+
 fn unasked(path: &str, _: Option<&str>) -> (StatusCode, String) {
     panic!("Nobody should be asked now, not even {path}")
 }
@@ -206,6 +214,7 @@ async fn a_warning_that_comes_later_is_found_without_the_cursor(pool: sqlx::PgPo
     invoice.pass(5).await;
     invoice.look(down, &mut failures).await;
     invoice.look(unasked, &mut failures).await;
+    assert!(!invoice.planned().await);
     assert!(invoice.shown().await.is_empty());
 
     // After a restart the plan is still there, also for a postman used before.
@@ -231,10 +240,28 @@ async fn a_warning_that_comes_later_is_found_without_the_cursor(pool: sqlx::PgPo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_document_the_postman_cannot_open_lets_the_others_go_first(pool: sqlx::PgPool) {
+    let invoice = Received::new(&pool).await;
+    invoice.pass(5).await;
+    for transport in [broken as Transport, untold] {
+        invoice.look(transport, &mut Failures::default()).await;
+        assert!(invoice.planned().await);
+        invoice.look(unasked, &mut Failures::default()).await;
+        // Also after the last planned look nobody gives up on it.
+        invoice.pass(300).await;
+    }
+    invoice.look(late, &mut Failures::default()).await;
+    assert_eq!(invoice.shown().await, [Code::IbanChanged]);
+    assert!(!invoice.planned().await);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn the_warnings_are_asked_for_again_right_before_the_invoice_is_taken(pool: sqlx::PgPool) {
     let invoice = Received::new(&pool).await;
     let feed = invoice.feed().await;
-    for transport in [down as Transport, untold] {
+    // The invoice came a moment ago, so no warning yet does not mean that there is none.
+    for transport in [down as Transport, untold, nothing] {
         let unchecked = invoice.recheck(transport, rbac::SUPERADMIN).await;
         assert!(matches!(
             unchecked[..],
@@ -244,6 +271,11 @@ async fn the_warnings_are_asked_for_again_right_before_the_invoice_is_taken(pool
         ));
         assert!(invoice.shown().await.is_empty());
     }
+    sqlx::query("UPDATE e_inbox SET metadata = jsonb_set(metadata, '{receivedAt}', '\"2026-12-28T08:00:00Z\"')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(invoice.recheck(nothing, rbac::SUPERADMIN).await.is_empty());
     assert!(invoice.recheck(late, rbac::SUPERADMIN).await.is_empty());
     assert_eq!(invoice.shown().await, [Code::IbanChanged]);
     for transport in [nothing as Transport, untold, down] {
