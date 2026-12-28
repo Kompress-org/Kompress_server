@@ -1504,4 +1504,21 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let orders = details.tables.iter().find(|table| table.name == "Zakazka").unwrap();
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["s"], "Zrušiť");
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["fs"], "Odoslané");
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1")
+        .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
+    for action in ["read", "update"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2) ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, "Fakturacia")).bind(action).execute(db).await.unwrap();
+    }
+    rbac::reload(db).await.unwrap();
+    let details = crate::table_definition::operations::get_profile_details(db,
+        request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
+    ).await.unwrap().into_inner();
+    assert!(!details.tables.iter().any(|table| table.name == "Zakazka"));
+    let writer = details.tables.iter().find(|table| table.name == "Fakturacia").unwrap();
+    let options = &writer.column_behaviors["Stav"].posting_options;
+    assert_eq!(options.len(), 1);
+    assert!(options[0].reserved && options[0].value == "Odoslané");
+    assert!(writer.columns.iter().find(|column| column.name == "Stav").unwrap().ledger_postings.is_empty());
 }

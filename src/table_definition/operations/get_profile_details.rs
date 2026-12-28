@@ -438,6 +438,22 @@ pub async fn get_profile_details(
             );
         }
     }
+    // A visible writer can have its own list even when the ledger is private.
+    // Mark only values already in that list, without exposing the target's options.
+    for (writer, state) in reserved {
+        if !option_values_by_column.get(&writer).is_some_and(|values| values.contains(&state)) {
+            continue;
+        }
+        let choices = posting_options.entry(writer).or_default();
+        if choices.iter().any(|choice| choice.state == state) {
+            continue;
+        }
+        let value = option_alias_overrides_by_column.get(&writer)
+            .and_then(|aliases| aliases.get(&state)).unwrap_or(&state).clone();
+        choices.push(common::proto::kompress::table_definition::PostingOption {
+            state, value, reserved: true,
+        });
+    }
     let mut module_semantics_by_table =
         HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
     for (identity, semantics) in module_column_metadata {
