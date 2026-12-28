@@ -254,6 +254,14 @@ fn register_database_cleanup(pool: &DatabaseContext, database_name: String) {
         .unwrap_or_else(|_| panic!("Failed to register isolated test database cleanup"));
 }
 
+/// Prepares the database of a `#[sqlx::test]` the way the server does at start:
+/// the tables of every module exist before anything is switched on.
+pub async fn start_like_server(pool: sqlx::PgPool) -> DatabaseContext {
+    server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
+    server::db::migrate(&pool).await.expect("The start of the server must prepare the database");
+    DatabaseContext::uncached(pool)
+}
+
 /// The primary test setup function.
 /// Creates a new, unique database and returns a connection pool scoped to that database.
 /// This is the key to test isolation.

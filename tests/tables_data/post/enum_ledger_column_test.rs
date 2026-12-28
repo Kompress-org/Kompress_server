@@ -112,7 +112,7 @@ async fn post_move(
 
 #[sqlx::test]
 async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
 
     define(
@@ -235,7 +235,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn enum_ledger_needs_two_different_options(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     for spelling in ["enum_ledger(only)", "enum_ledger(a, a)", "enum_ledger"] {
         let error = post_table_definition(
             &pool,

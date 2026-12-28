@@ -3527,6 +3527,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() {
     use common::proto::kompress::table_definition::LinkMode;
 
@@ -3646,6 +3647,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn template_design_changes_keep_the_bound_data() {
     use common::proto::kompress::document_data::{
         DocumentRevisionRequest, FinalizeDocumentRequest,

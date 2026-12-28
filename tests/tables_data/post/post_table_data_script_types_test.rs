@@ -199,7 +199,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 
 #[sqlx::test]
 async fn post_compares_text_script_values_as_text(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     create_text_script_table(&pool).await;
     let indexer = indexer_channel();
 
@@ -229,7 +229,7 @@ async fn post_compares_text_script_values_as_text(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn post_compares_money_script_values_after_currency_rounding(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     create_money_script_table(&pool).await;
     let indexer = indexer_channel();
 

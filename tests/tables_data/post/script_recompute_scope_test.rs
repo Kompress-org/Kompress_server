@@ -63,7 +63,7 @@ async fn total(pool: &DatabaseContext, profile: &str, row_id: i64) -> String {
 
 #[sqlx::test]
 async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let profile = "script_recompute_scope";
     let indexer_tx = indexer_channel();
 

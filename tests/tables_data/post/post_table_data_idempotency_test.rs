@@ -272,7 +272,7 @@ async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_
 async fn retry_after_lost_response_returns_original_result_without_duplicate_effect(
     pool: sqlx::PgPool,
 ) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -310,7 +310,7 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
 #[sqlx::test]
 #[serial]
 async fn concurrent_retries_with_one_key_commit_exactly_once(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     const RETRIES: usize = 8;
 
     let indexer_tx = indexer_channel();
@@ -359,7 +359,7 @@ async fn concurrent_retries_with_one_key_commit_exactly_once(pool: sqlx::PgPool)
 #[sqlx::test]
 #[serial]
 async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -394,7 +394,7 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
 #[sqlx::test]
 #[serial]
 async fn same_key_is_isolated_between_authenticated_actors(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -436,7 +436,7 @@ async fn same_key_is_isolated_between_authenticated_actors(pool: sqlx::PgPool) {
 #[sqlx::test]
 #[serial]
 async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();

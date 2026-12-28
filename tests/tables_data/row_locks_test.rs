@@ -521,7 +521,8 @@ async fn module_batch_locks_suspend_lookups_but_column_locks_do_not() {
     tx.commit().await.unwrap();
     fixture.release("orders", ids[0], "period").await.unwrap();
     fixture.put("customers", customer, vec![("city", text("B"))]).await.unwrap();
-    assert_eq!(fixture.read("orders", ids[0], "address").await, "A");
+    // The released order follows its customer again, the locked one keeps its value.
+    assert_eq!(fixture.read("orders", ids[0], "address").await, "B");
     assert_eq!(fixture.read("orders", ids[1], "address").await, "A");
     assert_eq!(fixture.read("orders", ids[2], "address").await, "B");
 }

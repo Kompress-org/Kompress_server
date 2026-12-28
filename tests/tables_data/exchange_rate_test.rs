@@ -261,8 +261,8 @@ async fn held_rate_date_still_refuses_a_zero_rate() {
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-009be6f5da44");
 }
 
-#[tokio::test]
-async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_save() {
+/// A USD invoice from before its rate was published, in an accounting month.
+async fn invoice_without_rate() -> (Fixture, i64, i64, impl AsyncFn() -> Result<(), tonic::Status>) {
     let f = invoices().await;
     provision_accounting(&f.pool, &f.profile).await;
     let period = configure_accounting_period(
@@ -280,15 +280,18 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
         .fetch_one(&f.pool)
         .await
         .unwrap();
-    let close = || {
+    let pool = f.pool.clone();
+    let close = async move || {
         close_balance_only_fixture(
-            &f.pool,
+            &pool,
             CloseAccountingPeriodRequest {
                 period_id: period.id,
                 ..Default::default()
             },
             actor,
         )
+        .await
+        .map(|_| ())
     };
     let id = invoice(&f).await;
     let first = line(&f, id, "25.00").await;
@@ -301,15 +304,14 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
         error.message().contains(&format!("invoices #{id}")),
         "{error}"
     );
-    let schema_id = hold_column(&f, id, "rate").await;
+    (f, id, first, close)
+}
+
+#[tokio::test]
+async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_save() {
+    let (f, id, first, close) = invoice_without_rate().await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
-    f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
     assert_eq!(f.read("invoices", id, "rate").await, "");
-    assert_eq!(f.read("invoices", id, "rate date").await, "");
-    assert!(close().await.unwrap_err().message().contains(&format!("invoices #{id}")));
-    let mut tx = f.pool.begin().await.unwrap();
-    server::tables_data::row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "tests", "hold", None).await.unwrap();
-    tx.commit().await.unwrap();
     f.put("invoices", id, vec![("note", text("Sent"))])
         .await
         .unwrap();
@@ -317,6 +319,29 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
     assert_eq!(f.read("lines", first, "converted").await, "20.00");
     assert_eq!(f.read("invoices", id, "total").await, "20.00");
     close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_missing_rate_stays_empty_and_its_release_asks_first() {
+    let (f, id, first, close) = invoice_without_rate().await;
+    let schema_id = hold_column(&f, id, "rate").await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "");
+    assert_eq!(f.read("invoices", id, "rate date").await, "");
+    assert!(close().await.unwrap_err().message().contains(&format!("invoices #{id}")));
+    // The release would fill in the rate and the amounts, so it needs a confirmation.
+    let mut tx = f.pool.begin().await.unwrap();
+    let error = server::tables_data::row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "tests", "hold", None)
+        .await.unwrap_err();
+    tx.commit().await.unwrap();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-review-required");
+    for name in ["rate", "rate date", "converted", "total"] {
+        assert_eq!(f.read("invoices", id, name).await, "");
+    }
+    assert_eq!(f.read("lines", first, "converted").await, "");
+    let error = f.put("invoices", id, vec![("rate", manual_cell(decimal_cell("2")))]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-lock-column");
 }
 
 async fn posting_fixture(bound: bool) -> Fixture {
