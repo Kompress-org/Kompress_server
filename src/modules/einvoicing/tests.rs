@@ -2113,6 +2113,7 @@ pub(super) mod database {
     async fn an_interrupted_sapi_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
+        service::put_channel(&db, outgoing_sapi_channel("https://sender.invalid/sapi".into())).await.unwrap();
         let record_id = locked_invoice(&db).await;
         let mut connection = db.acquire().await.unwrap();
         let schema_id = service::require_enabled(&mut connection, PROFILE).await.unwrap();

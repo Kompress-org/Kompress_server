@@ -1439,7 +1439,7 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
         }
         reply(path, body)
     }, postman::poll(&db, &mut schedule, true)).await.unwrap();
-    assert_eq!(snapshot().await, ("out-2".into(), true, 0));
+    assert_eq!(snapshot().await, ("out-2".into(), true, RecordDelivery::Accepted as i32));
     IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry verification"),
         postman::poll(&db, &mut schedule, false)).await.unwrap();
 
@@ -1462,7 +1462,7 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
     }
     IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry the revoked key"),
         postman::poll(&db, &mut restarted, true)).await.unwrap();
-    assert_eq!(snapshot().await, ("out-2".into(), true, 0));
+    assert_eq!(snapshot().await, ("out-2".into(), true, RecordDelivery::Accepted as i32));
 
     sqlx::query("UPDATE einvoicing_channels SET credentials = $2, updated_at = clock_timestamp() WHERE id = $1")
         .bind(channel.id).bind(serde_json::json!({"api_key":"replacement"})).execute(&pool).await.unwrap();
