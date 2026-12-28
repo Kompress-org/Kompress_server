@@ -2,7 +2,7 @@
 //! decision and the transport of its notification are independent results.
 
 use super::{Request, Response, object, sync::provider_id};
-use crate::{Approval, Failure, Provider, http::JsonObject};
+use crate::{Approval, Failure, FailureKind, Provider, http::JsonObject};
 use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -391,7 +391,15 @@ impl Provider<'_> {
         let route = Route::select(approval, answer.status);
         let (endpoint, body) = route.request(answer, approval_note)?;
         let url = provider.url(&["inbox", provider_id(id)?, endpoint]);
-        let response = provider.request(url, Request::Answer(&body)).await?;
-        outcome(route, id, response)
+        match provider.request(url, Request::Answer(&body)).await {
+            Err(failure) if failure.kind == FailureKind::Paused => Ok(Outcome {
+                decision: None,
+                receipt: Receipt {
+                    retry_after: failure.retry_after_seconds,
+                    ..Receipt::new(AnswerDelivery::RateLimited)
+                },
+            }),
+            response => outcome(route, id, response?),
+        }
     }
 }

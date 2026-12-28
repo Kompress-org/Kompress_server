@@ -123,6 +123,7 @@ async fn pacing_wait_releases_slot_and_observes_later_backoff() {
     let start = Instant::now();
     pacer.observe(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some(3600));
     let backoff = pacer.admit(None).await.err().unwrap();
+    assert_eq!(backoff.kind, crate::FailureKind::Paused);
     assert_eq!(backoff.retry_after_seconds, Some(3600));
     assert_eq!(Instant::now(), start);
     tokio::time::advance(Duration::from_secs(3599)).await;

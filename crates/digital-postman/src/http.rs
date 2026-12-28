@@ -25,7 +25,10 @@ pub(crate) fn client() -> &'static reqwest::Client {
 pub enum FailureKind {
     Configuration,
     Unsupported,
+    /// No answer arrived. Whatever was sent may still have been taken.
     Unavailable,
+    /// This program keeps a pause the provider asked for. Nothing left.
+    Paused,
     Http,
     InvalidResponse,
     InvalidReport,
@@ -98,6 +101,14 @@ impl Failure {
         Self {
             retryable: true,
             ..Self::new(FailureKind::Unavailable, "Provider unavailable")
+        }
+    }
+
+    pub(crate) fn paused(seconds: u64) -> Self {
+        Self {
+            retryable: true,
+            retry_after_seconds: Some(seconds),
+            ..Self::new(FailureKind::Paused, "The provider asked for a pause")
         }
     }
 

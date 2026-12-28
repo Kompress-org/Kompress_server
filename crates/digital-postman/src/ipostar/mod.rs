@@ -113,10 +113,7 @@ impl Pacer {
                 if wait > REQUEST_TIMEOUT || deadline.is_some_and(|end| earliest >= end) {
                     // Respect long Retry-After values without blocking a caller
                     // or occupying a connection for the entire interval.
-                    return Err(Failure {
-                        retry_after_seconds: Some(wait.as_secs() + u64::from(wait.subsec_nanos() != 0)),
-                        ..Failure::unavailable()
-                    });
+                    return Err(Failure::paused(wait.as_secs() + u64::from(wait.subsec_nanos() != 0)));
                 }
                 if earliest == now {
                     *next = Some(now + SPACING);
@@ -414,21 +411,18 @@ impl<'a> Ipostar<'a> {
         let mut response = self.request(url.clone(), submit).await;
         // A lost answer is the only automatic replay. Reuse the exact
         // request within the user's existing reservation and deadline.
-        let lost = matches!(&response, Err(failure) if failure.kind == FailureKind::Unavailable
-            && failure.retry_after_seconds.is_none());
+        let lost = matches!(&response, Err(failure) if failure.kind == FailureKind::Unavailable);
         if lost && Instant::now() < deadline {
             response = self.request(url, submit).await;
         }
         let mut outcome = match response {
             Ok(response) => response.outcome(&metadata.document_id),
             Err(failure) => {
-                // The provider asked for a longer pause than one call may wait.
-                // This request never left.
-                let paused = failure.kind == FailureKind::Unavailable && failure.retry_after_seconds.is_some();
+                let paused = failure.kind == FailureKind::Paused;
                 let mut outcome = failure.outcome();
                 if paused {
                     outcome.status = DeliveryStatus::Rejected;
-                    outcome.issue = Some(SubmissionIssue::RateLimit);
+                    outcome.issue = Some(SubmissionIssue::Paused);
                 }
                 outcome
             }

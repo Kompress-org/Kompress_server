@@ -140,7 +140,11 @@ pub enum SubmissionIssue {
     QueueFull,
     ValidationBusy,
     RateLimit,
+    /// The program kept a pause the provider asked for. The request never left.
+    Paused,
     ValidatorUnavailable,
+    /// No usable answer arrived, so the provider may have the document.
+    LostAnswer,
     InProgress,
     KeyReused,
     DuplicateUnverified,
@@ -391,9 +395,15 @@ impl<'a> Provider<'a> {
                 }
             }
         };
-        tokio::time::timeout_at(deadline, call)
+        let mut outcome = tokio::time::timeout_at(deadline, call)
             .await
-            .unwrap_or_else(|_| Failure::unavailable().outcome())
+            .unwrap_or_else(|_| Failure::unavailable().outcome());
+        // Whichever way the answer got lost, this provider can safely be sent
+        // the same bytes with the same key again.
+        if self.kind() == Kind::Ipostar && outcome.status == DeliveryStatus::Failed && outcome.issue.is_none() {
+            outcome.issue = Some(SubmissionIssue::LostAnswer);
+        }
+        outcome
     }
 
     pub async fn inbox(
