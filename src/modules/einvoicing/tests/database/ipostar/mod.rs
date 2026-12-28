@@ -32,6 +32,7 @@ mod late_warnings;
 mod network;
 mod order;
 mod receiving;
+mod registered;
 
 const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";

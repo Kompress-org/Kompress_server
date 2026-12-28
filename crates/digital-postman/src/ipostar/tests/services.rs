@@ -66,6 +66,26 @@ async fn directory_preserves_unknown_and_false() {
     assert!(server.await.unwrap()[0].contains("/participants/SK2020123456"));
 }
 
+// The replies have the fields of the sandbox of 28 December 2026. A company
+// without a card has no name, and one that is not found has no access point.
+#[tokio::test]
+async fn a_registered_company_is_found_in_every_written_form() {
+    let found = r#"{"peppolId":"0245:2020123456","registered":true,"receivesInvoices":true,"accessPoint":{"name":"Provider","peppolCertificate":"PSK000123","host":"ap.example.sk"},"name":null,"country":null,"registeredOn":"2026-06-24","checkedAt":"2026-12-28T15:42:20Z"}"#;
+    let missing = r#"{"peppolId":"0245:2020123456","registered":false,"receivesInvoices":false,"name":"Firma s.r.o.","country":"SK","registeredOn":"2026-05-25","checkedAt":"2026-12-28T15:42:22Z"}"#;
+    let (url, server) = mock(vec![json(found), json(found), json(found), json(found), json(missing)]).await;
+    let p = test_provider(&url);
+    for id in ["0245:2020123456", "2020123456", "SK2020123456", " 2020123456 "] {
+        let company = p.participant(id).await.unwrap();
+        assert_eq!((company.registered, company.receives_invoices), (Some(true), Some(true)), "{id}");
+        assert_eq!(company.access_point.unwrap().name.as_deref(), Some("Provider"));
+        assert!(company.name.is_none() && company.country.is_none());
+    }
+    let company = p.participant(COMPANY).await.unwrap();
+    assert_eq!((company.registered, company.receives_invoices), (Some(false), Some(false)));
+    assert!(company.access_point.is_none() && company.name.is_some());
+    assert!(server.await.unwrap()[3].starts_with("GET /api/v1/participants/2020123456 "));
+}
+
 #[tokio::test]
 async fn threshold_uses_the_documented_request() {
     let (url, server) = mock(vec![Reply(204, "", "")]).await;
