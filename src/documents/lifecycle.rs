@@ -196,14 +196,20 @@ pub(crate) async fn copy(
         .await?;
     let rows = sqlx::query!("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1", context.source_schema_id)
         .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let shared = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_definitions WHERE is_global AND NOT deleted
+           AND id IN (SELECT root_table_definition_id FROM active_templates WHERE schema_id = $1)",
+    ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for row in rows {
         let root: i64 = row.root_table_definition_id;
-        let Some(target_root) = context.table_id_map.get(&root) else {
+        // The copied year goes on with the same shared table.
+        let is_shared = shared.contains(&root);
+        let Some(target_root) = context.table_id_map.get(&root).or_else(|| is_shared.then_some(&root)) else {
             continue;
         };
         let version: i64 = row.applied_template_version_id;
         let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
-        for list in attachment.iter().flat_map(|tables| &tables.lists) {
+        for list in attachment.iter().filter(|_| !is_shared).flat_map(|tables| &tables.lists) {
             let table = super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
             // A table the profile already had can not link to one copied just now.
             if !context.table_id_map.values().any(|copied| *copied == table) {

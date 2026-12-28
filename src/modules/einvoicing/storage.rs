@@ -532,6 +532,18 @@ pub(super) async fn continue_sandboxes(connection: &mut PgConnection, saved: i64
     ).bind(saved).bind(target).fetch_all(connection).await.map_err(crate::error::database)
 }
 
+/// The connected account, or else the setup that an account will use. Both name
+/// the tables and the layouts of the invoices.
+pub(super) async fn setup(connection: &mut PgConnection, schema_id: i64) -> Result<Channel, Status> {
+    let mut channels = list_channels(connection, schema_id).await?;
+    let position = channels.iter().position(|channel| !channel.disabled && !channel.endpoint.is_empty())
+        .or_else(|| channels.iter().position(|channel| channel.endpoint.is_empty()));
+    if channels.is_empty() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-printed-setup"));
+    }
+    Ok(channels.swap_remove(position.unwrap_or_default()))
+}
+
 async fn channel_rows(
     connection: &mut PgConnection,
     schema_id: i64,
@@ -1254,7 +1266,9 @@ pub(super) async fn settle_submission(
                 seal.locked_at
             };
             let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(crate::error::database)?;
-            let event = crate::capabilities::contracts::RecordEvent::Sealed { pool: db.pool(), at };
+            let event = crate::capabilities::contracts::RecordEvent::Sealed {
+                pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery,
+            };
             let posted = crate::capabilities::registry()
                 .record_event(&mut TransactionScope::Borrowed(&mut savepoint), table, record, event).await;
             let pending = match posted {
@@ -1282,6 +1296,7 @@ pub(super) async fn settle_submission(
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
     }
     if status == DeliveryStatus::Accepted {
+        super::printed::after_acceptance(db, id).await;
         return super::archive::archive_accepted(db, profile, id, actor).await;
     }
     None
@@ -1304,6 +1319,9 @@ pub(super) async fn accepted(
     channel: &Channel,
 ) -> Result<bool, Status> {
     let Some(record_id) = record_id else { return Ok(false) };
+    if crate::documents::attached::closed_by_document(connection, schema_id, table_id, record_id).await?.is_some() {
+        return Ok(true);
+    }
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
                         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
@@ -1605,6 +1623,8 @@ pub(super) async fn delivery_page(
                     (None, None, None, None) => None,
                     _ => return Err(crate::error::data_loss("Incomplete delivery reconciliation")),
                 },
+                printed: None,
+                templates: Vec::new(),
             })
         })
         .collect()

@@ -35,6 +35,7 @@ async fn an_activated_sandbox_account_lets_its_tries_go_and_is_connected_once_mo
     let sent = digital_postman::IPOSTAR_TRANSPORT.scope(trial, service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
         xml_sha256: doc.check.xml_sha256.clone(),
+        ..Default::default()
     }, Some(actor), date)).await.unwrap().delivery.unwrap();
     assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
 
@@ -115,6 +116,7 @@ async fn an_uncertain_try_waits_for_a_person_after_the_activation(pool: sqlx::Pg
     let sent = digital_postman::IPOSTAR_TRANSPORT.scope(between, service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
         xml_sha256: doc.check.xml_sha256.clone(),
+        ..Default::default()
     }, Some(actor), date)).await.unwrap().delivery.unwrap();
     assert_eq!(sent.status(), api::DeliveryStatus::Unconfirmed);
 

@@ -16,7 +16,7 @@ pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-document-rule-invalid")
 }
 
-fn closed() -> Status {
+pub(super) fn closed() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-document-closed")
 }
 

@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{
-    capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin},
+    capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin, SealedBy},
     catalog::shared::row_data::PhysicalRow,
     error::database,
     tables_data::{
@@ -562,9 +562,9 @@ async fn guard_added(
     Ok(())
 }
 
-fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
+fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
     let mut values = Values::new();
-    for pair in &target.on_seal {
+    for pair in pairs {
         let c = need(&pair.column)?;
         let Kind::Fixed(value) = need(&need(&pair.value)?.kind)? else {
             return Err(invalid());
@@ -747,11 +747,13 @@ pub(in crate::modules::connect_tables) fn record_event(
                             let filter = Filter { id: Some(record), ..Default::default() };
                             let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
                             let relation = store.relation(posting).await?;
-                            if seal_values(target, &relation)?.iter().any(|(id, value)| {
-                                posted.cells.get(id).is_some_and(|cell| cell.same_value(value))
+                            let mut reserved = seal_values(&target.on_seal, &relation)?.into_iter()
+                                .chain(seal_values(&target.on_issue, &relation)?);
+                            if reserved.any(|(id, value)| {
+                                posted.cells.get(&id).is_some_and(|cell| cell.same_value(&value))
                                     && !row_lifecycle::FINAL_POSTING.try_with(|allowed| {
                                         allowed.root == (table, source) && allowed.writer == (posting, record)
-                                            && allowed.column == *id && matches!(value, Cell::Text(text) if text == &allowed.value)
+                                            && allowed.column == id && matches!(&value, Cell::Text(text) if text == &allowed.value)
                                     }).unwrap_or(false)
                             }) {
                                 let root = def.groups.first().ok_or_else(invalid)?;
@@ -849,7 +851,7 @@ async fn prepare_or_seal(
             )
             .await?;
         }
-        RecordEvent::Sealed { pool, at } => {
+        RecordEvent::Sealed { pool, at, by } => {
             let preferences = preferences(store.db, &mut taken.actor).await?;
             let date = at
                 .in_tz(&preferences.timezone)
@@ -865,7 +867,18 @@ async fn prepare_or_seal(
                 for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
                     let table = need(&target.table)?;
                     let relation = store.relation(table.id).await?;
-                    let stored = seal_values(target, &relation)?;
+                    let pairs = match by {
+                        SealedBy::Delivery => &target.on_seal,
+                        // Saying "sent" about a document that was only printed could never be corrected.
+                        SealedBy::Document if target.on_issue.is_empty() && !target.on_seal.is_empty() => {
+                            return Err(crate::i18n::status_args(
+                                Code::FailedPrecondition, "server-connect-issue-missing",
+                                &[("name", name.clone()), ("table", table.name.clone())],
+                            ));
+                        }
+                        SealedBy::Document => &target.on_issue,
+                    };
+                    let stored = seal_values(pairs, &relation)?;
                     let mut values = stored.clone();
                     // The guard compares stored options. The ordinary row writer accepts public names.
                     let aliases = crate::catalog::shared::option_aliases::load_output_aliases(

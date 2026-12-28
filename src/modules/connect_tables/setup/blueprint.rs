@@ -45,6 +45,10 @@ fn omit_defaults(value: &mut Value) {
             if object.get("seal_source") == Some(&Value::Bool(false)) {
                 object.remove("seal_source");
             }
+            // Older servers read a file without the second way of closing.
+            if object.get("on_issue").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                object.remove("on_issue");
+            }
             if object.contains_key("name") {
                 object.remove("id");
             }

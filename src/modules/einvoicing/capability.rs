@@ -114,6 +114,13 @@ impl Capability for EinvoicingCapability {
         &[super::RECEIVED_TABLE]
     }
 
+    async fn issued_tables(
+        &self,
+        connection: &mut sqlx::PgConnection,
+    ) -> Result<crate::capabilities::contracts::IssuedTables, Status> {
+        super::printed::tables(connection).await
+    }
+
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
         Some(super::blueprint::EinvoicingBlueprint)
     }
