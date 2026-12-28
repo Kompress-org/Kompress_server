@@ -1,0 +1,138 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "sales",
+  "modules": ["connect_tables", "documents_text"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [
+      {
+        "name": "Invoice from an order",
+        "follow": true,
+        "seal_source": true,
+        "source": {"name": "orders"},
+        "conditions": [{"column": {"name": "State"}, "values": ["k"]}],
+        "groups": [
+          {
+            "key": "document",
+            "main": "invoice",
+            "targets": [
+              {
+                "key": "invoice",
+                "table": {"name": "einvoices", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Number"}}}},
+                  {"column": {"name": "Type code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "380"}}}}},
+                  {"column": {"name": "Issue date"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Date"}}}},
+                  {"column": {"name": "Delivery date"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Date"}}}},
+                  {"column": {"name": "Seller"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Seller"}}}},
+                  {"column": {"name": "Buyer"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Customer"}}}},
+                  {"column": {"name": "Currency code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "EUR"}}}}}
+                ]
+              },
+              {
+                "key": "full",
+                "table": {"name": "einvoice_vat", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "VAT category"}, "value": {"kind": {"Fixed": {"kind": {"Text": "S"}}}}},
+                  {"column": {"name": "VAT rate"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "23"}}}}}
+                ]
+              },
+              {
+                "key": "reduced",
+                "table": {"name": "einvoice_vat", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "VAT category"}, "value": {"kind": {"Fixed": {"kind": {"Text": "S"}}}}},
+                  {"column": {"name": "VAT rate"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "5"}}}}}
+                ]
+              },
+              {
+                "key": "posting",
+                "table": {"name": "postings"},
+                "find": [{"pairs": [{"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+                "on_seal": [{"column": {"name": "State"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fs"}}}}}],
+                "on_issue": [{"column": {"name": "State"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fv"}}}}}],
+                "seal_date": {"name": "Day"}
+              }
+            ]
+          },
+          {
+            "key": "items",
+            "main": "line",
+            "each": {"table": {"name": "order_lines"}, "name": "Order"},
+            "targets": [
+              {
+                "key": "line",
+                "table": {"name": "einvoice_lines", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "Line ID"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Position"}}}},
+                  {"column": {"name": "Item"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Item"}}}},
+                  {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Quantity"}}}},
+                  {"column": {"name": "Unit"}, "value": {"kind": {"Fixed": {"kind": {"Text": "H87"}}}}},
+                  {"column": {"name": "Unit price"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Price"}}}},
+                  {
+                    "column": {"name": "VAT row"},
+                    "value": {
+                      "kind": {
+                        "First": {
+                          "values": [
+                            {
+                              "kind": {"Row": "reduced"},
+                              "only_when": [{"column": {"table": {"name": "order_lines"}, "name": "Rate"}, "values": ["5"]}]
+                            },
+                            {"kind": {"Row": "full"}}
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "tables": [
+    {
+      "name": "orders",
+      "columns": [
+        {"name": "Number", "field_type": "text"},
+        {"name": "Date", "field_type": "date"},
+        {"name": "Seller", "field_type": "link(einvoice_adresar)"},
+        {"name": "Customer", "field_type": "link(einvoice_adresar)"},
+        {"name": "State", "field_type": "enum_ledger(e, k, fs!, fv!)"}
+      ]
+    },
+    {
+      "name": "order_lines",
+      "lifecycle_policy": {"owner_link_column": "Order"},
+      "columns": [
+        {"name": "Order", "field_type": "link(orders)", "required": true},
+        {"name": "Position", "field_type": "text"},
+        {"name": "Item", "field_type": "text"},
+        {"name": "Rate", "field_type": "text"},
+        {"name": "Quantity", "field_type": "numeric"},
+        {"name": "Price", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+      ]
+    },
+    {
+      "name": "postings",
+      "columns": [
+        {"name": "Order", "field_type": "link(orders)", "required": true, "unique": true},
+        {"name": "Day", "field_type": "date", "required": true},
+        {"name": "State", "field_type": "text", "ledger_postings": [{"link_column": "Order", "target_column": "State", "date_column": "Day"}]}
+      ]
+    }
+  ]
+}

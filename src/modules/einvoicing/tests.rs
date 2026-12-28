@@ -1624,6 +1624,7 @@ pub(super) mod database {
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
         let error = service::send_document(&db, &api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, xml_sha256: digest.clone(),
+            ..Default::default()
         }, Some(writer.actor), date(2027, 1, 10)).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
         channel.participant_id = "0245:1111111111".into();
@@ -3269,6 +3270,7 @@ pub(super) mod database {
         let request = |kind: api::DraftKind| api::CreateInvoiceDraftRequest {
             profile_name: PROFILE.into(), delivery_id: delivery.id, kind: kind.into(),
             operation_id: uuid::Uuid::new_v4().to_string(),
+            ..Default::default()
         };
         let create = async |input: &api::CreateInvoiceDraftRequest| {
             service::draft::create(&db, input, writer.actor, rbac::SUPERADMIN, &preferences, &indexer).await

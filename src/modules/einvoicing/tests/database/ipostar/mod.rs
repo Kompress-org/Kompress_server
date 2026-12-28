@@ -30,6 +30,7 @@ mod invoices;
 mod keys;
 mod network;
 mod order;
+mod printed;
 mod receiving;
 
 const PROFILE: &str = "global";

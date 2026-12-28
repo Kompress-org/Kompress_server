@@ -62,6 +62,7 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
         digital_postman::IPOSTAR_TRANSPORT.scope(respond, service::send_document(&db, &api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: draft.record_id,
             xml_sha256: xml_sha256.into(),
+            ..Default::default()
         }, Some(actor), date)).await
     };
     // The invoice stays open while it follows the order, and can be sent all the same.
