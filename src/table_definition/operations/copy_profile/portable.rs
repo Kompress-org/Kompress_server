@@ -332,6 +332,8 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         table
             .scripts
             .sort_by_key(|script| canonical_alias(&script.column));
+        // The names of options are stored without an order of their own.
+        table.option_aliases.values_mut().for_each(|aliases| aliases.sort());
         table.qr_input_config = table.qr_input_config.normalized();
         table.ui_helper = table.ui_helper.normalized();
     }

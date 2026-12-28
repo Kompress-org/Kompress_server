@@ -461,7 +461,7 @@ async fn a_hidden_connection_names_only_the_readable_table_it_starts_from(pool: 
     assert_eq!(list(f.actor).await, (vec!["Totals by rate".into()], vec![]));
     assert_eq!(list(clerk).await, (vec![], vec![]));
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('guest', $1, 'read')")
-        .bind(rbac::table_object(YEAR, "goods")).execute(&f.api.db).await.unwrap();
+        .bind(rbac::table_object(YEAR, "orders")).execute(&f.api.db).await.unwrap();
     rbac::reload(&f.api.db).await.unwrap();
     assert_eq!(list(clerk).await, (vec![], vec!["goods".into()]));
 }
