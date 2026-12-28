@@ -26,7 +26,7 @@ pub(crate) fn request_value(
     }
     let value = value
         .column_value(storage.cell_kind(), &mapping.field_type, currency)
-        .map_err(crate::error::internal)?;
+        .map_err(Status::invalid_argument)?;
     Cell::from_request(value, &mapping.display_name)
 }
 

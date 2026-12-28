@@ -283,7 +283,10 @@ async fn run_refused_chain(pool: PgPool) {
 
     let error = chain.post("chain_0", "not-an-email").await.unwrap_err();
     assert_eq!(error.code(), expected.code());
-    assert_eq!(error.message(), expected.message());
+    assert_eq!(
+        error.message(),
+        format!("The change cannot be saved because of a new record in {last}.\n{}", expected.message())
+    );
     for i in 0..TABLES {
         assert_eq!(chain.total_rows(i).await, 0, "table chain_{i}");
     }

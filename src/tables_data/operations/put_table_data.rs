@@ -16,12 +16,13 @@ use std::collections::{BTreeSet, HashMap};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::table_validation::calculated::CheckSite;
 use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 
 use super::owner_move::stale as stale_move;
 use super::row_stale_status;
-use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
+use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget, refused};
 
 /// Updates table data with validation through associated scripts.
 ///
@@ -184,6 +185,7 @@ pub(super) async fn restore_row_in_transaction(
     indexer: &mpsc::Sender<IndexCommand>,
     phone_country: &str,
     from_version: i64,
+    open: crate::ledgers::TouchedTarget,
     already_preserved: bool,
     copies: &super::copied_fields::Plan,
     owner_review: Option<(i64, i64)>,
@@ -191,7 +193,7 @@ pub(super) async fn restore_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), Some(TransactionScope::Borrowed(tx)),
-        UpdatePurpose::Restore { version: from_version, already_preserved, copies, owner_review }, None, None,
+        UpdatePurpose::Restore { version: from_version, open, already_preserved, copies, owner_review }, None, None,
     )).await
 }
 
@@ -364,14 +366,25 @@ pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
-    Mapped(&'a PhysicalRow<Cell>, super::row_batch::MappedLinks),
+    Mapped(&'a super::row_batch::MappedRow<'a>, super::row_batch::MappedLinks),
     Restore {
+        open: crate::ledgers::TouchedTarget,
         owner_review: Option<(i64, i64)>,
         version: i64,
         already_preserved: bool,
         copies: &'a super::copied_fields::Plan,
     },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
+}
+
+impl<'a> UpdatePurpose<'a> {
+    fn site(self, row: crate::ledgers::TouchedTarget) -> CheckSite<'a> {
+        match self {
+            Self::Mapped(mapped, ..) => CheckSite::Mapped { record: Some(row.1), sources: mapped.sources },
+            Self::Restore { open, .. } | Self::CorrectLedgers([open, _]) if open != row => CheckSite::Dependent(row.1),
+            _ => CheckSite::Current,
+        }
+    }
 }
 
 enum PutStage {
@@ -436,7 +449,7 @@ async fn prepare_put(
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut parsed = match purpose {
-        UpdatePurpose::Mapped(data, _) => table_def.mapped_changes(data.clone())?,
+        UpdatePurpose::Mapped(mapped, _) => table_def.mapped_changes(mapped.data.clone())?,
         _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
@@ -587,8 +600,9 @@ async fn prepare_put(
     let target = WriteTarget::Update(ExistingRow {
         id: record_id, revision: current_revision, data: &current_row_data,
     });
-    let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms).await?;
-    let evaluated = resolved_row.evaluate(tx).await?;
+    let site = purpose.site((table_def.id, record_id));
+    let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms, site).await?;
+    let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
     // Only the exchange can construct Received. Its binding is verified on
     // this transaction before commit, including for partial conflict imports.
     // The owner check below is independent and still applies to every writer.
@@ -674,7 +688,7 @@ async fn prepare_put(
         }).collect::<HashMap<_, _>>()
     });
 
-    let bound = validated.bind(user_timezone, None)?;
+    let bound = validated.bind(tx, user_timezone, None).await?;
     // Compare the values the UPDATE will store. This includes the actual link
     // pins, stored overrides and normalized temporal values, even on a full save.
     let mut changed = bound.differences(tx).await?;
@@ -899,11 +913,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         Some(transaction) => transaction,
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
-    let prepared = match Box::pin(prepare_put(
+    let prepared = Box::pin(prepare_put(
         transaction.as_mut(),
         owns_transaction,
         &profile_name,
-        table_name,
+        table_name.clone(),
         record_id,
         expected_revision,
         request.data,
@@ -917,10 +931,14 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         review,
         effects_review,
     ))
-    .await?
-    {
-        PutStage::Early(response) => return Ok(response),
-        PutStage::Ready(prepared) => prepared,
+    .await;
+    let prepared = match prepared {
+        Ok(PutStage::Early(response)) => return Ok(response),
+        Ok(PutStage::Ready(prepared)) => prepared,
+        Err(status) => return Err(Box::pin(refused(
+            transaction.as_mut(), selected_by_user_id, &profile_name, &table_name,
+            |table| purpose.site((table, record_id)), status,
+        )).await),
     };
     let PreparedPut {
         table_id,

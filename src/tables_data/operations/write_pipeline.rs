@@ -44,12 +44,28 @@ use crate::table_definition::lifecycle_policy::{
 };
 use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
+use crate::table_validation::calculated::{self, CheckSite, Reason};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
 use super::link_projections::{self, LinkWrites, OverridableValue};
 use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
+
+/// Says which record failed when a write other than the person's own is refused.
+pub(super) async fn refused<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    profile: &str,
+    table: &str,
+    site: impl FnOnce(i64) -> CheckSite<'a>,
+    status: Status,
+) -> Status {
+    let found = crate::catalog::repo::tables::find_visible(&mut **tx, profile, table).await;
+    let Ok(Some(table)) = found else { return status };
+    let id = table.table_definition_id;
+    calculated::related(tx, actor, id, &table.table_name, site(id), status).await
+}
 
 struct Script {
     id: i64,
@@ -217,15 +233,18 @@ impl WriteSchema {
         &'a self,
         tx: &mut Transaction<'_, Postgres>,
         original: ExistingRow<'a>,
+        actor: Option<Uuid>,
         effective: PhysicalRow<Cell>,
         changes: PhysicalRow<Cell>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         evaluation::check_extensions(self, &effective)?;
+        let check_site = CheckSite::Dependent(original.id);
         self.derived.check_presence(
-            tx, self.id, &self.validations, &effective, &mut Default::default(),
+            tx, self.id, &self.validations, actor, check_site, &effective, &mut Default::default(),
         ).await?;
         Ok(EvaluatedRow {
             row: RowWrite {
+                check_site,
                 schema: self,
                 existing: Some(original),
                 changes,
@@ -450,6 +469,7 @@ impl<'a> ParsedWrite<'a> {
         target: WriteTarget<'a>,
         accepted: &'a HashMap<String, i64>,
         terms: Option<&copied_fields::Plan>,
+        check_site: CheckSite<'a>,
     ) -> Result<ResolvedRow<'a>, Status> {
         let schema = self.schema;
         let existing = match target {
@@ -583,6 +603,7 @@ impl<'a> ParsedWrite<'a> {
         }
         expose_link_versions(&mut effective, &links.versions);
         let row = RowWrite {
+            check_site,
             schema,
             existing,
             changes: self.data,
@@ -617,6 +638,7 @@ fn expose_link_versions(effective: &mut PhysicalRow<Cell>, versions: &[(String, 
 /// Physical mutations and the row's effective values differ for copied fields.
 /// Only the latter may be used for validation, dependent formulas and ledgers.
 struct RowWrite<'a> {
+    check_site: CheckSite<'a>,
     schema: &'a WriteSchema,
     existing: Option<ExistingRow<'a>>,
     changes: PhysicalRow<Cell>,
@@ -745,6 +767,44 @@ impl RowWrite<'_> {
         Ok(())
     }
 
+    async fn manually_entered(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        column: &str,
+    ) -> Result<bool, Status> {
+        if self.schema.target(column) != Some(OverrideSource::Script) {
+            return Ok(false);
+        }
+        if let Some((_, value)) = self.overrides.iter().find(|(name, _)| name == column) {
+            return Ok(value.is_some());
+        }
+        // An import or a refresh can validate a reloaded row after its overrides were saved.
+        if let Some(Cell::Integer(id)) = self.effective.get("id") {
+            return Ok(value_overrides::overridden_columns(&mut **tx, self.schema.id, *id)
+                .await?.iter().any(|name| name == column));
+        }
+        Ok(self.stored_manual.contains(column))
+    }
+
+    async fn reject_calculation<T>(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: Option<Uuid>,
+        name: &str,
+        reason: Reason,
+        original: Status,
+    ) -> Result<T, Status> {
+        let schema = self.schema;
+        let Some(check) = schema.derived.script(name) else { return Err(original) };
+        if !matches!(reason, Reason::Formula) && self.manually_entered(tx, name).await? {
+            return Err(original);
+        }
+        calculated::reject(
+            tx, actor, schema.id, self.check_site, reason, original, &schema.derived, check,
+            &self.effective, &mut Default::default(),
+        ).await
+    }
+
     async fn validate_rules(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -756,8 +816,9 @@ impl RowWrite<'_> {
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
         link_conditions::validate(tx, schema, &row.effective, previous).await?;
-        if row.existing.is_none() {
-            let validation_types = schema
+        let insert_types;
+        let validation_types = if row.existing.is_none() {
+            insert_types = schema
                 .storage
                 .iter()
                 .map(|(name, storage)| {
@@ -769,11 +830,19 @@ impl RowWrite<'_> {
                     (name.clone(), kind)
                 })
                 .collect();
-            validate_post_input(&schema.validations, &validation_types, &row.effective)?;
+            &insert_types
+        } else {
+            &schema.storage
+        };
+        if let Err(failure) = validate_post_input(&schema.validations, validation_types, &row.effective) {
+            if failure.status.code() == tonic::Code::InvalidArgument && let Some(reason) = failure.reason {
+                return row.reject_calculation(tx, actor, failure.column, reason, failure.status).await;
+            }
+            return Err(failure.status);
+        }
+        if row.existing.is_none() {
             row_currency::hold_locked_sources(tx, schema.id, &schema.mappings, &row.changes, None)
                 .await?;
-        } else {
-            validate_post_input(&schema.validations, &schema.storage, &row.effective)?;
         }
 
         crate::modules::company_directory::check_company_sources(

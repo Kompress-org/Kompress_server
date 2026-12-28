@@ -15,6 +15,11 @@ use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with
 use super::put_table_data::{UpdatePurpose, update_row_in_transaction};
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 
+pub(crate) struct MappedRow<'a> {
+    pub data: PhysicalRow<Cell>,
+    pub sources: &'a [crate::table_validation::calculated::InputSource],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MappedLinks {
     RequireReview,
@@ -213,7 +218,7 @@ impl<'a> RowBatch<'a> {
     pub(crate) async fn update_mapped(
         &mut self,
         request: PutTableDataRequest,
-        data: PhysicalRow<Cell>,
+        data: MappedRow<'_>,
         links: MappedLinks,
         actor: Uuid,
         user_timezone: &str,

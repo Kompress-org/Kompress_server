@@ -27,6 +27,7 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
+        actor: Option<Uuid>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         for name in &schema.deferred {
@@ -40,21 +41,23 @@ impl<'a> ResolvedRow<'a> {
                 self.row.overrides.push((name.clone(), entry));
             }
         }
-        self.evaluate_selected(tx, Evaluation::Save).await
+        self.evaluate_selected(tx, Evaluation::Save, actor).await
     }
 
     pub async fn evaluate_output(
         self,
         tx: &mut Transaction<'_, Postgres>,
         name: &str,
+        actor: Option<Uuid>,
     ) -> Result<EvaluatedRow<'a>, Status> {
-        self.evaluate_selected(tx, Evaluation::Output(name)).await
+        self.evaluate_selected(tx, Evaluation::Output(name), actor).await
     }
 
     async fn evaluate_selected(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
         evaluation: Evaluation<'_>,
+        actor: Option<Uuid>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         if self.row.existing.is_some() && evaluation == Evaluation::Save && schema.deferred.is_empty() {
@@ -81,6 +84,8 @@ impl<'a> ResolvedRow<'a> {
                     tx,
                     schema.id,
                     &schema.validations,
+                    actor,
+                    self.row.check_site,
                     &self.row.effective,
                     &mut linked,
                 )
@@ -98,7 +103,7 @@ impl<'a> ResolvedRow<'a> {
             {
                 continue;
             }
-            self.evaluate_one(tx, script, evaluation, &mut linked, &mut timings)
+            self.evaluate_one(tx, script, evaluation, actor, &mut linked, &mut timings)
                 .await?;
         }
         Ok(EvaluatedRow {
@@ -129,6 +134,7 @@ impl<'a> ResolvedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
         evaluation: Evaluation<'_>,
+        actor: Option<Uuid>,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -170,7 +176,11 @@ impl<'a> ResolvedRow<'a> {
             DerivationDecision::Empty => (Cell::Empty, ScriptLedgerEffects::default()),
             DerivationDecision::Run => {
                 let start = Instant::now();
-                let context = snapshot::prepare_script_context(
+                let failure = |detail| crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-template-bd3109af328e",
+                    &[("v0", label.to_owned()), ("detail1", detail)],
+                );
+                let context = match snapshot::prepare_script_context(
                     tx,
                     script.id,
                     &table.schema_name,
@@ -178,28 +188,42 @@ impl<'a> ResolvedRow<'a> {
                     id,
                     &row.effective,
                     linked,
-                )
-                .await?;
+                ).await {
+                    Err(status) if status.code() == tonic::Code::InvalidArgument => {
+                        return row.reject_calculation(tx, actor, name, Reason::Formula, failure(status.message().to_owned())).await;
+                    }
+                    result => result?,
+                };
                 let currency = context.target_money_currency().map(str::to_owned);
                 timings.context_ms += start.elapsed().as_millis();
                 let engine_start = Instant::now();
-                let result =
-                    execution::execute_script_with_reused_engine(script.script.clone(), context)
-                        .await
-                        .map_err(|error| {
-                            crate::i18n::status_args(
-                                tonic::Code::InvalidArgument,
-                                "server-template-bd3109af328e",
-                                &[("v0", label.to_owned()), ("detail1", error.to_string())],
-                            )
-                        })?;
+                let result = match execution::execute_script_with_reused_engine(script.script.clone(), context).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let reason = match &error {
+                            execution::ExecutionError::RuntimeError(_) => Reason::Formula,
+                            execution::ExecutionError::TypeConversionError(_) => Reason::Type,
+                        };
+                        return row.reject_calculation(tx, actor, name, reason, failure(error.to_string())).await;
+                    }
+                };
                 timings.engine_ms += engine_start.elapsed().as_millis();
                 timings.execution_ms += start.elapsed().as_millis();
                 let (mut output, effects) = result.into_values_and_ledger_effects();
-                let value = output
-                    .pop()
-                    .ok_or_else(|| internal("Script returned no values"))?;
-                (request_value(storage, mapping, currency.as_deref(), value)?, effects)
+                let Some(value) = output.pop() else {
+                    return row.reject_calculation(tx, actor, name, Reason::Formula, internal("Script returned no values")).await;
+                };
+                // A whole decimal fits an integer column's type. Conversion can
+                // still reject it when it exceeds that column's storage width.
+                let integer = mapping.field_type.is_integer()
+                    && matches!(&value, crate::steel::ScriptValue::Decimal(n) if n.is_integer());
+                match request_value(storage, mapping, currency.as_deref(), value) {
+                    Ok(cell) => (cell, effects),
+                    Err(status) => {
+                        let reason = if integer { Reason::Range } else { Reason::Type };
+                        return row.reject_calculation(tx, actor, name, reason, status).await;
+                    }
+                }
             }
         };
         row.effects.push((script.id, effects));

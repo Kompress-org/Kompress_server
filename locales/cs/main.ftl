@@ -1962,7 +1962,7 @@ server-template-bd763efeaab0 = Ověření sloupce „{ $v0 }“ selhalo: hodnota
 server-template-ed5b348e1899 = Ověření sloupce „{ $v0 }“ selhalo: prázdná hodnota není povolena
 server-template-77f0c6c06fdf = Ověření sloupce „{ $v0 }“ selhalo: neplatná formátovaná hodnota masky: { $detail1 }
 server-template-d3a9ecaee1d6 = Ověření sloupce „{ $v0 }“ selhalo: hodnota překračuje kapacitu masky { $v1 } nezpracovaných znaků
-server-template-6cc9552122f8 = Ověření sloupce „{ $v0 }“ selhalo: hodnota obsahuje literál masky „{ $v1 }“; odešlete hodnotu bez zobrazovaných oddělovačů
+server-template-6cc9552122f8 = Ověření sloupce „{ $v0 }“ selhalo: hodnota obsahuje literál masky „{ $v1 }“. Odešlete hodnotu bez zobrazovaných oddělovačů
 server-template-23fffe63afce = Ověření sloupce „{ $v0 }“ selhalo: znak „{ $v1 }“ na nezpracované pozici { $v2 } nesplňuje nastavené omezení
 server-template-8fd58f263b0e = Chybí povinná metadata „{ $v0 }“
 server-template-e1c8b2142798 = Tabulka „{ $v0 }“ se po přípravě importu změnila; připravte import znovu
@@ -2744,7 +2744,44 @@ server-table-deletion-carried = tabulka { $table } je z ní přenesena
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 
+server-calculated-value = Vypočtená hodnota
+server-calculated-long = { $column } v tabulce { $table } je příliš dlouhé, povoleno je nejvýše { $limit } { $unit }.
+server-calculated-short = { $column } v tabulce { $table } je příliš krátké, vyžaduje se alespoň { $limit } { $unit }.
+server-calculated-option = { $column } v tabulce { $table } nepatří mezi povolené možnosti.
+server-calculated-empty = { $column } v tabulce { $table } nesmí být prázdné.
+server-calculated-required = { $column } v tabulce { $table } je povinné.
+server-calculated-too-large = číslo je pro cílový typ příliš velké
+server-calculated-too-small = číslo je pro cílový typ příliš malé
+server-calculated-range = { $column } v tabulce { $table } je mimo povolený rozsah.
+server-calculated-type = Výsledek pro { $column } v tabulce { $table } nemá správný typ.
+server-calculated-unique = Jiný záznam v tabulce { $table } již má tuto hodnotu ve sloupci { $column }.
+server-calculated-rule = V tabulce { $table }: { $detail1 }
+server-calculated-input = Chybí vstupní hodnota pro { $column } v tabulce { $table }.
+server-calculated-combination = Tato kombinace hodnot již v tabulce { $table } existuje.
+server-calculated-format = { $column } v tabulce { $table } nemá požadovaný formát.
+server-calculated-formula = Vzorec pro { $column } v tabulce { $table } se nepodařilo vyhodnotit.
+server-calculated-local = Nevyplněno: { $columns }.
+server-calculated-linked = Nevyplněno v tabulce { $source }: { $columns }.
+server-calculated-source = Nevyplněno v tabulce { $source }: { $columns }
+server-calculated-hidden = Sloupec není ve formuláři, obraťte se na správce.
+server-calculated-administrator = Obraťte se na správce.
+server-calculated-hidden-input = Vstupní pole { $column } není ve formuláři, obraťte se na správce.
+server-calculated-record-heading = Změnu nelze uložit kvůli záznamu „{ $caption }“ (č. { $number }) v tabulce { $table }.
+server-calculated-number-heading = Změnu nelze uložit kvůli záznamu č. { $number } v tabulce { $table }.
+server-calculated-new-heading = Změnu nelze uložit kvůli novému záznamu v tabulce { $table }.
+server-calculated-restricted = Změna by porušila pravidlo v tabulce, ke které nemáte přístup. Obraťte se na správce.
+server-calculated-check = { $detail1 }{ $text }{ $detail2 }
+server-calculated-record =
+    { server-calculated-record-heading }
+    { server-calculated-check }
+server-calculated-number =
+    { server-calculated-number-heading }
+    { server-calculated-check }
+server-calculated-new =
+    { server-calculated-new-heading }
+    { server-calculated-check }
 server-derived-input-required = {$input} je povinné, protože ho potřebuje {$output}
+server-derived-new-input-required = { $link } → nový záznam v tabulce { $table } nemá { $column }, které potřebuje { $output }
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, které potřebuje {$output}
 
 server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režimu COPIED

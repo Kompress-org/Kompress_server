@@ -113,6 +113,20 @@ impl CapabilityRegistry {
         owner.column_lock_source(connection, lock).await
     }
 
+    // Boxed so a save does not reserve the stack for explaining a refusal.
+    pub(crate) fn column_lock_inputs(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> impl Future<Output = Result<Vec<crate::table_validation::calculated::InputSource>, Status>> {
+        Box::pin(async move {
+            let Some(owner) = self.entries.iter().find(|module| module.id() == lock.owner_module) else {
+                return Ok(Vec::new());
+            };
+            owner.column_lock_inputs(connection, lock).await
+        })
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,
