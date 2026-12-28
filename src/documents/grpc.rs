@@ -126,20 +126,23 @@ impl DocumentDataService for DocumentDataServiceImpl {
             .await
             .map_err(repo::status)?;
             let mut readable = true;
-            let sources: std::collections::HashSet<_> = bindings.iter()
+            let attachment = repo::saved_attachment(
+                &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.id,
+            ).await?;
+            let mut sources: std::collections::HashSet<_> = bindings.iter()
                 .flat_map(|binding| binding.source_tables.iter().copied())
                 .collect();
+            if attachment.is_some() {
+                sources.extend(repo::bound_tables(&self.db_pool, schema_id, version.id).await?);
+            }
             for id in sources {
                 if !rbac::may_read_table_definition(&self.db_pool, &role, id).await? {
                     readable = false;
                     break;
                 }
             }
-            let attachment = repo::attachment(
-                &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.id,
-            ).await?;
-            if let Some(tables) = &attachment {
-                for list in &tables.lists {
+            if let Some(saved) = &attachment {
+                for list in &saved.tables.lists {
                     if !rbac::may_read_table(&self.db_pool, &role, &request.profile_name, &list.table_name).await? {
                         readable = false;
                         break;
@@ -158,7 +161,14 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 continue;
             }
             let mut version = template_version_to_proto(version)?;
-            version.existing_tables = attachment;
+            version.lost_fields = version.field_paths.iter()
+                .filter(|path| match bindings.iter().find(|binding| binding.field_path == **path) {
+                    Some(binding) => binding.broken,
+                    None => attachment.is_some(),
+                })
+                .chain(attachment.iter().flat_map(|saved| &saved.lost_lists))
+                .cloned().collect();
+            version.existing_tables = attachment.map(|saved| saved.tables);
             version.issue_closure = super::issue::read(
                 &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.template_id,
             ).await?;
@@ -592,6 +602,7 @@ pub(crate) fn template_version_to_proto(
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
         existing_tables: None,
+        lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,
         template_name: version.template_name,

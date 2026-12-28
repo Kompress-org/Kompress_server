@@ -43,6 +43,8 @@ pub struct DocumentTemplateFieldBindingRow {
     pub source_profile_name: String,
     pub source_table_definition_id: Option<i64>,
     pub(crate) source_tables: Vec<i64>,
+    /// A later column of the path is gone.
+    pub(crate) broken: bool,
 }
 
 pub(crate) async fn require_available(
@@ -293,7 +295,7 @@ pub async fn list_document_template_field_bindings(
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
     let mut bindings = Vec::with_capacity(rows.len());
-    let origin = if super::repo::attachment(&mut tx, context.schema_id, version).await?.is_some() {
+    let origin = if super::repo::saved_attachment(&mut tx, context.schema_id, version).await?.is_some() {
         super::repo::PathStart::LinkedColumn
     } else {
         super::repo::PathStart::ExplicitMapping
@@ -304,10 +306,18 @@ pub async fn list_document_template_field_bindings(
             .pop()
             .unwrap_or_default();
         let mut source_tables = Vec::new();
+        let mut broken = false;
         if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
             let first = super::repo::SourceColumn { table, column };
-            let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first, origin).await?;
-            source_tables.extend(route.iter().map(|source| source.table));
+            match super::repo::linked_path(&mut tx, context.schema_id, &field_path, first, origin).await {
+                Ok(route) => source_tables.extend(route.iter().map(|source| source.table)),
+                // One template that lost a column must not hide all the others.
+                Err(error) if error.code() == tonic::Code::InvalidArgument => {
+                    source_tables.push(table);
+                    broken = true;
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         bindings.push(DocumentTemplateFieldBindingRow {
             field_path,
@@ -318,6 +328,7 @@ pub async fn list_document_template_field_bindings(
             source_profile_name: row.source_profile,
             source_table_definition_id: row.source_table_definition_id,
             source_tables,
+            broken,
         });
     }
     tx.commit().await?;

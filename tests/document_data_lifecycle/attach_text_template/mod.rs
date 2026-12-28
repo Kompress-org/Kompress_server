@@ -639,6 +639,48 @@ async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_
 
 #[tokio::test]
 #[serial_test::serial]
+async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Label", Text), ("Number", Text), ("Note", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let remove = async |table: &str, column: &str| {
+        let (id, revision) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT c.id, t.row_revision FROM table_definition_columns c
+             JOIN table_definitions t ON t.id = c.table_definition_id JOIN schemas s ON s.id = t.schema_id
+             WHERE s.name = $1 AND t.table_name = $2 AND c.display_name = $3",
+        ).bind(&f.profile).bind(table).bind(column).fetch_one(&f.db).await.unwrap();
+        server::table_definition::put_table_definition(&f.db, td::PutTableDefinitionRequest {
+            profile_name: f.profile.clone(), table_name: table.into(), new_table_name: table.into(),
+            expected_row_version: revision, remove_column_ids: vec![id], ..Default::default()
+        }).await
+    };
+    for (table, column) in [("Zakazka", "Number"), ("Tovar", "Order")] {
+        let error = remove(table, column).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-column-in-use");
+        assert!(error.message().contains("invoice"));
+    }
+    remove("Zakazka", "Note").await.unwrap();
+
+    // A profile can already have lost its columns before they were protected.
+    sqlx::query(r#"UPDATE active_templates SET existing_tables = '[{"collection_path":"items[]","link_column_id":0}]'"#)
+        .execute(&f.db).await.unwrap();
+    sqlx::query("DELETE FROM doc_bindings WHERE field_path = 'Zakazka.Number'").execute(&f.db).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let listed = service.list_enabled_document_templates(f.request(docs::ListEnabledDocumentTemplatesRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner().templates;
+    assert_eq!(listed[0].template_name, "invoice");
+    assert_eq!(listed[0].lost_fields, ["Zakazka.Number", "items[]"]);
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    remove("Tovar", "Order").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn attached_field_follows_each_link_from_the_bound_table() {
     let f = Fixture::new().await;
     f.table("Countries", &[("C.Name", Text)]).await;

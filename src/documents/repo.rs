@@ -184,7 +184,7 @@ async fn record_document_attempt(
     let template = request.expected_template_version_id;
     let root = enabled_root(&mut tx, &context, &request.template_name, template).await?;
     crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
-    let attached = attachment(&mut tx, context.schema_id, template).await?.is_some();
+    let attached = saved_attachment(&mut tx, context.schema_id, template).await?.is_some();
     let selected = sqlx::query_as::<_, (i64, i32)>(
         "SELECT cycle.document_run_id, cycle.last_revision
          FROM doc_draft_cycles cycle
@@ -1000,17 +1000,41 @@ pub(super) async fn stored_lists(
     Ok(sqlx::types::Json(links))
 }
 
+/// An attachment under its current names. Lists whose link column was removed
+/// are kept apart, so the template can still be shown and detached.
+pub(super) struct SavedAttachment {
+    pub template: String,
+    pub tables: TextTemplateAttachment,
+    pub lost_lists: Vec<String>,
+}
+
 pub(super) async fn attachment(
     connection: &mut sqlx::PgConnection,
     schema: i64,
     version: i64,
 ) -> Result<Option<TextTemplateAttachment>, Status> {
-    let Some((root_table, sqlx::types::Json(stored))) = sqlx::query_as::<_, (String, sqlx::types::Json<Vec<StoredList>>)>(
-        "SELECT a.input_table_name, a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
+    let Some(saved) = saved_attachment(connection, schema, version).await? else { return Ok(None) };
+    if let Some(list) = saved.lost_lists.first() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition, "server-document-lost-column",
+            &[("template", saved.template), ("field", list.clone())],
+        ));
+    }
+    Ok(Some(saved.tables))
+}
+
+pub(super) async fn saved_attachment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    version: i64,
+) -> Result<Option<SavedAttachment>, Status> {
+    let Some((template, root_table, sqlx::types::Json(stored))) = sqlx::query_as::<_, (String, String, sqlx::types::Json<Vec<StoredList>>)>(
+        "SELECT a.template_name, a.input_table_name, a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
          WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
     ).bind(schema).bind(version).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
     else { return Ok(None) };
     let mut lists = Vec::with_capacity(stored.len());
+    let mut lost_lists = Vec::new();
     if !stored.is_empty() {
         let ids = stored.iter().map(|list| list.link_column_id).collect::<Vec<_>>();
         let names = sqlx::query_as::<_, (i64, String, String)>(
@@ -1019,14 +1043,70 @@ pub(super) async fn attachment(
              WHERE t.schema_id = $1 AND NOT t.deleted AND c.id = ANY($2)",
         ).bind(schema).bind(&ids).fetch_all(connection).await.map_err(crate::error::database)?;
         for list in stored {
-            let (_, table, link) = names.iter().find(|row| row.0 == list.link_column_id)
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c490d938d980"))?;
+            let Some((_, table, link)) = names.iter().find(|row| row.0 == list.link_column_id) else {
+                lost_lists.push(list.collection_path);
+                continue;
+            };
             lists.push(common::proto::kompress::document_data::TextTemplateList {
                 collection_path: list.collection_path, table_name: table.clone(), parent_link: link.clone(),
             });
         }
     }
-    Ok(Some(TextTemplateAttachment { root_table, lists }))
+    Ok(Some(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists }))
+}
+
+/// The tables that the fields of a template start from.
+pub(super) async fn bound_tables(db: &PgPool, schema: i64, version: i64) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar("SELECT DISTINCT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2")
+        .bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
+}
+
+/// The profile, attached template and column that keep one of these columns in place.
+pub(super) async fn column_use(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    columns: &[(i64, String)],
+) -> Result<Option<(String, String, String)>, Status> {
+    let attached = sqlx::query_as::<_, (i64, i64, String, String, sqlx::types::Json<Vec<StoredList>>)>(
+        "SELECT a.schema_id, a.template_id, s.name, a.template_name, a.existing_tables FROM active_templates a
+         JOIN schemas s ON s.id = a.schema_id
+         JOIN table_definitions t ON t.id = $1 AND (t.is_global OR t.schema_id = a.schema_id)
+         WHERE a.existing_tables IS NOT NULL ORDER BY s.name, a.template_name",
+    ).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    for (schema, template, profile, name, lists) in attached {
+        let mut used = lists.0.iter().map(|list| list.link_column_id).collect::<std::collections::HashSet<_>>();
+        let mut projected = std::collections::HashSet::new();
+        // Documents issued from an earlier text still read their own bindings.
+        let bindings = sqlx::query_as::<_, (String, i64, i64, Option<i64>, Option<i64>)>(
+            "SELECT b.field_path, b.table_definition_id, b.column_definition_id,
+                    b.source_table_definition_id, b.source_column_definition_id
+             FROM doc_bindings b JOIN doc_versions v ON v.id = b.template_version_id
+             WHERE b.schema_id = $1 AND v.template_id = $2",
+        ).bind(schema).bind(template).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+        for (path, owner, column, source_table, source_column) in bindings {
+            used.insert(column);
+            if let (Some(source_table), Some(source_column)) = (source_table, source_column) {
+                used.insert(source_column);
+                let first = SourceColumn { table: source_table, column: source_column };
+                match linked_path(tx, schema, &path, first, PathStart::LinkedColumn).await {
+                    Ok(route) => used.extend(route.iter().map(|step| step.column)),
+                    Err(error) if error.code() == tonic::Code::InvalidArgument => {}
+                    Err(error) => return Err(error),
+                }
+                // A column shown through a link is bound to that link, but the text names it.
+                let mut parts = common::typst_contract::path_segments(&path)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                let start = parts.iter().rposition(|part| part.ends_with("[]")).map_or(0, |i| i + 1);
+                if owner == table && parts.len() == start + 2 {
+                    projected.extend(parts.pop());
+                }
+            }
+        }
+        if let Some((_, column)) = columns.iter().find(|(id, name)| used.contains(id) || projected.contains(name)) {
+            return Ok(Some((profile, name, column.clone())));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) async fn store_template_binding(

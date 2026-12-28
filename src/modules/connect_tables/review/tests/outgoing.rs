@@ -915,6 +915,21 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
         }, actor, None, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
+        if state == "k" {
+            // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
+            edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
+            let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+                revision: Some(docs::DocumentRevisionRequest {
+                    profile_name: YEAR.into(), document_id: draft.document_id, expected_version_number: draft.version_number,
+                }),
+                apply_template_version_id: None,
+            })).await.unwrap().into_inner().document.unwrap();
+            assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+            documents::finalize_document(db, FinalizeDocumentInput {
+                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_version_number: closing.version_number,
+            }, actor, None, closing.issue_closure).await.unwrap();
+            assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
+        }
     }
 }
 

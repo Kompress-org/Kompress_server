@@ -70,6 +70,14 @@ impl Capability for TextCapability {
     ) -> Result<(), Status> {
         lifecycle::before_table_delete(tx, phase, table).await
     }
+    async fn remove_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_definition_id: i64,
+        physicals: &[&str],
+    ) -> Result<(), Status> {
+        lifecycle::guard_column_removal(tx, table_definition_id, physicals).await
+    }
     async fn validate_deactivation(
         &self,
         tx: &mut Transaction<'_, Postgres>,

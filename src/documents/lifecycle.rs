@@ -41,6 +41,33 @@ pub(crate) async fn activate(
     Ok(())
 }
 
+// The shared document tables exist only after the module was first switched on.
+async fn installed(tx: &mut Transaction<'_, Postgres>) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT to_regclass('active_templates') IS NOT NULL")
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)
+}
+
+/// A column that an attached template reads stays until the template is detached.
+pub(crate) async fn guard_column_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    physicals: &[&str],
+) -> Result<(), Status> {
+    if !installed(tx).await? {
+        return Ok(());
+    }
+    let columns = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)",
+    ).bind(table).bind(physicals).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    match super::repo::column_use(tx, table, &columns).await? {
+        Some((profile, template, column)) => Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition, "server-document-column-in-use",
+            &[("column", column), ("template", template), ("profile", profile)],
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A table that a document template is built on or reads from stays until the
 /// template stops using it.
 pub(crate) async fn before_table_delete(
@@ -51,7 +78,7 @@ pub(crate) async fn before_table_delete(
     let Some(table_id) = table.table_definition_id else {
         return Ok(());
     };
-    if phase != DefinitionPhase::BeforeDelete {
+    if phase != DefinitionPhase::BeforeDelete || !installed(tx).await? {
         return Ok(());
     }
     let used: bool = sqlx::query_scalar(
