@@ -956,7 +956,8 @@ async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool
     let account = current.account.as_ref().unwrap();
     assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
     assert!(account.id > 0 && account.sent.is_none());
-    assert!(account.may_lookup_participant && account.may_read_account, "{account:?}");
+    // A superadmin manages the connection but does not send, so the customer check is not offered.
+    assert!(!account.may_lookup_participant && account.may_read_account, "{account:?}");
     assert_eq!(server.put_channel(connect()).await.unwrap_err().code(), tonic::Code::Aborted);
     let rename = api::PutChannelRequest {
         channel: Some(api::Channel { name: "Sales".into(), ..saved }),
