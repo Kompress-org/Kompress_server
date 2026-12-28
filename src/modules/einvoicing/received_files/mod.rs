@@ -197,9 +197,10 @@ enum Refusal {
 }
 
 /// Notes why a file was not copied. Each passing failure in a row waits twice
-/// as long, from ten minutes to a week. A missing file is asked for again after
-/// 30 days, then after twice as long each time, up to a year. An answer to a
-/// key that was changed meanwhile (`revision`) says nothing about the new one.
+/// as long, from ten minutes to a week. A missing file is always asked for again
+/// after 30 days, because the owner can lift the limit of the same key and the
+/// postman may delete the document soon. An answer to a key that was changed
+/// meanwhile (`revision`) says nothing about the new one.
 async fn note_failure(
     db: &DatabaseContext,
     id: i64,
@@ -219,8 +220,6 @@ async fn note_failure(
              failures = CASE WHEN known.missing = EXCLUDED.missing THEN known.failures + 1
                              WHEN known.missing THEN known.failures ELSE 1 END,
              retry_at = CASE WHEN NOT $5::BOOLEAN THEN CURRENT_TIMESTAMP + CASE
-                 WHEN EXCLUDED.missing AND known.missing
-                 THEN LEAST(INTERVAL '365 days', INTERVAL '30 days' * power(2, LEAST(known.failures, 10)))
                  WHEN EXCLUDED.missing THEN INTERVAL '30 days'
                  WHEN known.missing THEN INTERVAL '1 day'
                  ELSE LEAST(INTERVAL '7 days', INTERVAL '10 minutes' * power(2, LEAST(known.failures, 10))) END END

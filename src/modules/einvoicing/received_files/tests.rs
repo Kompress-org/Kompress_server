@@ -334,13 +334,11 @@ async fn a_missing_file_is_asked_for_again_rarely_and_a_deleted_one_never(pool: 
     };
     for (respond, days) in [
         (unknown as fn(&str, Option<&str>) -> Reply, Some(30)),
-        (unknown, Some(60)),
-        (unknown, Some(120)),
+        (unknown, Some(30)),
+        (unknown, Some(30)),
         // Says nothing about the file, so it stays missing.
         (broken, Some(1)),
-        (unknown, Some(240)),
-        (unknown, Some(365)),
-        (unknown, Some(365)),
+        (unknown, Some(30)),
         (gone, None),
     ] {
         sqlx::query("UPDATE einvoicing_received_copies SET retry_at = CURRENT_TIMESTAMP")
