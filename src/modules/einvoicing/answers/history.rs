@@ -1,0 +1,162 @@
+use super::rules;
+use digital_postman::{Approval, answers::*};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct Journal {
+    pub decision: Decision,
+    pub pending_decision: Option<Uuid>,
+    pub sandbox: Option<bool>,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct Entry {
+    pub attempt: Option<Uuid>,
+    pub actor: Option<Uuid>,
+    pub created_at: Timestamp,
+    pub answer: Answer,
+    pub receipt: Receipt,
+    pub saved_decision: Option<Decision>,
+    pub resolution: Option<Resolution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct Resolution {
+    pub actor: Uuid,
+    pub name: String,
+    pub recorded_at: Timestamp,
+    pub finding: Finding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Finding {
+    Sent,
+    NotSent,
+}
+
+impl Entry {
+    pub fn communicated(&self) -> bool {
+        matches!(
+            self.receipt.delivery,
+            AnswerDelivery::Sent | AnswerDelivery::Sandbox
+        )
+    }
+}
+
+impl Journal {
+    pub fn can_decide(&self) -> bool {
+        self.decision.approval.is_some()
+            && self.pending_decision.is_none()
+            && self.unresolved().is_none()
+    }
+
+    pub fn allows(&self, next: AnswerStatus) -> bool {
+        self.pending_decision.is_none() && self.entries.iter().all(|entry| {
+            match entry.receipt.delivery {
+                AnswerDelivery::Unknown => entry.attempt.is_none(),
+                AnswerDelivery::Queued | AnswerDelivery::Sent | AnswerDelivery::Sandbox => {
+                    rules::may_follow(&entry.answer, next)
+                }
+                _ => true,
+            }
+        })
+    }
+
+    fn newest(&self, delivery: AnswerDelivery) -> Option<&Entry> {
+        self.entries.iter().rev().find(|entry| entry.attempt.is_some() && entry.receipt.delivery == delivery)
+    }
+
+    fn open_attempt(&self) -> Option<&Entry> {
+        self.newest(AnswerDelivery::Unknown)
+    }
+
+    pub fn unresolved(&self) -> Option<Uuid> {
+        self.open_attempt().and_then(|entry| entry.attempt)
+    }
+
+    /// The answer whose end a person can record. iPoštár never tells what
+    /// became of one it queued, only its website does.
+    pub fn resolvable(&self) -> Option<Uuid> {
+        self.open_attempt().or_else(|| self.newest(AnswerDelivery::Queued)).and_then(|entry| entry.attempt)
+    }
+
+    pub fn latest(&self) -> Option<&Entry> {
+        // The outstanding send is the one the person needs to check, even
+        // when a portal answer sorts later on the provider's clock.
+        self.open_attempt().or_else(|| self.entries.last())
+    }
+
+    pub fn resolve(&mut self, resolution: Resolution) -> Result<(), tonic::Status> {
+        let attempt = self.resolvable().ok_or_else(super::invalid)?;
+        if super::sending::active(attempt) {
+            return Err(super::invalid());
+        }
+        let entry = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt))
+            .ok_or_else(super::invalid)?;
+        entry.receipt.delivery = match (resolution.finding, self.sandbox) {
+            (Finding::NotSent, _) => AnswerDelivery::NotSent,
+            (Finding::Sent, Some(true)) => AnswerDelivery::Sandbox,
+            (Finding::Sent, _) => AnswerDelivery::Sent,
+        };
+        entry.resolution = Some(resolution);
+        Ok(())
+    }
+
+    pub fn can_send(&self, answer: &Answer) -> bool {
+        rules::valid(answer)
+            && self.allows(answer.status)
+            && !(self.decision.approval.is_some()
+                && answer.status == AnswerStatus::Accepted
+                && (answer.reason_code.is_some() || answer.reason.is_some()))
+    }
+
+    pub fn reserve(&mut self, actor: Uuid, answer: Answer) -> Uuid {
+        let attempt = Uuid::new_v4();
+        self.entries.push(Entry {
+            attempt: Some(attempt),
+            actor: Some(actor),
+            created_at: Timestamp::now(),
+            answer,
+            receipt: Receipt::new(AnswerDelivery::Unknown),
+            saved_decision: None,
+            resolution: None,
+        });
+        attempt
+    }
+
+    pub fn finish(&mut self, attempt: Uuid, outcome: Outcome) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.attempt == Some(attempt)) else {
+            return false;
+        };
+        if let Some(decision) = outcome.decision {
+            if self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
+                self.decision = decision.clone();
+            }
+            entry.saved_decision = Some(decision);
+        }
+        if entry.receipt.delivery == AnswerDelivery::Unknown {
+            entry.receipt = normalize(outcome.receipt, self.sandbox);
+        }
+        true
+    }
+
+    pub fn rejected(&self) -> bool {
+        self.decision.approval == Some(Approval::Rejected)
+            || self.entries.iter().any(|entry| {
+                entry.answer.status == AnswerStatus::Rejected
+                    && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued)
+            })
+    }
+}
+
+fn normalize(mut receipt: Receipt, sandbox: Option<bool>) -> Receipt {
+    match (sandbox, receipt.delivery) {
+        (Some(true), AnswerDelivery::Sent) => receipt.delivery = AnswerDelivery::Sandbox,
+        (Some(false), AnswerDelivery::Sandbox) => receipt.delivery = AnswerDelivery::Unknown,
+        _ => {}
+    }
+    receipt
+}

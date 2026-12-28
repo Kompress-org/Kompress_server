@@ -14,7 +14,7 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use tonic::Status;
 
-use super::read::carried;
+use super::read::{carried, forbidden};
 use super::template::{Element, Slot, Template, Value};
 
 /// One row with what export and import need of its surroundings.
@@ -177,6 +177,35 @@ fn element(template: &Element, record: &Record, parent: Option<&Record>) -> (Opt
         children,
     });
     (rendered, weight)
+}
+
+/// The first exported value XML cannot carry: its table, its physical column
+/// and the character. A person knows the column, not the element it becomes.
+pub(super) fn unwritable<'t>(template: &'t Template, record: &Record) -> Option<(i64, &'t str, char)> {
+    type Row<'r> = (usize, &'r Record);
+    fn find<'t>(template: &'t Template, element: &'t Element, row: Row<'_>, parent: Option<Row<'_>>) -> Option<(i64, &'t str, char)> {
+        let (scope, record) = row;
+        let scope = &template.scopes[scope];
+        let slots = std::iter::once(&element.text).chain(element.attributes.iter().map(|attribute| &attribute.slot));
+        slots.filter_map(|slot| slot.export.as_ref()).find_map(|value| {
+            let (table, physical, text) = match value {
+                Value::Constant(_) => return None,
+                Value::Column { physical, .. } => (scope.table_id, physical, record.values.get(physical)),
+                Value::Linked { via, physical, .. } => (
+                    scope.linked.iter().find(|(link, _)| link == via)?.1.id,
+                    physical,
+                    record.linked.get(via).and_then(|row| row.get(physical)),
+                ),
+            };
+            Some((table, physical.as_str(), forbidden(text?)?))
+        }).or_else(|| element.children.iter().find_map(|child| match child.repeat {
+            Some(repeat) if repeat.exports => record.children.get(&repeat.scope)?.iter()
+                .find_map(|line| find(template, child, (repeat.scope, line), Some(row))),
+            Some(_) => None,
+            None => find(template, child, if child.parent_value { parent? } else { row }, None),
+        }))
+    }
+    find(template, &template.root, (0, record), None)
 }
 
 fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status> {

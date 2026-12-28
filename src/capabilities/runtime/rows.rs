@@ -139,6 +139,36 @@ impl CapabilityRegistry {
         })
     }
 
+    pub(crate) async fn review_display_columns(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+    ) -> Result<Vec<i64>, Status> {
+        for entry in &self.entries {
+            let ids = entry.review_display_columns(connection, table).await?;
+            if !ids.is_empty() {
+                return Ok(ids);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) async fn record_warnings(
+        &self,
+        connection: &mut PgConnection,
+        role: &str,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<std::collections::BTreeMap<i64, Vec<common::proto::kompress::common::RecordWarning>>, Status> {
+        let mut warnings = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for entry in &self.entries {
+            for (id, warning) in entry.record_warnings(connection, role, table, ids).await? {
+                warnings.entry(id).or_default().push(warning);
+            }
+        }
+        Ok(warnings)
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

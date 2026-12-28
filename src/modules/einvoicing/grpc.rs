@@ -1,11 +1,10 @@
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
-use prost::Message;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, local_validation, postman, presets, providers, received, service, storage};
+use super::{answers, archive, local_validation, postman, presets, providers, received, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -183,35 +182,58 @@ impl Einvoicing for EinvoicingService {
     async fn put_channel(
         &self,
         request: Request<PutChannelRequest>,
-    ) -> Result<Response<Channel>, Status> {
+    ) -> Result<Response<PutChannelResponse>, Status> {
+        use put_channel_response::Outcome;
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let connect = request.metadata().contains_key("kompress-test-channel");
-        let channel = request.into_inner().channel.unwrap_or_default();
-        let new_key = channel.credentials.iter().any(|(name, value)| {
-            matches!(name.trim(), "api_key" | "client_secret") && !value.trim().is_empty()
-        });
-        if connect || new_key {
-            let (saved, test) = service::connect_channel(&self.db_pool, channel).await?;
-            // PutChannel returns the masked channel. Carry the typed test result alongside it
-            // so the desktop never has to repeat a provider call after the commit.
-            let mut response = Response::new(saved);
-            let mut report = tonic::metadata::MetadataValue::from_bytes(&test.encode_to_vec());
-            report.set_sensitive(true);
-            response.metadata_mut().insert_bin("kompress-channel-test-bin", report);
-            return Ok(response);
-        }
-        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
+        let input = request.get_ref();
+        let selection = service::Selection::read(input.selection.as_ref().ok_or_else(postman::changed)?)?;
+        let channel = input.channel.as_ref().ok_or_else(postman::changed)?;
+        let result = if selection.change == ChannelChange::Rename {
+            service::rename(&self.db_pool, channel, &selection).await
+                .map(|saved| Outcome::Saved(SavedChannel { channel: Some(saved), test: None }))
+        } else {
+            let authorize = async {
+                let writer = self.authorize_import(&request, &channel.profile_name).await?;
+                Ok((&self.indexer_tx, writer))
+            };
+            service::connect_channel(&self.db_pool, channel.clone(), selection, authorize).await
+        };
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+                Outcome::Rejected(ChannelRejected { reason: status.message().into() })
+            }
+            Err(status) => return Err(status),
+        };
+        Ok(Response::new(PutChannelResponse { outcome: Some(outcome) }))
     }
 
     async fn list_channels(
         &self,
         request: Request<ListChannelsRequest>,
     ) -> Result<Response<ListChannelsResponse>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        Ok(Response::new(ListChannelsResponse {
-            channels: service::list_channels(&self.db_pool, &request.get_ref().profile_name)
-                .await?,
-        }))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = &request.get_ref().profile_name;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        let schema = service::require_enabled(&mut tx, profile).await?;
+        let mut entries = storage::accounts(&mut tx, schema, request.get_ref().include_history).await?;
+        for (channel, account) in &mut entries {
+            let features = channel.protocol.postman().capabilities();
+            if !channel.disabled && features.credit {
+                account.may_read_account = rbac::may_manage_area(&role, rbac::area::TABLE)?
+                    || rbac::authorize_catalogue_read_on(&mut tx, &role, channel.table_id).await.is_ok();
+            }
+        }
+        tx.rollback().await.map_err(crate::error::internal)?;
+        let mut channels = Vec::with_capacity(entries.len());
+        for (channel, mut account) in entries {
+            if !channel.disabled && channel.protocol.postman().capabilities().participant_lookup {
+                // Use the very same root update and layout read grants as LookupParticipant.
+                account.may_lookup_participant = self.authorize_document(&request, profile, &channel.name).await.is_ok();
+            }
+            channels.push(ListedChannel { channel: Some(channel.to_proto(profile)), account: Some(account) });
+        }
+        Ok(Response::new(ListChannelsResponse { channels }))
     }
 
     async fn delete_channel(
@@ -247,9 +269,11 @@ impl Einvoicing for EinvoicingService {
         let (actor, today) = self
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
-        Ok(Response::new(
-            service::send_document(&self.db_pool, input, Some(actor), today).await?,
-        ))
+        // A person already chose Send. It finishes here even if their
+        // program is closed or the connection to it breaks.
+        let (db, input) = (self.db_pool.clone(), request.into_inner());
+        let sent = tokio::spawn(async move { service::send_document(&db, &input, Some(actor), today).await });
+        Ok(Response::new(sent.await.map_err(crate::error::internal)??))
     }
 
     async fn create_invoice_draft(
@@ -265,25 +289,134 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(draft))
     }
 
+    async fn list_prepared_invoices(
+        &self,
+        request: Request<ListPreparedInvoicesRequest>,
+    ) -> Result<Response<ListPreparedInvoicesResponse>, Status> {
+        let input = request.get_ref();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::prepared::page(&self.db_pool, &role, input).await?))
+    }
+
     async fn list_deliveries(
         &self,
         request: Request<ListDeliveriesRequest>,
     ) -> Result<Response<ListDeliveriesResponse>, Status> {
         let input = request.get_ref();
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let mut deliveries = service::list_deliveries(
-            &self.db_pool, &input.profile_name, &input.channel, input.record_id,
-        ).await?;
-        let ids = deliveries.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
-        let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
-        deliveries.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
-        for delivery in deliveries.iter_mut().filter(|delivery| delivery.can_reconcile) {
-            if let Some(Some(root)) = visible.get(&delivery.id) {
-                let object = rbac::table_object(&input.profile_name, root);
-                delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+        if input.before_id < 0 {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-page"));
+        }
+        storage::release_abandoned(&self.db_pool, &input.profile_name).await;
+        let mut before = (input.before_id > 0).then_some(input.before_id);
+        const PAGE: usize = 50;
+        let mut deliveries = Vec::new();
+        // Page by visible deliveries. A row hidden by table permissions must
+        // neither end the list prematurely nor become the public cursor.
+        loop {
+            let mut rows = service::delivery_page(
+                &self.db_pool, &input.profile_name, &input.channel, input.record_id, before, (PAGE + 1) as i64,
+            ).await?;
+            let more = rows.len() > PAGE;
+            before = rows.last().map(|delivery| delivery.id);
+            let ids = rows.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
+            let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
+            rows.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
+            for delivery in rows.iter_mut().filter(|delivery| delivery.can_reconcile) {
+                if let Some(Some(root)) = visible.get(&delivery.id) {
+                    let object = rbac::table_object(&input.profile_name, root);
+                    delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+                }
+            }
+            deliveries.extend(rows);
+            if deliveries.len() > PAGE || !more {
+                break;
             }
         }
-        Ok(Response::new(ListDeliveriesResponse { deliveries }))
+        let next_before_id = if deliveries.len() > PAGE {
+            deliveries.truncate(PAGE);
+            deliveries[PAGE - 1].id
+        } else {
+            0
+        };
+        // Only a person who sees a sent invoice needs to know that it is not followed.
+        let problem = if input.before_id == 0 && !deliveries.is_empty() {
+            service::following_problem(&self.db_pool, &input.profile_name, &input.channel).await?
+        } else {
+            None
+        };
+        Ok(Response::new(ListDeliveriesResponse { deliveries, next_before_id, problem }))
+    }
+
+    async fn get_delivery_xml(
+        &self,
+        request: Request<GetDeliveryXmlRequest>,
+    ) -> Result<Response<DeliveryXml>, Status> {
+        let input = request.get_ref();
+        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        Ok(Response::new(DeliveryXml { xml: service::delivery_xml(&self.db_pool, input).await? }))
+    }
+
+    async fn add_sandbox_invoice(
+        &self, request: Request<AddSandboxInvoiceRequest>,
+    ) -> Result<Response<SandboxReceipt>, Status> {
+        let input = request.get_ref();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        if !rbac::may_manage_area(&role, rbac::area::TABLE)? {
+            let profile = &input.account.as_ref().ok_or_else(postman::changed)?.profile_name;
+            self.authorize_inbox(&request, profile, action::IMPORT).await?;
+            self.authorize_inbox(&request, profile, action::READ).await?;
+        }
+        Ok(Response::new(postman::sandbox::add(&self.db_pool, &role, input).await?))
+    }
+
+    async fn set_notify_threshold(
+        &self, request: Request<SetNotifyThresholdRequest>,
+    ) -> Result<Response<ThresholdSaved>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        postman::account::set_threshold(&self.db_pool, request.get_ref()).await?;
+        Ok(Response::new(ThresholdSaved {}))
+    }
+
+    async fn lookup_participant(
+        &self, request: Request<LookupParticipantRequest>,
+    ) -> Result<Response<Participant>, Status> {
+        let input = request.get_ref();
+        let account = input.account.as_ref().ok_or_else(postman::changed)?;
+        self.authorize_document(&request, &account.profile_name, &account.channel).await?;
+        Ok(Response::new(postman::current::lookup(&self.db_pool, input).await?))
+    }
+
+    async fn get_received_envelope(
+        &self, request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedEnvelope>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        Ok(Response::new(postman::pdf::envelope(&self.db_pool, input).await?))
+    }
+
+    async fn get_download_history(
+        &self, request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<DownloadHistory>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        Ok(Response::new(postman::pdf::downloads(&self.db_pool, input).await?))
+    }
+
+    async fn get_invoice_pdf(
+        &self, request: Request<GetInvoicePdfRequest>,
+    ) -> Result<Response<InvoicePdf>, Status> {
+        use get_invoice_pdf_request::Document;
+        let input = request.get_ref();
+        match input.document.ok_or_else(postman::changed)? {
+            Document::InboxId(_) => {
+                self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+            }
+            Document::DeliveryId(id) => {
+                self.delivery_source(&request, &input.profile_name, id).await?;
+            }
+        }
+        Ok(Response::new(postman::pdf::get(&self.db_pool, input).await?))
     }
 
     async fn get_delivery_evidence(
@@ -329,6 +462,43 @@ impl Einvoicing for EinvoicingService {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         storage::report_links(&self.db_pool, &role, &mut result.documents).await?;
         Ok(Response::new(result))
+    }
+
+    async fn get_invoice_answers(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let may_answer = match self.authorize_inbox(&request, &input.profile_name, action::IMPORT).await {
+            Ok(_) => true,
+            Err(status) if status.code() == tonic::Code::PermissionDenied => false,
+            Err(status) => return Err(status),
+        };
+        Ok(Response::new(answers::open(&self.db_pool, input, may_answer, None).await?))
+    }
+
+    async fn send_invoice_answer(
+        &self,
+        request: Request<SendInvoiceAnswerRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
+        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
+        let confirmed = answers::Confirmation::read(input, actor)?;
+        Ok(Response::new(answers::open(&self.db_pool, document, true, Some(confirmed)).await?))
+    }
+
+    async fn resolve_invoice_answer(
+        &self,
+        request: Request<ResolveInvoiceAnswerRequest>,
+    ) -> Result<Response<InvoiceAnswers>, Status> {
+        let input = request.get_ref();
+        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
+        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
+        Ok(Response::new(answers::resolve(&self.db_pool, input, actor).await?))
     }
 
     async fn import_received_again(

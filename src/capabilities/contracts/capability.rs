@@ -418,6 +418,26 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
+    /// Suggested text columns for review labels when the table has no display columns.
+    async fn review_display_columns(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+    ) -> Result<Vec<i64>, Status> {
+        Ok(Vec::new())
+    }
+
+    /// Advisory information for readable records, keyed by their source row.
+    async fn record_warnings(
+        &self,
+        _connection: &mut PgConnection,
+        _role: &str,
+        _table: i64,
+        _ids: &[i64],
+    ) -> Result<Vec<(i64, common::proto::kompress::common::RecordWarning)>, Status> {
+        Ok(Vec::new())
+    }
+
     /// Physical columns for which the module needs a save after recalculation.
     async fn record_inputs(
         &self,

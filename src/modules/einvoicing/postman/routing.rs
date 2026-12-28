@@ -6,6 +6,7 @@ use super::super::format::{Issue, Severity};
 use super::super::presets::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
 use super::super::received::{CAC, CBC};
 use super::super::ubl::Node;
+use super::problem::Problem;
 use crate::modules::xml::XmlElement;
 
 pub(crate) struct Metadata(digital_postman::Metadata);
@@ -28,7 +29,7 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
     element
         .map(|element| element.text.trim().to_string())
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| format!("the document has no {path}"))
+        .ok_or_else(|| crate::i18n::text_args("server-postman-route-missing", &[("field", path.to_string())]))
 }
 
 /// `scheme:value` of a party's electronic address.
@@ -40,13 +41,13 @@ pub(in crate::modules::einvoicing) fn participant(
     let endpoint = Node(document).one(CAC, party)
         .and_then(|party| party.one(CAC, "Party"))
         .and_then(|party| party.one(CBC, "EndpointID"))
-        .map_err(|_| format!("the document must have exactly one {path}"))?;
-    let value = endpoint.text().map_err(|_| format!("the document has no {path}"))?;
+        .map_err(|_| crate::i18n::text_args("server-postman-route-single", &[("field", path.clone())]))?;
+    let value = endpoint.text().map_err(|_| crate::i18n::text_args("server-postman-route-missing", &[("field", path.to_string())]))?;
     let scheme = endpoint.0.attributes.iter()
         .find(|(name, _)| name.namespace.is_none() && name.local == "schemeID")
         .map(|(_, scheme)| scheme.trim())
         .filter(|scheme| !scheme.is_empty())
-        .ok_or_else(|| format!("the document has no {path}/@schemeID"))?;
+        .ok_or_else(|| crate::i18n::text_args("server-postman-route-missing", &[("field", format!("{path}/@schemeID"))]))?;
     Ok(format!("{scheme}:{value}"))
 }
 
@@ -63,7 +64,7 @@ pub(super) fn participants(document: &XmlElement) -> Result<(String, String), St
             || !matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
                 | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
         {
-            return Err("The Self-Billing format, process and document type must match.".into());
+            return Err(crate::i18n::text("server-postman-route-billing"));
         }
         Ok((buyer, seller))
     } else {
@@ -83,10 +84,9 @@ impl Metadata {
                 .sender_participant_id
                 .eq_ignore_ascii_case(participant_id)
         {
-            return Err(format!(
-                "the document is sent by {}, but the channel sends for {}",
-                metadata.sender_participant_id, participant_id
-            ));
+            return Err(crate::i18n::text_args("server-postman-route-sender", &[
+                ("sender", metadata.sender_participant_id.clone()), ("account", participant_id.to_string()),
+            ]));
         }
         Ok(metadata)
     }
@@ -97,7 +97,7 @@ impl Metadata {
             .name
             .namespace
             .as_deref()
-            .ok_or("the document's root element has no namespace")?;
+            .ok_or_else(|| crate::i18n::text("server-postman-route-namespace"))?;
         let customization = text(
             child(document, CBC, "CustomizationID"),
             "cbc:CustomizationID",
@@ -136,8 +136,11 @@ pub(in crate::modules::einvoicing) async fn validate(
         .validate(participant, xml)
         .await
         .map_err(|failure| {
+            if provider.capabilities().credit && let Some(problem) = Problem::of(&failure) {
+                return problem.into();
+            }
             if failure.retry_after_seconds.is_some() {
-                return super::super::provider_failed(failure);
+                return super::super::provider_status(failure);
             }
             let key = match failure.kind {
                 FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
@@ -168,11 +171,14 @@ pub(in crate::modules::einvoicing) async fn validate(
     })
 }
 
-pub(in crate::modules::einvoicing) fn receive_error(failure: Failure) -> String {
+pub(in crate::modules::einvoicing) fn receive_error(provider: digital_postman::Kind, failure: Failure) -> String {
     match failure.kind {
         FailureKind::TooLarge => crate::i18n::text("server-receipt-too-large"),
         FailureKind::InvalidEnvelope => crate::i18n::text("server-receipt-envelope"),
         FailureKind::Checksum => crate::i18n::text("server-receipt-checksum"),
+        FailureKind::Http | FailureKind::Unavailable | FailureKind::Paused if provider.capabilities().durable_cursor => {
+            super::super::provider_failed(failure).message().into()
+        }
         _ => failure.message,
     }
 }

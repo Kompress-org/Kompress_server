@@ -180,7 +180,7 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
-    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.clone());
+    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.clone(), indexer_tx.clone());
     let company_updates = companies_service.start_reconciliation();
     let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
         None
@@ -256,7 +256,7 @@ pub async fn run_server(
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::einvoicing::einvoicing_server::EinvoicingServer::new(
             crate::modules::einvoicing::grpc::EinvoicingService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
-            .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
+            .max_decoding_message_size(6 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::legal_archive::legal_archive_server::LegalArchiveServer::new(
             crate::modules::legal_archive::grpc::LegalArchiveService { db_pool: database.clone() })
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))

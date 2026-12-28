@@ -3,6 +3,8 @@ use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, 
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::{BTreeMap, HashMap};
 
+const POSTMAN: &str = "Fixture postman";
+
 pub(super) fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
 }
@@ -114,7 +116,7 @@ async fn check(
         f.actor,
         CheckDocumentRequest {
             profile_name: "global".into(),
-            channel: "eFaktúra".into(),
+            channel: POSTMAN.into(),
             record_id: invoice,
         },
     ))
@@ -138,6 +140,7 @@ async fn exercise(pool: PgPool) {
     // Keep the invoice header for CheckDocument and the real line, VAT and total scripts.
     let mut global = setup::tests::invoice_preset("Peppol invoice");
     let profile = &mut global["profile"];
+    profile["einvoicing"]["channels"][0]["name"] = POSTMAN.into();
     profile["einvoicing"]["channels"][0]["protocol"] = "ipostar".into();
     profile["einvoicing"]["channels"][0]["participant_id"] = "0245:2020123456".into();
     profile["einvoicing"]["channels"][0]["layouts"] = serde_json::json!([]);
@@ -218,6 +221,8 @@ async fn exercise(pool: PgPool) {
         true
     });
     setup::tests::import(&db, "global", global.to_string(), writer.actor).await;
+    sqlx::query("UPDATE einvoicing_channels SET disabled = FALSE WHERE name = $1")
+        .bind(POSTMAN).execute(&pool).await.unwrap();
     let mut year = setup::tests::year_file();
     let mut connections = year["profile"]["table_connections"].take();
     connections
@@ -556,10 +561,12 @@ async fn exercise(pool: PgPool) {
         edit(&f, fields["posting"], posting, &[(fields["order"], link(external).to_proto().into())]).await
     };
     let reserve = async |id, sandbox| {
-        einvoicing::reserve_for_test(&f.api.db, "global", "eFaktúra", id, sandbox).await
+        einvoicing::reserve_for_test(&f.api.db, "global", POSTMAN, id, sandbox).await
     };
     let finish = async |id, status| {
         einvoicing::finish_delivery(&f.api.db, "global", Some(actor), einvoicing::FinishDelivery {
+            billing: None,
+            submission: None,
             id,
             status,
             http_status: if status == DeliveryStatus::Failed { 0 } else { 202 },

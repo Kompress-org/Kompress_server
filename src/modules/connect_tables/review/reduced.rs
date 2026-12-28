@@ -182,6 +182,7 @@ impl Eval<'_, '_> {
         }
         if !part.amount().is_zero() {
             let field = api::Field {
+                in_display: false,
                 name: spec.label.clone(),
                 value: Some(Cell::Money(money::subtract(zero, part)?).to_proto()),
             };

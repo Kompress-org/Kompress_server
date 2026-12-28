@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::{Response, object};
 use crate::http::JsonObject;
 use crate::validation::{Findings, display_text, safe_context, validation_metadata};
-use crate::{DeliveryStatus, Failure, Outcome, Severity, TransferStatus, ValidationResult};
+use crate::{DeliveryStatus, Failure, Outcome, Severity, SubmissionIssue, TransferStatus, ValidationResult};
 
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -203,18 +203,38 @@ impl Response {
         if !self.status.is_success() {
             let (failure, code) = self.refusal();
             let mut outcome = failure.outcome();
-            if self.status == StatusCode::CONFLICT
-                && code != ErrorCode::IdempotencyInProgress
-            {
-                // Duplicate reference and key reuse do not establish that
-                // the earlier submission contained our exact document.
-                outcome.status = DeliveryStatus::Unconfirmed;
-                if code == ErrorCode::DuplicateInvoiceRef
-                    && let Ok(duplicate) = object::<Duplicate>(&self.body)
-                {
-                    outcome.provider_document_id = duplicate.id.to_string();
+            use SubmissionIssue as Issue;
+            // HTTP retryability and a reservation that might already have been
+            // accepted are different things. 429 and 503 free the key too.
+            outcome.issue = match (self.status, code) {
+                (StatusCode::BAD_REQUEST, _) => Some(Issue::InvalidDocument),
+                (StatusCode::UNAUTHORIZED, _) => Some(Issue::Unauthorized),
+                (StatusCode::PAYMENT_REQUIRED, _) => Some(Issue::Credit),
+                (StatusCode::FORBIDDEN, ErrorCode::NoSendPlan) => Some(Issue::SendPlan),
+                (StatusCode::FORBIDDEN, ErrorCode::NotAuthorizedParticipant) => Some(Issue::Participant),
+                (StatusCode::FORBIDDEN, _) => Some(Issue::Denied),
+                (StatusCode::UNPROCESSABLE_ENTITY, _) => Some(Issue::Validation),
+                (StatusCode::TOO_MANY_REQUESTS, ErrorCode::QueueFull) => Some(Issue::QueueFull),
+                (StatusCode::TOO_MANY_REQUESTS, ErrorCode::ValidationBusy) => Some(Issue::ValidationBusy),
+                (StatusCode::TOO_MANY_REQUESTS, _) => Some(Issue::RateLimit),
+                (StatusCode::SERVICE_UNAVAILABLE, _) => Some(Issue::ValidatorUnavailable),
+                (StatusCode::CONFLICT, ErrorCode::IdempotencyInProgress) => Some(Issue::InProgress),
+                (StatusCode::CONFLICT, ErrorCode::IdempotencyKeyReused) => Some(Issue::KeyReused),
+                (StatusCode::CONFLICT, ErrorCode::DuplicateInvoiceRef) => {
+                    if let Ok(duplicate) = object::<Duplicate>(&self.body) {
+                        outcome.provider_document_id = duplicate.id.to_string();
+                    }
+                    Some(Issue::DuplicateUnverified)
                 }
-            }
+                _ => None,
+            };
+            outcome.status = match outcome.issue {
+                Some(Issue::InProgress) => DeliveryStatus::Failed,
+                Some(Issue::DuplicateUnverified) => DeliveryStatus::Unconfirmed,
+                Some(_) => DeliveryStatus::Rejected,
+                None if self.status == StatusCode::CONFLICT => DeliveryStatus::Unconfirmed,
+                None => outcome.status,
+            };
             if code == ErrorCode::ValidationFailed
                 && let Ok(RejectionDetails { issues: Some(issues) }) = object(&self.body)
                 && let Some(details) = details(&issues)
@@ -226,7 +246,7 @@ impl Response {
         let mut outcome = Outcome::new(
             DeliveryStatus::Unconfirmed,
             status,
-            "Unconfirmed iPoštár submission".into(),
+            String::new(),
         );
         outcome.replayed = self.replayed;
         let Ok(answer) = object::<Answer>(&self.body) else {
@@ -239,21 +259,23 @@ impl Response {
         outcome.provider_document_id = answer.id.to_string();
         outcome.transfer = Some(answer.status);
         let warnings = answer.warnings.as_deref().unwrap_or_default();
+        outcome.receiver_not_in_peppol = warnings.iter().any(|JsonObject(finding)| {
+            finding.flag == Flag::Warning && finding.rule_id == "RECEIVER_NOT_IN_PEPPOL"
+        });
         if matches!(self.status, StatusCode::ACCEPTED | StatusCode::OK)
             && answer.status == TransferStatus::Queued
             && answer
                 .extra
                 .iter()
-                .all(|(name, value)| safe_context(name, value))
+                .all(|(name, value)| matches!(name.as_str(), "billing" | "balanceCents") || safe_context(name, value))
             && warnings.iter().all(|finding| finding.0.flag == Flag::Warning)
             && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
-            outcome.response = if self.replayed {
-                format!("QUEUED (Idempotent-Replayed){details}")
-            } else {
-                format!("QUEUED{details}")
-            };
+            outcome.billing = super::services::submission_billing(&self.body, self.replayed);
+            // TransferStatus and replayed carry the state. Only the provider's
+            // actual warnings belong in the message displayed beside them.
+            outcome.response = details.trim_start_matches('\n').to_owned();
         }
         outcome
     }

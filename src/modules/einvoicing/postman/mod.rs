@@ -10,21 +10,50 @@ use super::storage::{self, Channel};
 use super::{provider_failed, service};
 use crate::db::DatabaseContext;
 
+pub(super) mod account;
+pub(super) mod current;
 pub(super) mod inbox;
+pub(super) mod problem;
 pub(super) mod routing;
+pub(super) mod pdf;
+pub(super) mod sandbox;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 
 #[cfg(test)]
 pub(super) use tracking::{apply_test_transfer, poll::poll, sync};
-pub(super) use tracking::{Summary, decode, evidence, initial, record, verify_submission};
+pub(super) use tracking::{Asked, Summary, decode, evidence, initial, record, verify_submission};
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
     let capabilities = protocol.postman().capabilities();
     let mut supported = vec![Send, Receive, Validate];
+    if capabilities.participant_lookup {
+        supported.push(ParticipantLookup);
+    }
+    if capabilities.sandbox_inbox {
+        supported.push(SandboxInbox);
+    }
+    if capabilities.credit {
+        supported.push(Credit);
+    }
+    if capabilities.received_envelope {
+        supported.push(ReceivedEnvelope);
+    }
+    if capabilities.download_history {
+        supported.push(DownloadHistory);
+    }
+    if capabilities.pdf {
+        supported.push(Pdf);
+    }
+    if capabilities.invoice_warnings {
+        supported.push(InvoiceWarnings);
+    }
     if capabilities.outgoing_status {
         supported.push(Track);
+    }
+    if capabilities.invoice_answers {
+        supported.push(InvoiceAnswers);
     }
     if capabilities.evidence {
         supported.extend([Evidence, Receipt]);
@@ -106,10 +135,68 @@ pub(super) async fn test(
 ) -> Result<api::TestChannelResponse, Status> {
     let test = probe(channel).await?;
     if channel.protocol == Protocol::Ipostar {
-        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        check_environment(&mut connection, schema, channel.id, test.environment()).await?;
+        let mut tx = db.begin().await.map_err(crate::error::internal)?;
+        let environment = if channel.disabled {
+            check_environment(&mut tx, schema, channel.id, test.environment()).await
+        } else {
+            pin_environment(&mut tx, schema, channel.id, test.environment()).await
+        };
+        if let Err(error) = environment {
+            drop(tx);
+            note_activation(db, schema, channel.id, &error).await;
+            return Err(error);
+        }
+        storage::lock_receiver(&mut tx, schema, channel).await?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     Ok(test)
+}
+
+pub(super) async fn pin_environment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    id: i64,
+    expected: api::ProviderEnvironment,
+) -> Result<(), Status> {
+    let sandbox = match expected {
+        api::ProviderEnvironment::Sandbox => true,
+        api::ProviderEnvironment::Production => false,
+        _ => return Err(wrong_account()),
+    };
+    check_environment(connection, schema, id, expected).await?;
+    let updated = sqlx::query(
+        "UPDATE einvoicing_channels SET sandbox = $3, activated = FALSE
+         WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
+    )
+    .bind(schema).bind(id).bind(sandbox)
+    .execute(connection).await.map_err(crate::error::internal)?;
+    if updated.rows_affected() != 1 {
+        return Err(wrong_account());
+    }
+    Ok(())
+}
+
+/// An activated sandbox account is still the same account, only not a try any
+/// more. Sandbox and real invoices stay on separate connections.
+pub(super) fn is_activation(error: &Status) -> bool {
+    problem::Problem::in_status(error).is_some_and(|problem| problem.kind == api::PostmanProblemKind::Activated)
+}
+
+/// The saved key now sends for real. The mark lets the page offer the step,
+/// and nothing can finish the tries that are still open.
+pub(super) async fn note_activation(db: &DatabaseContext, schema: i64, id: i64, error: &Status) {
+    if is_activation(error) {
+        mark_activated(db, id).await;
+        storage::let_go(db, schema, id).await;
+    }
+}
+
+pub(super) async fn mark_activated(db: &DatabaseContext, id: i64) {
+    let marked = sqlx::query("UPDATE einvoicing_channels SET activated = TRUE WHERE id = $1 AND sandbox AND NOT activated")
+        .bind(id).execute(db.pool()).await;
+    if let Err(error) = marked {
+        tracing::warn!(id, ?error, "Could not mark an activated sandbox account");
+    }
 }
 
 pub(super) async fn check_environment(
@@ -123,10 +210,16 @@ pub(super) async fn check_environment(
     )
     .bind(schema)
     .bind(id)
-    .fetch_optional(connection)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(changed)?;
+    if pinned == Some(true) && expected == api::ProviderEnvironment::Production {
+        return Err(match storage::real_connection(connection, id).await? {
+            Some(_) => problem::Problem::finished(),
+            None => problem::Problem::activated(),
+        }.into());
+    }
     if pinned.is_some() && environment(pinned) != expected {
         return Err(wrong_account());
     }
@@ -144,8 +237,10 @@ pub(super) async fn probe(channel: &Channel) -> Result<api::TestChannelResponse,
                 && failure.kind == digital_postman::FailureKind::AccountMismatch
                 && !channel.participant_id.is_empty() {
                 crate::i18n::status(Code::FailedPrecondition, "server-postman-id")
-            } else {
+            } else if channel.protocol.postman().capabilities().credit {
                 provider_failed(failure)
+            } else {
+                super::provider_status(failure)
             }
         })?;
     Ok(api::TestChannelResponse {
@@ -167,6 +262,16 @@ pub(super) async fn connect<'a>(
     channel: &'a Channel,
 ) -> Result<(Provider<'a>, Option<bool>), Status> {
     require_active(channel)?;
+    authenticate(db, profile, schema, channel).await
+}
+
+/// Historical evidence still belongs to this provider and pinned account.
+pub(super) async fn authenticate<'a>(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &'a Channel,
+) -> Result<(Provider<'a>, Option<bool>), Status> {
     let provider = connector(channel)?;
     if provider.kind() != Kind::Ipostar {
         return Ok((provider, None));
@@ -175,6 +280,17 @@ pub(super) async fn connect<'a>(
         .account(&channel.participant_id)
         .await
         .map_err(provider_failed)?;
+    let sandbox = verify_account(db, profile, schema, channel, account).await?;
+    Ok((provider, Some(sandbox)))
+}
+
+async fn verify_account(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &Channel,
+    account: digital_postman::Test,
+) -> Result<bool, Status> {
     let sandbox = account.sandbox.ok_or_else(wrong_account)?;
     if !account
         .participant_id
@@ -186,22 +302,15 @@ pub(super) async fn connect<'a>(
     if service::require_enabled(&mut tx, profile).await? != schema {
         return Err(changed());
     }
-    let updated = sqlx::query(
-        "UPDATE einvoicing_channels SET sandbox = $3
-         WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
-    )
-    .bind(schema)
-    .bind(channel.id)
-    .bind(sandbox)
-    .execute(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    if updated.rows_affected() != 1 {
-        return Err(wrong_account());
+    let pinned = pin_environment(&mut tx, schema, channel.id, environment(Some(sandbox))).await;
+    if let Err(error) = pinned {
+        drop(tx);
+        note_activation(db, schema, channel.id, &error).await;
+        return Err(error);
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
     tx.commit().await.map_err(crate::error::database)?;
-    Ok((provider, Some(sandbox)))
+    Ok(sandbox)
 }
 
 #[cfg(test)]
@@ -236,6 +345,11 @@ mod tests {
 
     #[test]
     fn providers_advertise_only_supported_operations() {
+        use api::ProviderCapability::*;
+        for feature in [InvoiceWarnings, Pdf, DownloadHistory, ParticipantLookup, Credit, SandboxInbox, ReceivedEnvelope, InvoiceAnswers] {
+            assert!(capabilities(Protocol::Ipostar).contains(&(feature as i32)));
+            assert!(!capabilities(Protocol::SapiSk).contains(&(feature as i32)));
+        }
         let track = api::ProviderCapability::Track as i32;
         assert!(!capabilities(Protocol::SapiSk).contains(&track));
         assert!(capabilities(Protocol::Ipostar).contains(&track));

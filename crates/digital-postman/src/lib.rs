@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
+pub use ipostar::answers;
+pub use ipostar::services::*;
 #[cfg(feature = "test-transport")]
 pub use ipostar::IPOSTAR_TRANSPORT;
 pub use validation::{Issue, Severity, ValidationResult};
@@ -39,6 +41,14 @@ pub struct Capabilities {
     pub durable_cursor: bool,
     pub outgoing_status: bool,
     pub evidence: bool,
+    pub received_envelope: bool,
+    pub invoice_answers: bool,
+    pub invoice_warnings: bool,
+    pub pdf: bool,
+    pub download_history: bool,
+    pub participant_lookup: bool,
+    pub credit: bool,
+    pub sandbox_inbox: bool,
     /// Reuse a key only with identical bytes and within this window from
     /// the first attempt. Reconcile unresolved submissions after expiry.
     pub idempotency_window: SignedDuration,
@@ -53,6 +63,14 @@ impl Kind {
                 durable_cursor: false,
                 outgoing_status: false,
                 evidence: false,
+                received_envelope: false,
+                invoice_answers: false,
+                invoice_warnings: false,
+                pdf: false,
+                download_history: false,
+                participant_lookup: false,
+                credit: false,
+                sandbox_inbox: false,
                 idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
@@ -61,6 +79,14 @@ impl Kind {
                 durable_cursor: true,
                 outgoing_status: true,
                 evidence: true,
+                received_envelope: true,
+                invoice_answers: true,
+                invoice_warnings: true,
+                pdf: true,
+                download_history: true,
+                participant_lookup: true,
+                credit: true,
+                sandbox_inbox: true,
                 idempotency_window: SignedDuration::from_hours(30 * 24),
             },
         }
@@ -101,8 +127,35 @@ pub enum DeliveryStatus {
     Unconfirmed,
 }
 
+/// The provider's reason for refusing a submission or requiring verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub enum SubmissionIssue {
+    InvalidDocument,
+    Unauthorized,
+    Credit,
+    SendPlan,
+    Participant,
+    Denied,
+    Validation,
+    QueueFull,
+    ValidationBusy,
+    RateLimit,
+    /// The program kept a pause the provider asked for. The request never left.
+    Paused,
+    ValidatorUnavailable,
+    /// No usable answer arrived, so the provider may have the document.
+    LostAnswer,
+    InProgress,
+    KeyReused,
+    DuplicateUnverified,
+    NumberTaken,
+}
+
 #[derive(Debug)]
 pub struct Outcome {
+    pub receiver_not_in_peppol: bool,
+    pub issue: Option<SubmissionIssue>,
+    pub billing: Option<SubmissionBilling>,
     pub status: DeliveryStatus,
     pub http_status: i32,
     pub provider_document_id: String,
@@ -118,6 +171,9 @@ impl Outcome {
         Self {
             status,
             http_status,
+            billing: None,
+            receiver_not_in_peppol: false,
+            issue: None,
             response,
             provider_document_id: String::new(),
             sandbox: None,
@@ -125,6 +181,22 @@ impl Outcome {
             transfer: None,
             retry_after_seconds: None,
         }
+    }
+
+    /// A refusal answers only the request that got it. Once an earlier answer
+    /// was lost, only a verdict on these very bytes proves that nothing was
+    /// accepted. Credit, access and load may be checked before the key is, so
+    /// they keep the original key.
+    pub fn after_lost_answer(mut self) -> Self {
+        use SubmissionIssue::*;
+        if self.status == DeliveryStatus::Rejected && !(200..300).contains(&self.http_status) {
+            self.status = match self.issue {
+                Some(InvalidDocument | Validation | NumberTaken) => DeliveryStatus::Rejected,
+                Some(KeyReused) => DeliveryStatus::Unconfirmed,
+                _ => DeliveryStatus::Failed,
+            };
+        }
+        self
     }
 }
 
@@ -147,8 +219,12 @@ pub enum Approval {
 
 #[derive(Debug)]
 pub struct InboxItem {
+    pub download_state: DownloadState,
+    pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
     pub approval: Option<Approval>,
+    /// When the receiving postman took custody, independent of later changes.
+    pub received_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
 }
 
@@ -319,9 +395,15 @@ impl<'a> Provider<'a> {
                 }
             }
         };
-        tokio::time::timeout_at(deadline, call)
+        let mut outcome = tokio::time::timeout_at(deadline, call)
             .await
-            .unwrap_or_else(|_| Failure::unavailable().outcome())
+            .unwrap_or_else(|_| Failure::unavailable().outcome());
+        // Whichever way the answer got lost, this provider can safely be sent
+        // the same bytes with the same key again.
+        if self.kind() == Kind::Ipostar && outcome.status == DeliveryStatus::Failed && outcome.issue.is_none() {
+            outcome.issue = Some(SubmissionIssue::LostAnswer);
+        }
+        outcome
     }
 
     pub async fn inbox(
@@ -340,7 +422,7 @@ impl<'a> Provider<'a> {
 
     /// Collect the transient SAPI listing before acknowledgements mutate it.
     /// Durable feeds require the caller to checkpoint each page instead.
-    pub async fn waiting(&self, participant: &str) -> Result<Vec<String>, Failure> {
+    pub async fn waiting(&self, participant: &str) -> Result<Page<String>, Failure> {
         if self.capabilities().durable_cursor {
             return Err(Failure::unsupported());
         }
@@ -354,7 +436,7 @@ impl<'a> Provider<'a> {
                 break;
             }
         }
-        Ok(ids)
+        Ok(Page { items: ids, has_more: token.is_some(), next_cursor: token })
     }
 
     /// Return the provider's routing metadata and original UTF-8 XML, without
@@ -385,6 +467,10 @@ impl<'a> Provider<'a> {
 
     pub async fn status(&self, id: &str) -> Result<Outgoing, Failure> {
         self.native()?.status(id).await
+    }
+
+    pub async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
+        self.native()?.received_envelope(id).await
     }
 
     pub async fn outgoing_xml(&self, id: &str) -> Result<String, Failure> {

@@ -9,6 +9,7 @@ use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::tables_data::write_transaction;
 use crate::modules::einvoicing::{postman, received, service, storage};
+use api::{ChannelChange as Change, WaitingPolicy as Waiting, put_channel_response::Outcome};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use invoices::{Case, invoice};
@@ -23,9 +24,13 @@ macro_rules! report_line {
 }
 
 mod report;
+mod activated;
 mod compare;
 mod invoices;
+mod keys;
 mod network;
+mod order;
+mod receiving;
 
 const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";
@@ -98,6 +103,14 @@ async fn synthetic_party(
     .await
 }
 
+fn selection(change: Change, target: i64, expected: &[i64]) -> service::Selection {
+    service::Selection { change, target, expected: expected.to_vec(), waiting: Waiting::Fetch }
+}
+
+async fn no_import() -> Result<(&'static tokio::sync::mpsc::Sender<crate::search::IndexCommand>, crate::modules::xml::Writer), tonic::Status> {
+    panic!("Unexpected inbox authorization");
+}
+
 #[sqlx::test(migrations = false)]
 async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx::PgPool) {
     fn refuse(_: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
@@ -111,7 +124,13 @@ async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx:
         draft.protocol = api::Protocol::Ipostar.into();
         draft.credentials.insert("api_key".into(), "refused".into());
         draft.disabled = true;
-        let error = digital_postman::IPOSTAR_TRANSPORT.scope(refuse, service::connect_channel(&db, draft))
+        let action = if before.disabled {
+            draft.name = "Replacement".into();
+            selection(Change::Connect, 0, &[])
+        } else {
+            selection(Change::ChangeKey, before.id, &[before.id])
+        };
+        let error = digital_postman::IPOSTAR_TRANSPORT.scope(refuse, service::connect_channel(&db, draft, action, no_import()))
             .await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
         let (_, after) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
@@ -125,6 +144,38 @@ async fn refused_keys_leave_the_first_and_existing_channel_untouched(pool: sqlx:
     off.disabled = true;
     service::put_channel(&db, off).await.unwrap();
     reject().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn replacement_key_restarts_only_the_inbox_and_keeps_known_documents(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (schema, original) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    storage::keep_received(&mut conn, storage::NewReceived {
+        schema_id: schema, channel_id: original.id, actor, receiver: &original.participant_id,
+        provider_document_id: "73", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+    }).await.unwrap();
+    drop(conn);
+    sqlx::query("UPDATE einvoicing_channels SET inbox_cursor = 'in', outgoing_cursor = 'out', sandbox = TRUE WHERE id = $1")
+        .bind(original.id).execute(&pool).await.unwrap();
+    for (key, expected) in [("working", Some("in")), ("replacement", None)] {
+        let mut draft = original.to_proto(PROFILE);
+        draft.credentials.insert("api_key".into(), key.into());
+        let change = selection(Change::ChangeKey, original.id, &[original.id]);
+        digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+            service::connect_channel(&db, draft, change, no_import()),
+        ).await.unwrap();
+        let (incoming, outgoing, sandbox, xml) = sqlx::query_as::<_, (Option<String>, String, bool, String)>(
+            "SELECT c.inbox_cursor, c.outgoing_cursor, c.sandbox, i.xml
+             FROM einvoicing_channels c JOIN e_inbox i ON i.channel_id = c.id
+             WHERE c.id = $1 AND i.provider_document_id = '73'",
+        ).bind(original.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(incoming.as_deref(), expected);
+        assert_eq!(outgoing, "out");
+        assert!(sandbox);
+        assert_eq!(xml, "<Invoice/>");
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -144,7 +195,7 @@ async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
     draft.protocol = api::Protocol::Ipostar.into();
     draft.credentials.insert("api_key".into(), "refused".into());
     draft.disabled = true;
-    let error = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
+    let error = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft, selection(Change::Connect, 0, &[]), no_import()))
         .await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
     assert_eq!(service::list_channels(&db, PROFILE).await.unwrap(), before);
@@ -152,30 +203,243 @@ async fn failed_inbox_check_leaves_no_new_channel(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn verified_connection_saves_the_discovered_id_and_masks_the_key(pool: sqlx::PgPool) {
-    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
-        let body = match path {
-            "/api/v1/account" => r#"{"dic":"1234567890","name":"Example","sandbox":true}"#,
-            "/api/v1/inbox" => r#"{"documents":[],"hasMore":false}"#,
-            _ => panic!("Unexpected request {path}"),
-        };
-        (reqwest::StatusCode::OK, body.into())
-    }
-
     let (db, _) = profile(&pool).await;
     let mut draft = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
     draft.protocol = api::Protocol::Ipostar.into();
+    draft.name = "ipostar-test".into();
     draft.credentials.insert("api_key".into(), "working".into());
     draft.disabled = true;
-    let (saved, test) = digital_postman::IPOSTAR_TRANSPORT.scope(reply, service::connect_channel(&db, draft))
-        .await.unwrap();
+    let outcome = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, draft, selection(Change::Connect, 0, &[]), no_import()),
+    ).await.unwrap();
+    let Outcome::Saved(api::SavedChannel { channel: Some(saved), test: Some(test) }) = outcome else { panic!() };
     assert!(test.inbox_readable);
     assert_eq!(test.company_name, "Example");
     assert_eq!(test.environment(), api::ProviderEnvironment::Sandbox);
     assert_eq!(saved.participant_id, "0245:1234567890");
     assert_eq!(saved.credentials["api_key"], "");
-    let (_, stored) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (_, stored) = service::load_channel(&db, PROFILE, "ipostar-test").await.unwrap();
+    assert!(!stored.disabled);
     assert_eq!(stored.participant_id, saved.participant_id);
     assert_eq!(stored.credentials["api_key"], "working");
+}
+
+fn sandbox(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+    let body = match path {
+        "/api/v1/account" => r#"{"dic":"1234567890","name":"Example","sandbox":true}"#,
+        "/api/v1/inbox" => r#"{"documents":[],"hasMore":false}"#,
+        _ => panic!("Unexpected request {path}"),
+    };
+    (reqwest::StatusCode::OK, body.into())
+}
+
+#[sqlx::test(migrations = false)]
+async fn switch_checks_snapshot_then_key_then_import_permission(pool: sqlx::PgPool) {
+    fn refuse(_: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut draft = old.to_proto(PROFILE);
+    draft.name = "Next".into();
+    draft.credentials.insert("api_key".into(), "replacement".into());
+    let switch = || selection(Change::Connect, 0, &[old.id]);
+    let stale = digital_postman::IPOSTAR_TRANSPORT.scope(refuse,
+        service::connect_channel(&db, draft.clone(), selection(Change::Connect, 0, &[]), no_import()),
+    ).await.unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    let refused = digital_postman::IPOSTAR_TRANSPORT.scope(refuse,
+        service::connect_channel(&db, draft.clone(), switch(), no_import()),
+    ).await.unwrap_err();
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-postman-key");
+    let denied = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, draft, switch(), async { Err(tonic::Status::permission_denied("import")) }),
+    ).await.unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+    assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1 == old);
+}
+
+#[sqlx::test(migrations = false)]
+async fn stale_account_during_final_receive_never_offers_switch_anyway(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut draft = old.to_proto(PROFILE);
+    draft.name = "Next".into();
+    draft.credentials.insert("api_key".into(), "replacement".into());
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let authorize = async {
+        sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE WHERE id = $1")
+            .bind(old.id).execute(&pool).await.unwrap();
+        Ok((&indexer, crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() }))
+    };
+    let stale = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, draft, selection(Change::Connect, 0, &[old.id]), authorize),
+    ).await.unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    assert_eq!(stale.metadata().get("kompress-message-key").unwrap(), "server-postman-changed");
+    assert!(service::load_channel(&db, PROFILE, "Next").await.is_err());
+}
+
+#[sqlx::test(migrations = false)]
+async fn one_existing_account_rename_switch_and_reuse_keep_history(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    sqlx::query("UPDATE einvoicing_channels SET name = 'ipostar-test', sandbox = TRUE")
+        .execute(&pool).await.unwrap();
+    let (schema, original) = service::load_channel(&db, PROFILE, "ipostar-test").await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    storage::require_current(&mut conn, &original).await.unwrap();
+    storage::keep_received(&mut conn, storage::NewReceived {
+        schema_id: schema, channel_id: original.id, actor, receiver: &original.participant_id,
+        provider_document_id: "73", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+    }).await.unwrap();
+    drop(conn);
+    let mut draft = original.to_proto(PROFILE);
+    draft.name = "Sales".into();
+    let rename = selection(Change::Rename, original.id, &[original.id]);
+    service::rename(&db, &draft, &rename).await.unwrap();
+    let (_, renamed) = service::load_channel(&db, PROFILE, "SALES").await.unwrap();
+    assert_eq!(renamed.id, original.id);
+    assert_eq!(renamed.credentials, original.credentials);
+    draft.name = "Next".into();
+    draft.credentials.insert("api_key".into(), "second".into());
+    let switch = || selection(Change::Connect, 0, &[original.id]);
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
+    let authorize = || async {
+        Ok((&indexer, crate::modules::xml::Writer { actor, timezone: writer.timezone.clone() }))
+    };
+    digital_postman::IPOSTAR_TRANSPORT.scope(sandbox, async {
+        service::connect_channel(&db, draft.clone(), switch(), authorize()).await.unwrap();
+        let (_, next) = service::load_channel(&db, PROFILE, "Next").await.unwrap();
+        let (_, previous) = service::load_channel(&db, PROFILE, "Sales").await.unwrap();
+        assert!(previous.disabled && !next.disabled);
+        let mut duplicate = draft.clone();
+        duplicate.name = "sALeS".into();
+        assert!(service::rename(&db, &duplicate, &selection(Change::Rename, next.id, &[next.id])).await.is_err());
+        let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: "Sales".into() };
+        assert!(receive_documents(&db, actor, &request).await.is_err());
+        let mut connection = db.acquire().await.unwrap();
+        storage::keep_received(&mut connection, storage::NewReceived {
+            schema_id: schema, channel_id: next.id, actor, receiver: &next.participant_id,
+            provider_document_id: "74", metadata: &serde_json::json!({}), xml: "<Invoice/>",
+        }).await.unwrap();
+        drop(connection);
+        let history = api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), page_size: 1, ..Default::default()
+        };
+        let latest = service::list_received(&db, &history).await.unwrap();
+        assert_eq!(latest.documents[0].channel, "Next");
+        assert_eq!(latest.next_before_id, latest.documents[0].id);
+        let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            before_id: latest.next_before_id, ..history.clone()
+        }).await.unwrap();
+        assert_eq!(page.documents[0].channel, "Sales");
+        assert_eq!(page.next_before_id, 0);
+        let filtered = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            channel: "Sales".into(), ..history
+        }).await.unwrap();
+        assert_eq!(filtered.documents, page.documents);
+        let target = api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: "Sales".into(), id: page.documents[0].id,
+        };
+        assert_eq!(service::get_received(&db, &target).await.unwrap().xml, "<Invoice/>");
+        assert!(postman::inbox::import_again(&db, &indexer, &writer, &target).await.unwrap().settled);
+        assert!(service::delete_channel(&db, PROFILE, "Sales").await.is_err());
+        service::connect_channel(&db, previous.to_proto(PROFILE),
+            selection(Change::UseAgain, previous.id, &[next.id]), authorize()).await.unwrap();
+        let (_, current) = service::load_channel(&db, PROFILE, "Sales").await.unwrap();
+        assert!(!current.disabled && current.id == original.id && current.credentials == original.credentials);
+        assert!(receive_documents(&db, actor, &request).await.is_ok());
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn failed_switch_rolls_back_and_production_requires_a_separate_account(pool: sqlx::PgPool) {
+    fn production(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        let (status, json) = sandbox(path, body);
+        (status, json.replace("true", "false"))
+    }
+
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    sqlx::query("UPDATE einvoicing_channels SET sandbox = TRUE").execute(&pool).await.unwrap();
+    let (_, original) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut draft = original.to_proto(PROFILE);
+    draft.credentials.insert("api_key".into(), "production".into());
+    digital_postman::IPOSTAR_TRANSPORT.scope(production, async {
+        let key = selection(Change::ChangeKey, original.id, &[original.id]);
+        assert!(service::connect_channel(&db, draft.clone(), key, no_import()).await.is_err());
+        let switch = || service::Selection {
+            waiting: Waiting::SwitchAnyway, ..selection(Change::Connect, 0, &[original.id])
+        };
+        draft.name = "Production".into();
+        let mut broken = draft.clone();
+        broken.mapping = "Missing mapping".into();
+        assert!(service::connect_channel(&db, broken, switch(), no_import()).await.is_err());
+        assert!(service::load_channel(&db, PROFILE, CHANNEL).await.unwrap().1 == original);
+        let outcome = service::connect_channel(&db, draft, switch(), no_import()).await.unwrap();
+        let Outcome::Saved(api::SavedChannel { channel: Some(saved), test: Some(test) }) = outcome else { panic!() };
+        assert!(!saved.disabled);
+        assert_eq!(test.environment(), api::ProviderEnvironment::Production);
+        let (schema, previous) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        let (_, account) = storage::accounts(&mut conn, schema, true).await.unwrap().into_iter()
+            .find(|(channel, _)| channel.id == previous.id).unwrap();
+        assert!(previous.disabled && !account.until.is_empty());
+        assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn several_enabled_accounts_require_an_explicit_choice(pool: sqlx::PgPool) {
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let mut second = old.to_proto(PROFILE);
+    second.name = "Second".into();
+    second.disabled = true;
+    second.credentials.insert("api_key".into(), "second".into());
+    service::put_channel(&db, second).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = FALSE").execute(&pool).await.unwrap();
+    let (_, other) = service::load_channel(&db, PROFILE, "Second").await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert!(storage::require_current(&mut conn, &old).await.is_err());
+    assert!(storage::require_current(&mut conn, &other).await.is_err());
+    let mut choice = selection(Change::UseAgain, other.id, &[old.id, other.id]);
+    choice.waiting = Waiting::SwitchAnyway;
+    digital_postman::IPOSTAR_TRANSPORT.scope(sandbox,
+        service::connect_channel(&db, other.to_proto(PROFILE), choice, no_import()),
+    ).await.unwrap();
+    assert_eq!(storage::active_ids(&mut conn).await.unwrap(), [other.id]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_switches_from_one_snapshot_have_one_winner(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let switch = |name: &str| {
+        let mut draft = old.to_proto(PROFILE);
+        draft.name = name.into();
+        draft.credentials.insert("api_key".into(), "other".into());
+        service::connect_channel(&db, draft, selection(Change::Connect, 0, &[old.id]), async {
+            Ok((&indexer, crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() }))
+        })
+    };
+    let (a, b) = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox, async {
+        tokio::join!(switch("One"), switch("Two"))
+    }).await;
+    assert_ne!(a.is_ok(), b.is_ok());
+    let loser = a.err().or_else(|| b.err()).unwrap();
+    assert_eq!(loser.code(), tonic::Code::Aborted);
+    let accounts = service::list_channels(&db, PROFILE).await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts.iter().filter(|c| !c.disabled).count(), 1);
+    assert!(accounts.iter().find(|c| c.name == CHANNEL).unwrap().disabled);
 }
 
 #[sqlx::test(migrations = false)]
@@ -195,6 +459,7 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
                 (StatusCode::ACCEPTED, serde_json::json!({
                     "id": number.parse::<u64>().unwrap(), "invoiceRef": number,
                     "status": "QUEUED", "sandbox": true,
+                    "billing": "bundle", "balanceCents": 9700,
                 }).to_string())
             }
             _ => panic!("Unexpected request {path}"),
@@ -230,6 +495,9 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
         let delivery = sent.delivery.unwrap();
         assert_eq!(delivery.status(), api::DeliveryStatus::Submitted, "{code}: {}", delivery.response);
         assert_eq!(delivery.provider_document_id, code);
+        let billing = delivery.billing.unwrap();
+        assert_eq!(billing.plan.as_deref(), Some("bundle"));
+        assert_eq!(billing.balance_cents, Some(9700));
         let route: serde_json::Value = sqlx::query_scalar("SELECT route FROM einvoicing_deliveries WHERE id = $1")
             .bind(delivery.id).fetch_one(&pool).await.unwrap();
         let layout = layouts.iter().find(|layout| layout.type_codes.iter().any(|c| c == code));
@@ -265,6 +533,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         let reserve = || storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: id,
             xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
@@ -280,6 +549,8 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         };
         let first = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
         storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+            billing: None,
+            submission: None,
             id: first.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "27",
         }).await.unwrap();
         let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls, false);
@@ -362,6 +633,8 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 let real = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, real.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    billing: None,
+                    submission: None,
                     id: real.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "29",
                 }).await.unwrap();
                 let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None, false).await;
@@ -377,6 +650,8 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 let next = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, next.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    billing: None,
+                    submission: None,
                     id: next.id, status: Unconfirmed, http_status: 409, response: "Conflict", provider_document_id: provider_id,
                 }).await.unwrap();
                 let latest = history().await.unwrap().remove(0);
@@ -393,11 +668,14 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
         follows: false,
         sandbox: false,
+        number: "",
         schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
         source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,
     }).await.unwrap().unwrap();
     storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+        billing: None,
+        submission: None,
         id: pending.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "30",
     }).await.unwrap();
     let history = || service::list_deliveries(&db, PROFILE, CHANNEL, doc.id);
@@ -617,4 +895,603 @@ async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) 
             tx.rollback().await.unwrap();
         }
     }
+}
+
+fn user_request<T>(actor: Uuid, input: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(input);
+    request.extensions_mut().insert(crate::auth::jwt::Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+    request
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn channel_selection_and_results_travel_in_the_rpc_body(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    let (db, actor) = profile(&pool).await;
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2").bind(rbac::SUPERADMIN).bind(actor).execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let mut draft = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+    draft.name = "ipostar-test".into();
+    draft.protocol = api::Protocol::Ipostar.into();
+    draft.participant_id.clear();
+    draft.credentials.insert("api_key".into(), "working".into());
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    let connect = || user_request(actor, api::PutChannelRequest {
+        channel: Some(draft.clone()),
+        selection: Some(api::ChannelSelection {
+            change: Change::Connect.into(), waiting: Waiting::Fetch.into(), ..Default::default()
+        }),
+    });
+    let mut invalid = connect();
+    invalid.get_mut().selection = None;
+    assert_eq!(server.put_channel(invalid).await.unwrap_err().code(), tonic::Code::Aborted);
+    for value in [0, 99] {
+        let mut invalid = connect();
+        invalid.get_mut().selection.as_mut().unwrap().waiting = value;
+        assert_eq!(server.put_channel(invalid).await.unwrap_err().code(), tonic::Code::Aborted);
+    }
+    let mut oversized = connect();
+    oversized.get_mut().selection.as_mut().unwrap().expected_active_ids = (1..=65).rev().collect();
+    assert_eq!(server.put_channel(oversized).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let missing = digital_postman::IPOSTAR_TRANSPORT.scope(|path, _| {
+        assert_eq!(path, "/api/v1/account");
+        (reqwest::StatusCode::OK, r#"{"sandbox":true}"#.into())
+    }, server.put_channel(connect())).await.unwrap().into_inner();
+    assert!(matches!(missing.outcome, Some(Outcome::ParticipantRequired(_))));
+    let refused = digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| {
+        (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
+    }, server.put_channel(connect())).await.unwrap().into_inner();
+    assert!(matches!(refused.outcome, Some(Outcome::Rejected(_))));
+    let response = digital_postman::IPOSTAR_TRANSPORT.scope(sandbox, server.put_channel(connect())).await.unwrap().into_inner();
+    let Some(Outcome::Saved(api::SavedChannel { channel: Some(saved), test: Some(test) })) = response.outcome else { panic!() };
+    assert_eq!(test.environment(), api::ProviderEnvironment::Sandbox);
+    assert!(test.inbox_readable);
+    assert_eq!(saved.credentials["api_key"], "");
+    let listed = server.list_channels(user_request(actor, api::ListChannelsRequest {
+        profile_name: PROFILE.into(), include_history: false,
+    })).await.unwrap().into_inner();
+    let current = listed.channels.iter().find(|item| item.channel.as_ref() == Some(&saved)).unwrap();
+    let account = current.account.as_ref().unwrap();
+    assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
+    assert!(account.id > 0 && account.sent.is_none());
+    // A superadmin manages the connection but does not send, so the customer check is not offered.
+    assert!(!account.may_lookup_participant && account.may_read_account, "{account:?}");
+    assert_eq!(server.put_channel(connect()).await.unwrap_err().code(), tonic::Code::Aborted);
+    let rename = api::PutChannelRequest {
+        channel: Some(api::Channel { name: "Sales".into(), ..saved }),
+        selection: Some(api::ChannelSelection {
+            change: Change::Rename.into(), target_id: account.id, expected_active_ids: vec![account.id],
+            waiting: Waiting::Fetch.into(),
+        }),
+    };
+    let response = server.put_channel(user_request(actor, rename)).await.unwrap().into_inner();
+    let Some(Outcome::Saved(api::SavedChannel { channel: Some(renamed), test: None })) = response.outcome else { panic!() };
+    assert_eq!(renamed.name, "Sales");
+    assert_eq!(renamed.credentials["api_key"], "");
+    let (_, stored) = service::load_channel(&server.db_pool, PROFILE, "Sales").await.unwrap();
+    assert_eq!(stored.credentials["api_key"], "working");
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let access = async || {
+        let response = server.list_channels(user_request(actor, api::ListChannelsRequest {
+            profile_name: PROFILE.into(), include_history: false,
+        })).await.unwrap().into_inner();
+        response.channels.into_iter().find_map(|row| row.account.filter(|a| a.id == account.id)).unwrap()
+    };
+    let restricted = access().await;
+    assert!(!restricted.may_read_account && !restricted.may_lookup_participant);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let reader = access().await;
+    assert!(reader.may_read_account && !reader.may_lookup_participant);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn delivery_cursors_and_account_history_are_response_fields(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    sqlx::query(
+        "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
+             idempotency_key, request_sha256, route, status, document_sha256, xml, sandbox)
+         SELECT $1, $2, $3, ARRAY[$3], n, gen_random_uuid(), 'req', $4, 'tested', $5, '<Invoice/>', true
+         FROM generate_series(1, 51) AS n",
+    ).bind(schema).bind(channel.id).bind(channel.table_id)
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint, "mapping":MAPPING}))
+        .bind(sha256_hex(b"<Invoice/>")).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = TRUE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2").bind(rbac::SUPERADMIN).bind(actor).execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    let page = |before_id| server.list_deliveries(user_request(actor, api::ListDeliveriesRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: 0, before_id,
+    }));
+    assert_eq!(page(-1).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let first = page(0).await.unwrap().into_inner();
+    assert_eq!(first.deliveries.len(), 50);
+    assert_eq!(first.next_before_id, first.deliveries[49].id);
+    let last = page(first.next_before_id).await.unwrap().into_inner();
+    assert_eq!(last.deliveries.len(), 1);
+    assert!(last.deliveries[0].id < first.next_before_id);
+    assert_eq!(last.next_before_id, 0);
+    let history = async |include_history| {
+        let accounts = server.list_channels(user_request(actor, api::ListChannelsRequest {
+            profile_name: PROFILE.into(), include_history,
+        })).await.unwrap().into_inner();
+        accounts.channels.into_iter().find_map(|item| item.account.filter(|a| a.id == channel.id)).unwrap()
+    };
+    assert_eq!(history(false).await.sent, None);
+    assert_eq!(history(true).await.sent, Some(51));
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    let previous = history(true).await;
+    assert_eq!(previous.sent, Some(51));
+    assert_eq!(previous.received, Some(0));
+    assert!(!previous.first_document.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn pdf_requires_inbox_read_before_contacting_the_provider(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    fn historical(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
+            "/api/v1/invoices/82/xml" => "<Invoice/>",
+            "/api/v1/invoices/82/pdf" => "%PDF-1.7 sent",
+            "/api/v1/inbox/73/pdf" => "%PDF-1.7 received",
+            "/api/v1/inbox/73/sbd" => "<StandardBusinessDocument/>",
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let inbox: i64 = sqlx::query_scalar(
+        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, receiver, received_by)
+         VALUES ($1, $2, '73', '{}', '<Invoice/>', $3, $4, $5) RETURNING id",
+    ).bind(schema).bind(channel.id).bind(sha256_hex(b"<Invoice/>"))
+        .bind(&channel.participant_id).bind(actor).fetch_one(&pool).await.unwrap();
+    let delivery: i64 = sqlx::query_scalar(
+        "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
+             idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, sandbox)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', $5, 'tested', $4, '82', '<Invoice/>', true)
+         RETURNING id",
+    ).bind(schema).bind(channel.id).bind(channel.table_id).bind(sha256_hex(b"<Invoice/>"))
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id}))
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = TRUE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let input = api::GetInvoicePdfRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), source: api::PdfSource::Auto.into(),
+        document: Some(api::get_invoice_pdf_request::Document::InboxId(inbox)),
+    };
+    let sent = api::GetInvoicePdfRequest {
+        document: Some(api::get_invoice_pdf_request::Document::DeliveryId(delivery)), ..input.clone()
+    };
+    let original = api::GetDeliveryXmlRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), delivery_id: delivery,
+    };
+    let envelope = api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id: inbox };
+    let denied = server.get_received_envelope(user_request(actor, envelope.clone())).await.unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+    let denied = server.get_delivery_xml(user_request(actor, original.clone())).await.unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+    for request in [&input, &sent] {
+        let error = server.get_invoice_pdf(user_request(actor, request.clone())).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    }
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let xml = server.get_delivery_xml(user_request(actor, original)).await.unwrap().into_inner();
+    assert_eq!(xml.xml, "<Invoice/>");
+    digital_postman::IPOSTAR_TRANSPORT.scope(historical, async {
+        let file = server.get_received_envelope(user_request(actor, envelope)).await.unwrap().into_inner();
+        assert_eq!(file.xml, "<StandardBusinessDocument/>");
+        for (request, expected) in [(input.clone(), "%PDF-1.7 received"), (sent.clone(), "%PDF-1.7 sent")] {
+            let file = server.get_invoice_pdf(user_request(actor, request)).await.unwrap().into_inner();
+            assert_eq!(file.pdf, expected.as_bytes());
+        }
+    }).await;
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        for field in ["protocol", "endpoint", "participant_id"] {
+            let route = serde_json::json!({
+                "protocol":channel.protocol, "endpoint":channel.endpoint, "participant_id":channel.participant_id,
+                (field): "foreign",
+            });
+            sqlx::query("UPDATE einvoicing_deliveries SET route = $1 WHERE id = $2")
+                .bind(route).bind(delivery).execute(&pool).await.unwrap();
+            let error = server.get_invoice_pdf(user_request(actor, sent.clone())).await.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        }
+        sqlx::query("UPDATE e_inbox SET receiver = '0245:1111111111' WHERE id = $1")
+            .bind(inbox).execute(&pool).await.unwrap();
+        let history = api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id: inbox };
+        let error = server.get_download_history(user_request(actor, history.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+        let error = server.get_invoice_pdf(user_request(actor, input.clone())).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-account");
+
+        sqlx::query("UPDATE einvoicing_channels SET protocol = 'sapi_sk', credentials = '{}' WHERE id = $1")
+            .bind(channel.id).execute(&pool).await.unwrap();
+        let error = server.get_invoice_pdf(user_request(actor, input)).await.unwrap_err();
+        assert!(error.message().contains("does not provide PDFs"));
+        let error = server.get_download_history(user_request(actor, history)).await.unwrap_err();
+        assert!(error.message().contains("does not provide download history"));
+    }).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_postman_managers_can_set_the_threshold(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    let (db, actor) = profile(&pool).await;
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let invalid = api::SetNotifyThresholdRequest { account: None, pct: Some(101) };
+    let error = server.set_notify_threshold(user_request(actor, invalid.clone())).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    sqlx::query("UPDATE users SET role = $1 WHERE id = $2").bind(rbac::SUPERADMIN).bind(actor).execute(&pool).await.unwrap();
+    let error = server.set_notify_threshold(user_request(actor, invalid)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
+
+#[sqlx::test(migrations = false)]
+async fn live_account_refuses_injection_before_any_post(pool: sqlx::PgPool) {
+    fn production(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert_eq!(path, "/api/v1/account");
+        assert!(body.is_none());
+        (reqwest::StatusCode::OK, r#"{"dic":"1234567890","sandbox":false}"#.into())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "working").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let input = api::AddSandboxInvoiceRequest {
+        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
+        source: Some(api::add_sandbox_invoice_request::Source::Xml(super::EXPECTED.into())),
+    };
+    let error = digital_postman::IPOSTAR_TRANSPORT.scope(production,
+        postman::sandbox::add(&db, "accountant", &input)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("sandbox"));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPool) {
+    use crate::auth::rbac;
+    use common::proto::kompress::common::{provider_warning::Code, record_warning::Kind};
+    fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#,
+            "/api/v1/inbox" => r#"{"documents":[{"id":73,"updated_at":"2026-12-01T10:00:00Z","warnings":[
+                {"code":"iban_changed","message":"…5671"},{"code":"future","message":"Keep me"}
+            ]}],"hasMore":false,"nextCursor":"first"}"#,
+            "/api/v1/inbox/73/evidence" => r#"{"id":73,"direction":"inbound","sender_id":"0245:2020999999",
+                "receiver_id":"0245:2020654321","simulated":true}"#,
+            "/api/v1/inbox/73/xml" => super::FULL_INVOICE,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, body.into())
+    }
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:2020654321", "ipk_mock_only").await;
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    let request = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+    let mut result = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive_documents(&db, actor, &request)).await.unwrap();
+    assert!(result.failures.is_empty() && !result.has_more);
+    storage::report_links(&db, rbac::SUPERADMIN, &mut result.documents).await.unwrap();
+    let document = &result.documents[0];
+    assert!(document.settled && document.import_error.is_empty());
+    assert_eq!(document.warnings.len(), 3);
+    let Some(Kind::ProviderWarning(sender)) = &document.warnings[2].kind else { panic!() };
+    assert_eq!(sender.code(), Code::SenderMismatch);
+    let Some(Kind::ProviderWarning(first)) = &document.warnings[0].kind else { panic!() };
+    assert_eq!(first.code(), Code::IbanChanged);
+    let Some(Kind::ProviderWarning(next)) = &document.warnings[1].kind else { panic!() };
+    assert_eq!(next.unknown_code, "future");
+    assert_eq!(next.message, "Keep me");
+    let table = crate::modules::xml::service::template(&db, PROFILE, received::INVOICE_MAPPING)
+        .await.unwrap().scopes[0].table_id;
+    let record = document.record_id.unwrap();
+    let check_saved = async || {
+        let mut page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+        }).await.unwrap();
+        storage::report_links(&db, rbac::SUPERADMIN, &mut page.documents).await.unwrap();
+        assert_eq!(page.documents[0].warnings, document.warnings);
+        let mut tx = db.begin().await.unwrap();
+        let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
+        let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
+        assert_eq!(review[&record], document.warnings);
+    };
+    check_saved().await;
+    let renamed = "Incoming UBL";
+    let changed = sqlx::query("UPDATE xml_mappings SET name = $3 WHERE table_id = $1 AND name = $2")
+        .bind(table).bind(received::INVOICE_MAPPING).bind(renamed).execute(&pool).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    check_saved().await;
+    crate::modules::xml::service::delete_mapping(&db, PROFILE, renamed).await.unwrap();
+    check_saved().await;
+
+    // No internal approval. The queued supplier answer alone must warn in review.
+    use crate::modules::einvoicing::answers;
+    let input = api::GetReceivedDocumentRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), id: document.id,
+    };
+    let result = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        match path {
+            "/api/v1/inbox/73/responses" => (reqwest::StatusCode::OK, "[]".into()),
+            "/api/v1/inbox/73" => (reqwest::StatusCode::OK, r#"{"id":73,"approval":null}"#.into()),
+            "/api/v1/inbox/73/response" => {
+                assert!(body.is_some());
+                (reqwest::StatusCode::ACCEPTED, r#"{"id":42,"status":"QUEUED"}"#.into())
+            }
+            _ => reply(path, body),
+        }
+    }, async {
+        let view = answers::open(&db, &input, true, None).await.unwrap();
+        let confirmation = answers::Confirmation::read(&api::SendInvoiceAnswerRequest {
+            notify_supplier: true,
+            approval_note: String::new(),
+            document: Some(input.clone()),
+            revision: view.revision,
+            answer: Some(api::InvoiceAnswer {
+                status: api::AnswerStatus::Rejected.into(),
+                reason_code: Some(api::AnswerReason::Price.into()),
+                ..Default::default()
+            }),
+        }, actor).unwrap();
+        answers::open(&db, &input, true, Some(confirmation)).await.unwrap()
+    }).await;
+    assert_eq!(result.history[0].delivery(), api::AnswerDelivery::Queued);
+    assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Unspecified);
+    let mut tx = db.begin().await.unwrap();
+    let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
+    let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();
+    let warnings = &review[&record];
+    assert_eq!(warnings.len(), document.warnings.len() + 1);
+    assert!(warnings.iter().any(|warning| matches!(&warning.kind, Some(Kind::RejectedDocument(_)))));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+    use crate::auth::rbac;
+    fn directory(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
+            "/api/v1/participants/2020123456" => r#"{"peppolId":"0245:2020123456","registered":false,
+                "receivesInvoices":false,"checkedAt":"2026-12-05T18:00:00Z"}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:1234567890", "ipk_mock_only").await;
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
+    let lookup = |id: &str| user_request(actor, api::LookupParticipantRequest {
+        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
+        participant_id: id.into(),
+    });
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
+        .execute(&pool).await.unwrap();
+    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
+    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
+        let error = server.lookup_participant(lookup("2020123456")).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    }).await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'update')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
+        server.lookup_participant(lookup("2020123456"))).await.unwrap();
+    assert_eq!(result.into_inner().registered, Some(false));
+    let invalid = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
+        server.lookup_participant(lookup("2020x"))).await.unwrap_err();
+    assert_eq!(invalid.message(), crate::i18n::text("server-postman-lookup-id"));
+    let incomplete = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.contains("/participants/") {
+            return (reqwest::StatusCode::OK, "{}".into());
+        }
+        directory(path, body)
+    }, server.lookup_participant(lookup("2020123456"))).await.unwrap_err();
+    assert_eq!(incomplete.message(), crate::i18n::text("server-postman-invalid-response"));
+    // Nobody answering must never read as "not registered".
+    let outage = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.contains("/participants/") {
+            return (reqwest::StatusCode::SERVICE_UNAVAILABLE, "{}".into());
+        }
+        directory(path, body)
+    }, server.lookup_participant(lookup("2020123456"))).await.unwrap().into_inner();
+    assert_eq!((outage.registered, outage.receives_invoices), (None, None));
+}
+
+#[sqlx::test(migrations = false)]
+async fn receive_finishes_the_page_before_limited_warning_details(pool: sqlx::PgPool) {
+    use reqwest::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static XML: AtomicUsize = AtomicUsize::new(0);
+
+    fn reply(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        let body = match path {
+            "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#.to_owned(),
+            "/api/v1/inbox" => r#"{"documents":[
+                {"id":73,"updated_at":"2026-12-01T10:00:00Z"},
+                {"id":74,"updated_at":"2026-12-01T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-01T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"first"}"#.to_owned(),
+            "/api/v1/inbox/73/evidence" | "/api/v1/inbox/74/evidence" | "/api/v1/inbox/75/evidence" =>
+                r#"{"direction":"inbound","sender_id":"0245:2020123456","receiver_id":"0245:2020654321","simulated":true}"#.to_owned(),
+            "/api/v1/inbox/73/xml" | "/api/v1/inbox/74/xml" | "/api/v1/inbox/75/xml" => {
+                let n = XML.fetch_add(1, Ordering::SeqCst);
+                super::FULL_INVOICE.replace("INV-7", &format!("INV-{n}"))
+            }
+            "/api/v1/inbox/73" => {
+                assert_eq!(XML.load(Ordering::SeqCst), 3);
+                r#"{"id":73,"warnings":[{"code":"new_supplier","message":"New"}]}"#.to_owned()
+            }
+            "/api/v1/inbox/74" => return (StatusCode::FORBIDDEN, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        };
+        (StatusCode::OK, body)
+    }
+    fn limited(path: &str, _: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/account" => reply(path, None),
+            "/api/v1/inbox" => (StatusCode::OK, r#"{"documents":[
+                {"id":74,"updated_at":"2026-12-02T10:00:01Z"},
+                {"id":75,"updated_at":"2026-12-02T10:00:02Z"}
+            ],"hasMore":false,"nextCursor":"second"}"#.into()),
+            "/api/v1/inbox/74" => (StatusCode::TOO_MANY_REQUESTS, "{}".into()),
+            _ => panic!("Unexpected request {path}"),
+        }
+    }
+
+    let (db, actor) = profile(&pool).await;
+    configure(&db, "0245:2020654321", "ipk_mock_only").await;
+    let input = api::ReceiveDocumentsRequest { profile_name: PROFILE.into(), channel: CHANNEL.into() };
+    let receive = || receive_documents(&db, actor, &input);
+    let first = digital_postman::IPOSTAR_TRANSPORT.scope(reply, receive()).await.unwrap();
+    assert_eq!(first.documents.len(), 3);
+    assert_eq!(first.documents[0].warnings.len(), 1);
+    assert!(first.warning_notice.contains("denied access") && first.failures.is_empty() && !first.has_more);
+    let second = digital_postman::IPOSTAR_TRANSPORT.scope(limited, receive()).await.unwrap();
+    assert!(second.warning_notice.contains("Too many requests") && second.failures.is_empty() && !second.has_more);
+    assert!(second.documents.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verified(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::RecordDelivery;
+    use digital_postman::IPOSTAR_TRANSPORT;
+    fn reply(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
+        assert!(body.is_none());
+        let reply = match path {
+            "/api/v1/account" => r#"{"dic":"2020123456","sandbox":false}"#,
+            "/api/v1/invoices" => r#"{"items":[
+                {"id":812,"updated_at":"2026-11-19T10:00:02Z","status":"SENT"},
+                {"id":812,"updated_at":"2026-12-01T10:00:02Z","status":"SENT","mls_status":"ACCEPTED"},
+                {"id":999,"updated_at":"2026-12-02T10:00:02Z","status":"SENT"},
+                {"id":812,"updated_at":"2026-12-03T10:00:02Z","status":"SENT","mls_status":"REJECTED","mls_reason":"Wrong order"}
+            ],"nextCursor":"out-2","hasMore":false}"#,
+            "/api/v1/invoices/812/xml" => super::FULL_INVOICE,
+            "/api/v1/invoices/812" => r#"{"id":812,"invoice_ref":"INV-7","status":"SENT","sandbox":false,
+                "mls_status":"ACCEPTED","mls_at":"2026-12-01T10:00:02Z"}"#,
+            "/api/v1/invoices/812/evidence" => r#"{"id":812,"direction":"outbound","simulated":false,
+                "sender_id":"0245:2020123456","receiver_id":"0245:2020654321","receipt":{"received":true}}"#,
+            _ => panic!("Unexpected request {path}"),
+        };
+        (reqwest::StatusCode::OK, reply.into())
+    }
+    let (db, _) = profile(&pool).await;
+    configure(&db, "0245:2020123456", "working").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO einvoicing_deliveries (schema_id, channel_id, source_table_id, source_table_ids, record_id,
+            idempotency_key, request_sha256, route, status, document_sha256, provider_document_id, xml, created_at)
+         VALUES ($1, $2, $3, ARRAY[$3], 1, gen_random_uuid(), 'req', $4, 'accepted', $5, '812', $6,
+                 CURRENT_TIMESTAMP - INTERVAL '30 days') RETURNING id",
+    ).bind(schema).bind(channel.id).bind(channel.table_id)
+        .bind(serde_json::json!({"protocol":channel.protocol, "endpoint":channel.endpoint,
+            "participant_id":channel.participant_id, "mapping":MAPPING}))
+        .bind(sha256_hex(super::FULL_INVOICE.as_bytes())).bind(super::FULL_INVOICE)
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE, sandbox = FALSE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
+    let snapshot = async || sqlx::query_as::<_, (String, bool, i32)>(
+        "SELECT c.outgoing_cursor, d.pending_change IS NOT NULL, d.record_delivery
+         FROM einvoicing_channels c JOIN einvoicing_deliveries d ON d.channel_id = c.id WHERE d.id = $1",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+
+    // A provider ID alone cannot establish that this is our invoice.
+    let mut schedule = Default::default();
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path.ends_with("/xml") {
+            return (reqwest::StatusCode::OK, "<Other/>".into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut schedule, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-2".into(), true, RecordDelivery::Accepted as i32));
+    IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry verification"),
+        postman::poll(&db, &mut schedule, false)).await.unwrap();
+
+    // A new worker sees a revoked key. One failed account probe defers the
+    // pending verification as well as the feed, without forgetting either.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBES: AtomicUsize = AtomicUsize::new(0);
+    let mut restarted = Default::default();
+    IPOSTAR_TRANSPORT.scope(|path, _| {
+        assert_eq!(path, "/api/v1/account");
+        PROBES.fetch_add(1, Ordering::SeqCst);
+        (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+    // The refused key of an earlier postman matters only while its last invoices can change.
+    for (age, shown) in [(1, true), (30, false)] {
+        sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - make_interval(days => $2) WHERE id = $1")
+            .bind(id).bind(age).execute(&pool).await.unwrap();
+        assert_eq!(service::following_problem(&db, PROFILE, "").await.unwrap().is_some(), shown);
+    }
+    IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry the revoked key"),
+        postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-2".into(), true, RecordDelivery::Accepted as i32));
+
+    sqlx::query("UPDATE einvoicing_channels SET credentials = $2, updated_at = clock_timestamp() WHERE id = $1")
+        .bind(channel.id).bind(serde_json::json!({"api_key":"replacement"})).execute(&pool).await.unwrap();
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path == "/api/v1/invoices" {
+            return (reqwest::StatusCode::OK, r#"{"items":[],"nextCursor":"out-3","hasMore":false}"#.into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-3".into(), false, RecordDelivery::ReceiverRefused as i32));
+    // A successful collection returns this account to its normal schedule.
+    IPOSTAR_TRANSPORT.scope(|path, body| {
+        if path == "/api/v1/invoices" {
+            return (reqwest::StatusCode::OK, r#"{"items":[],"nextCursor":"out-4","hasMore":false}"#.into());
+        }
+        reply(path, body)
+    }, postman::poll(&db, &mut restarted, true)).await.unwrap();
+    assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
+
+    // The change was consumed. The detail still reports the December 1 acceptance.
+    let refreshed = IPOSTAR_TRANSPORT.scope(reply, postman::sync(&db, PROFILE, id)).await.unwrap();
+    assert_eq!(refreshed.tracking.unwrap().mls(), api::MlsStatus::Rejected);
+    assert_eq!(snapshot().await, ("out-4".into(), false, RecordDelivery::ReceiverRefused as i32));
+    let evidence = postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
+        profile_name: PROFILE.into(), delivery_id: id,
+    }).await.unwrap();
+    assert_eq!(evidence.history.len(), 1);
+    assert_eq!(evidence.history[0].mls(), api::MlsStatus::Rejected);
+    assert!(evidence.history[0].mls_at.is_empty());
+    assert_eq!(evidence.history[0].mls_reason, "Wrong order");
 }

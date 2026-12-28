@@ -2,8 +2,10 @@
 //! The Agent API has different authentication, dispatch and acknowledgement
 //! semantics and is never selected by inspecting or retrying a request.
 
+pub mod answers;
 mod report;
 mod sync;
+pub(crate) mod services;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +20,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
-use crate::{Failure, Metadata, Outcome, Test, ValidationResult};
+use crate::{DeliveryStatus, Failure, FailureKind, Metadata, Outcome, SubmissionIssue, Test, ValidationResult};
 
 pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
 pub(super) const LIMITS: crate::DocumentLimits = crate::DocumentLimits { bytes: 5_000_000, lines: 5_000 };
@@ -54,7 +56,10 @@ fn object<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Failure> {
 enum Request<'a> {
     Get,
     Xml,
+    Answer(&'a str),
     Validate(&'a str),
+    Inject(&'a str),
+    Threshold(u8),
     Submit {
         xml: &'a str,
         key: Uuid,
@@ -81,15 +86,16 @@ impl Pacer {
 
     fn observe(&self, status: StatusCode, retry_after: Option<u64>) {
         if status == StatusCode::TOO_MANY_REQUESTS
-            || (retry_after.is_some() && matches!(status, StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT))
+            || (retry_after.is_some() && !status.is_success())
         {
             self.backoff(retry_after);
         }
     }
 
     fn backoff(&self, retry_after: Option<u64>) {
-        // Every company shares this clock, so one long answer must not stop them all.
-        let until = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
+        let now = Instant::now();
+        let until = now.checked_add(Duration::from_secs(retry_after.unwrap_or(1)))
+            .unwrap_or_else(|| now + Duration::from_secs(u64::from(u32::MAX)));
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next = Some(next.map_or(until, |pending| pending.max(until)));
     }
@@ -103,8 +109,11 @@ impl Pacer {
                 let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
                 let now = Instant::now();
                 let earliest = next.unwrap_or(now).max(now);
-                if deadline.is_some_and(|end| earliest >= end) {
-                    return Err(Failure::unavailable());
+                let wait = earliest.duration_since(now);
+                if wait > REQUEST_TIMEOUT || deadline.is_some_and(|end| earliest >= end) {
+                    // Respect long Retry-After values without blocking a caller
+                    // or occupying a connection for the entire interval.
+                    return Err(Failure::paused(wait.as_secs() + u64::from(wait.subsec_nanos() != 0)));
                 }
                 if earliest == now {
                     *next = Some(now + SPACING);
@@ -114,6 +123,16 @@ impl Pacer {
             };
             drop(slot);
             tokio::time::sleep_until(wake).await;
+        }
+    }
+}
+
+impl Request<'_> {
+    fn accepts(self, status: StatusCode) -> bool {
+        match self {
+            Self::Inject(_) => status == StatusCode::CREATED,
+            Self::Threshold(_) => status.is_success(),
+            _ => status == StatusCode::OK,
         }
     }
 }
@@ -150,13 +169,17 @@ impl<'a> Ipostar<'a> {
         #[cfg(feature = "test-transport")]
         if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
             let xml = match action {
-                Request::Validate(xml) | Request::Submit { xml, .. } => Some(xml),
+                Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } => Some(xml),
+                Request::Answer(body) => Some(body),
                 _ => None,
             };
             respond(url.path(), xml)
         }) {
+            if matches!(action, Request::Xml) && body.len() > XML_LIMIT {
+                return Err(Failure::too_large());
+            }
             let result = Response { status, body, replayed: false, retry_after: None };
-            if !matches!(action, Request::Submit { .. }) && status != StatusCode::OK {
+            if !matches!(action, Request::Submit { .. } | Request::Answer(_)) && !action.accepts(status) {
                 return Err(result.failure());
             }
             return Ok(result);
@@ -173,6 +196,7 @@ impl<'a> Ipostar<'a> {
         secret.set_sensitive(true);
         let method = match action {
             Request::Get | Request::Xml => Method::GET,
+            Request::Threshold(_) => Method::PUT,
             _ => Method::POST,
         };
         let mut request = client()
@@ -180,8 +204,8 @@ impl<'a> Ipostar<'a> {
             .header("X-API-Key", secret)
             .timeout(REQUEST_TIMEOUT);
         let xml_response = matches!(action, Request::Xml);
-        let submission = matches!(action, Request::Submit { .. });
-        if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
+        let submission = matches!(action, Request::Submit { .. } | Request::Answer(_));
+        if let Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } = action {
             if xml.len() > LIMITS.bytes || xml.trim().is_empty() || xml.contains('\0') {
                 return Err(Failure::local(
                     "Invalid XML input or size exceeds iPoštár limit",
@@ -190,6 +214,13 @@ impl<'a> Ipostar<'a> {
             request = request
                 .header(CONTENT_TYPE, "application/xml")
                 .body(xml.to_owned());
+        }
+        if let Request::Answer(body) = action {
+            request = request.header(CONTENT_TYPE, "application/json").body(body.to_owned());
+        }
+        if let Request::Threshold(pct) = action {
+            request = request.header(CONTENT_TYPE, "application/json")
+                .body(serde_json::json!({"pct": pct}).to_string());
         }
         if let Request::Submit { key, .. } = action {
             request = request.header("Idempotency-Key", key.to_string());
@@ -225,8 +256,16 @@ impl<'a> Ipostar<'a> {
                 return Err(Failure::invalid_envelope());
             }
         }
-        let body =
-            bounded_body(response, if xml { XML_LIMIT } else { MAX_CONTROL_RESPONSE }).await?;
+        let body = bounded_body(response, if xml { XML_LIMIT } else { MAX_CONTROL_RESPONSE }).await;
+        // A missing or unsafe diagnostic cannot turn an explicit refusal into
+        // a lost submission. Keep its HTTP decision and full Retry-After.
+        let body = if matches!(action, Request::Submit { .. })
+            && matches!(status.as_u16(), 400 | 401 | 402 | 403 | 422 | 429 | 503)
+        {
+            body.ok().filter(|body| !body.contains(self.api_key)).unwrap_or_default()
+        } else {
+            body?
+        };
         if xml
             && (body.contains('\0')
                 || !body
@@ -246,7 +285,7 @@ impl<'a> Ipostar<'a> {
             replayed,
             retry_after,
         };
-        if !submission && status != StatusCode::OK {
+        if !submission && !action.accepts(status) {
             return Err(result.failure());
         }
         Ok(result)
@@ -282,11 +321,10 @@ impl<'a> Ipostar<'a> {
         }
         #[derive(Deserialize)]
         struct Account {
-            #[serde(alias = "peppolId")]
             peppol_id: Option<String>,
             dic: Option<Identifier>,
-            ico: Option<Identifier>,
-            name: Option<String>,
+            ico: Option<serde_json::Value>,
+            name: Option<serde_json::Value>,
             sandbox: Option<bool>,
         }
         #[derive(Deserialize)]
@@ -326,8 +364,9 @@ impl<'a> Ipostar<'a> {
                 Environment::Sandbox
             ),
         };
-        let company_id = profile.ico.map(Identifier::text).unwrap_or_default();
-        let company_name = profile.name.unwrap_or_default();
+        let company_id = profile.ico.and_then(|value| serde_json::from_value::<Identifier>(value).ok())
+            .map(Identifier::text).unwrap_or_default();
+        let company_name = profile.name.and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         if company_id.contains('\0') || company_name.contains('\0') {
             return Err(Failure::invalid_response());
         }
@@ -371,12 +410,44 @@ impl<'a> Ipostar<'a> {
     ) -> Outcome {
         let mut url = self.url(&["invoices"]);
         url.query_pairs_mut().append_pair("attachPdf", "false");
-        match self
-            .request(url, Request::Submit { xml, key, deadline })
-            .await
-        {
-            Ok(response) => response.outcome(&metadata.document_id),
-            Err(failure) => failure.outcome(),
+        let submit = Request::Submit { xml, key, deadline };
+        let mut response = self.request(url.clone(), submit).await;
+        // A lost answer is the only automatic replay. Reuse the exact
+        // request within the user's existing reservation and deadline.
+        let lost = matches!(&response, Err(failure) if failure.kind == FailureKind::Unavailable);
+        if lost && Instant::now() < deadline {
+            response = self.request(url, submit).await;
         }
+        let mut outcome = match response {
+            Ok(response) => response.outcome(&metadata.document_id),
+            Err(failure) => {
+                let paused = failure.kind == FailureKind::Paused;
+                let mut outcome = failure.outcome();
+                if paused {
+                    outcome.status = DeliveryStatus::Rejected;
+                    outcome.issue = Some(SubmissionIssue::Paused);
+                }
+                outcome
+            }
+        };
+        if outcome.issue == Some(SubmissionIssue::DuplicateUnverified)
+            && !outcome.provider_document_id.is_empty()
+        {
+            match self.outgoing_xml(&outcome.provider_document_id).await {
+                Ok(original) if original == xml => {
+                    // The XML confirms handover, not the current delivery state.
+                    // Ordinary tracking will read that from the original ID.
+                    outcome.status = DeliveryStatus::Accepted;
+                    outcome.issue = None;
+                    outcome.response.clear();
+                }
+                Ok(_) => {
+                    outcome.status = DeliveryStatus::Rejected;
+                    outcome.issue = Some(SubmissionIssue::NumberTaken);
+                }
+                Err(failure) => outcome.retry_after_seconds = failure.retry_after_seconds.or(outcome.retry_after_seconds),
+            }
+        }
+        if lost { outcome.after_lost_answer() } else { outcome }
     }
 }

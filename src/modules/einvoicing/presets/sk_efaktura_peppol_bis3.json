@@ -12,7 +12,7 @@
     "einvoicing": {
       "channels": [
         {
-          "disabled": false,
+          "disabled": true,
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "headers": [],
@@ -7244,16 +7244,6 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))) void) (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))))"
-        }
-      ],
-      "unique_groups": [
-        {
-          "columns": [
-            "Seller electronic address scheme",
-            "Seller electronic address",
-            "Number",
-            "Issue date"
-          ]
         }
       ]
     },

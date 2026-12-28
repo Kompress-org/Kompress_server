@@ -10,6 +10,7 @@
 //! The document itself comes from the XML module. Ready setups ship as
 //! profile blueprints in `presets/`.
 
+mod answers;
 pub(crate) mod archive;
 mod blueprint;
 mod capability;
@@ -19,13 +20,16 @@ mod local_validation;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;
+mod prepared;
 mod protocol;
 mod providers;
 mod received;
 mod review;
 pub(crate) mod schema;
+mod sending;
 mod service;
 mod storage;
+mod submission;
 mod transport;
 mod ubl;
 
@@ -104,14 +108,31 @@ fn credential_missing(name: &str) -> tonic::Status {
 fn retry_message(message: String, seconds: Option<u64>) -> String {
     match seconds {
         Some(seconds) => crate::i18n::text_args("server-postman-retry", &[
-            ("message", message), ("seconds", seconds.to_string()),
+            ("detail", message), ("seconds", seconds.to_string()),
         ]),
         None => message,
     }
 }
 
+/// Something wrong with the account or the connection has one meaning
+/// everywhere. The rest concerns only what was asked for, with its diagnostic.
+fn provider_failed(mut failure: digital_postman::Failure) -> tonic::Status {
+    if let Some(problem) = postman::problem::Problem::of(&failure) {
+        return problem.into();
+    }
+    let advice = match failure.http_status {
+        404 => Some("server-postman-missing"),
+        _ if failure.kind == digital_postman::FailureKind::InvalidResponse => Some("server-postman-unreadable"),
+        _ => None,
+    };
+    if let Some(key) = advice {
+        failure.message = crate::i18n::text_args(key, &[("detail", failure.message)]);
+    }
+    provider_status(failure)
+}
+
 /// The access point did not do what was asked.
-fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
+fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
     if failure.kind == digital_postman::FailureKind::AccountMismatch {
         return crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-account");
     }
@@ -122,7 +143,7 @@ fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
             tonic::Code::FailedPrecondition
         },
         "server-template-7d4b1e8a3c62",
-        &[("v0", retry_message(failure.message, failure.retry_after_seconds))],
+        &[("detail", retry_message(failure.message, failure.retry_after_seconds))],
     )
 }
 

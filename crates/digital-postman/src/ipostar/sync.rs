@@ -23,7 +23,7 @@ pub(super) fn valid_participant(id: &str) -> bool {
     })
 }
 
-fn provider_id(id: &str) -> Result<&str, Failure> {
+pub(super) fn provider_id(id: &str) -> Result<&str, Failure> {
     let parsed = id
         .parse::<NonZeroU64>()
         .map_err(|_| Failure::invalid_response())?;
@@ -124,7 +124,11 @@ impl Ipostar<'_> {
             id: NonZeroU64,
             #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
             approval: Option<Approval>,
+            received_at: Option<Timestamp>,
             updated_at: Timestamp,
+            warnings: Option<Value>,
+            read: Option<Value>,
+            downloaded: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -141,6 +145,12 @@ impl Ipostar<'_> {
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
                 approval: document.approval,
+                download_state: crate::DownloadState {
+                    read: document.read.and_then(|v| v.as_bool()),
+                    downloaded: document.downloaded.and_then(|v| v.as_bool()),
+                },
+                warnings: super::services::warnings(document.warnings.as_ref()),
+                received_at: document.received_at,
                 updated_at: Some(document.updated_at),
             })
             .collect();
@@ -173,6 +183,11 @@ impl Ipostar<'_> {
             return Err(Failure::invalid_response());
         }
         change.into_outgoing()
+    }
+
+    pub(crate) async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
+        let url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        Ok(self.request(url, Request::Xml).await?.body)
     }
 
     pub(crate) async fn outgoing_xml(&self, id: &str) -> Result<String, Failure> {
@@ -296,7 +311,8 @@ impl Ipostar<'_> {
         if !evidence.receiver_id.eq_ignore_ascii_case(participant) {
             return Err(Failure::account_mismatch());
         }
-        let url = self.url(&["inbox", id, "xml"]);
+        let mut url = self.url(&["inbox", id, "xml"]);
+        url.query_pairs_mut().append_pair("silentDownload", "true");
         let xml = self.request(url, Request::Xml).await?.body;
         let metadata = json!({
             "documentId":id,

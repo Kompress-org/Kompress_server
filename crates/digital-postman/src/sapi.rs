@@ -578,16 +578,7 @@ impl<'a> Sapi<'a> {
             return failure.outcome();
         }
         let (result, id) = SendAnswer::outcome(&body, &metadata.document_id);
-        let decision = match result {
-            DeliveryStatus::Accepted => "ACCEPTED",
-            DeliveryStatus::Rejected => "REJECTED",
-            _ => "UNCONFIRMED",
-        };
-        let mut outcome = Outcome::new(
-            result,
-            i32::from(status.as_u16()),
-            format!("HTTP {}: {decision}", status.as_u16()),
-        );
+        let mut outcome = Outcome::new(result, i32::from(status.as_u16()), String::new());
         outcome.provider_document_id = id;
         outcome
     }
@@ -617,8 +608,11 @@ impl<'a> Sapi<'a> {
                 .filter(|id| !id.is_empty() && !id.contains('\0'))
                 .ok_or_else(Failure::invalid_envelope)?;
             items.push(InboxItem {
+                download_state: Default::default(),
+                warnings: None,
                 id,
                 approval: None,
+                received_at: None,
                 updated_at: None,
             });
         }

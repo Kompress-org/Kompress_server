@@ -10,7 +10,7 @@ struct Known {
     protocol: Protocol,
     endpoint: &'static str,
     documentation_url: &'static str,
-    description: &'static str,
+    description_key: &'static str,
     test: Option<(&'static str, &'static str, &'static str)>,
 }
 
@@ -20,15 +20,15 @@ const KNOWN: &[Known] = &[
         protocol: Protocol::Ipostar,
         endpoint: digital_postman::IPOSTAR_ENDPOINT,
         documentation_url: "https://ipostar.app/vyvojari",
-        description: "",
+        description_key: "server-postman-ipostar",
         test: None,
     },
     Known {
-        name: "SAPI-SK test service",
+        name: "SAPI-SK",
         protocol: Protocol::SapiSk,
         endpoint: "https://www.sapi-sk.sk/sapi",
         documentation_url: "https://www.sapi-sk.sk",
-        description: "The standard's public test service. Use sample documents only. Sending requires provider validation support.",
+        description_key: "server-postman-sapi-help",
         test: Some((
             "demo_swagger_client",
             "demo_secret_swagger_12345",
@@ -40,7 +40,7 @@ const KNOWN: &[Known] = &[
         protocol: Protocol::SapiSk,
         endpoint: "https://ap.mrp.sk/sapi",
         documentation_url: "https://test.ap.mrp.sk/manual/integrators/",
-        description: "Create a separate SAPI client for Kompress in your company's MRP portal.",
+        description_key: "server-postman-mrp-help",
         test: None,
     },
     Known {
@@ -48,7 +48,7 @@ const KNOWN: &[Known] = &[
         protocol: Protocol::SapiSk,
         endpoint: "https://api.efaktura.sk/sapi",
         documentation_url: "https://developers.efaktura.sk/docs/sapi-overview",
-        description: "Credentials come from the provider's application.",
+        description_key: "server-postman-app-help",
         test: None,
     },
     Known {
@@ -56,7 +56,7 @@ const KNOWN: &[Known] = &[
         protocol: Protocol::SapiSk,
         endpoint: "https://epostak.sk/sapi/v1",
         documentation_url: "https://epostak.sk/api/docs",
-        description: "Credentials come from the provider; it also issues sandbox ones.",
+        description_key: "server-postman-test-help",
         test: None,
     },
     Known {
@@ -64,7 +64,7 @@ const KNOWN: &[Known] = &[
         protocol: Protocol::SapiSk,
         endpoint: "https://api.fakturix.sk/api/v1/sapi",
         documentation_url: "https://app.fakturix.sk/api-docs.html",
-        description: "Credentials come from the provider.",
+        description_key: "server-postman-access-help",
         test: None,
     },
 ];
@@ -75,15 +75,11 @@ pub(crate) fn all() -> Vec<api::Provider> {
         .map(|known| {
             let (client_id, client_secret, participant) = known.test.unwrap_or_default();
             api::Provider {
-                name: known.name.into(),
+                name: if known.test.is_some() { crate::i18n::text("server-postman-sapi-test") } else { known.name.into() },
                 protocol: known.protocol.to_proto() as i32,
                 endpoint: known.endpoint.into(),
                 documentation_url: known.documentation_url.into(),
-                description: if known.protocol == Protocol::Ipostar {
-                    crate::i18n::text("server-postman-ipostar")
-                } else {
-                    known.description.into()
-                },
+                description: crate::i18n::text(known.description_key),
                 capabilities: super::postman::capabilities(known.protocol),
                 credential_names: known.protocol.credentials().iter().map(|name| name.to_string()).collect(),
                 test_credentials: known

@@ -4,8 +4,6 @@ use common::proto::kompress::einvoicing as api;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use super::invalid_channel;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Protocol {
@@ -19,7 +17,7 @@ impl Protocol {
         match api::Protocol::try_from(value) {
             Ok(api::Protocol::SapiSk) => Ok(Self::SapiSk),
             Ok(api::Protocol::Ipostar) => Ok(Self::Ipostar),
-            _ => Err(invalid_channel("choose the protocol the endpoint speaks")),
+            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-protocol")),
         }
     }
 

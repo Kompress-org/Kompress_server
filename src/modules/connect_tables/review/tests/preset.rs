@@ -48,6 +48,131 @@ pub(super) async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<S
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: PgPool) {
+    let (db, writer) = xml::tests::database::setup(&pool, &["connect_tables"]).await;
+    let year = xml::tests::database::PROFILE;
+    setup::tests::import(&db, "global", include_str!("../../../einvoicing/presets/sk_efaktura_peppol_bis3.json").into(), writer.actor).await;
+    fixture::table(&db, year, "receipts", &[("Number", "text")]).await;
+    let actor = fixture::reviewer(&db).await;
+    let source = serde_json::json!({"name": "received_invoices", "global": true});
+    let definition = serde_json::from_value(serde_json::json!({
+        "profile": year, "name": "receive", "source": source,
+        "groups": [{
+            "key": "document", "main": "receipt", "link_back": {"name": "Original"},
+            "targets": [{
+                "key": "receipt", "table": {"name": "receipts"}, "can_create": true,
+                "pairs": [{"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": source, "name": "Number"}}}}]
+            }]
+        }]
+    })).unwrap();
+    let mut tx = db.begin().await.unwrap();
+    setup::put(&mut tx, definition, "").await.unwrap();
+    tx.commit().await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let invoice = async |number: &str, seller: &str, scheme: &str| {
+        f.insert("global", "received_invoices", &[
+            ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+            ("Number", text(number)), ("Seller name", text("Northwind")), ("Seller electronic address", text(seller)),
+            ("Seller electronic address scheme", text(scheme)), ("Currency code", text("EUR")),
+            ("Type code", text("380")), ("Tax inclusive total", outgoing::money("10.50")),
+        ]).await
+    };
+    let review = api::ReviewRequest {
+        profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "SK2020123456", "VAT").await,
+        answers: vec![],
+    };
+    invoice("Ab-7", "SK2020123456", "0088").await;
+    let first = f.preview(&review).await.unwrap();
+    assert!(first.complete && first.warnings.is_empty());
+    assert_eq!(first.display, "Ab-7 Northwind");
+    let table = service::template(&f.api.db, "global", "Peppol invoice (received)").await.unwrap().scopes[0].table_id;
+    sqlx::query("UPDATE table_definitions SET row_display_columns = ARRAY['Seller name'] WHERE id = $1")
+        .bind(table).execute(&pool).await.unwrap();
+    assert_eq!(f.preview(&review).await.unwrap().display, "Northwind");
+    // Simulate an existing profile without configured labels and a renamed supplier column.
+    sqlx::query("UPDATE table_definitions SET row_display_columns = '{}' WHERE id = $1")
+        .bind(table).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_definition_columns SET display_name = 'Company' WHERE table_definition_id = $1 AND display_name = 'Seller name'")
+        .bind(table).execute(&pool).await.unwrap();
+    let existing = f.preview(&review).await.unwrap();
+    assert_eq!(existing.display, first.display);
+    assert_eq!(existing.rows[0].source.iter().filter(|field| field.in_display)
+        .map(|field| field.name.as_str()).collect::<Vec<_>>(), ["Number", "Company"]);
+    sqlx::query("UPDATE table_definition_columns SET display_name = 'Seller name' WHERE table_definition_id = $1 AND display_name = 'Company'")
+        .bind(table).execute(&pool).await.unwrap();
+    let other = invoice("  aB-7  ", " sk2020123456 ", " vat ").await;
+    let next = f.preview(&review).await.unwrap();
+    assert!(next.complete);
+    assert_eq!(next.digest, first.digest);
+    assert_eq!(next.warnings.len(), 1);
+    let common::proto::kompress::common::record_warning::Kind::SimilarDocument(doc) =
+        next.warnings[0].kind.as_ref().unwrap() else { panic!() };
+    assert_eq!(doc.record_id, other);
+    assert!(doc.received_at.is_none());
+    assert_eq!(doc.total.as_ref().unwrap().amount, "10.50");
+    for (seller, scheme) in [("   ", "VAT"), ("SK2020123456", "   ")] {
+        let source = invoice("Ab-7", seller, scheme).await;
+        invoice("Ab-7", seller, scheme).await;
+        let blank = api::ReviewRequest { source, ..review.clone() };
+        assert!(f.preview(&blank).await.unwrap().warnings.is_empty());
+    }
+    sqlx::query(
+        "WITH receipt AS (
+             INSERT INTO xml_imports (schema_id, table_id, mapping_name, outcome, record_id, xml, imported_by)
+             SELECT id, $1, 'Peppol invoice (received)', 'exact', $2, '<Invoice/>', $3 FROM schemas WHERE name = 'global'
+             RETURNING id, schema_id
+         )
+         INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, provider_approval, metadata,
+                              xml, xml_sha256, receiver, import_id, received_by, settled_at)
+         SELECT receipt.schema_id, channel.id, '73', $4, $6, '<Invoice/>', $5, '', receipt.id, $3, CURRENT_TIMESTAMP
+         FROM receipt JOIN einvoicing_channels channel ON channel.schema_id = receipt.schema_id",
+    ).bind(table).bind(review.source).bind(actor)
+        .bind(common::proto::kompress::einvoicing::ProviderApproval::Rejected as i32)
+        .bind(crate::digest::sha256_hex(b"<Invoice/>"))
+        .bind(serde_json::json!({"invoiceWarnings": [{"code": "iban_changed", "message": "…5671"}]}))
+        .execute(&pool).await.unwrap();
+    let rejected = f.preview(&review).await.unwrap();
+    assert!(rejected.warnings.iter().any(|w| matches!(
+        &w.kind, Some(common::proto::kompress::common::record_warning::Kind::RejectedDocument(_))
+    )));
+    assert!(rejected.complete);
+    assert_eq!(rejected.digest, next.digest);
+    let check_saved = async || {
+        use common::proto::kompress::common::{provider_warning::Code, record_warning::Kind};
+        let preview = f.preview(&review).await.unwrap();
+        assert!(preview.complete);
+        assert!(preview.warnings.iter().any(|w| matches!(&w.kind,
+            Some(Kind::ProviderWarning(warning)) if warning.code() == Code::IbanChanged && warning.message == "…5671"
+        )));
+        assert!(preview.warnings.iter().any(|w| matches!(&w.kind, Some(Kind::RejectedDocument(_)))));
+        assert!(!preview.warnings.iter().any(|w| matches!(&w.kind, Some(Kind::SimilarDocument(_)))));
+        preview
+    };
+    let change_path = async |from: &str, to: &str| {
+        let changed = sqlx::query(
+            "UPDATE xml_mapping_nodes node SET path = $3 FROM xml_mappings mapping
+             WHERE mapping.id = node.mapping_id AND mapping.table_id = $1
+               AND mapping.name = 'Peppol invoice (received)' AND node.path = $2",
+        ).bind(table).bind(from).bind(to).execute(&pool).await.unwrap();
+        assert!(changed.rows_affected() > 0);
+    };
+    for path in ["cbc:ID", "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+        "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID"] {
+        change_path(path, "cbc:OtherID").await;
+        check_saved().await;
+        change_path("cbc:OtherID", path).await;
+    }
+    sqlx::query("UPDATE xml_mappings SET name = 'Incoming UBL' WHERE table_id = $1 AND name = 'Peppol invoice (received)'")
+        .bind(table).execute(&pool).await.unwrap();
+    check_saved().await;
+    service::delete_mapping(&f.api.db, "global", "Incoming UBL").await.unwrap();
+    let final_review = check_saved().await;
+    assert_eq!(f.allow(&review, &final_review).await.unwrap().rows.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
 #[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
 #[serial_test::serial]
 async fn receipt_connection_from_import_to_allow(pool: PgPool) {
@@ -524,6 +649,7 @@ async fn discounts(pool: PgPool) {
         assert!(shown.complete);
         if !rate.is_empty() {
             let part = api::Field {
+                in_display: false,
                 name: "Zľava z celej faktúry".into(),
                 value: Some(
                     Cell::Money(common::iso_money::money_from_strings("EUR", "-6.00").unwrap())
@@ -548,6 +674,7 @@ async fn discounts(pool: PgPool) {
             assert!(skipped.rows[1].source.contains(&part));
             assert!(
                 skipped.rows[2].source.contains(&api::Field {
+                    in_display: false,
                     name: part.name,
                     value: Some(
                         Cell::Money(common::iso_money::money_from_strings("EUR", "-4.00").unwrap())

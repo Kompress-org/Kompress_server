@@ -9,13 +9,16 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
+use super::super::submission::Submission;
 use super::super::{archive, provider_failed, service, transport};
 use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::xml;
 
+mod changes;
 pub(super) mod poll;
+pub(super) use changes::UNSETTLED;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(in crate::modules::einvoicing) struct Summary {
@@ -40,19 +43,6 @@ impl Summary {
             TransferStatus::Sent | TransferStatus::Failed => DeliveryStatus::Accepted,
             TransferStatus::Issued => DeliveryStatus::Rejected,
         }
-    }
-
-    fn follows(&self, previous: &Self) -> bool {
-        use TransferStatus::*;
-        let valid_transfer = match previous.transfer {
-            Queued => true,
-            Sending => self.transfer != Queued,
-            Sent | Failed | Issued => self.transfer == previous.transfer,
-        };
-        valid_transfer
-            && self.provider_updated_at >= previous.provider_updated_at
-            && self.mls_at >= previous.mls_at
-            && (previous.mls.is_none() || self.mls.is_some())
     }
 
     fn to_proto(self) -> api::DeliveryTracking {
@@ -222,10 +212,14 @@ pub(in crate::modules::einvoicing) fn initial(
     use digital_postman::DeliveryStatus as Remote;
     let status = match outcome.status {
         Remote::Accepted if sandbox.is_none() && outcome.sandbox.is_none() => DeliveryStatus::Accepted,
+        // The provider returned our exact XML for an earlier hand-over. Its
+        // state is read from that document, like after any other submission.
+        Remote::Accepted if outcome.transfer.is_none() && outcome.http_status == 409 => DeliveryStatus::Submitted,
         Remote::Rejected => DeliveryStatus::Rejected,
         Remote::Failed => DeliveryStatus::Failed,
         Remote::Accepted | Remote::Unconfirmed => DeliveryStatus::Unconfirmed,
     };
+    let submission = Submission::of(&outcome);
     let tracking = match (sandbox, outcome.transfer) {
         (Some(sandbox), Some(transfer)) if outcome.sandbox == Some(sandbox)
             && (200..300).contains(&outcome.http_status)
@@ -244,12 +238,20 @@ pub(in crate::modules::einvoicing) fn initial(
         }),
         _ => None,
     };
+    let response = if tracking.is_none() && status == DeliveryStatus::Unconfirmed
+        && sandbox.is_some() && outcome.response.is_empty()
+    {
+        crate::i18n::text("server-postman-unconfirmed")
+    } else {
+        outcome.response
+    };
     transport::Outcome {
         status: if tracking.is_some() { DeliveryStatus::Submitted } else { status },
         tracking,
         http_status: outcome.http_status,
-        response: super::super::retry_message(outcome.response, outcome.retry_after_seconds),
+        response: super::super::retry_message(response, outcome.retry_after_seconds),
         provider_document_id: outcome.provider_document_id,
+        submission,
     }
 }
 
@@ -262,6 +264,10 @@ pub(in crate::modules::einvoicing) struct Report {
 impl Report {
     pub(in crate::modules::einvoicing) fn status(&self) -> DeliveryStatus {
         self.summary.status()
+    }
+
+    pub(in crate::modules::einvoicing) fn sandbox(&self) -> bool {
+        self.summary.sandbox
     }
 
     pub(in crate::modules::einvoicing) async fn save(
@@ -326,6 +332,14 @@ pub(in crate::modules::einvoicing) async fn record(
     tx.commit().await.map_err(crate::error::database)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::modules::einvoicing) enum Asked {
+    Following,
+    /// A person records the result. `tried` is a submission of a sandbox
+    /// account that was activated since and is asked as a real one.
+    ByHand { tried: bool },
+}
+
 /// Provider IDs are scoped to an account. Even an operator-supplied ID
 /// must identify the exact stored XML before any remote data is attached.
 pub(in crate::modules::einvoicing) async fn verify_submission(
@@ -335,21 +349,29 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     channel: &Channel,
     id: &str,
     xml: &str,
+    asked: Asked,
 ) -> Result<Report, Status> {
     if channel.protocol != Protocol::Ipostar || id.is_empty() {
         return Err(wrong_account());
     }
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
-            .map_err(xml::invalid_document)?;
-    let (provider, sandbox) = super::connect(db, profile, schema, channel).await?;
-    let sandbox = sandbox.ok_or_else(wrong_account)?;
-    if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
+            .map_err(Status::invalid_argument)?;
+    let (provider, account) = super::authenticate(db, profile, schema, channel).await?;
+    let sent = provider.outgoing_xml(id).await.map_err(|failure| {
+        if failure.http_status == 404 && asked != Asked::Following {
+            crate::i18n::status(Code::FailedPrecondition, "server-postman-nothing-there")
+        } else {
+            provider_failed(failure)
+        }
+    })?;
+    if sent != xml {
         return Err(wrong_account());
     }
     let status = provider.status(id).await.map_err(provider_failed)?;
+    let sandbox = status.sandbox.ok_or_else(wrong_account)?;
     if status.id != id
-        || status.sandbox != Some(sandbox)
+        || (account != Some(sandbox) && !(sandbox && asked == Asked::ByHand { tried: true }))
         || status
             .invoice_ref
             .as_deref()
@@ -425,6 +447,7 @@ struct Target {
     document_sha256: String,
     provider_document_id: String,
     previous: Option<i64>,
+    pending_change: Option<Vec<u8>>,
 }
 
 pub(in crate::modules::einvoicing) async fn sync(
@@ -435,7 +458,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
-        "SELECT c.name AS channel, d.record_id, d.xml, d.document_sha256, d.provider_document_id,
+        "SELECT c.name AS channel, d.record_id, d.xml, d.document_sha256, d.provider_document_id, d.pending_change,
                 (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = d.id) AS previous
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
@@ -459,11 +482,19 @@ pub(in crate::modules::einvoicing) async fn sync(
         &channel,
         &target.provider_document_id,
         &target.xml,
+        Asked::Following,
     )
     .await?;
 
-    if let Some(status) = apply_report(db, profile, delivery, schema, &channel, target.previous, report).await? {
+    if let Some(status) = apply_report(
+        db, profile, delivery, schema, &channel, target.previous, target.pending_change.as_deref(), report,
+    ).await? {
         storage::settle_submission(db, profile, None, delivery, status).await;
+    }
+    // A concurrent page may already have scheduled a different observation.
+    if let Some(bytes) = target.pending_change {
+        sqlx::query("UPDATE einvoicing_deliveries SET pending_change = NULL WHERE id = $1 AND pending_change = $2")
+            .bind(delivery).bind(bytes).execute(db.pool()).await.map_err(crate::error::database)?;
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
     storage::deliveries(&mut connection, &channel, Some(target.record_id))
@@ -481,6 +512,7 @@ async fn apply_report(
     schema: i64,
     channel: &Channel,
     previous: Option<i64>,
+    pending: Option<&[u8]>,
     report: Report,
 ) -> Result<Option<DeliveryStatus>, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
@@ -488,8 +520,7 @@ async fn apply_report(
         return Err(changed());
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
-    let status = report.status();
-    let observed = save_observation(&mut tx, schema, delivery, previous, report).await?;
+    let (observed, status) = save_observation(&mut tx, schema, delivery, previous, pending, report).await?;
     let settled = status != DeliveryStatus::Submitted && sqlx::query(
         "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
     ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
@@ -506,8 +537,9 @@ async fn save_observation(
     schema: i64,
     delivery: i64,
     previous: Option<i64>,
+    pending: Option<&[u8]>,
     mut report: Report,
-) -> Result<bool, Status> {
+) -> Result<(bool, DeliveryStatus), Status> {
     let (status, latest) = lock_latest(connection, schema, delivery).await?;
     if latest.as_ref().map(|(id, _)| *id) != previous {
         return Err(changed());
@@ -517,9 +549,10 @@ async fn save_observation(
             let mut last = Summary::read(&bytes)?;
             // A final state in the submission response is still unverified.
             let initial = status == DeliveryStatus::Submitted && last.status() != DeliveryStatus::Submitted;
-            if last.sandbox != report.summary.sandbox || (!initial && !report.summary.follows(&last)) {
+            if last.sandbox != report.summary.sandbox {
                 return Err(changed());
             }
+            changes::include((!initial).then_some(&last), pending, &mut report.summary)?;
             // Keep the matched pair together if this refresh could not get it.
             if (last.evidence_sha256.is_some() && report.summary.evidence_sha256.is_none())
                 || (last.receipt_sha256.is_some() && report.summary.receipt_sha256.is_none())
@@ -537,7 +570,10 @@ async fn save_observation(
             last.provider_updated_at = report.summary.provider_updated_at;
             (last == report.summary).then_some(id)
         }
-        None => None,
+        None => {
+            changes::include(None, pending, &mut report.summary)?;
+            None
+        }
     };
     if let Some(id) = unchanged {
         // A poll with identical evidence does not duplicate receipt blobs.
@@ -550,7 +586,7 @@ async fn save_observation(
     } else {
         report.save(connection, delivery).await?;
     }
-    Ok(unchanged.is_none())
+    Ok((unchanged.is_none(), report.status()))
 }
 
 pub(in crate::modules::einvoicing) async fn evidence(
@@ -605,7 +641,7 @@ pub(in crate::modules::einvoicing) async fn apply_test_transfer(
         report.summary.receipt_sha256 = digest(&report.receipt);
         report.summary.receipt_received = Some(true);
     }
-    apply_report(db, profile, delivery, schema, channel, previous.map(|(id, _)| id), report).await.unwrap()
+    apply_report(db, profile, delivery, schema, channel, previous.map(|(id, _)| id), None, report).await.unwrap()
 }
 
 #[cfg(test)]
@@ -631,6 +667,9 @@ mod tests {
 
     fn accepted(sandbox: bool) -> digital_postman::Outcome {
         digital_postman::Outcome {
+            receiver_not_in_peppol: false,
+            issue: None,
+            billing: None,
             status: digital_postman::DeliveryStatus::Accepted,
             http_status: 202,
             provider_document_id: "27".into(),
@@ -754,9 +793,108 @@ mod tests {
         let mut missing = accepted(false);
         missing.provider_document_id.clear();
         assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
+        // The same number with the very same XML is our own earlier hand-over.
+        let ours = digital_postman::Outcome { transfer: None, sandbox: None, http_status: 409, ..accepted(false) };
+        assert_eq!(initial(ours, Some(false)).status, DeliveryStatus::Submitted);
         let mismatch = initial(accepted(true), Some(false));
         assert_eq!(mismatch.status, DeliveryStatus::Unconfirmed);
         assert!(mismatch.tracking.is_none());
+    }
+
+    #[test]
+    fn forward_delivery_news_survives_missing_times_and_clock_skew() {
+        use TransferStatus::*;
+        let listed = "2026-12-01T10:00:05Z".parse::<Timestamp>().unwrap();
+        let earlier = "2026-12-01T10:00:02Z".parse::<Timestamp>().unwrap();
+        let mut saved = test_report(Sent, false, None).summary;
+        saved.provider_updated_at = Some(listed);
+
+        let mut failed = test_report(Failed, false, None).summary;
+        failed.failure = Some("Unknown recipient".into());
+        changes::include(Some(&saved), None, &mut failed).unwrap();
+        assert_eq!(failed.transfer, Failed);
+        assert_eq!(failed.failure.as_deref(), Some("Unknown recipient"));
+
+        for previous in [None, Some(MlsStatus::Accepted)] {
+            saved.mls = previous;
+            saved.mls_at = previous.map(|_| listed);
+            for mls_at in [None, Some(earlier)] {
+                let mut detail = test_report(Sent, false, Some(MlsStatus::Rejected)).summary;
+                detail.mls_at = mls_at;
+                changes::include(Some(&saved), None, &mut detail).unwrap();
+                assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+                assert_eq!(detail.mls_reason.as_deref(), Some("Receiver refused"));
+                assert_eq!(detail.mls_at, mls_at);
+            }
+        }
+
+        let mut saved = test_report(Sent, false, Some(MlsStatus::Accepted)).summary;
+        saved.mls_at = Some(listed);
+        let mut refused = test_report(Sent, false, Some(MlsStatus::Rejected)).summary;
+        refused.mls_at = Some(earlier);
+        changes::include(Some(&saved), None, &mut refused).unwrap();
+        changes::include(Some(&refused), None, &mut saved).unwrap();
+        assert_eq!(saved.mls, Some(MlsStatus::Rejected));
+
+        let mut queued = test_report(Queued, false, None).summary;
+        queued.provider_updated_at = Some(listed);
+        let mut sent = test_report(Sent, false, Some(MlsStatus::Accepted)).summary;
+        changes::include(Some(&queued), None, &mut sent).unwrap();
+        assert_eq!(sent.transfer, Sent);
+        assert_eq!(sent.mls, Some(MlsStatus::Accepted));
+    }
+
+    #[test]
+    fn stale_transfer_details_are_ignored_without_losing_new_mls_information() {
+        use TransferStatus::*;
+        let saved_at = "2026-12-01T10:00:05Z".parse::<Timestamp>().unwrap();
+        let later = "2026-12-01T10:00:06Z".parse::<Timestamp>().unwrap();
+        for (old, back) in [(Failed, Sent), (Sent, Queued), (Sending, Queued)] {
+            let mut saved = test_report(old, false, None).summary;
+            saved.provider_updated_at = Some(saved_at);
+            for time in [None, Some(saved_at), Some(later)] {
+                let mut detail = test_report(back, false, Some(MlsStatus::Rejected)).summary;
+                detail.provider_updated_at = time;
+                changes::include(Some(&saved), None, &mut detail).unwrap();
+                assert_eq!(detail.transfer, if time == Some(later) { back } else { old });
+                assert_eq!(detail.failure.is_some(), old == Failed && time != Some(later));
+                assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+            }
+        }
+    }
+
+    #[test]
+    fn older_detail_acceptance_cannot_reverse_a_late_refusal_without_mls_time() {
+        let early = "2026-12-01T10:00:00Z".parse::<Timestamp>().unwrap();
+        let refusal = "2026-12-03T10:00:00Z".parse::<Timestamp>().unwrap();
+        let later = "2026-12-04T10:00:00Z".parse::<Timestamp>().unwrap();
+        let mut saved = test_report(TransferStatus::Sent, false, Some(MlsStatus::Rejected)).summary;
+        saved.provider_updated_at = Some(refusal);
+        for (mls, updated, accepted) in [
+            (Some(early), None, false),
+            (Some(early), Some(later), false),
+            (Some(refusal), None, false),
+            (Some(later), None, true),
+            (None, Some(later), true),
+        ] {
+            let mut detail = test_report(TransferStatus::Sent, false, Some(MlsStatus::Accepted)).summary;
+            detail.mls_at = mls;
+            detail.provider_updated_at = updated;
+            changes::include(Some(&saved), None, &mut detail).unwrap();
+            assert_eq!(detail.mls, Some(if accepted { MlsStatus::Accepted } else { MlsStatus::Rejected }));
+            if !accepted {
+                assert_eq!(detail.mls_at, None);
+                assert_eq!(detail.mls_reason, saved.mls_reason);
+                assert_eq!(detail.provider_updated_at, Some(refusal));
+            }
+        }
+        saved.mls_at = Some(later);
+        for updated in [None, Some(later), Some(later + jiff::SignedDuration::from_secs(1))] {
+            let mut detail = test_report(TransferStatus::Sent, false, None).summary;
+            detail.provider_updated_at = updated;
+            changes::include(Some(&saved), None, &mut detail).unwrap();
+            assert_eq!(detail.mls.is_none(), updated.is_some_and(|at| at > later));
+        }
     }
 
     #[test]
@@ -771,8 +909,14 @@ mod tests {
         assert!(sent.verify("changed", b"<receipt/>").is_err());
         let mut updated = Summary::read(&serde_json::to_vec(&sent).unwrap()).unwrap();
         updated.mls = Some(MlsStatus::Rejected);
-        assert!(updated.follows(&sent));
-        assert!(!sent.follows(&updated));
+        changes::include(Some(&sent), None, &mut updated).unwrap();
+        for (mls, at) in [(None, None), (Some(MlsStatus::Accepted), None),
+            (Some(MlsStatus::Accepted), Some(Timestamp::now()))] {
+            let mut detail = test_report(TransferStatus::Sent, false, mls).summary;
+            detail.provider_updated_at = at;
+            changes::include(Some(&updated), None, &mut detail).unwrap();
+            assert_eq!(detail.mls, Some(MlsStatus::Rejected));
+        }
         let view = updated.to_proto();
         assert_eq!(view.transfer(), api::TransferStatus::Sent);
         assert_eq!(view.mls(), api::MlsStatus::Rejected);

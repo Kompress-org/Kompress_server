@@ -85,9 +85,13 @@ fn is_xml_char(character: char) -> bool {
     )
 }
 
+pub(super) fn forbidden(value: &str) -> Option<char> {
+    value.chars().find(|character| !is_xml_char(*character))
+}
+
 /// Refuses a value with a character XML cannot carry, naming where it is.
 pub(super) fn carried(value: &str, place: &str) -> Result<(), Status> {
-    match value.chars().find(|character| !is_xml_char(*character)) {
+    match forbidden(value) {
         None => Ok(()),
         Some(character) => Err(invalid_document(format!(
             "{place} holds the character U+{:04X}, which XML cannot carry",

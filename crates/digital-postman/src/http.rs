@@ -25,7 +25,10 @@ pub(crate) fn client() -> &'static reqwest::Client {
 pub enum FailureKind {
     Configuration,
     Unsupported,
+    /// No answer arrived. Whatever was sent may still have been taken.
     Unavailable,
+    /// This program keeps a pause the provider asked for. Nothing left.
+    Paused,
     Http,
     InvalidResponse,
     InvalidReport,
@@ -101,6 +104,14 @@ impl Failure {
         }
     }
 
+    pub(crate) fn paused(seconds: u64) -> Self {
+        Self {
+            retryable: true,
+            retry_after_seconds: Some(seconds),
+            ..Self::new(FailureKind::Paused, "The provider asked for a pause")
+        }
+    }
+
     // reqwest errors may carry a URL, query parameters and other secrets.
     pub(crate) fn unreachable(_: reqwest::Error) -> Self {
         Self::unavailable()
@@ -131,7 +142,7 @@ impl Failure {
             http_status: i32::from(status.as_u16()),
             message: match code {
                 Some(code) => format!("HTTP {}: {code}", status.as_u16()),
-                None => format!("HTTP {status}"),
+                None => format!("HTTP {}", status.as_u16()),
             },
             retryable: retryable.unwrap_or(
                 status.is_server_error()
@@ -166,10 +177,14 @@ pub(crate) fn inbox_body(bytes: Vec<u8>) -> Result<String, Failure> {
     String::from_utf8(bytes).map_err(|_| Failure::invalid_response())
 }
 
-pub(crate) async fn bounded_body(
+pub(crate) async fn bounded_body(response: reqwest::Response, limit: usize) -> Result<String, Failure> {
+    inbox_body(bounded_bytes(response, limit).await?)
+}
+
+pub(crate) async fn bounded_bytes(
     mut response: reqwest::Response,
     limit: usize,
-) -> Result<String, Failure> {
+) -> Result<Vec<u8>, Failure> {
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
@@ -183,7 +198,7 @@ pub(crate) async fn bounded_body(
         }
         bytes.extend_from_slice(&chunk);
     }
-    inbox_body(bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn contains_nul(value: &Value) -> bool {

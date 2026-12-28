@@ -249,6 +249,23 @@ pub(crate) struct LoadedRecord {
     pub linked_repeats: BTreeSet<(i64, Option<i64>)>,
 }
 
+/// Load a page of header values and direct links without reading any
+/// repeating groups (in particular, embedded files).
+pub(crate) async fn load_headers(
+    connection: &mut PgConnection,
+    template: &Template,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, Record>, Status> {
+    let mut header = template.clone();
+    header.scopes.truncate(1);
+    let mut loader = Loader { template: &header, readers: HashMap::new(), linked_repeats: BTreeSet::new() };
+    let rows = loader.reader(connection, header.scopes[0].table_id).await?
+        .rows(connection, "id", ids).await?;
+    let ids = rows.iter().map(|(_, id, _)| *id).collect::<Vec<_>>();
+    let records = loader.records(connection, 0, rows.into_iter().map(|(_, id, row)| (id, row)).collect()).await?;
+    Ok(ids.into_iter().zip(records).collect())
+}
+
 /// The record tree the template exports for one row of its table.
 pub(crate) async fn load_record(
     connection: &mut PgConnection,
@@ -270,13 +287,35 @@ pub(crate) async fn load_record(
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
     let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
-    Ok(LoadedRecord { record: records.remove(0), linked_repeats: loader.linked_repeats })
+    let record = records.remove(0);
+    if let Some((table, physical, character)) = super::write::unwritable(template, &record) {
+        let column = loader.readers.get(&table)
+            .and_then(|reader| reader.columns.iter().find(|(_, column)| column.physical_name == physical))
+            .map_or(physical, |(_, column)| column.display_name.as_str());
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-character", &[
+            ("column", column.to_string()),
+            ("character", format!("U+{:04X}", u32::from(character))),
+        ]));
+    }
+    Ok(LoadedRecord { record, linked_repeats: loader.linked_repeats })
 }
 
 /// Who writes imported rows.
 pub(crate) struct Writer {
     pub actor: Uuid,
     pub timezone: String,
+}
+
+impl Writer {
+    /// The server's own work, such as receiving in the background.
+    pub(crate) fn system() -> Self {
+        Self { actor: Uuid::nil(), timezone: "UTC".into() }
+    }
+
+    /// Who to name in history. The server is nobody's account.
+    pub(crate) fn user(&self) -> Option<Uuid> {
+        (!self.actor.is_nil()).then_some(self.actor)
+    }
 }
 
 pub(crate) struct Inserted {

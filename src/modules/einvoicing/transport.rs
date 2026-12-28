@@ -9,6 +9,7 @@ pub(crate) struct Outcome {
     /// The endpoint's id of the document, when it gives one.
     pub provider_document_id: String,
     pub(super) tracking: Option<super::postman::Summary>,
+    pub(super) submission: super::submission::Submission,
 }
 
 pub(crate) fn truncate(mut text: String) -> String {

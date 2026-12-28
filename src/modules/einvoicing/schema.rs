@@ -28,8 +28,8 @@ fn label(freeze: RowFreezeState, state: RecordDelivery) -> &'static str {
         RecordDelivery::Accepted => "accepted",
         RecordDelivery::Undelivered => "undelivered",
         RecordDelivery::ReceiverRefused => "refused by buyer",
-        RecordDelivery::Refused => "refused",
-        RecordDelivery::Unknown => "unknown",
+        RecordDelivery::Refused | RecordDelivery::NotSent => "refused",
+        RecordDelivery::Unknown | RecordDelivery::SendAgain => "unknown",
     }
 }
 
