@@ -182,7 +182,10 @@ async fn copied(pool: PgPool) {
     rbac::reload(&f.api.db).await.unwrap();
     for (table, row) in [("Zakazka", order), ("Fakturacia", copy)] {
         let error = edit(&f, table, row, &finish).await.unwrap_err();
-        refused(&error, DESCRIPTION);
+        refused(
+            &error,
+            &format!("{DESCRIPTION}\nThis column is not on the form. Contact an administrator."),
+        );
     }
 }
 

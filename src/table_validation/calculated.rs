@@ -309,8 +309,9 @@ pub(crate) async fn reject<T>(
         let Some(id) = *id else { return false };
         readable.contains(&id) && name.as_deref().is_none_or(|name| label(id, name).is_some())
     });
-    let output = label(table, &check.output).filter(|_| disclose || role.is_none());
-    let hidden_check = output.is_some_and(|field| field.hidden_from_forms);
+    let field = label(table, &check.output);
+    let hidden_check = field.is_none_or(|field| field.hidden_from_forms);
+    let output = field.filter(|_| disclose || role.is_none());
     let description = description.as_deref().map(str::trim).filter(|s| disclose && !s.is_empty());
     let description_only = hidden_check && matches!(reason, Reason::Allowed | Reason::Empty) && description.is_some();
     let message = if description_only {
@@ -338,6 +339,8 @@ pub(crate) async fn reject<T>(
     let mut only_saved = true;
     let mut hidden = BTreeSet::new();
     let mut can_fill = false;
+    // The person may not read everything the check needs, so somebody else has to help.
+    let mut withheld = !disclose && role.is_some();
     let mut pending = Vec::new();
     if lists_blanks {
         pending.extend(check.inputs.iter().cloned().map(|input| (Vec::<Hop>::new(), input)));
@@ -383,7 +386,10 @@ pub(crate) async fn reject<T>(
             for origin in origins {
                 has_source = true;
                 only_saved &= origin.saved;
-                let Some(source) = visible.values().find(|c| c.id == origin.source_column) else { continue };
+                let Some(source) = visible.values().find(|c| c.id == origin.source_column) else {
+                    withheld |= role.is_some();
+                    continue;
+                };
                 let entry = (source.ordinal, source.display.as_str());
                 if source.hidden_from_forms { hidden.insert(entry); }
                 can_fill |= !source.hidden_from_forms && !source.fixed_projection && !source.calculated;
@@ -433,9 +439,11 @@ pub(crate) async fn reject<T>(
         details.push(line);
     }
     if hidden_check {
-        if !description_only && !can_fill {
+        if !can_fill && (withheld || !description_only) {
             details.push(text_args("server-calculated-hidden", &[]));
         }
+    } else if withheld && !can_fill && hidden.is_empty() {
+        details.push(text_args("server-calculated-administrator", &[]));
     } else {
         for (_, column) in hidden {
             details.push(text_args("server-calculated-hidden-input", &[("column", column.to_owned())]));

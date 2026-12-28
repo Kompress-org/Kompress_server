@@ -2762,6 +2762,7 @@ server-calculated-local = Nevyplnené: { $columns }.
 server-calculated-linked = Nevyplnené v tabuľke { $source }: { $columns }.
 server-calculated-source = Nevyplnené v tabuľke { $source }: { $columns }
 server-calculated-hidden = Stĺpec nie je vo formulári, obráťte sa na správcu.
+server-calculated-administrator = Obráťte sa na správcu.
 server-calculated-hidden-input = Vstupné pole { $column } nie je vo formulári, obráťte sa na správcu.
 server-calculated-record-heading = Zmenu nemožno uložiť pre záznam „{ $caption }“ (č. { $number }) v tabuľke { $table }.
 server-calculated-number-heading = Zmenu nemožno uložiť pre záznam č. { $number } v tabuľke { $table }.

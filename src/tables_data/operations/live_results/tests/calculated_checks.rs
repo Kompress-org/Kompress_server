@@ -204,7 +204,7 @@ async fn unreadable_source_is_omitted_from_check_and_import(pool: sqlx::PgPool) 
         .try_update("Fakturacia", invoice, vec![("Stav", text("k"))])
         .await
         .unwrap_err();
-    assert_eq!(error.message(), "A calculated value in Fakturacia is not one of the allowed options.");
+    assert_eq!(error.message(), "A calculated value in Fakturacia is not one of the allowed options.\nThis column is not on the form. Contact an administrator.");
     let problem = import_row_problem(&error).unwrap();
     assert_eq!(problem.title, error.message());
     assert!(problem.column.is_empty());
@@ -363,7 +363,7 @@ async fn related_count_checks_the_middle_table(pool: sqlx::PgPool) {
     reader(&f, rbac::table_object(PROFILE, "headers")).await;
     let rows = || vec![("headers", vec![import_row([("Label", text("A"))])])];
     let error = f.import(rows()).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated value in headers is not one of the allowed options.");
+    assert_eq!(error.message(), "A calculated value in headers is not one of the allowed options.\nContact an administrator.");
 
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
         .bind(rbac::table_object(PROFILE, "groups")).execute(f.pool.pool()).await.unwrap();
@@ -799,7 +799,7 @@ async fn empty_lookup_through_a_linked_formula_names_the_editable_source(pool: s
         .bind(rbac::table_object(PROFILE, "orders")).execute(f.pool.pool()).await.unwrap();
     reader(&f, rbac::table_object(PROFILE, "notes")).await;
     let error = f.import(rows()).await.unwrap_err();
-    assert_eq!(error.message(), "A calculated value in notes is not one of the allowed options.");
+    assert_eq!(error.message(), "A calculated value in notes is not one of the allowed options.\nThis column is not on the form. Contact an administrator.");
 
     reader(&f, rbac::table_object(PROFILE, "contacts")).await;
     let error = f.import(rows()).await.unwrap_err();

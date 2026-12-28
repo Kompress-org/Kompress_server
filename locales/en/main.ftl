@@ -2762,6 +2762,7 @@ server-calculated-local = Not filled in: { $columns }.
 server-calculated-linked = Not filled in on { $source }: { $columns }.
 server-calculated-source = Not filled in on { $source }: { $columns }
 server-calculated-hidden = This column is not on the form. Contact an administrator.
+server-calculated-administrator = Contact an administrator.
 server-calculated-hidden-input = The input { $column } is not on the form. Contact an administrator.
 server-calculated-record-heading = The change cannot be saved because of record “{ $caption }” (no. { $number }) in { $table }.
 server-calculated-number-heading = The change cannot be saved because of record no. { $number } in { $table }.
