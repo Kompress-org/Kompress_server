@@ -169,6 +169,23 @@ impl CapabilityRegistry {
         Ok(warnings)
     }
 
+    /// No transaction may be open meanwhile. The answer can take seconds.
+    pub(crate) fn recheck_warnings(
+        &self,
+        db: &crate::db::DatabaseContext,
+        role: &str,
+        table: i64,
+        id: i64,
+    ) -> impl Future<Output = Result<Vec<common::proto::kompress::common::RecordWarning>, Status>> {
+        Box::pin(async move {
+            let mut warnings = Vec::new();
+            for entry in &self.entries {
+                warnings.extend(entry.recheck_warnings(db, role, table, id).await?);
+            }
+            Ok(warnings)
+        })
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

@@ -167,23 +167,78 @@ async fn approval_without_notification_uses_only_the_private_note() {
 }
 
 #[tokio::test]
-async fn silent_decision_and_no_assumed_history_fields() {
+async fn the_history_reads_the_live_rows_and_an_unknown_shape_is_incomplete() {
     assert!(!Kind::SapiSk.capabilities().invoice_answers);
     assert!(Kind::Ipostar.capabilities().invoice_answers);
     let (url, calls) = mock(vec![
-        response(r#"{"id":7,"approval":"pending"}"#),
-        response("[]"),
-        response(r#"[{"id":88,"response_code":"AP","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]"#),
         response(r#"{"responses":[]}"#),
-        response(r#"{"id":8,"approval":"pending"}"#),
+        response("[]"),
+        response(r#"{"responses":[
+            {"id":41,"inbound_id":7,"status_code":"AB","reason_code":null,"reason":null,"status":"SANDBOX","error":null,
+             "attempts":0,"created_at":"2026-12-28T15:20:00.123Z","sent_at":null,"sbdh_instance_id":"b1"},
+            {"id":43,"inbound_id":7,"status_code":"UQ","reason_code":"PRI","reason":"Iná cena","status":"QUEUED","error":null,
+             "attempts":2,"created_at":"2026-12-28T15:21:00Z","sent_at":null,"sbdh_instance_id":"b2"}
+        ]}"#),
+        response(r#"{"responses":[
+            {"id":41,"inbound_id":7,"status_code":"AB","reason_code":null,"status":"SENT","created_at":"2026-12-28T15:20:00Z"},
+            {"id":44,"inbound_id":7,"status_code":"XX","reason_code":null,"status":"SENT","created_at":"2026-12-28T15:22:00Z"},
+            {"id":45,"inbound_id":7,"status_code":"AP","reason_code":null,"status":"LATER","created_at":"2026-12-28T15:23:00Z"},
+            {"id":46,"inbound_id":8,"status_code":"AP","reason_code":null,"status":"SENT","created_at":"2026-12-28T15:24:00Z"}
+        ]}"#),
+        response(r#"[{"id":88,"response_code":"AP","status":"SENT","created_at":"2026-11-30T09:15:00Z"}]"#),
+        response(r#"{"answers":[]}"#),
+        response(r#"{"responses":null}"#),
     ]).await;
     let provider = test_provider(&url);
-    assert_eq!(provider.invoice_decision("7").await.unwrap().approval, Some(Approval::Pending));
-    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Empty);
-    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Unrecognized);
-    assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::Unrecognized);
-    assert!(provider.invoice_decision("7").await.is_err());
+    let none = AnswerHistory { answers: Vec::new(), complete: true };
+    for _ in 0..2 {
+        assert_eq!(provider.invoice_answers("7").await.unwrap(), none);
+    }
+    let history = provider.invoice_answers("7").await.unwrap();
+    assert!(history.complete);
+    let [first, second] = &history.answers[..] else { panic!("{history:?}") };
+    assert_eq!((first.id.get(), first.answer.clone(), first.delivery), (41, answer(AnswerStatus::Received), AnswerDelivery::Sandbox));
+    assert_eq!(first.created_at, "2026-12-28T15:20:00.123Z".parse().unwrap());
+    assert_eq!((second.id.get(), second.delivery), (43, AnswerDelivery::Queued));
+    assert_eq!(second.answer, Answer {
+        status: AnswerStatus::Disputed, reason_code: Some(AnswerReason::Price), reason: Some("Iná cena".into()),
+    });
+    let partial = provider.invoice_answers("7").await.unwrap();
+    assert!(!partial.complete);
+    assert_eq!(partial.answers.iter().map(|row| row.id.get()).collect::<Vec<_>>(), [41]);
+    for _ in 0..3 {
+        assert_eq!(provider.invoice_answers("7").await.unwrap(), AnswerHistory::default());
+    }
     let requests = calls.await.unwrap();
-    assert!(requests[0].starts_with("GET /api/v1/inbox/7?silentDownload=true "));
-    assert!(requests[1].starts_with("GET /api/v1/inbox/7/responses "));
+    assert!(requests[0].starts_with("GET /api/v1/inbox/7/responses "));
+}
+
+#[tokio::test]
+async fn the_present_decision_comes_from_the_list_and_a_missing_one_is_not_none() {
+    let (url, calls) = mock(vec![
+        response(r#"{"count":2,"unread":1,"documents":[{"id":70,"approval":"approved","approval_at":"2026-12-01T10:00:00Z"},
+            {"id":7,"invoice_ref":"FA/7 1","read":false,"approval":"pending","approval_at":null,"content_deleted":false,
+             "updated_at":"2026-12-28T15:33:04.608Z","warnings":[]}]}"#),
+        response(r#"{"documents":[{"id":7,"approval":"rejected","approval_at":"2026-12-02T10:00:00Z"}]}"#),
+        response(r#"{"documents":[{"id":7,"approval":null}]}"#),
+        response(r#"{"documents":[{"id":7,"read":false}]}"#),
+        response(r#"{"documents":[{"id":70,"approval":"pending"}]}"#),
+        response(r#"{"id":7,"approval":"pending"}"#),
+    ]).await;
+    let provider = test_provider(&url);
+    let mut told = Vec::new();
+    for search in [Some("FA/7 1"), Some("0245:2020123456"), None, None, None] {
+        told.push(provider.invoice_decision("7", search).await.unwrap().map(|listed| (listed.approval, listed.approval_at)));
+    }
+    assert_eq!(told, [
+        Some((Some(Approval::Pending), None)),
+        Some((Some(Approval::Rejected), Some("2026-12-02T10:00:00Z".parse().unwrap()))),
+        Some((None, None)),
+        None,
+        None,
+    ]);
+    assert!(provider.invoice_decision("7", None).await.is_err());
+    let requests = calls.await.unwrap();
+    assert!(requests[0].starts_with("GET /api/v1/inbox?q=FA%2F7+1&includePending=true&limit=500 "));
+    assert!(requests[2].starts_with("GET /api/v1/inbox?includePending=true&limit=500 "));
 }

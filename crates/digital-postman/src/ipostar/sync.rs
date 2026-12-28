@@ -122,8 +122,8 @@ impl Ipostar<'_> {
         #[derive(Deserialize)]
         struct Document {
             id: NonZeroU64,
-            #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
-            approval: Option<Approval>,
+            #[serde(default, deserialize_with = "crate::http::told_enum_string")]
+            approval: Option<Option<Approval>>,
             received_at: Option<Timestamp>,
             updated_at: Timestamp,
             warnings: Option<Value>,

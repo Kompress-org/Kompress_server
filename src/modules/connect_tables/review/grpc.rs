@@ -16,6 +16,21 @@ pub(crate) struct ReviewService {
     pub indexer: tokio::sync::mpsc::Sender<IndexCommand>,
 }
 
+impl ReviewService {
+    async fn recheck_warnings(
+        &self,
+        role: &str,
+        input: &api::ReviewRequest,
+    ) -> Result<Vec<common::proto::kompress::common::RecordWarning>, Status> {
+        let mut tx = write_transaction::begin(&self.db).await?;
+        let scope = Scope::review(&mut Store::new(&mut tx, role), &input.profile, &input.connection).await?;
+        let table = need(&scope.definition.source)?.id;
+        let modules = crate::capabilities::for_table_on(&mut tx, table).await?;
+        tx.rollback().await.map_err(crate::error::database)?;
+        modules.recheck_warnings(&self.db, role, table, input.source).await
+    }
+}
+
 #[tonic::async_trait]
 impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
     async fn list_sources(
@@ -37,6 +52,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let role = rbac::role_of(&self.db, &request).await?;
         let preferences = load_user_table_preferences(&self.db, rbac::claims(&request)?.sub).await?;
         let input = request.into_inner();
+        let unchecked = if input.recheck_warnings { self.recheck_warnings(&role, &input).await? } else { Vec::new() };
         let mut tx = write_transaction::begin(&self.db).await?;
         let mut store = Store::new(&mut tx, &role);
         store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
@@ -48,6 +64,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let modules = crate::capabilities::for_table_on(store.db, table).await?;
         plan.review.warnings = modules.record_warnings(store.db, &role, table, &[input.source]).await?
             .remove(&input.source).unwrap_or_default();
+        plan.review.warnings.extend(unchecked);
         Ok(Response::new(plan.review))
     }
 

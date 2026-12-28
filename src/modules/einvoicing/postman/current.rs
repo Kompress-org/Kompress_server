@@ -108,10 +108,14 @@ pub(in crate::modules::einvoicing) async fn lookup(
         }
     })?;
     let point = answer.access_point;
+    // iPoštár says no to every customer outside the Slovak scheme, also to those
+    // whose own register lists them for invoices. Only its yes can be relied on.
+    let slovak = answer.peppol_id.starts_with("0245:");
+    let known = |found: Option<bool>| found.filter(|&found| found || slovak);
     Ok(api::Participant {
         peppol_id: answer.peppol_id,
-        registered: answer.registered,
-        receives_invoices: answer.receives_invoices,
+        registered: known(answer.registered),
+        receives_invoices: known(answer.receives_invoices),
         access_point: point.as_ref().and_then(|p| p.name.clone()),
         peppol_certificate: point.as_ref().and_then(|p| p.peppol_certificate.clone()),
         host: point.and_then(|p| p.host),

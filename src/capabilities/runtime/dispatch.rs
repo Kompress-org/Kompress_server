@@ -2869,6 +2869,37 @@ impl Module {
         }
     }
 
+    pub(crate) async fn recheck_warnings(
+        &self,
+        db: &crate::db::DatabaseContext,
+        role: &str,
+        table: i64,
+        id: i64,
+    ) -> Result<Vec<common::proto::kompress::common::RecordWarning>, Status> {
+        match self {
+            Self::Accounting(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::ExchangeRates(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::DocumentsTypst(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::DocumentsText(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::FinancialReports(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::PostingTemplates(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::CarryManual(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::CarryAccounts(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::LegalArchive(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::ConnectTables(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Xml(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Einvoicing(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Eshop(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::BankReconciliation(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::SingleEntryAccounting(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Sales(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Companies(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::CompanyDirectory(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::InventoryValuation(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Pricing(module) => module.recheck_warnings(db, role, table, id).await,
+        }
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

@@ -1716,6 +1716,27 @@ pub(super) async fn keep_unfetched(
     .fetch_optional(&mut *connection).await.map_err(crate::error::database)
 }
 
+/// Keeps what the postman warns about now beside what it said before. It
+/// tells an empty list until its own check is over, so a known warning stays.
+pub(super) async fn add_warnings(
+    connection: &mut PgConnection,
+    channel_id: i64,
+    provider_document_id: &str,
+    told: &[digital_postman::InvoiceWarning],
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE e_inbox SET metadata = jsonb_set(metadata, '{invoiceWarnings}', COALESCE((
+             SELECT jsonb_agg(known) FROM jsonb_array_elements(metadata->'invoiceWarnings') known
+             WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements($3) told WHERE told->>'code' = known->>'code')
+         ), '[]') || $3)
+         WHERE channel_id = $1 AND provider_document_id = $2
+           AND (metadata->'invoiceWarnings' @> $3) IS NOT TRUE",
+    )
+    .bind(channel_id).bind(provider_document_id).bind(serde_json::json!(told))
+    .execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
 /// The postman's number of a listed document that could not be fetched yet.
 pub(super) async fn unfetched(
     connection: &mut PgConnection,

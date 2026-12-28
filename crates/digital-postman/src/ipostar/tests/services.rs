@@ -14,6 +14,8 @@ async fn warnings_from_list_and_silent_detail_keep_unknown_codes() {
     assert_eq!(warnings[1].code, WarningCode::NewSupplier);
     assert_eq!(warnings[2].code, WarningCode::SenderMismatch);
     assert!(list.items[1].warnings.is_none());
+    // Neither row tells its approval. That is not the same as having none.
+    assert!(list.items.iter().all(|item| item.approval.is_none()));
     let detail = provider.invoice_warnings("7").await.unwrap().unwrap();
     assert_eq!(detail[0].code, WarningCode::Unknown("later".into()));
     assert_eq!(detail[0].message, "Keep this");
@@ -62,6 +64,38 @@ async fn directory_preserves_unknown_and_false() {
         (None, Some(false))
     );
     assert!(server.await.unwrap()[0].contains("/participants/SK2020123456"));
+}
+
+// The replies have the fields of the sandbox of 28 December 2026. A company
+// without a card has no name, and one that is not found has no access point.
+#[tokio::test]
+async fn a_registered_company_is_found_in_every_written_form() {
+    let found = r#"{"peppolId":"0245:2020123456","registered":true,"receivesInvoices":true,"accessPoint":{"name":"Provider","peppolCertificate":"PSK000123","host":"ap.example.sk"},"name":null,"country":null,"registeredOn":"2026-06-24","checkedAt":"2026-12-28T15:42:20Z"}"#;
+    let missing = r#"{"peppolId":"0245:2020123456","registered":false,"receivesInvoices":false,"name":"Firma s.r.o.","country":"SK","registeredOn":"2026-05-25","checkedAt":"2026-12-28T15:42:22Z"}"#;
+    let (url, server) = mock(vec![json(found), json(found), json(found), json(found), json(missing)]).await;
+    let p = test_provider(&url);
+    for id in ["0245:2020123456", "2020123456", "SK2020123456", " 2020123456 "] {
+        let company = p.participant(id).await.unwrap();
+        assert_eq!((company.registered, company.receives_invoices), (Some(true), Some(true)), "{id}");
+        assert_eq!(company.access_point.unwrap().name.as_deref(), Some("Provider"));
+        assert!(company.name.is_none() && company.country.is_none());
+    }
+    let company = p.participant(COMPANY).await.unwrap();
+    assert_eq!((company.registered, company.receives_invoices), (Some(false), Some(false)));
+    assert!(company.access_point.is_none() && company.name.is_some());
+    assert!(server.await.unwrap()[3].starts_with("GET /api/v1/participants/2020123456 "));
+}
+
+/// iPoštár answers "not registered" to a number with a digit too few. The
+/// person would then send to nobody instead of correcting the number.
+#[tokio::test]
+async fn a_mistyped_slovak_number_is_refused_before_anybody_is_asked() {
+    let (url, server) = mock(vec![]).await;
+    let p = test_provider(&url);
+    for id in ["0245:202012345", "0245:20201234567", "0245:SK2020123456", "0245:not-a-number", "0245: 2020123456"] {
+        assert_eq!(p.participant(id).await.unwrap_err().kind, FailureKind::Configuration, "{id}");
+    }
+    assert!(server.await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use crate::db::DatabaseContext;
 use common::proto::kompress::einvoicing::{self as api, AnswerViewState as State, PostmanProblemKind as ProblemKind};
 use digital_postman::{
     Approval, Failure, FailureKind, Provider,
-    answers::{Answer, AnswerDelivery, AnswerHistory, AnswerStatus, Decision, Outcome, Receipt},
+    answers::{Answer, AnswerDelivery, AnswerStatus, Decision, Outcome, Receipt},
 };
 use jiff::Timestamp;
 use sqlx::Row;
@@ -83,8 +83,10 @@ impl Invoice {
         let mut next = self.journal.clone();
         next.sandbox = sandbox;
         self.history_read = match provider.invoice_answers(&self.remote).await {
-            Ok(AnswerHistory::Empty) => HistoryRead::Complete,
-            Ok(AnswerHistory::Unrecognized) => HistoryRead::Incomplete,
+            Ok(history) => {
+                next.include(history.answers);
+                if history.complete { HistoryRead::Complete } else { HistoryRead::Incomplete }
+            }
             Err(error) if error.http_status == 403 => HistoryRead::Forbidden,
             // Treat a missing route as such only if the invoice itself exists.
             Err(error) if matches!(error.http_status, 404 | 405) => HistoryRead::NotOffered,
@@ -96,16 +98,20 @@ impl Invoice {
                 return Ok(account_state(self.problem));
             }
         };
-        next.decision = match provider.invoice_decision(&self.remote).await {
-            Ok(decision) => decision,
-            Err(error) => {
+        match provider.invoice_decision(&self.remote, self.search.as_deref()).await {
+            Ok(Some(told)) => next.tell(told),
+            // The saved decision stays and is shown, but it may be an old one.
+            // Nothing is offered until the present one is known.
+            told => {
+                self.replace_history(db, profile, next).await?;
                 if self.history_read == HistoryRead::NotOffered {
                     self.history_read = HistoryRead::Unspecified;
                 }
+                let Err(error) = told else { return Ok(State::Incomplete) };
                 self.problem = Problem::of(&error);
                 return Ok(failure(&error));
             }
-        };
+        }
         // A private decision never creates an unresolved supplier message.
         // After a lost reply, read the decision before another person can edit it.
         if next.pending_decision.is_some_and(|id| !sending::active(id)) {

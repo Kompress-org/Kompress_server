@@ -438,6 +438,19 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
+    /// Asks where a record came from for its warnings again, right before a
+    /// person takes it over. What it learns is saved for `record_warnings`.
+    /// Only what stands in the way of asking is returned.
+    async fn recheck_warnings(
+        &self,
+        _db: &crate::db::DatabaseContext,
+        _role: &str,
+        _table: i64,
+        _id: i64,
+    ) -> Result<Vec<common::proto::kompress::common::RecordWarning>, Status> {
+        Ok(Vec::new())
+    }
+
     /// Physical columns for which the module needs a save after recalculation.
     async fn record_inputs(
         &self,

@@ -2,7 +2,7 @@
 //! decision and the transport of its notification are independent results.
 
 use super::{Request, Response, object, sync::provider_id};
-use crate::{Approval, Failure, FailureKind, Provider, http::JsonObject};
+use crate::{Approval, Failure, FailureKind, Provider, http::{JsonObject, contains_nul}};
 use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,14 @@ pub struct Decision {
     pub approval_note: Option<String>,
 }
 
+/// The present decision as the inbox list tells it, without a person or a note.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ListedDecision {
+    /// None: the invoice is outside the approval workflow.
+    pub approval: Option<Approval>,
+    pub approval_at: Option<Timestamp>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Receipt {
     pub delivery: AnswerDelivery,
@@ -140,10 +148,20 @@ pub struct Outcome {
     pub receipt: Receipt,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum AnswerHistory {
-    Empty,
-    Unrecognized,
+/// One answer in the provider's own list, whoever sent it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedAnswer {
+    pub id: NonZeroU64,
+    pub answer: Answer,
+    pub delivery: AnswerDelivery,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AnswerHistory {
+    pub answers: Vec<ListedAnswer>,
+    /// False: the provider has something this program can not read.
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -230,6 +248,24 @@ enum Cause {
     Other,
 }
 
+impl Dispatch {
+    fn delivery(self, error: Option<Cause>) -> AnswerDelivery {
+        use AnswerDelivery::*;
+        match self {
+            Self::Sent => Sent,
+            Self::Queued => Queued,
+            Self::Sandbox => Sandbox,
+            Self::Failed => Failed,
+            Self::NotSent => match error {
+                Some(Cause::NotSupported) => NotSupported,
+                Some(Cause::NotPeppol) => NotPeppol,
+                Some(Cause::Unavailable) => Unavailable,
+                _ => NotSent,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Notification {
     #[serde(deserialize_with = "crate::http::enum_string")]
@@ -245,26 +281,48 @@ struct Notification {
 
 impl Notification {
     fn receipt(self) -> Receipt {
-        use AnswerDelivery::*;
-        let delivery = match self.status {
-            Dispatch::Sent => Sent,
-            Dispatch::Queued => Queued,
-            Dispatch::Sandbox => Sandbox,
-            Dispatch::Failed => Failed,
-            Dispatch::NotSent => match self.error {
-                Some(Cause::NotSupported) => NotSupported,
-                Some(Cause::NotPeppol) => NotPeppol,
-                Some(Cause::Unavailable) => Unavailable,
-                _ => NotSent,
-            },
-        };
         Receipt {
-            delivery,
+            delivery: self.status.delivery(self.error),
             id: self.id,
             message_id: self.message_id,
             retry_after: None,
         }
     }
+}
+
+/// A row that names another invoice or a word this program does not know is
+/// left out. The guide names no fields. These came from the live interface.
+fn listed(row: Value, invoice: &str) -> Option<ListedAnswer> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: NonZeroU64,
+        inbound_id: Option<NonZeroU64>,
+        #[serde(deserialize_with = "crate::http::enum_string")]
+        status_code: AnswerStatus,
+        #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
+        reason_code: Option<AnswerReason>,
+        reason: Option<String>,
+        #[serde(deserialize_with = "crate::http::enum_string")]
+        status: Dispatch,
+        created_at: Timestamp,
+    }
+    if !row.is_object() || contains_nul(&row) {
+        return None;
+    }
+    let row: Row = serde_json::from_value(row).ok()?;
+    if row.inbound_id.is_some_and(|id| id.to_string() != invoice) {
+        return None;
+    }
+    Some(ListedAnswer {
+        id: row.id,
+        answer: Answer {
+            status: row.status_code,
+            reason_code: row.reason_code,
+            reason: row.reason.filter(|text| !text.trim().is_empty()),
+        },
+        delivery: row.status.delivery(None),
+        created_at: row.created_at,
+    })
 }
 
 fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failure> {
@@ -333,8 +391,33 @@ fn outcome(route: Route, id: &str, response: Response) -> Result<Outcome, Failur
 }
 
 impl Provider<'_> {
-    pub async fn invoice_decision(&self, id: &str) -> Result<Decision, Failure> {
-        serde_json::from_value(self.inbox_detail(id).await?).map_err(|_| Failure::invalid_response())
+    /// The detail of an invoice leaves its approval out, so only the list is
+    /// asked. `search` is the invoice number or the sender's Peppol ID. The
+    /// newest matches come first. None: the list did not tell the approval.
+    pub async fn invoice_decision(&self, id: &str, search: Option<&str>) -> Result<Option<ListedDecision>, Failure> {
+        #[derive(Deserialize)]
+        struct Listing {
+            documents: Vec<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default, deserialize_with = "crate::http::told_enum_string")]
+            approval: Option<Option<Approval>>,
+            approval_at: Option<Timestamp>,
+        }
+        let provider = self.native()?;
+        let id = provider_id(id)?;
+        let mut url = provider.url(&["inbox"]);
+        if let Some(search) = search {
+            url.query_pairs_mut().append_pair("q", search);
+        }
+        url.query_pairs_mut().append_pair("includePending", "true").append_pair("limit", "500");
+        let listing: Listing = object(&provider.request(url, Request::Get).await?.body)?;
+        let row = listing.documents.into_iter()
+            .find(|row| row["id"].as_u64().is_some_and(|listed| listed.to_string() == id));
+        let Some(row) = row else { return Ok(None) };
+        let row: Row = serde_json::from_value(row).map_err(|_| Failure::invalid_response())?;
+        Ok(row.approval.map(|approval| ListedDecision { approval, approval_at: row.approval_at }))
     }
 
     pub async fn invoice_answers(&self, id: &str) -> Result<AnswerHistory, Failure> {
@@ -342,12 +425,15 @@ impl Provider<'_> {
         let body = provider
             .get(&["inbox", provider_id(id)?, "responses"])
             .await?;
-        // The company guide names the endpoint but gives no row schema.
-        // Never associate a response with a local attempt by time or content.
-        Ok(match serde_json::from_str::<Value>(&body) {
-            Ok(Value::Array(rows)) if rows.is_empty() => AnswerHistory::Empty,
-            _ => AnswerHistory::Unrecognized,
-        })
+        // The live interface wraps the rows, also when there are none.
+        let rows = match serde_json::from_str::<Value>(&body) {
+            Ok(Value::Object(mut body)) => body.remove("responses"),
+            rows => rows.ok(),
+        };
+        let Some(Value::Array(rows)) = rows else { return Ok(AnswerHistory::default()) };
+        let count = rows.len();
+        let answers: Vec<_> = rows.into_iter().filter_map(|row| listed(row, id)).collect();
+        Ok(AnswerHistory { complete: answers.len() == count, answers })
     }
 
     /// Change the decision in the approval workflow without sending a T111.

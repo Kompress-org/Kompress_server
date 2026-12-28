@@ -28,10 +28,12 @@ mod activated;
 mod compare;
 mod invoices;
 mod keys;
+mod late_warnings;
 mod network;
 mod order;
 mod printed;
 mod receiving;
+mod registered;
 
 const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";
@@ -1186,7 +1188,7 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     fn reply(path: &str, _: Option<&str>) -> (reqwest::StatusCode, String) {
         let body = match path {
             "/api/v1/account" => r#"{"dic":"2020654321","sandbox":true}"#,
-            "/api/v1/inbox" => r#"{"documents":[{"id":73,"updated_at":"2026-12-01T10:00:00Z","warnings":[
+            "/api/v1/inbox" => r#"{"documents":[{"id":73,"updated_at":"2026-12-01T10:00:00Z","approval":null,"warnings":[
                 {"code":"iban_changed","message":"…5671"},{"code":"future","message":"Keep me"}
             ]}],"hasMore":false,"nextCursor":"first"}"#,
             "/api/v1/inbox/73/evidence" => r#"{"id":73,"direction":"inbound","sender_id":"0245:2020999999",
@@ -1244,7 +1246,6 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     let result = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
         match path {
             "/api/v1/inbox/73/responses" => (reqwest::StatusCode::OK, "[]".into()),
-            "/api/v1/inbox/73" => (reqwest::StatusCode::OK, r#"{"id":73,"approval":null}"#.into()),
             "/api/v1/inbox/73/response" => {
                 assert!(body.is_some());
                 (reqwest::StatusCode::ACCEPTED, r#"{"id":42,"status":"QUEUED"}"#.into())

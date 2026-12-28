@@ -9,7 +9,7 @@ use crate::modules::xml::tests::database::{PROFILE, setup};
 use api::einvoicing_server::Einvoicing;
 use digital_postman::{
     Approval, IPOSTAR_TRANSPORT,
-    answers::{AnswerReason, AnswerStatus::*, Decision},
+    answers::{AnswerReason, AnswerStatus::*, Decision, ListedAnswer},
 };
 use jiff::civil::date;
 use reqwest::StatusCode;
@@ -317,11 +317,21 @@ async fn fixture(pool: &PgPool) -> (DatabaseContext, Uuid, api::GetReceivedDocum
     )
 }
 
+/// The list as the sandbox sends it. The detail of the invoice leaves its
+/// approval out, so nothing here ever asks for it.
+fn listed(approval: serde_json::Value) -> serde_json::Value {
+    json!({"count":2,"documents":[
+        {"id":74,"approval":"approved","approval_at":"2026-12-01T10:00:00Z"},
+        {"id":73,"sender_id":"0245:2020123456","invoice_ref":"INV-7","read":false,"approval":approval,"approval_at":null,
+            "content_deleted":false,"updated_at":"2026-12-01T10:00:00Z","warnings":[]}
+    ]})
+}
+
 fn reply(path: &str, body: Option<&str>) -> (StatusCode, String) {
     let response = match path {
         "/api/v1/account" => json!({"dic":"2020654321","sandbox":false}),
-        "/api/v1/inbox/73/responses" => json!([]),
-        "/api/v1/inbox/73" => json!({"id":73,"approval":"pending"}),
+        "/api/v1/inbox/73/responses" => json!({"responses":[]}),
+        "/api/v1/inbox" => listed("pending".into()),
         "/api/v1/inbox/73/approve" => {
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(body.unwrap()).unwrap(),
@@ -406,8 +416,8 @@ async fn a_changed_decision_or_conflict_never_falls_back(pool: PgPool) {
         .scope(
             |path, body| {
                 assert!(body.is_none());
-                if path == "/api/v1/inbox/73" {
-                    return (StatusCode::OK, r#"{"id":73,"approval":null}"#.into());
+                if path == "/api/v1/inbox" {
+                    return (StatusCode::OK, listed(json!(null)).to_string());
                 }
                 reply(path, body)
             },
@@ -477,14 +487,77 @@ async fn lost_result_is_durable_and_an_empty_history_does_not_unlock_it(pool: Pg
     let reconciled = IPOSTAR_TRANSPORT.scope(|path,body| {
         assert!(body.is_none());
         if path.ends_with("/responses") {
-            return (StatusCode::OK, json!([{"id":88,"status":"SENT","response_code":"AP","created_at": Timestamp::now()}]).to_string());
+            return (StatusCode::OK, json!({"responses":[row(88, "AP", "SENT", Timestamp::now())]}).to_string());
         }
         reply(path, body)
     }, open(&db, &input, true, None)).await.unwrap();
-    assert_eq!(reconciled.history.len(), 1);
-    assert_eq!(reconciled.history_read(), HistoryRead::Incomplete);
-    assert_eq!(reconciled.history[0].delivery(), api::AnswerDelivery::Unknown);
+    // The same answer at the same time may still be another one. A person decides.
+    assert_eq!(reconciled.history_read(), HistoryRead::Complete);
+    assert_eq!(told(&reconciled), [
+        (String::new(), api::AnswerDelivery::Unknown, false), ("88".into(), api::AnswerDelivery::Sent, true),
+    ]);
     assert!(reconciled.allowed.is_empty() && reconciled.can_resolve);
+}
+
+/// A row of the history with every field the sandbox sent.
+fn row(id: u64, status_code: &str, status: &str, created_at: Timestamp) -> serde_json::Value {
+    json!({"id":id,"inbound_id":73,"status_code":status_code,"reason_code":null,"reason":null,"status":status,"error":null,
+        "attempts":1,"created_at":created_at,"sent_at":null,"sbdh_instance_id":"b1"})
+}
+
+fn told(view: &api::InvoiceAnswers) -> Vec<(String, api::AnswerDelivery, bool)> {
+    view.history.iter().map(|entry| (entry.provider_id.clone(), entry.delivery(), entry.from_postman)).collect()
+}
+
+#[sqlx::test(migrations = false)]
+async fn answers_from_the_website_stand_beside_ours(pool: PgPool) {
+    fn website(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path.ends_with("/responses") {
+            let at = |text: &str| text.parse().unwrap();
+            return (StatusCode::OK, json!({"responses":[
+                row(41, "AB", "SENT", at("2026-12-01T10:00:00Z")), row(88, "AP", "SENT", Timestamp::now()),
+                row(90, "PD", "SENT", at("2099-01-01T10:00:00Z"))
+            ]}).to_string());
+        }
+        reply(path, body)
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(reply, async {
+        let view = open(&db, &input, true, None).await.unwrap();
+        open(&db, &input, true, Some(accept(&view, actor))).await.unwrap()
+    }).await;
+    let expected = [("41", true), ("88", false), ("90", true)].map(|(id, listed)| (id.to_string(), api::AnswerDelivery::Sent, listed));
+    let mut revision = String::new();
+    for _ in 0..2 {
+        let view = IPOSTAR_TRANSPORT.scope(website, open(&db, &input, true, None)).await.unwrap();
+        assert_eq!((view.state(), view.history_read()), (State::Current, HistoryRead::Complete));
+        assert_eq!(told(&view), expected);
+        assert_eq!(view.summary.as_ref().unwrap().latest.as_ref().unwrap().provider_id, "90");
+        // Paid in full on the website, so nothing is left to answer here.
+        assert!(view.allowed.is_empty() && !view.can_resolve);
+        assert!(revision.is_empty() || revision == view.revision);
+        revision = view.revision;
+    }
+}
+
+#[test]
+fn the_list_ends_an_answer_that_waited_at_the_postman() {
+    let mut journal = Journal::default();
+    let attempt = journal.reserve(Uuid::new_v4(), draft(Accepted));
+    let id = std::num::NonZeroU64::new(42).unwrap();
+    assert!(journal.finish(attempt, Outcome {
+        decision: None, receipt: Receipt { id: Some(id), ..Receipt::new(AnswerDelivery::Queued) },
+    }));
+    let listed = |id, status, delivery| ListedAnswer { id, answer: draft(status), delivery, created_at: Timestamp::now() };
+    let other = std::num::NonZeroU64::new(43).unwrap();
+    journal.include(vec![listed(id, Accepted, AnswerDelivery::Failed), listed(other, Received, AnswerDelivery::Queued)]);
+    assert_eq!(journal.entries.len(), 2);
+    assert_eq!(journal.entries[0].receipt.delivery, AnswerDelivery::Failed);
+    // Only our own answer can be closed by hand.
+    assert!(journal.resolvable().is_none() && journal.allows(Accepted));
+    journal.include(vec![listed(id, Accepted, AnswerDelivery::Sent), listed(other, Received, AnswerDelivery::Sent)]);
+    assert_eq!(journal.entries.iter().map(|entry| entry.receipt.delivery).collect::<Vec<_>>(),
+        [AnswerDelivery::Failed, AnswerDelivery::Sent]);
 }
 
 fn request<T>(actor: Uuid, data: T) -> Request<T> {
@@ -606,7 +679,7 @@ async fn private_decisions_do_not_consume_or_reverse_supplier_answers(pool: PgPo
     let confirmed = Confirmation::read(&change, actor).unwrap();
     let result = IPOSTAR_TRANSPORT.scope(|path, body| {
         match path {
-            "/api/v1/inbox/73" => (StatusCode::OK, r#"{"id":73,"approval":"approved"}"#.into()),
+            "/api/v1/inbox" => (StatusCode::OK, listed("approved".into()).to_string()),
             "/api/v1/inbox/73/reject" => {
                 assert_eq!(serde_json::from_str::<serde_json::Value>(body.unwrap()).unwrap(),
                     json!({"notify_supplier":false,"note":"For accounts"}));
@@ -748,17 +821,17 @@ async fn portal_history_and_approval_fail_independently(pool: PgPool) {
     let history = IPOSTAR_TRANSPORT.scope(|path, body| {
         assert!(body.is_none());
         match path {
-            "/api/v1/inbox/73/responses" => (StatusCode::OK, json!([{
-                "id":88,"response_code":"AP","status":"SENT","created_at":"2026-12-01T10:00:00Z"
-            }]).to_string()),
-            "/api/v1/inbox/73" => (StatusCode::FORBIDDEN, "{}".into()),
+            "/api/v1/inbox/73/responses" => (StatusCode::OK, json!({"responses":[
+                row(41, "AB", "SENT", "2026-12-01T10:00:00Z".parse().unwrap()), row(88, "AP", "SENT", Timestamp::now())
+            ]}).to_string()),
+            "/api/v1/inbox" => (StatusCode::FORBIDDEN, "{}".into()),
             _ => reply(path, body),
         }
     }, open(&db, &input, true, None)).await.unwrap();
     assert_eq!(history.state(), State::Forbidden);
-    assert_eq!(history.history_read(), HistoryRead::Incomplete);
+    assert_eq!(history.history_read(), HistoryRead::Complete);
     assert!(history.allowed.is_empty());
-    assert_eq!(history.history.len(), 1);
+    assert_eq!(history.history.len(), 2);
     let decision = IPOSTAR_TRANSPORT.scope(|path, body| {
         if path.ends_with("/responses") {
             return (StatusCode::FORBIDDEN, "{}".into());
@@ -888,14 +961,95 @@ async fn the_newest_known_decision_counts_in_the_window_and_beside_allow(pool: P
     assert!(Invoice::load(&db, &input).await.unwrap().journal.rejected());
     // A decision read later than that listing is not overwritten by it.
     let read = IPOSTAR_TRANSPORT.scope(|path, body| match path {
-        "/api/v1/inbox/73" => (StatusCode::OK,
-            r#"{"id":73,"approval":"approved","approvalAt":"2026-12-06T10:00:00Z","approvalBy":"Eva"}"#.into()),
+        "/api/v1/inbox" => (StatusCode::OK,
+            r#"{"documents":[{"id":73,"approval":"approved","approval_at":"2026-12-06T10:00:00Z"}]}"#.into()),
         _ => reply(path, body),
     }, open(&db, &input, true, None)).await.unwrap();
     assert_eq!(approval(read), api::ProviderApproval::Approved);
     let listed: i32 = sqlx::query_scalar("SELECT provider_approval FROM e_inbox WHERE id = $1")
         .bind(input.id).fetch_one(&pool).await.unwrap();
     assert_eq!(listed, i32::from(api::ProviderApproval::Approved));
+}
+
+async fn saved_approval(pool: &PgPool, input: &api::GetReceivedDocumentRequest) -> Option<i32> {
+    sqlx::query_scalar("SELECT provider_approval FROM e_inbox WHERE id = $1").bind(input.id).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn opening_the_answers_keeps_a_pending_approval(pool: PgPool) {
+    const PENDING: Option<i32> = Some(api::ProviderApproval::Pending as i32);
+    fn absent(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" { (StatusCode::OK, r#"{"documents":[]}"#.into()) } else { reply(path, body) }
+    }
+    fn untold(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" { (StatusCode::OK, r#"{"documents":[{"id":73,"read":false}]}"#.into()) } else { reply(path, body) }
+    }
+    let (db, actor, input) = fixture(&pool).await;
+    sqlx::query("UPDATE e_inbox SET provider_approval = $1, provider_updated_at = '2026-12-01T10:00:00Z'")
+        .bind(PENDING).execute(&pool).await.unwrap();
+    let view = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
+    assert!(view.can_decide && view.allowed.contains(&(api::AnswerStatus::Rejected as i32)));
+    // The invoice is not in the list, or the list does not tell its approval.
+    for transport in [absent as fn(&str, Option<&str>) -> (StatusCode, String), untold] {
+        let unsure = IPOSTAR_TRANSPORT.scope(transport, open(&db, &input, true, None)).await.unwrap();
+        assert_eq!(unsure.state(), State::Incomplete);
+        assert_eq!(unsure.decision.unwrap().approval(), api::ProviderApproval::Pending);
+        assert!(unsure.allowed.is_empty() && !unsure.can_decide);
+        assert_eq!(saved_approval(&pool, &input).await, PENDING);
+        // A decision confirmed before is not sent either.
+        let refused = IPOSTAR_TRANSPORT.scope(transport, open(&db, &input, true, Some(accept(&view, actor)))).await.unwrap();
+        assert!(refused.state() == State::Incomplete && refused.history.is_empty());
+    }
+}
+
+/// Only the decision routes may be used, and the supplier hears of it only on request.
+fn deciding<const NOTIFY: bool>(path: &str, body: Option<&str>) -> (StatusCode, String) {
+    let approval = match path {
+        "/api/v1/inbox/73/approve" => "approved",
+        "/api/v1/inbox/73/reject" => "rejected",
+        _ => return reply(path, body),
+    };
+    let sent: serde_json::Value = serde_json::from_str(body.unwrap()).unwrap();
+    assert_eq!(sent["notify_supplier"], NOTIFY);
+    let mut answer = json!({"id":73,"approval":approval,"approvalBy":"majiteľ (API)","approvalAt":"2026-12-02T10:00:00Z"});
+    if NOTIFY {
+        answer["response"] = json!({"status":"SENT","id":88});
+    }
+    (StatusCode::OK, answer.to_string())
+}
+
+#[sqlx::test(migrations = false)]
+async fn accept_and_reject_of_a_pending_invoice_decide_at_the_postman(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
+    for (status, notify, expected) in [
+        (Accepted, false, api::ProviderApproval::Approved),
+        (Rejected, false, api::ProviderApproval::Rejected),
+        (Accepted, true, api::ProviderApproval::Approved),
+    ] {
+        // What an earlier version left behind after the answers were opened.
+        sqlx::query("UPDATE e_inbox SET provider_approval = 0").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE einvoicing_invoice_answers SET journal = jsonb_set(journal, '{decision}', '{}')")
+            .execute(&pool).await.unwrap();
+        let transport: fn(&str, Option<&str>) -> (StatusCode, String) = if notify { deciding::<true> } else { deciding::<false> };
+        let decided = IPOSTAR_TRANSPORT.scope(transport, async {
+            let view = open(&db, &input, true, None).await.unwrap();
+            assert!(view.can_decide && view.decision.as_ref().unwrap().approval() == api::ProviderApproval::Pending);
+            let confirmation = Confirmation { answer: draft(status), notify_supplier: notify, ..accept(&view, actor) };
+            open(&db, &input, true, Some(confirmation)).await.unwrap()
+        }).await;
+        let decision = decided.decision.unwrap();
+        assert_eq!((decision.approval(), decision.decided_by.as_str()), (expected, "majiteľ (API)"));
+        assert_eq!(decided.history.len(), usize::from(notify));
+        assert_eq!(saved_approval(&pool, &input).await, Some(expected as i32));
+    }
+    // The list confirms the decision without a name. The name stays with it.
+    let again = IPOSTAR_TRANSPORT.scope(|path, body| match path {
+        "/api/v1/inbox" => (StatusCode::OK,
+            r#"{"documents":[{"id":73,"approval":"approved","approval_at":"2026-12-02T10:00:00.123Z"}]}"#.into()),
+        _ => reply(path, body),
+    }, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(again.decision.unwrap().decided_by, "majiteľ (API)");
 }
 
 #[sqlx::test(migrations = false)]

@@ -222,7 +222,8 @@ pub struct InboxItem {
     pub download_state: DownloadState,
     pub warnings: Option<Vec<InvoiceWarning>>,
     pub id: String,
-    pub approval: Option<Approval>,
+    /// None: the listing does not tell. Some(None): it is outside the approval workflow.
+    pub approval: Option<Option<Approval>>,
     /// When the receiving postman took custody, independent of later changes.
     pub received_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
