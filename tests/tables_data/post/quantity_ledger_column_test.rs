@@ -110,7 +110,7 @@ async fn post_concurrent_deliveries(
 
 #[sqlx::test]
 async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let profile = "quantity_ledger_column";
     let table = "products";
     let indexer_tx = indexer_channel();
@@ -270,7 +270,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
 async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(
     pool: sqlx::PgPool,
 ) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     const SAME_PRODUCT_DELIVERIES: usize = 32;
     const DISTRIBUTED_PRODUCTS: usize = 8;
     const DELIVERIES_PER_DISTRIBUTED_PRODUCT: usize = 8;
@@ -556,7 +556,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
 #[sqlx::test]
 #[serial_test::serial(db)]
 async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let profile = "quantity_effect";
     let product_table = "product";
     let delivery_table = "delivery";

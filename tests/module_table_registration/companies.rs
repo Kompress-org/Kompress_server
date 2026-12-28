@@ -999,7 +999,7 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
         server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: table_id,
             target_column: "Supplier".into(),
-            script: company.inserted_id.to_string(),
+            script: format!("(begin {})", company.inserted_id),
             enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
             ..Default::default()
         }).await.unwrap();

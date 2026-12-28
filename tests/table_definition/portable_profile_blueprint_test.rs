@@ -24,6 +24,47 @@ async fn ensure_rbac(pool: &DatabaseContext) {
     }
 }
 
+/// These files are older than the one register list of the program, and an import
+/// refuses a list of their own. Take it out the way the refusal says.
+fn without_register_choices(blueprint: &str) -> String {
+    const COLUMN: &str = "Firma source";
+    let mut blueprint: serde_json::Value = serde_json::from_str(blueprint).unwrap();
+    for table in blueprint["tables"].as_array_mut().unwrap() {
+        if let Some(aliases) = table.get_mut("option_aliases").and_then(|aliases| aliases.as_object_mut()) {
+            aliases.remove(COLUMN);
+        }
+        for rule in table.get_mut("validations").and_then(|rules| rules.as_array_mut()).into_iter().flatten() {
+            if rule["column"] == COLUMN {
+                rule["changes"].as_object_mut().unwrap().remove("allowed_values");
+            }
+        }
+    }
+    blueprint.to_string()
+}
+
+async fn import_prepared_blueprint(
+    pool: &DatabaseContext,
+    target: &str,
+    source: &str,
+    blueprint_json: String,
+    actor: uuid::Uuid,
+) -> Vec<BlueprintCopySuggestion> {
+    let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.into(),
+        blueprint_json: blueprint_json.clone(),
+        keep_existing_tables: Vec::new(),
+    }).await.expect("production profile preflight");
+    let conflicts: Vec<_> = plan.actions.iter().filter(|action| action.action == "conflict").collect();
+    assert!(plan.can_import, "{source} conflicts: {conflicts:?}");
+    import_profile_blueprint(pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.into(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+        keep_existing_tables: Vec::new(),
+    }, actor).await.expect("import production profile including script validation");
+    plan.copy_suggestions
+}
+
 pub(crate) async fn import_rok2017_profile(
     pool: &DatabaseContext,
     file: &str,
@@ -36,6 +77,9 @@ pub(crate) async fn import_rok2017_profile(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../profile_export1/rok_2017_prod").join(file),
     ).expect("the production blueprint in the matching Kompress workspace");
+    let blueprint_json = without_register_choices(&blueprint_json);
+    // A production year uses more modules than the isolated database has. The server prepares all of them at start.
+    server::db::migrate(pool).await.expect("the tables of every module");
     ensure_rbac(pool).await;
     server::table_definition::grpc::TableDefinitionService::new(pool.clone())
         .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
@@ -45,20 +89,14 @@ pub(crate) async fn import_rok2017_profile(
         })).await.expect("enable the global directory used by adresar");
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(pool).await.unwrap();
+    // Goods received from an eFaktúra need its tables first, as the notes of the blueprint say.
+    if blueprint_json.contains("link(received_lines)") {
+        let invoices = include_str!("../../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json");
+        import_prepared_blueprint(pool, "global", "eFaktúra", invoices.into(), actor).await;
+    }
     let target = unique_profile_name();
-    let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target.clone(),
-        blueprint_json: blueprint_json.clone(),
-        keep_existing_tables: Vec::new(),
-    }).await.expect("production profile preflight");
-    assert!(plan.can_import, "{file} conflicts: {:?}", plan.actions);
-    import_profile_blueprint(pool, ImportProfileBlueprintRequest {
-        target_profile_name: target.clone(),
-        blueprint_json,
-        expected_plan_sha256: plan.plan_sha256,
-        keep_existing_tables: Vec::new(),
-    }, actor).await.expect("import production profile including script validation");
-    (target, plan.copy_suggestions)
+    let suggestions = import_prepared_blueprint(pool, &target, file, blueprint_json, actor).await;
+    (target, suggestions)
 }
 
 #[tokio::test]

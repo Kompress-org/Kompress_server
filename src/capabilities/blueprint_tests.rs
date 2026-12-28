@@ -35,6 +35,7 @@ fn selected_blueprint_providers_reject_unknown_or_disabled_settings() {
 
 #[test]
 fn blueprint_normalization_preserves_absent_modules_and_validates_present_settings() {
+    crate::app::install_exchange_rate_sources().unwrap();
     let registry = crate::capabilities::registry();
     let mut settings = BlueprintSettings::new();
     registry.normalize_profile_blueprint(&mut settings).unwrap();

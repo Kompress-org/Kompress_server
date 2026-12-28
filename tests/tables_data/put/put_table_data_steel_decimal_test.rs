@@ -274,7 +274,7 @@ async fn create_initial_record(
 
 #[sqlx::test]
 async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_arithmetic", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -330,7 +330,7 @@ async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_arithmetic_fail", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -397,7 +397,7 @@ async fn test_put_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_complex", "order").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -449,7 +449,7 @@ async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_division_with_precision(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_division", "calculation").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -504,7 +504,7 @@ async fn test_put_division_with_precision(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let request = PostTableDefinitionRequest {
         rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
@@ -678,7 +678,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_financial_calculations(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let request = PostTableDefinitionRequest {
         rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
@@ -913,7 +913,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_partial", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -998,7 +998,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_no_data_update(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let _table_def_id = setup_test_schema(&pool, "test_put_empty", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -1023,7 +1023,7 @@ async fn test_put_no_data_update(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_record_not_found(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let _table_def_id = setup_test_schema(&pool, "test_put_not_found", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -1053,7 +1053,7 @@ async fn test_put_record_not_found(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_steel_script_error_handling(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let table_def_id = setup_test_schema(&pool, "test_put_errors", "error_test").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -1105,7 +1105,7 @@ async fn test_put_steel_script_error_handling(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     println!("🧮 Testing decimal precision behavior with 1000/3");
 
     let indexer_tx = create_indexer_channel().await;
@@ -1477,7 +1477,7 @@ async fn create_initial_record_via_handler(
 
 #[sqlx::test]
 async fn test_put_complex_formula_validation_via_handlers(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     println!("🚀 Starting complex formula validation test via handlers");
 
     let indexer_tx = create_indexer_channel().await;
@@ -1557,7 +1557,7 @@ async fn test_put_complex_formula_validation_via_handlers(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_basic_arithmetic_validation_via_handlers(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     println!("🚀 Starting basic arithmetic test via handlers");
 
     let indexer_tx = create_indexer_channel().await;
@@ -1627,7 +1627,7 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn test_put_arithmetic_validation_failure_via_handlers(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     println!("🚀 Starting arithmetic failure test via handlers");
 
     let indexer_tx = create_indexer_channel().await;

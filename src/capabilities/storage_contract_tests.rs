@@ -217,13 +217,11 @@ module_storage_contract_tests!(
 
 #[sqlx::test(migrations = false)]
 async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {
-    sqlx::migrate!().run(&pool).await.unwrap();
-    let inventory_storage_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.stock_rules') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(!inventory_storage_exists);
+    crate::db::migrate(&pool).await.unwrap();
+    let registered: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = 'stock_rules')",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!registered);
     let schema_id: i64 = sqlx::query_scalar(
         "INSERT INTO schemas (name) VALUES ('integration_contract') RETURNING id",
     )

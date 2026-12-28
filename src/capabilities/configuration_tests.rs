@@ -23,12 +23,24 @@ fn request(name: &str, modules: &[&str]) -> SetModuleConfigurationRequest {
     }
 }
 
+/// Starts like the server: the tables of every module exist, and no year uses a module yet.
 async fn setup(pool: &sqlx::PgPool) {
-    crate::db::MIGRATOR.run(pool).await.unwrap();
+    crate::app::install_exchange_rate_sources().unwrap();
+    crate::db::migrate(pool).await.unwrap();
     sqlx::query("INSERT INTO schemas (name) VALUES ('first'), ('second')")
         .execute(pool)
         .await
         .unwrap();
+}
+
+/// The module tables a year has. The tables themselves always exist, a year gets them with the module.
+async fn module_tables(pool: &sqlx::PgPool, profile: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT definition.table_name FROM active_table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE profile.name = $1 ORDER BY definition.table_name",
+    ).bind(profile).fetch_all(pool).await.unwrap()
 }
 
 #[sqlx::test(migrations = false)]
@@ -282,9 +294,7 @@ fn scope_requires_an_explicit_valid_target() {
 async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
-    let absent: bool = sqlx::query_scalar("SELECT to_regclass('doc_templates') IS NULL AND to_regclass('first.doc_runs') IS NULL")
-        .fetch_one(&pool).await.unwrap();
-    assert!(absent);
+    assert!(module_tables(&pool, "first").await.is_empty());
     assert!(
         crate::documents::list_enabled_document_templates(&pool, "first")
             .await
@@ -305,12 +315,8 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
     set_configuration(&db, request("first", &["documents_typst"]))
         .await
         .unwrap();
-    let second_absent: bool =
-        sqlx::query_scalar("SELECT to_regclass('second.doc_runs') IS NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(second_absent);
+    assert!(module_tables(&pool, "first").await.contains(&"doc_runs".into()));
+    assert!(module_tables(&pool, "second").await.is_empty());
     set_configuration(&db, request("second", &["documents_text"]))
         .await
         .unwrap();
@@ -488,15 +494,13 @@ async fn transaction_selection_blocks_configuration_changes_until_completion(poo
 async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('rate_imports') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(!installed);
+    assert!(module_tables(&pool, "first").await.is_empty());
     set_configuration(&db, request("first", &["exchange_rates"]))
         .await
         .unwrap();
+    let tables = module_tables(&pool, "first").await;
+    assert!(tables.contains(&"conversions".into()) && tables.contains(&"rate_evidence".into()), "{tables:?}");
+    assert!(module_tables(&pool, "second").await.is_empty());
     let installed: bool = sqlx::query_scalar(
         r#"SELECT to_regclass('rate_imports') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
@@ -575,23 +579,17 @@ async fn migration_failure_leaves_module_selection_unchanged(pool: sqlx::PgPool)
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Internal);
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-    let absent: bool =
-        sqlx::query_scalar("SELECT to_regclass('first.conversions') IS NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(absent);
+    assert!(module_tables(&pool, "first").await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
-async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
-    pool: sqlx::PgPool,
-) {
+async fn activation_failure_leaves_nothing_of_the_module_in_the_year(pool: sqlx::PgPool) {
     setup(&pool).await;
+    // An older table of the year holds a name that the module needs.
     sqlx::query(
         "INSERT INTO table_definitions
-            (id, schema_id, table_name, table_kind, columns, indexes, deleted)
-        VALUES (10, 2, 'conversions', 'system_locked', '[]', '[]', TRUE)",
+            (schema_id, table_name, table_kind, columns, indexes, deleted)
+        VALUES (2, 'conversions', 'system_locked', '[]', '[]', TRUE)",
     )
     .execute(&pool)
     .await
@@ -602,14 +600,14 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::AlreadyExists);
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-    let installed: bool = sqlx::query_scalar(
-        "SELECT to_regclass('rate_imports') IS NOT NULL
-            AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(installed);
+    let left: Vec<String> = sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE schema_id = 2")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(left, ["conversions"]);
+    // Without the older table the same switch works.
+    sqlx::query("DELETE FROM table_definitions WHERE schema_id = 2").execute(&pool).await.unwrap();
+    set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
+    assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["exchange_rates"]);
+    assert!(module_tables(&pool, "first").await.contains(&"conversions".into()));
 }
 
 #[sqlx::test(migrations = false)]
@@ -666,9 +664,6 @@ async fn default_accounting_requires_currency_only_when_a_definition_provisions_
     pool: sqlx::PgPool,
 ) {
     setup(&pool).await;
-    crate::db::migrate_modules(&pool, &["accounting".into()])
-        .await
-        .unwrap();
     let db = DatabaseContext::new(pool.clone());
     set_configuration(&db, request("global", &["accounting"]))
         .await
@@ -762,7 +757,7 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system_locked', '[]', '[]', TRUE)")
+    sqlx::query("INSERT INTO table_definitions (schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (2, 'ledger_accounts', 'system_locked', '[]', '[]', TRUE)")
         .execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
     let error = set_configuration(&db, request("first", &["accounting"]))
@@ -774,13 +769,13 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
         "SELECT accounting_currency IS NULL
             AND to_regclass('first.journal_books') IS NULL
             AND to_regclass('first.accounts') IS NULL
-            AND to_regclass('public._sqlx_migrations_accounting') IS NOT NULL
          FROM schemas WHERE name = 'first'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert!(state);
+    assert!(module_tables(&pool, "first").await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
@@ -804,12 +799,8 @@ async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool
     set_configuration(&db, request("second", &["exchange_rates"]))
         .await
         .unwrap();
-    let accounting_storage_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.profile_account_definitions') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(!accounting_storage_exists);
+    assert!(!module_tables(&pool, "second").await.contains(&"ledger_accounts".into()));
+    assert!(currency_column(&pool, "second").await.is_none());
 
     for profile in ["first", "second"] {
         let modules = if profile == "first" {
@@ -1493,6 +1484,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
     };
+    crate::app::install_exchange_rate_sources().unwrap();
     crate::db::migrate(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool.clone());
     for profile in ["first", "second"] {

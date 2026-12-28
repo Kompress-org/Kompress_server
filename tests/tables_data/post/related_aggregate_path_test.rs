@@ -227,7 +227,7 @@ async fn add_line(
 
 #[sqlx::test]
 async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
     let mut invoices = Vec::new();
@@ -460,7 +460,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
 
 #[sqlx::test]
 async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
 
@@ -489,7 +489,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
 
 #[sqlx::test]
 async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();
@@ -532,7 +532,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
 /// and every script that reads it carries on without being touched.
 #[sqlx::test]
 async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
-    let pool = DatabaseContext::uncached(pool);
+    let pool = crate::common::start_like_server(pool).await;
     use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();
