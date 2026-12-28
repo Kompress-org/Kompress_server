@@ -102,6 +102,32 @@ pub(crate) async fn before_table_delete(
     Ok(())
 }
 
+/// An attached template is saved with the name of its main table, so the table
+/// keeps that name until the template is detached.
+pub(crate) async fn before_table_rename(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: DefinitionPhase,
+    table: DefinitionContext<'_>,
+) -> Result<(), Status> {
+    let Some(table_id) = table.table_definition_id else {
+        return Ok(());
+    };
+    if phase != DefinitionPhase::BeforeRename || !installed(tx).await? {
+        return Ok(());
+    }
+    let template = sqlx::query_scalar::<_, String>(
+        "SELECT template_name FROM active_templates
+         WHERE root_table_definition_id = $1 AND existing_tables IS NOT NULL ORDER BY template_name LIMIT 1",
+    ).bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    match template {
+        Some(template) => Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition, "server-document-table-in-use",
+            &[("table", table.table_name.to_owned()), ("template", template)],
+        )),
+        None => Ok(()),
+    }
+}
+
 pub(crate) async fn validate_deactivation(
     tx: &mut Transaction<'_, Postgres>,
     context: ModuleContext<'_>,

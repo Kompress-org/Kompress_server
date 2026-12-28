@@ -641,6 +641,7 @@ server-document-input-field = Pole { $field } nepatrí do tabuľky { $table }.
 server-document-input-link = Pole { $field } je prepojenie, preto by dokument ukázal iba interné číslo. Použite namiesto neho stĺpec z prepojenej tabuľky.
 server-document-list-link = Pre zoznam { $list } vyberte v tabuľke { $table } stĺpec s odkazom na nadradený záznam. Stĺpec { $column } sa nedá použiť.
 server-document-column-in-use = Stĺpec { $column } používa šablóna dokumentu { $template } v profile { $profile }, v súčasnom alebo staršom texte. Pred odstránením stĺpca šablónu odpojte.
+server-document-table-in-use = Tabuľku { $table } nemožno premenovať, pretože je k nej pripojená šablóna dokumentu { $template }. Šablónu najprv odpojte. Po premenovaní ju znova pripojte pod iným názvom a v jej texte uveďte nový názov tabuľky.
 server-document-lost-column = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }. Šablónu odpojte a pripojte ju znova.
 server-document-lost-source = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }.
 server-document-collection-limit = Zoznam { $collection } prekračuje limit { $limit } riadkov na jeden nadradený záznam.

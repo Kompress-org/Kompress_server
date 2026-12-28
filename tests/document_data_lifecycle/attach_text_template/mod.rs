@@ -65,6 +65,19 @@ impl Fixture {
         }).await.unwrap();
     }
 
+    // Gives an empty table another name, or takes one of its columns away.
+    async fn redefine(&self, table: &str, new_name: &str, removed: Option<&str>) -> Result<(), Status> {
+        let (revision, column) = sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT t.row_revision, c.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+             LEFT JOIN table_definition_columns c ON c.table_definition_id = t.id AND c.display_name = $3
+             WHERE s.name = $1 AND t.table_name = $2",
+        ).bind(&self.profile).bind(table).bind(removed).fetch_one(&self.db).await.unwrap();
+        server::table_definition::put_table_definition(&self.db, td::PutTableDefinitionRequest {
+            profile_name: self.profile.clone(), table_name: table.into(), new_table_name: new_name.into(),
+            expected_row_version: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
+        }).await.map(|_| ())
+    }
+
     async fn template(
         &self,
         name: &str,
@@ -775,17 +788,7 @@ async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
     f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
     let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
-    let remove = async |table: &str, column: &str| {
-        let (id, revision) = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT c.id, t.row_revision FROM table_definition_columns c
-             JOIN table_definitions t ON t.id = c.table_definition_id JOIN schemas s ON s.id = t.schema_id
-             WHERE s.name = $1 AND t.table_name = $2 AND c.display_name = $3",
-        ).bind(&f.profile).bind(table).bind(column).fetch_one(&f.db).await.unwrap();
-        server::table_definition::put_table_definition(&f.db, td::PutTableDefinitionRequest {
-            profile_name: f.profile.clone(), table_name: table.into(), new_table_name: table.into(),
-            expected_row_version: revision, remove_column_ids: vec![id], ..Default::default()
-        }).await
-    };
+    let remove = async |table: &str, column: &str| f.redefine(table, table, Some(column)).await;
     for (table, column) in [("Zakazka", "Number"), ("Tovar", "Order")] {
         let error = remove(table, column).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-column-in-use");
@@ -807,6 +810,39 @@ async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
         existing_tables: None, detach: true, ..template
     }).await.unwrap();
     remove("Tovar", "Order").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_main_table_is_renamed_only_after_the_template_is_detached() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let template = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    f.redefine("Tovar", "Goods", None).await.unwrap();
+    let error = f.redefine("Zakazka", "Objednavka", None).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-table-in-use");
+    assert!(error.message().contains("Zakazka") && error.message().contains("invoice"));
+    assert_eq!(list_enabled_document_templates(&f.db, &f.profile).await.unwrap().len(), 1);
+
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        existing_tables: None, detach: true, ..template
+    }).await.unwrap();
+    f.redefine("Zakazka", "Objednavka", None).await.unwrap();
+    // A template name belongs to one table name, so the new text gets its own.
+    let input = |name: &str| DocumentTemplateVersionInput {
+        template_name: name.into(), input_table_name: "Objednavka".into(), format: DocumentFormat::PlainText,
+        source_code: "{{ Objednavka.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None, created_by: None,
+    };
+    assert!(register_document_template_version(&f.db, input("invoice")).await.is_err());
+    let renamed = register_document_template_version(&f.db, input("order")).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: "order".into(), template_version_id: renamed.id,
+        existing_tables: Some(TextTemplateAttachment { root_table: "Objednavka".into(), lists: vec![] }),
+        ..Default::default()
+    }).await.unwrap();
 }
 
 #[tokio::test]

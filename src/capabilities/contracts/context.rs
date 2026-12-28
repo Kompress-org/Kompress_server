@@ -105,6 +105,7 @@ pub(crate) enum DefinitionPhase {
     BeforeCreate,
     AfterCreate,
     AfterChange,
+    BeforeRename,
     BeforeDelete,
 }
 

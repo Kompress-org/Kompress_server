@@ -641,6 +641,7 @@ server-document-input-field = The field { $field } does not belong to the table 
 server-document-input-link = The field { $field } is a link, so the document would show only an internal number. Use a column of the linked table instead.
 server-document-list-link = For the list { $list }, choose a column in { $table } that links to its parent. The column { $column } cannot be used.
 server-document-column-in-use = The column { $column } is used by the document template { $template } in the profile { $profile }, in its current text or an earlier one. Detach the template before removing the column.
+server-document-table-in-use = The table { $table } cannot be renamed because the document template { $template } is attached to it. Detach the template first. After the renaming, attach it again under another name, with the new name of the table in its text.
 server-document-lost-column = The document template { $template } has lost a column that { $field } needs. Detach the template and attach it again.
 server-document-lost-source = The document template { $template } has lost a column that { $field } needs.
 server-document-collection-limit = Collection { $collection } exceeds the limit of { $limit } rows per parent.

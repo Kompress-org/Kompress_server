@@ -68,7 +68,8 @@ impl Capability for TextCapability {
         _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
         _state: Option<&()>,
     ) -> Result<(), Status> {
-        lifecycle::before_table_delete(tx, phase, table).await
+        lifecycle::before_table_delete(tx, phase, table).await?;
+        lifecycle::before_table_rename(tx, phase, table).await
     }
     async fn remove_columns(
         &self,
