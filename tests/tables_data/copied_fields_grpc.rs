@@ -106,9 +106,9 @@ async fn duplicate_and_refresh_show_the_register_name_and_keep_the_stored_choice
         data: common::cell_input::value_writes([("Firma source".into(), cz.clone())]),
         ..Default::default()
     })).await.unwrap().into_inner();
-    let change = duplicate.rows[0].changes.iter().find(|c| c.column == "Firma source").unwrap();
-    assert_eq!(change.before, Some(sk.clone()));
-    assert_eq!(change.after, Some(cz.clone()));
+    // The person chose the register by its name. The preview lists only what the program changes.
+    assert_eq!(duplicate.rows.len(), 1);
+    assert!(duplicate.rows[0].changes.iter().all(|c| c.column != "Firma source"));
 
     f.put("adresar", buyer, vec![("Firma source", cz.clone())]).await.unwrap();
     let mut request = review(&f, line, "Firma", CopiedFieldAction::Refresh).await;
