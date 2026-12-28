@@ -17,8 +17,9 @@ use super::{File, KINDS, Refusal};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 
-/// Files of one connection in one round. A round every five minutes is 240 of
-/// the 3000 requests iPoštár allows in an hour. Receiving and following need them more.
+/// Files of one connection in one round. iPoštár allows 3 requests in a second
+/// from one address, and the connector spaces them for all connections
+/// together. A longer round would hold up a person and the other work.
 const ROUND: i64 = 20;
 /// Of these at most so many that the postman once said it does not have. They
 /// come last, so a large inbox with many deleted documents holds up nothing.
