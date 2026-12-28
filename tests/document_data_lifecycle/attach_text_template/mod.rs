@@ -58,6 +58,13 @@ impl Fixture {
             .record_id
     }
 
+    async fn rename(&self, table: &str, old: &str, new: &str) {
+        test_support::set_single_column_alias(&self.db, test_support::SingleColumnAliasChange {
+            profile_name: self.profile.clone(), table_name: table.into(),
+            old_column_name: old.into(), new_column_name: new.into(),
+        }).await.unwrap();
+    }
+
     async fn template(
         &self,
         name: &str,
@@ -585,7 +592,8 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     let number = f.template("invoice", "{{ Zakazka.Firma }}", vec![]).await;
     let error = apply_invoice_template_table(&f.db, number).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-input-link");
-    let template = f.template("invoice", "{{ Zakazka.Customer.Name }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
+    let template = f.template("invoice",
+        "{{ Zakazka.Customer.Name }} {{ Zakazka.Firma.Name }} {{ #items }}{{ Tovar.Tovar }}{{ /items }}",
         vec![list("items[]", "Tovar", "Order")]).await;
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
@@ -598,11 +606,15 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     let first = f.open(&template, order).await.unwrap();
     let stock = first.source_records.iter().find(|source| source.table_name == "Stock").unwrap();
     edit_source(&f.db, stock, "Tovar", "Paper").await;
+    f.rename("Buyer", "Firma", "Owner").await;
+    f.rename("Company", "Name", "Title").await;
     let updated = f.open(&template, order).await.unwrap();
     assert!(updated.version_number > first.version_number);
     f.issue(&updated).await.unwrap();
     edit_source(&f.db, stock, "Tovar", "Pen").await;
-    assert_eq!(f.output(&updated).await, b"Shop Paper");
+    let owner = updated.source_records.iter().find(|source| source.table_name == "Company").unwrap();
+    edit_source(&f.db, owner, "Title", "XYZ").await;
+    assert_eq!(f.output(&updated).await, b"Shop ABC Paper");
 }
 
 #[tokio::test]
@@ -635,6 +647,72 @@ async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_
     }).await.unwrap();
     assert!(!plan.can_import);
     assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("/enabled-template/invoice")));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprint() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let source = [LINES, "{{ Zakazka.Customer.Country.Code }}"].join(" ");
+    let template = f.template("invoice", &source, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    for (table, old, new) in [
+        ("Zakazka", "Number", "Label"), ("Tovar", "Name", "Goods"), ("Buyer", "Country", "Land"), ("Country", "Code", "Short"),
+    ] {
+        f.rename(table, old, new).await;
+    }
+
+    // Only the page setup of the same text changes. Its old names are not looked up again.
+    let layout = common::text_pdf::TextPdfLayout {
+        margin_top_mm: 11, margin_bottom_mm: 11, margin_left_mm: 20, margin_right_mm: 20, ..Default::default()
+    };
+    let revision = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "invoice".into(), input_table_name: "Zakazka".into(), format: DocumentFormat::PlainText,
+        source_code: source, renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: Some(layout.clone()), created_by: None,
+    }).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        template_version_id: revision.id, existing_tables: None, ..template
+    }).await.unwrap();
+
+    let copied = unique_profile_name();
+    let copy = async |tables: &[&str]| server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
+        source_profile_name: f.profile.clone(), target_profile_name: copied.clone(),
+        table_names: tables.iter().map(|table| table.to_string()).collect(),
+    }).await;
+    let error = copy(&["Zakazka", "Buyer", "Country"]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-31871f2ef07c");
+    copy(&[]).await.unwrap();
+    let blueprint_json = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![],
+    }).await.unwrap().blueprint_json;
+    let imported = unique_profile_name();
+    let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), blueprint_json: blueprint_json.clone(), keep_existing_tables: vec![],
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+    }, f.writer).await.unwrap();
+
+    for year in [copied, imported] {
+        let enabled = list_enabled_document_templates(&f.db, &year).await.unwrap();
+        assert_eq!(enabled[0].pdf_layout.as_ref(), Some(&layout));
+        let columns = sqlx::query_as::<_, (String, String)>(
+            "SELECT b.field_path, c.display_name FROM doc_bindings b JOIN schemas s ON s.id = b.schema_id
+             JOIN table_definition_columns c
+               ON c.id = COALESCE(b.later_column_ids[1], b.source_column_definition_id, b.column_definition_id)
+             JOIN table_definitions t ON t.id = c.table_definition_id AND t.schema_id = s.id
+             WHERE s.name = $1 ORDER BY b.field_path COLLATE \"C\"",
+        ).bind(&year).fetch_all(&f.db).await.unwrap();
+        assert_eq!(columns, [
+            ("Zakazka.Customer.Country.Code", "Short"), ("Zakazka.Number", "Label"), ("items[].Tovar.Name", "Goods"),
+        ].map(|(field, column)| (field.to_owned(), column.to_owned())));
+    }
 }
 
 #[tokio::test]

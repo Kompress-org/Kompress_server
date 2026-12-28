@@ -642,6 +642,7 @@ server-document-input-link = Pole { $field } je prepojenie, preto by dokument uk
 server-document-list-link = Pre zoznam { $list } vyberte v tabuľke { $table } stĺpec s odkazom na nadradený záznam. Stĺpec { $column } sa nedá použiť.
 server-document-column-in-use = Stĺpec { $column } používa šablóna dokumentu { $template } v profile { $profile }, v súčasnom alebo staršom texte. Pred odstránením stĺpca šablónu odpojte.
 server-document-lost-column = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }. Šablónu odpojte a pripojte ju znova.
+server-document-lost-source = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }.
 server-document-collection-limit = Zoznam { $collection } prekračuje limit { $limit } riadkov na jeden nadradený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chýba v tabuľke s ID { $table }.
 server-document-link-required = Na vytvorenie dokumentu potrebuje záznam { $record } prepojenie v stĺpci { $column }.

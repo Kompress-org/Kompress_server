@@ -85,6 +85,8 @@ pub(crate) async fn before_table_delete(
         "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_bindings WHERE table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings b JOIN table_definition_columns c
+                        ON c.id = ANY(b.later_column_ids) WHERE c.table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_issue_rules r JOIN table_definition_columns c
                         ON c.id = r.posting_column_id WHERE c.table_definition_id = $1)",
     ).bind(table_id)
@@ -175,6 +177,9 @@ pub(crate) async fn copy(
         };
         let version: i64 = row.applied_template_version_id;
         let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
+        for list in attachment.iter().flat_map(|tables| &tables.lists) {
+            super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
+        }
         super::repo::ensure_enabled_template(
             tx,
             context.target_schema_id,
@@ -186,11 +191,7 @@ pub(crate) async fn copy(
             attachment.as_ref(),
         )
         .await?;
-        if let Some(tables) = attachment {
-            super::table_definition::restore_attachment(tx, context.target_schema_id, version, &tables).await?;
-        } else {
-            super::blueprint::copy_bindings(tx, context, version).await?;
-        }
+        super::blueprint::copy_bindings(tx, context, version, attachment.is_some()).await?;
         let writer = sqlx::query_scalar::<_, i64>(
             "SELECT c.table_definition_id FROM active_templates a
              JOIN doc_issue_rules r ON r.enabled_id = a.id

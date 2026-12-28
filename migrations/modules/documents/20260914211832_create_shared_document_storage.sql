@@ -215,6 +215,8 @@ CREATE TABLE doc_bindings (
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     source_table_definition_id BIGINT,
     source_column_definition_id BIGINT,
+    -- A longer name goes on through these columns, each one in the table that the previous one links to.
+    later_column_ids BIGINT[] NOT NULL DEFAULT '{}',
     module_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT document_template_bindings_source_pair CHECK (

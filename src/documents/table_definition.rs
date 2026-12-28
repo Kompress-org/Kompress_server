@@ -98,9 +98,11 @@ async fn apply_invoice_template_table_attempt(
             if tables.lists.len() + 1 != scopes.len() {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
             }
-            let root = bind_existing_tables(
-                &mut tx, schema, template.version_id, &root_table_name, scopes, tables,
-            ).await?;
+            let root = if keep_bindings(&mut tx, schema, &template).await? { None } else {
+                Some(bind_existing_tables(
+                    &mut tx, schema, template.version_id, &root_table_name, scopes, tables,
+                ).await?)
+            };
             if let Some(mut saved) = super::repo::attachment(&mut tx, schema, template.version_id).await? {
                 // Keep choices used by drafts on earlier versions, even for
                 // lists no longer shown. A new list can add its own link.
@@ -119,7 +121,7 @@ async fn apply_invoice_template_table_attempt(
                      WHERE schema_id = $1 AND template_id = $2",
                 ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
                     .execute(&mut *tx).await.map_err(crate::error::database)?;
-            } else {
+            } else if let Some(root) = root {
                 super::repo::ensure_enabled_template(
                     &mut tx, schema, template.template_id, template.version_id, &template.template_name,
                     &root_table_name, root, Some(tables),
@@ -279,8 +281,10 @@ async fn apply_layout_revision(
         return Ok(());
     }
     if let Some(tables) = super::repo::attachment(tx, schema, previous).await? {
-        let scopes = attachment_scopes(&template.source_code)?;
-        bind_existing_tables(tx, schema, template.version_id, &template.input_table_name, scopes, &tables).await?;
+        if !keep_bindings(tx, schema, template).await? {
+            let scopes = attachment_scopes(&template.source_code)?;
+            bind_existing_tables(tx, schema, template.version_id, &template.input_table_name, scopes, &tables).await?;
+        }
     } else {
         copy_layout_bindings(tx, schema, previous, template, fields).await?;
     }
@@ -290,6 +294,22 @@ async fn apply_layout_revision(
     ).bind(schema).bind(template.template_id).bind(template.version_id)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     super::tables::reindex_configuration(tx, profile).await
+}
+
+/// A new page setup for the same text keeps its columns, also those renamed since.
+async fn keep_bindings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    template: &GlobalTemplateVersion,
+) -> Result<bool, Status> {
+    let previous = sqlx::query_scalar::<_, i64>(
+        "SELECT v.id FROM active_templates a JOIN doc_versions v ON v.id = a.applied_template_version_id
+         WHERE a.schema_id = $1 AND a.template_id = $2 AND a.existing_tables IS NOT NULL AND v.source_code = $3",
+    ).bind(schema).bind(template.template_id).bind(&template.source_code)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::database)?;
+    let Some(previous) = previous else { return Ok(false) };
+    copy_layout_bindings(tx, schema, previous, template, &[]).await?;
+    Ok(true)
 }
 
 async fn copy_layout_bindings(
@@ -313,9 +333,9 @@ async fn copy_layout_bindings(
     sqlx::query(
         "INSERT INTO doc_bindings
              (schema_id, template_version_id, field_path, ordinal, table_definition_id,
-              column_definition_id, source_table_definition_id, source_column_definition_id, module_role)
+              column_definition_id, source_table_definition_id, source_column_definition_id, later_column_ids, module_role)
          SELECT schema_id, $3, field_path, ordinal, table_definition_id,
-                column_definition_id, source_table_definition_id, source_column_definition_id, module_role
+                column_definition_id, source_table_definition_id, source_column_definition_id, later_column_ids, module_role
          FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
          ON CONFLICT (schema_id, template_version_id, field_path) DO NOTHING",
     ).bind(schema).bind(previous).bind(template.version_id)
@@ -362,19 +382,6 @@ pub(super) async fn existing_parent_link(
             tonic::Code::InvalidArgument, "server-document-list-link",
             &[("list", list.collection_path.clone()), ("table", list.table_name.clone()), ("column", list.parent_link.clone())],
         ))
-}
-
-pub(super) async fn restore_attachment(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    schema: i64,
-    version: i64,
-    tables: &TextTemplateAttachment,
-) -> Result<(), Status> {
-    let template = super::templates::get_on(tx, version).await.map_err(super::repo::status)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    let scopes = attachment_scopes(&template.source_code)?;
-    bind_existing_tables(tx, schema, version, &template.input_table_name, scopes, tables).await?;
-    Ok(())
 }
 
 fn attachment_scopes(source: &str) -> Result<Vec<TableScope>, Status> {
@@ -458,7 +465,7 @@ async fn bind_existing_tables(
                 return Err(invalid());
             }
             let column = columns.iter().find(|column| column.display_name == relative[1]).ok_or_else(invalid)?.id;
-            let route = linked_path(tx, schema, &field, SourceColumn { table, column }, PathStart::BoundColumn).await?;
+            let mut route = linked_path(tx, schema, &field, SourceColumn { table, column }, PathStart::BoundColumn).await?;
             if route.len() + 1 != relative.len() {
                 return Err(invalid());
             }
@@ -470,15 +477,17 @@ async fn bind_existing_tables(
                     tonic::Code::InvalidArgument, "server-document-input-link", &[("field", field.clone())],
                 ));
             }
-            let (column, source) = match lookups.iter().find(|row| row.0 == column) {
-                Some(&(_, link, table, column)) if route.len() == 1 => (link, Some(SourceColumn { table, column })),
-                _ => (column, route.get(1).copied()),
-            };
+            // The link behind a shown column can itself be shown through another one.
+            while let Some(&(_, link, linked, source)) = lookups.iter().find(|row| row.0 == route[0].column) {
+                route.splice(..1, [SourceColumn { table, column: link }, SourceColumn { table: linked, column: source }]);
+            }
+            let source = route.get(1);
             persist_binding(tx, &ResolvedTemplateBinding {
                 schema_id: schema, version_id: version, field_path: &field, ordinal,
-                table_id: table, column_id: column, module_role: None,
+                table_id: table, column_id: route[0].column, module_role: None,
                 source_table_id: source.map(|step| step.table),
                 source_column_id: source.map(|step| step.column),
+                later_column_ids: route.iter().skip(2).map(|step| step.column).collect(),
             }).await?;
             ordinal += 1;
         }
@@ -951,6 +960,13 @@ async fn persist_approved_bindings(
                 ));
             }
         };
+        let later_column_ids = match source {
+            (Some(table), Some(column)) => super::repo::linked_path(
+                tx, schema_id, &binding.field_path,
+                super::repo::SourceColumn { table, column }, super::repo::PathStart::ExplicitMapping,
+            ).await?.iter().skip(1).map(|step| step.column).collect(),
+            _ => Vec::new(),
+        };
         super::repo::store_template_binding(
             tx,
             super::repo::ResolvedTemplateBinding {
@@ -962,8 +978,10 @@ async fn persist_approved_bindings(
                 column_id: column_definition_id,
                 source_table_id: source.0,
                 source_column_id: source.1,
+                later_column_ids,
                 module_role,
             },
+            false,
         )
         .await?;
     }

@@ -642,6 +642,7 @@ server-document-input-link = A(z) { $field } mező hivatkozás, ezért a dokumen
 server-document-list-link = A(z) { $list } listához válasszon a(z) { $table } táblában a szülőrekordra mutató oszlopot. A(z) { $column } oszlop nem használható.
 server-document-column-in-use = A(z) { $column } oszlopot a(z) { $profile } profilban a(z) { $template } dokumentumsablon használja, a jelenlegi vagy egy korábbi szövegében. Az oszlop eltávolítása előtt válassza le a sablont.
 server-document-lost-column = A(z) { $template } dokumentumsablon elvesztett egy oszlopot, amelyre a(z) { $field } mezőnek szüksége van. Válassza le a sablont, majd csatolja újra.
+server-document-lost-source = A(z) { $template } dokumentumsablon elvesztett egy oszlopot, amelyre a(z) { $field } mezőnek szüksége van.
 server-document-collection-limit = A(z) { $collection } lista túllépi a szülőrekordonkénti { $limit } soros korlátot.
 server-document-record-missing = A dokumentum { $record } azonosítójú forrásrekordja hiányzik a(z) { $table } azonosítójú táblából.
 server-document-link-required = A dokumentum létrehozásához a(z) { $record } azonosítójú rekord { $column } oszlopában hivatkozás szükséges.

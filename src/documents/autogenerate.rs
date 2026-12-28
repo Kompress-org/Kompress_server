@@ -386,6 +386,7 @@ async fn load_plan(
     if attachment.is_some() && rows.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
+    let mut routes = repo::source_routes(tx, schema_id, template_id).await?;
     let mut scopes = BTreeMap::new();
     scopes.insert(
         String::new(),
@@ -411,13 +412,14 @@ async fn load_plan(
         let source_table: Option<i64> = row.source_table_definition_id;
         let source_column: Option<i64> = row.source_column_definition_id;
         let source = match (source_table, source_column) {
-            (Some(table), Some(column)) => {
-                let origin = if attachment.is_some() { repo::PathStart::LinkedColumn } else { repo::PathStart::ExplicitMapping };
-                let route = repo::linked_path(tx, schema_id, &path, repo::SourceColumn { table, column }, origin).await?;
-                let mut steps = Vec::with_capacity(route.len());
+            (Some(_), Some(_)) => {
+                let Some(route) = routes.remove(&path).filter(|route| !route.lost) else {
+                    return Err(repo::lost_column(tx, template_id, attachment.is_some(), &path).await.into());
+                };
+                let mut steps = Vec::with_capacity(route.columns.len());
                 let mut owner = repo::SourceColumn { table: row.table_definition_id, column: row.column_definition_id };
                 let mut frozen = false;
-                for target in route {
+                for target in route.columns {
                     // Resolve the mode once per path, even for a collection with many rows.
                     if let std::collections::hash_map::Entry::Vacant(entry) = links_by_table.entry(owner.table) {
                         entry.insert(link_paths::row_links(tx, owner.table).await?);

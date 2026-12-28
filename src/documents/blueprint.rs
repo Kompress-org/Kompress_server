@@ -191,6 +191,7 @@ pub(crate) enum DocumentOperation {
         format: DocumentFormat,
         template: TemplateContract,
         binding: InvoiceBindingContract,
+        attached: bool,
     },
     Verify {
         format: DocumentFormat,
@@ -312,12 +313,14 @@ impl BlueprintOperation for DocumentOperation {
                 format,
                 template,
                 binding,
+                attached,
             } => {
                 let ids = resolve_template_ids(tx, *format, template).await?;
                 apply_invoice_bindings(
                     tx,
                     context.target_schema_id,
                     std::slice::from_ref(binding),
+                    *attached,
                     context.table_ids,
                     &ids,
                 )
@@ -369,6 +372,9 @@ fn normalize_contract(contract: &mut DocumentContract) {
         if let Some(column) = &mut binding.source_column {
             *column = common::alias::canonical_alias(column);
         }
+        for step in &mut binding.later_columns {
+            step.column = common::alias::canonical_alias(&step.column);
+        }
     }
 }
 
@@ -417,7 +423,18 @@ pub(crate) struct InvoiceBindingContract {
     source_table: Option<String>,
     source_column: Option<String>,
     source_global: bool,
+    /// The columns a longer name goes on through, after the source column.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    later_columns: Vec<LaterColumnContract>,
     module_role: Option<ModuleColumnRole>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaterColumnContract {
+    table: String,
+    column: String,
+    global: bool,
 }
 
 fn validate_contract(
@@ -490,6 +507,7 @@ fn validate_contract(
         if binding.ordinal < 0
             || (binding.source_global && binding.source_table.is_none())
             || binding.source_table.is_some() != binding.source_column.is_some()
+            || (binding.source_table.is_none() && !binding.later_columns.is_empty())
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -545,32 +563,55 @@ fn validate_contract(
                 ],
             ));
         }
-        if let (Some(source_table), Some(source_column)) =
-            (&binding.source_table, &binding.source_column)
-        {
+        let first = binding.source_table.as_ref().zip(binding.source_column.as_ref())
+            .map(|(table, column)| (binding.source_global, table, column));
+        let later = binding.later_columns.iter().map(|step| (step.global, &step.table, &step.column));
+        let (mut owner, mut link) = (table, &binding.column);
+        for (source_global, source_table, source_column) in first.into_iter().chain(later) {
             validate_table_identifier(
                 source_table,
                 TableIdentifierKind::Reference {
                     label: "Blueprint binding source table",
                 },
             )?;
-            let source = tables
+            // A local table's link reaches a local table of that name first.
+            let reaches_local = |target: &str| {
+                !owner.global && tables.iter().any(|table| {
+                    !table.global
+                        && common::alias::canonical_table_name(&table.name)
+                            == common::alias::canonical_table_name(target)
+                })
+            };
+            let linked = created
+                .column(owner, link)
+                .and_then(|column| column.field_type.link_target())
+                .is_some_and(|target| {
+                    common::alias::canonical_table_name(target)
+                        == common::alias::canonical_table_name(source_table)
+                        && !(source_global && reaches_local(target))
+                });
+            let Some(source) = tables
                 .iter()
                 .find(|table| {
-                    table.global == binding.source_global
+                    table.global == source_global
                         && common::alias::canonical_table_name(&table.name)
                             == common::alias::canonical_table_name(source_table)
                 })
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-3431531280b0",
-                        &[
-                            ("v0", format!("{}", binding.field_path)),
-                            ("v1", format!("{}", source_table)),
-                        ],
-                    )
-                })?;
+            else {
+                // A blueprint does not declare the tables of modules. Their
+                // columns are checked when the field is bound.
+                if linked {
+                    break;
+                }
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-3431531280b0",
+                    &[
+                        ("v0", format!("{}", binding.field_path)),
+                        ("v1", format!("{}", source_table)),
+                    ],
+                ));
+            };
             if created.column(source, source_column).is_none() {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -582,29 +623,14 @@ fn validate_contract(
                     ],
                 ));
             }
-            // A local table's link reaches a local table of that name first.
-            let reaches_local = |target: &str| {
-                tables.iter().any(|table| {
-                    !table.global
-                        && common::alias::canonical_table_name(&table.name)
-                            == common::alias::canonical_table_name(target)
-                })
-            };
-            if !created
-                .column(table, &binding.column)
-                .and_then(|column| column.field_type.link_target())
-                .is_some_and(|target| {
-                    common::alias::canonical_table_name(target)
-                        == common::alias::canonical_table_name(source_table)
-                        && !(binding.source_global && reaches_local(target))
-                })
-            {
+            if !linked {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-343fe01e1317",
                     &[("v0", format!("{}", binding.field_path))],
                 ));
             }
+            (owner, link) = (source, source_column);
         }
         if let Some(role) = binding.module_role {
             let expected_column =
@@ -739,8 +765,60 @@ fn validate_contract(
             if format != DocumentFormat::PlainText || attachment.root_table != root.name {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
             }
-            // These links need not be lifecycle owners. Enable resolves every
-            // field against the new catalogue, then Verify compares the result.
+            // These links need not be lifecycle owners. Each list only has to
+            // link to its parent, and each field to start from its own table.
+            let table_of = |scope: &str| if scope.is_empty() { Some(&attachment.root_table) } else {
+                attachment.lists.iter().find(|list| list.collection_path == scope).map(|list| &list.table_name)
+            };
+            for list in &attachment.lists {
+                let parent = common::typst_contract::collection_paths(&list.collection_path)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?
+                    .into_iter().rev().nth(1).unwrap_or_default();
+                let table = tables.iter().find(|table| !table.global && table.name == list.table_name)
+                    .ok_or_else(|| crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", list.table_name.clone())],
+                    ))?;
+                let target = created.column(table, &list.parent_link).and_then(|column| column.field_type.link_target());
+                if !table_of(&parent).zip(target).is_some_and(|(parent, target)| {
+                    common::alias::canonical_table_name(parent) == common::alias::canonical_table_name(target)
+                }) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-document-list-link",
+                        &[("list", list.collection_path.clone()), ("table", list.table_name.clone()), ("column", list.parent_link.clone())],
+                    ));
+                }
+            }
+            for binding in blueprint.invoice_bindings.iter().filter(|binding| {
+                common::alias::canonical_table_name(&binding.template_name) == key.0
+                    && binding.template_source_sha256 == key.1
+            }) {
+                let scope = common::typst_contract::collection_paths(&binding.field_path)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?.pop().unwrap_or_default();
+                if table_of(&scope) != Some(&binding.table) {
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
+                }
+            }
+        }
+        let declared = template_fields
+            .get(&key)
+            .expect("validated template version");
+        let bound = blueprint.invoice_bindings.iter()
+            .filter(|binding| {
+                common::alias::canonical_table_name(&binding.template_name) == key.0
+                    && binding.template_source_sha256 == key.1
+            })
+            .map(|binding| binding.field_path.clone())
+            .collect::<Vec<_>>();
+        // The template shows a subset of the bound fields.
+        super::table_definition::group_fields_by_scope(bound.clone())?;
+        if !declared.iter().all(|path| bound.contains(path)) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-af794fb6a8bb",
+                &[("v0", format!("{}", enabled.template_name))],
+            ));
+        }
+        if enabled.existing_tables.is_some() {
             continue;
         }
         let mut family = HashSet::from([root_name.clone()]);
@@ -775,25 +853,6 @@ fn validate_contract(
                 let Some(parent) = owners.get(&name) else { break };
                 name = parent.clone();
             }
-        }
-        let declared = template_fields
-            .get(&key)
-            .expect("validated template version");
-        let bound = blueprint.invoice_bindings.iter()
-            .filter(|binding| {
-                common::alias::canonical_table_name(&binding.template_name) == key.0
-                    && binding.template_source_sha256 == key.1
-            })
-            .map(|binding| binding.field_path.clone())
-            .collect::<Vec<_>>();
-        // The template shows a subset of the bound fields.
-        super::table_definition::group_fields_by_scope(bound.clone())?;
-        if !declared.iter().all(|path| bound.contains(path)) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-af794fb6a8bb",
-                &[("v0", format!("{}", enabled.template_name))],
-            ));
         }
     }
     if binding_paths
@@ -869,6 +928,25 @@ async fn load_template_contracts(
             templates.push(template);
         }
     }
+    let mut later_columns = HashMap::<(String, String), Vec<LaterColumnContract>>::new();
+    let steps = sqlx::query_as::<_, (i64, bool, String, String, Option<String>, Option<bool>, Option<String>)>(
+        "SELECT active.applied_template_version_id, active.existing_tables IS NOT NULL, active.template_name,
+                binding.field_path, source.table_name, source.is_global, source_column.display_name
+         FROM active_templates active
+         JOIN doc_bindings binding ON binding.schema_id = active.schema_id
+           AND binding.template_version_id = active.applied_template_version_id
+         CROSS JOIN LATERAL unnest(binding.later_column_ids) WITH ORDINALITY step(id, place)
+         LEFT JOIN (table_definition_columns source_column
+                    JOIN table_definitions source ON source.id = source_column.table_definition_id AND NOT source.deleted)
+           ON source_column.id = step.id
+         WHERE active.schema_id = $1 ORDER BY binding.ordinal, step.place",
+    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice binding columns"))?;
+    for (version, attached, template, field, table, global, column) in steps {
+        let (Some(table), Some(global), Some(column)) = (table, global, column) else {
+            return Err(repo::lost_column(tx, version, attached, &field).await);
+        };
+        later_columns.entry((template, field)).or_default().push(LaterColumnContract { table, column, global });
+    }
     let binding_table_ids = create_ids.iter().copied().collect::<Vec<_>>();
     let bindings = sqlx::query!(
         r#"SELECT template.template_name, version.source_sha256, binding.field_path, binding.ordinal,
@@ -892,6 +970,7 @@ async fn load_template_contracts(
     )
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
         .into_iter().map(|row| InvoiceBindingContract {
+            later_columns: later_columns.remove(&(row.template_name.clone(), row.field_path.clone())).unwrap_or_default(),
             template_name: row.template_name, template_source_sha256: row.source_sha256,
             field_path: row.field_path, ordinal: row.ordinal, table: row.table_name,
             column: row.display_name, source_table: row.source_table,
@@ -1034,11 +1113,6 @@ async fn plan_document_configuration(
         }
     }
     for binding in &blueprint.invoice_bindings {
-        if blueprint.enabled_templates.iter().any(|enabled| enabled.existing_tables.is_some()
-            && enabled.template_name == binding.template_name && enabled.template_source_sha256 == binding.template_source_sha256)
-        {
-            continue;
-        }
         if existing_bindings.contains(binding) {
             operations.push(BlueprintStep::Reuse {
                 resource: format!(
@@ -1052,6 +1126,8 @@ async fn plan_document_configuration(
                 format,
                 template: template(&binding.template_name, &binding.template_source_sha256)?,
                 binding: binding.clone(),
+                attached: blueprint.enabled_templates.iter().any(|enabled| enabled.existing_tables.is_some()
+                    && enabled.template_name == binding.template_name && enabled.template_source_sha256 == binding.template_source_sha256),
             }));
         }
     }
@@ -1153,9 +1229,7 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        if let Some(tables) = &enabled.existing_tables {
-            super::table_definition::restore_attachment(tx, schema_id, version_id, tables).await?;
-        } else {
+        if enabled.existing_tables.is_none() {
             sqlx::query!(
                 "UPDATE table_definitions SET table_kind = 'system_editable'
              WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
@@ -1188,6 +1262,7 @@ async fn apply_invoice_bindings(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     invoice_bindings: &[InvoiceBindingContract],
+    attached: bool,
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
@@ -1224,6 +1299,11 @@ async fn apply_invoice_bindings(
                     ));
                 }
             };
+        let mut later_column_ids = Vec::with_capacity(binding.later_columns.len());
+        for step in &binding.later_columns {
+            let table = table_id(table_ids, step.global, &step.table)?;
+            later_column_ids.push(find_display_column_id(tx, table, &step.column).await?);
+        }
         repo::store_template_binding(
             tx,
             repo::ResolvedTemplateBinding {
@@ -1235,8 +1315,10 @@ async fn apply_invoice_bindings(
                 column_id: target_column_id,
                 source_table_id,
                 source_column_id,
+                later_column_ids,
                 module_role: binding.module_role,
             },
+            attached,
         )
         .await?;
     }
@@ -1304,6 +1386,7 @@ pub(crate) async fn copy_bindings(
     tx: &mut Transaction<'_, Postgres>,
     context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     version_id: i64,
+    attached: bool,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
         r#"SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,
@@ -1319,6 +1402,7 @@ pub(crate) async fn copy_bindings(
         version_id,
         context.source_schema_id,
     ).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
+    let routes = repo::source_routes(tx, context.source_schema_id, version_id).await?;
     for row in rows {
         let table = copied_table_id(tx, context.target_schema_id, &row.table_name).await?;
         let column = find_column_id(tx, table, &row.physical_name).await?;
@@ -1335,6 +1419,15 @@ pub(crate) async fn copy_bindings(
         } else {
             (source_id, source_column_id)
         };
+        let mut later_column_ids = Vec::new();
+        if let Some(route) = routes.get(&row.field_path) {
+            if route.lost {
+                return Err(repo::lost_column(tx, version_id, attached, &row.field_path).await);
+            }
+            for step in route.columns.iter().skip(1) {
+                later_column_ids.push(copied_column_id(tx, context.target_schema_id, step.column).await?);
+            }
+        }
         repo::store_template_binding(
             tx,
             repo::ResolvedTemplateBinding {
@@ -1346,15 +1439,34 @@ pub(crate) async fn copy_bindings(
                 column_id: column,
                 source_table_id: source_id,
                 source_column_id,
+                later_column_ids,
                 module_role: row.module_role,
             },
+            attached,
         )
         .await?;
     }
     Ok(())
 }
 
-async fn copied_table_id(
+/// The same column in the copied profile. Shared tables are not copied.
+async fn copied_column_id(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    column_id: i64,
+) -> Result<i64, Status> {
+    let (table, global, physical) = sqlx::query_as::<_, (String, bool, String)>(
+        "SELECT t.table_name, t.is_global, c.physical_name FROM table_definition_columns c
+         JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.id = $1",
+    ).bind(column_id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+    if global {
+        return Ok(column_id);
+    }
+    let table_id = copied_table_id(tx, schema_id, &table).await?;
+    find_column_id(tx, table_id, &physical).await
+}
+
+pub(super) async fn copied_table_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     name: &str,

@@ -295,30 +295,13 @@ pub async fn list_document_template_field_bindings(
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
     let mut bindings = Vec::with_capacity(rows.len());
-    let origin = if super::repo::saved_attachment(&mut tx, context.schema_id, version).await?.is_some() {
-        super::repo::PathStart::LinkedColumn
-    } else {
-        super::repo::PathStart::ExplicitMapping
-    };
+    let routes = super::repo::source_routes(&mut tx, context.schema_id, version).await?;
     for row in rows {
         let field_path: String = row.field_path;
         let collection_path = common::typst_contract::collection_paths(&field_path)?
             .pop()
             .unwrap_or_default();
-        let mut source_tables = Vec::new();
-        let mut broken = false;
-        if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
-            let first = super::repo::SourceColumn { table, column };
-            match super::repo::linked_path(&mut tx, context.schema_id, &field_path, first, origin).await {
-                Ok(route) => source_tables.extend(route.iter().map(|source| source.table)),
-                // One template that lost a column must not hide all the others.
-                Err(error) if error.code() == tonic::Code::InvalidArgument => {
-                    source_tables.push(table);
-                    broken = true;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
+        let route = routes.get(&field_path);
         bindings.push(DocumentTemplateFieldBindingRow {
             field_path,
             collection_path,
@@ -327,8 +310,9 @@ pub async fn list_document_template_field_bindings(
             source_column_name: row.source_column,
             source_profile_name: row.source_profile,
             source_table_definition_id: row.source_table_definition_id,
-            source_tables,
-            broken,
+            source_tables: route.map(|route| route.columns.iter().map(|source| source.table).collect()).unwrap_or_default(),
+            // One template that lost a column must not hide all the others.
+            broken: route.is_some_and(|route| route.lost),
         });
     }
     tx.commit().await?;

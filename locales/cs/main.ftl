@@ -642,6 +642,7 @@ server-document-input-link = Pole { $field } je propojení, proto by dokument uk
 server-document-list-link = Pro seznam { $list } vyberte v tabulce { $table } sloupec s odkazem na nadřazený záznam. Sloupec { $column } nelze použít.
 server-document-column-in-use = Sloupec { $column } používá šablona dokumentu { $template } v profilu { $profile }, v současném nebo starším textu. Před odstraněním sloupce šablonu odpojte.
 server-document-lost-column = Šablona dokumentu { $template } přišla o sloupec, který potřebuje { $field }. Šablonu odpojte a připojte ji znovu.
+server-document-lost-source = Šablona dokumentu { $template } přišla o sloupec, který potřebuje { $field }.
 server-document-collection-limit = Seznam { $collection } překračuje limit { $limit } řádků na jeden nadřazený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chybí v tabulce s ID { $table }.
 server-document-link-required = Pro vytvoření dokumentu potřebuje záznam { $record } propojení ve sloupci { $column }.
