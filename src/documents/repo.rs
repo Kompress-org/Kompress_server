@@ -56,6 +56,15 @@ pub struct DocumentDataSnapshotRow {
     pub finalized_at: Option<Timestamp>,
 }
 
+impl DocumentDataSnapshotRow {
+    /// Earlier drafts of an issue are history and no longer need their template.
+    pub fn is_working_draft(&self) -> bool {
+        self.state == DocumentState::Draft && !self.history.iter().any(|edition| {
+            edition.finalized && (edition.first_revision..=edition.last_revision).contains(&self.version_number)
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FinalizeDocumentInput {
     pub profile_name: String,
@@ -580,7 +589,7 @@ pub async fn get_latest_snapshot_for_run(
     get_snapshot_version_for_run(db, profile, run, None).await
 }
 
-pub(super) async fn detached_issue(
+pub(super) async fn last_issue(
     db: &PgPool,
     profile: &str,
     run: i64,
@@ -588,12 +597,6 @@ pub(super) async fn detached_issue(
     let Some(mut issue) = get_latest_snapshot_for_run(db, profile, run).await?
         .filter(|snapshot| snapshot.state == DocumentState::Finalized)
     else { return Ok(None) };
-    let bound: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
-    ).bind(issue.schema_id).bind(issue.template_version_id).fetch_one(db).await?;
-    if bound {
-        return Ok(None);
-    }
     issue.history.retain(|edition| edition.finalized);
     Ok(Some(issue))
 }

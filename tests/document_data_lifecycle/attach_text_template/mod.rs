@@ -493,9 +493,11 @@ const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items 
 async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_again() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
-    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    let order = f.insert("Zakazka", &[("Number", text("2507"))]).await;
     let template = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let draft = f.open(&template, order).await.unwrap();
+    edit_source(&f.db, &draft.source_records[0], "Number", "2508").await;
     let first = f.open(&template, order).await.unwrap();
     f.issue(&first).await.unwrap();
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
@@ -511,6 +513,16 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     assert_eq!(opened.state(), docs::DocumentState::Finalized);
     let printed = service.get_document_output(f.request(revision.clone())).await.unwrap().into_inner();
     assert_eq!(printed.content, b"2508");
+    let earlier = service.get_document_version(f.request(docs::GetDocumentVersionRequest {
+        profile_name: f.profile.clone(), document_id: draft.document_id, version_number: draft.version_number,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(earlier.state(), docs::DocumentState::Draft);
+    assert!(earlier.data_json.contains("2507"));
+    let text_of_draft = service.get_document_template_version(f.request(docs::GetDocumentTemplateVersionRequest {
+        profile_name: f.profile.clone(), document_id: draft.document_id,
+        version_number: draft.version_number, template_version_id: draft.template_version_id,
+    })).await.unwrap().into_inner().template_version;
+    assert!(text_of_draft.is_some());
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
     let next = f.insert("Zakazka", &[("Number", text("2509"))]).await;
     let preview = f.open(&template, next).await.unwrap();
@@ -713,6 +725,46 @@ async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprin
             ("Zakazka.Customer.Country.Code", "Short"), ("Zakazka.Number", "Label"), ("items[].Tovar.Name", "Goods"),
         ].map(|(field, column)| (field.to_owned(), column.to_owned())));
     }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
+    let f = Fixture::new().await;
+    f.table("Country", &[("Code", Text)]).await;
+    f.table("Buyer", &[("Name", Text), ("Country", Link("Country".into()))]).await;
+    f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
+    let first = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    let second = f.insert("Zakazka", &[("Number", text("2509"))]).await;
+    let invoice = f.template("invoice", "{{ Zakazka.Number }}{{ Zakazka.Customer.Country.Code }}", vec![]).await;
+    let label = f.template("label", "{{ Zakazka.Number }}", vec![]).await;
+    for template in [&invoice, &label] {
+        apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    }
+    let issued = f.open(&invoice, first).await.unwrap();
+    f.issue(&issued).await.unwrap();
+    f.open(&invoice, second).await.unwrap();
+    let other = f.open(&label, second).await.unwrap();
+
+    // Removing a used column is refused, so make its catalogue entry disappear directly.
+    sqlx::query("UPDATE doc_bindings SET later_column_ids = '{0}' WHERE field_path = 'Zakazka.Customer.Country.Code'")
+        .execute(&f.db).await.unwrap();
+    let error = f.open(&invoice, second).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-lost-column");
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let mut listed = service.get_documents(f.request(docs::GetDocumentsRequest {
+        profile_name: f.profile.clone(), ..Default::default()
+    })).await.unwrap().into_inner().documents.iter().map(|document| document.document_id).collect::<Vec<_>>();
+    listed.sort();
+    assert_eq!(listed, [issued.document_id, other.document_id]);
+    let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
+        revision: Some(docs::DocumentRevisionRequest {
+            profile_name: f.profile.clone(), document_id: issued.document_id, expected_version_number: issued.version_number,
+        }),
+        apply_template_version_id: None,
+    })).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    assert_eq!(f.output(&issued).await, b"2508");
 }
 
 #[tokio::test]

@@ -228,10 +228,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         match self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, apply_template_version_id).await {
             Ok(_) => {}
-            // Opening an issue also asks for a possible working draft. Once detached,
-            // even a pending draft has no live inputs. Keep the last issued edition.
+            // Opening an issue also asks for a possible working draft. Once detached or
+            // without one of its columns, a template has no live inputs. Keep the last issued edition.
             Err(error) if apply_template_version_id.is_none() && error.code() == tonic::Code::FailedPrecondition => {
-                let Some(issue) = repo::detached_issue(&self.db_pool, &request.profile_name, request.document_id)
+                let Some(issue) = repo::last_issue(&self.db_pool, &request.profile_name, request.document_id)
                     .await.map_err(repo::status)? else { return Err(error) };
                 let document = self.visible_document(&role, &request.profile_name, Some(issue)).await?;
                 return Ok(Response::new(GetDocumentResponse { document }));
@@ -332,7 +332,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
                     None => {
                         let readable = match self.require_attachment_sources(&role, &snapshot, version).await {
                             Ok(()) => true,
-                            Err(error) if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition) => false,
+                            // One template that cannot be read must not hide the other documents.
+                            Err(error) if matches!(
+                                error.code(),
+                                tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition | tonic::Code::InvalidArgument | tonic::Code::NotFound
+                            ) => false,
                             Err(error) => return Err(error),
                         };
                         readable_drafts.insert(version, readable);
@@ -418,7 +422,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             if snapshot.template_version_id == request.template_version_id
                 && may_read_sources(&self.db_pool, &role, &snapshot.source_records).await?
             {
-                if snapshot.state == repo::DocumentState::Draft {
+                if snapshot.is_working_draft() {
                     self.require_attachment_sources(&role, &snapshot, snapshot.template_version_id).await?;
                 }
                 version = templates::get_document_template_version(
@@ -485,7 +489,7 @@ impl DocumentDataServiceImpl {
                 "server-1888a4035671",
             ));
         }
-        if snapshot.state == repo::DocumentState::Draft {
+        if snapshot.is_working_draft() {
             self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
         }
         Ok(snapshot)
@@ -501,7 +505,7 @@ impl DocumentDataServiceImpl {
             Some(snapshot)
                 if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? =>
             {
-                if snapshot.state == repo::DocumentState::Draft {
+                if snapshot.is_working_draft() {
                     self.require_attachment_sources(role, &snapshot, snapshot.template_version_id).await?;
                 }
                 let archived = self
