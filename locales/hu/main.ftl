@@ -2612,7 +2612,8 @@ server-cell-money-currency = A(z) „{ $v0 }” oszlop pénzértékének pénzne
 
 server-company-directory-immutable = A nyilvántartási cégek pillanatképei és forrásazonosítói nem szerkeszthetők
 server-company-directory-invalid-status = Érvénytelen cégállapot
-server-program-options = A(z) „{ $table }.{ $column }” oszlop választható értékeit a Kompress kezeli. A sablonban törölje ezt az oszlopot az option_aliases részből és az allowed_values mezőt az oszlop érvényesítési módosításai közül.
+server-program-options = A(z) „{ $table }.{ $column }” oszlop választható értékeit a Kompress kezeli, ezért nem módosíthatók.
+server-blueprint-program-options = A(z) „{ $table }.{ $column }” oszlop választható értékeit a Kompress kezeli. A sablonban törölje ezt az oszlopot az option_aliases részből és az allowed_values mezőt az oszlop érvényesítési módosításai közül.
 server-company-source-invalid = Válasszon érvényes cégforrást
 server-company-source-mismatch = A kapcsolt cég nem a kiválasztott forráshoz tartozik
 server-company-source-disabled = A kiválasztott cégforrás szolgáltatói modulja nincs engedélyezve ebben a profilban

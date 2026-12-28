@@ -2612,7 +2612,8 @@ server-cell-money-currency = Peňažná hodnota pre stĺpec „{ $v0 }“ musí 
 
 server-company-directory-immutable = Snímky registrových firiem a identity zdrojov nemožno upravovať
 server-company-directory-invalid-status = Neplatný stav firmy
-server-program-options = Možnosti stĺpca „{ $table }.{ $column }“ spravuje Kompress. V šablóne odstráňte tento stĺpec z option_aliases a položku allowed_values zo zmien jeho validácie.
+server-program-options = Možnosti stĺpca „{ $table }.{ $column }“ spravuje Kompress, preto sa nedajú zmeniť.
+server-blueprint-program-options = Možnosti stĺpca „{ $table }.{ $column }“ spravuje Kompress. V šablóne odstráňte tento stĺpec z option_aliases a položku allowed_values zo zmien jeho validácie.
 server-company-source-invalid = Vyberte platný zdroj firmy
 server-company-source-mismatch = Prepojená firma nepatrí do vybraného zdroja
 server-company-source-disabled = Modul poskytovateľa vybraného zdroja firiem nie je v tomto profile zapnutý

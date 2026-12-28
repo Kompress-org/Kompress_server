@@ -1346,6 +1346,7 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
     let error = lock(Some(validation::AllowedValues { values: vec![labels[0].into()], allow_empty: true, case_insensitive: false }))
         .await.unwrap_err();
     assert!(error.message().contains("notes.Register"));
+    assert!(!error.message().contains("blueprint"));
     lock(None).await.unwrap();
     let rules = service.get_table_validation(request(actor, validation::GetTableValidationRequest {
         profile_name: "first".into(), table_name: "notes".into(),

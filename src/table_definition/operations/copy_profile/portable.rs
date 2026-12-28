@@ -574,7 +574,7 @@ fn validate_option_settings(table: &TableDeclaration, name: &str, field_type: &F
             canonical_alias(&rule.column) == key && rule.changes.contains_key("allowed_values")
         })
     {
-        crate::catalog::shared::option_aliases::require_editable_options(field_type, &table.name, name)?;
+        crate::catalog::shared::option_aliases::require_declarable_options(field_type, &table.name, name)?;
     }
     Ok(())
 }

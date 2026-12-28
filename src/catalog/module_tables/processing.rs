@@ -1276,7 +1276,7 @@ pub(crate) async fn restore_validation_changes(
     let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(crate::error::internal)?;
     if validation.changes.contains_key("allowed_values") {
-        crate::catalog::shared::option_aliases::require_editable_options(
+        crate::catalog::shared::option_aliases::require_declarable_options(
             &field_type, &row.table_name, &validation.column,
         )?;
     }

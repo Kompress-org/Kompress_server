@@ -2612,7 +2612,8 @@ server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but 
 
 server-company-directory-immutable = Registry company snapshots and source identities cannot be edited
 server-company-directory-invalid-status = Invalid company status
-server-program-options = Kompress manages the choices for '{ $table }.{ $column }'. In a blueprint, remove this column from option_aliases and remove allowed_values from its validation changes.
+server-program-options = Kompress manages the choices for '{ $table }.{ $column }', so they cannot be changed.
+server-blueprint-program-options = Kompress manages the choices for '{ $table }.{ $column }'. In a blueprint, remove this column from option_aliases and remove allowed_values from its validation changes.
 server-company-source-invalid = Choose a valid company source
 server-company-source-mismatch = The linked company does not belong to the selected source
 server-company-source-disabled = The provider module for the selected company source is not enabled in this profile

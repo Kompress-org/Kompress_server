@@ -45,10 +45,19 @@ pub(crate) fn resolve_program_cell(field_type: &FieldType, cell: &mut Cell) {
 }
 
 pub(crate) fn require_editable_options(field_type: &FieldType, table: &str, column: &str) -> Result<(), Status> {
+    refuse_program_options(field_type, table, column, "server-program-options")
+}
+
+/// The same refusal for a blueprint, naming what to take out of the file.
+pub(crate) fn require_declarable_options(field_type: &FieldType, table: &str, column: &str) -> Result<(), Status> {
+    refuse_program_options(field_type, table, column, "server-blueprint-program-options")
+}
+
+fn refuse_program_options(field_type: &FieldType, table: &str, column: &str, message: &'static str) -> Result<(), Status> {
     if program_options(field_type).is_some() {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
-            "server-program-options",
+            message,
             &[("table", table.to_owned()), ("column", column.to_owned())],
         ));
     }
