@@ -296,7 +296,8 @@ impl Sandbox<'_> {
             profile_name: PROFILE.into(), channel: sent.channel.into(), record_id,
         }, Some(self.actor), self.date).await.unwrap();
         assert_eq!(check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Frozen);
-        assert!(check.can_send);
+        // The sandbox already has this number, so only a new one could go out.
+        assert!(check.already_sent && !check.can_send);
         let tracking = saved[0].tracking.as_ref().unwrap();
         match expected {
             Outcome::Delivered => assert_eq!(tracking.transfer(), api::TransferStatus::Sent),

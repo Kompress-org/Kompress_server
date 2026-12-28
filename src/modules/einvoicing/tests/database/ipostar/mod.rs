@@ -26,6 +26,7 @@ macro_rules! report_line {
 mod report;
 mod compare;
 mod invoices;
+mod keys;
 mod network;
 mod receiving;
 
@@ -530,6 +531,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         let reserve = || storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: id,
             xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
@@ -664,6 +666,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
         follows: false,
         sandbox: false,
+        number: "",
         schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
         source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,

@@ -3273,6 +3273,7 @@ server-postman-why-limit = Too many requests were made in a short time.
 server-postman-why-validator = iPoštár could not check the invoice right now.
 server-postman-why-first = iPoštár is still working on the first submission.
 server-postman-why-other = iPoštár could not match this submission with the earlier one.
+server-invoice-tested-number = This invoice was already sent in the sandbox. To send it there again, give it a new number.
 server-invoice-own-address = Your company has no electronic address on this invoice. Fill in its DIČ in { $table }, then check again.
 server-invoice-own-scheme = The electronic address of your company is incomplete. Check its DIČ and country in { $table }, then check again.
 server-invoice-customer-address = { $name } has no electronic address on this invoice. Fill in their DIČ in { $table }, then check again.

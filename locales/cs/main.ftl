@@ -3273,6 +3273,7 @@ server-postman-why-limit = V krátké době bylo příliš mnoho požadavků.
 server-postman-why-validator = iPoštár právě nedokázal fakturu ověřit.
 server-postman-why-first = iPoštár ještě zpracovává první odeslání.
 server-postman-why-other = iPoštár nedokázal přiřadit toto odeslání k předchozímu.
+server-invoice-tested-number = Tato faktura již byla odeslána v testovacím prostředí. Chcete-li ji tam odeslat znovu, přidělte jí nové číslo.
 server-invoice-own-address = Vaše firma nemá na této faktuře elektronickou adresu. Doplňte její DIČ v tabulce { $table } a zkontrolujte fakturu znovu.
 server-invoice-own-scheme = Elektronická adresa vaší firmy není úplná. Zkontrolujte její DIČ a stát v tabulce { $table } a zkontrolujte fakturu znovu.
 server-invoice-customer-address = { $name } nemá na této faktuře elektronickou adresu. Doplňte DIČ firmy v tabulce { $table } a zkontrolujte fakturu znovu.

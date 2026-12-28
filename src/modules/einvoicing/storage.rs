@@ -741,6 +741,7 @@ pub(crate) struct BeginDelivery<'a> {
     pub table_id: i64,
     pub source_table_ids: &'a [i64],
     pub record_id: i64,
+    pub number: &'a str,
     pub xml: &'a str,
     pub document_sha256: &'a str,
     pub request_sha256: &'a str,
@@ -977,6 +978,7 @@ pub(crate) async fn begin_delivery(
     .bind(key)
     .bind(serde_json::json!({
         "channel": delivery.channel.name,
+        "number": delivery.number,
         "format": delivery.layout.format,
         "mapping": delivery.layout.mapping,
         "draft_kinds": draft_kinds,
@@ -1158,6 +1160,8 @@ pub(super) async fn settle_submission(
 pub(super) enum StandaloneDispatch {
     Ready,
     Accepted,
+    /// The sandbox already has this invoice under the same number.
+    Tested,
     Unresolved,
 }
 
@@ -1180,17 +1184,22 @@ pub(super) async fn accepted(
 
 /// iPoštár retry uses the XML itself as the request body. The reservation
 /// checks the same route, digests and deadline again before claiming its key.
+/// Everything else that was handed over, accepted or is uncertain keeps the
+/// invoice from a second key. Only a clear refusal frees it.
 pub(super) async fn standalone_dispatch(
     connection: &mut PgConnection,
     schema_id: i64,
     channel: &Channel,
     record_id: i64,
+    number: &str,
     xml: &str,
 ) -> Result<StandaloneDispatch, Status> {
     let retry_digest = (channel.protocol == Protocol::Ipostar)
         .then(|| crate::digest::sha256_hex(xml.as_bytes()));
-    let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(
+    let (accepted, tested, unresolved) = sqlx::query_as::<_, (bool, bool, bool)>(
         "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
+                COALESCE(bool_or(status = 'tested' AND (route->>'number' = $9) IS NOT FALSE
+                    AND (SELECT sandbox FROM einvoicing_channels WHERE id = $2)), FALSE),
                 COALESCE(bool_or(status IN ('pending', 'submitted', 'unconfirmed') OR
                     (status = 'failed' AND (
                         channel_id = $2 AND document_sha256 = $5 AND request_sha256 = $5
@@ -1204,11 +1213,14 @@ pub(super) async fn standalone_dispatch(
     )
     .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
     .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
+    .bind(number)
     .fetch_one(connection).await.map_err(crate::error::internal)?;
     Ok(if unresolved {
         StandaloneDispatch::Unresolved
     } else if accepted {
         StandaloneDispatch::Accepted
+    } else if tested {
+        StandaloneDispatch::Tested
     } else {
         StandaloneDispatch::Ready
     })

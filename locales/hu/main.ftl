@@ -3273,6 +3273,7 @@ server-postman-why-limit = Rövid idő alatt túl sok kérés érkezett.
 server-postman-why-validator = Az iPoštár most nem tudta ellenőrizni a számlát.
 server-postman-why-first = Az iPoštár még az első küldést dolgozza fel.
 server-postman-why-other = Az iPoštár nem tudta ezt a küldést az előzőhöz kapcsolni.
+server-invoice-tested-number = Ezt a számlát már elküldték a tesztkörnyezetben. Ha ott újra el szeretné küldeni, adjon neki új számot.
 server-invoice-own-address = Az Ön cégének nincs elektronikus címe ezen a számlán. Adja meg a DIČ számát a(z) { $table } táblában, majd ellenőrizze újra a számlát.
 server-invoice-own-scheme = Az Ön cégének elektronikus címe hiányos. Ellenőrizze a DIČ számát és az országát a(z) { $table } táblában, majd ellenőrizze újra a számlát.
 server-invoice-customer-address = { $name } cégnek nincs elektronikus címe ezen a számlán. Adja meg a DIČ számát a(z) { $table } táblában, majd ellenőrizze újra a számlát.

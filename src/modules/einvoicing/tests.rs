@@ -1427,6 +1427,7 @@ pub(super) mod database {
         let attempt = || storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1444,13 +1445,13 @@ pub(super) mod database {
         let retry = preview().await.unwrap();
         assert!(retry.can_send && !retry.already_sent);
         assert_eq!(
-            storage::standalone_dispatch(&mut connection, schema_id, &channel, record_id, "changed").await.unwrap(),
+            storage::standalone_dispatch(&mut connection, schema_id, &channel, record_id, "", "changed").await.unwrap(),
             storage::StandaloneDispatch::Unresolved
         );
         let mut other = channel.clone();
         other.participant_id = "0245:1111111111".into();
         assert_eq!(
-            storage::standalone_dispatch(&mut connection, schema_id, &other, record_id, &ready.xml).await.unwrap(),
+            storage::standalone_dispatch(&mut connection, schema_id, &other, record_id, "", &ready.xml).await.unwrap(),
             storage::StandaloneDispatch::Unresolved
         );
         let second = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -1531,6 +1532,7 @@ pub(super) mod database {
         let attempt = || storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &saved, layout: saved.primary_layout(), schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1806,6 +1808,7 @@ pub(super) mod database {
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1843,6 +1846,7 @@ pub(super) mod database {
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1876,6 +1880,7 @@ pub(super) mod database {
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -2098,6 +2103,7 @@ pub(super) mod database {
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -3226,6 +3232,7 @@ pub(super) mod database {
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
             follows: false,
             sandbox: false,
+            number: "",
             schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
         }).await.unwrap().unwrap();
@@ -3847,6 +3854,7 @@ pub(super) mod database {
             storage::BeginDelivery {
                 follows: false,
                 sandbox: false,
+                number: "",
                 channel: &channel, layout: channel.primary_layout(),
                 schema_id,
                 table_id: channel.table_id,

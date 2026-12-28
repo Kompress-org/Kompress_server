@@ -314,6 +314,7 @@ struct Prepared {
     table_id: i64,
     source_table_ids: Vec<i64>,
     record_id: i64,
+    number: String,
     xml: String,
     checked: Checked,
     peppol_billing: bool,
@@ -348,6 +349,7 @@ impl Prepared {
             table_id: self.table_id,
             source_table_ids: &self.source_table_ids,
             request_sha256,
+            number: &self.number,
             xml: &self.xml,
             document_sha256,
         }).await
@@ -451,9 +453,16 @@ async fn prepare(
     }
     checked.issues.extend(selection_issue);
     delivery_readiness(&channel, &mut checked, Severity::Error);
-    let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
-    if dispatch == StandaloneDispatch::Unresolved {
-        checked.issues.push(unresolved_delivery(&channel));
+    let number = super::ubl::Node(&document).value("ID").unwrap_or_default().to_string();
+    let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &number, &xml).await?;
+    match dispatch {
+        StandaloneDispatch::Unresolved => checked.issues.push(unresolved_delivery(&channel)),
+        StandaloneDispatch::Tested => checked.issues.push(Issue {
+            severity: Severity::Error,
+            path: channel.name.clone(),
+            message: crate::i18n::text("server-invoice-tested-number"),
+        }),
+        StandaloneDispatch::Ready | StandaloneDispatch::Accepted => {}
     }
     Ok(Prepared {
         follows,
@@ -463,6 +472,7 @@ async fn prepare(
         table_id,
         source_table_ids,
         record_id,
+        number,
         xml,
         checked,
         peppol_billing: super::presets::is_peppol_billing(&document),
