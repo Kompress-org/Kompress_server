@@ -181,6 +181,19 @@ impl Journal {
                 entry.answer.status == AnswerStatus::Rejected
                     && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued)
             })
+            || self.decided_here().is_some_and(|entry| entry.answer.status == AnswerStatus::Rejected)
+    }
+
+    /// An account without approvals has no other record of a decision than the
+    /// answer to the supplier. One the supplier can not get still counts here,
+    /// with its person and time. Nobody else knows it, so the newest one holds.
+    fn decided_here(&self) -> Option<&Entry> {
+        use AnswerDelivery::{NotPeppol, NotSupported, Queued};
+        if self.decision.approval.is_some() {
+            return None;
+        }
+        self.entries.iter().rev()
+            .find(|entry| entry.communicated() || matches!(entry.receipt.delivery, Queued | NotSupported | NotPeppol))
     }
 }
 

@@ -208,6 +208,35 @@ fn queued_rejection_warns_before_allow_without_claiming_dispatch() {
 }
 
 #[test]
+fn without_an_approval_the_newest_undeliverable_answer_is_the_decision() {
+    let person = Uuid::new_v4();
+    let answered = |journal: &mut Journal, answer: Answer, delivery| {
+        let attempt = journal.reserve(person, answer);
+        assert!(journal.finish(attempt, Outcome { decision: None, receipt: Receipt::new(delivery) }));
+    };
+    let rejection = || Answer { reason_code: Some(AnswerReason::Price), ..draft(Rejected) };
+    for delivery in [AnswerDelivery::NotSupported, AnswerDelivery::NotPeppol] {
+        let mut journal = Journal::default();
+        answered(&mut journal, rejection(), delivery);
+        // Who and when stay with it.
+        assert_eq!(journal.entries[0].actor, Some(person));
+        assert!(journal.rejected());
+        // The supplier knows nothing, so the person can still change it.
+        assert!(journal.allows(Accepted));
+        answered(&mut journal, draft(Accepted), delivery);
+        assert!(!journal.rejected());
+        answered(&mut journal, rejection(), delivery);
+        assert!(journal.rejected());
+        // The postman's own approval is the decision where there is one.
+        journal.decision.approval = Some(Approval::Pending);
+        assert!(!journal.rejected());
+    }
+    let mut failed = Journal::default();
+    answered(&mut failed, rejection(), AnswerDelivery::Failed);
+    assert!(!failed.rejected());
+}
+
+#[test]
 fn saved_rejection_is_distinct_from_an_unsupported_supplier() {
     let mut journal = Journal::default();
     let attempt = journal.reserve(

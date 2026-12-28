@@ -36,7 +36,7 @@ Search finds a part of the supplier’s name, the number or the sender’s parti
 
 - **To import** holds what still waits in the review of at least one of the connections for received documents, by the same rule and with the same rights as the review itself. Each document is counted once. Rejected documents are left out.
 - **To approve** holds finished documents whose newest decision is still open.
-- **Rejected** holds documents rejected by the decision or by an answer to the supplier.
+- **Rejected** holds documents rejected by the decision or by an answer to the supplier. If your iPoštár account does not use approvals and the supplier can not receive answers, the newest answer you chose is kept in Kompress with the person and the time, and it counts.
 - **Problems** holds documents that were not fetched, not finished or not taken by the received tables.
 
 A document can be in more than one view. For example, an invoice the received tables refused can still wait for approval.

@@ -16,12 +16,17 @@ pub(in crate::modules::einvoicing) const DECISION: &str = "COALESCE(CASE
          WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 WHEN 'rejected' THEN 3 END
     END, 0)";
 
-/// Rejected by the decision, or by an answer that went out or waits to.
+/// Rejected by the decision, or by an answer that went out or waits to. Without
+/// an approval at the postman also by the newest answer nobody could deliver.
 pub(in crate::modules::einvoicing) fn rejected() -> String {
     format!(
         r#"({DECISION} = {} OR COALESCE(jsonb_path_exists(answers.journal, '$.entries[*] ?
             (@.answer.status == "RE" && (@.receipt.delivery == "SENT" || @.receipt.delivery == "SANDBOX"
-                || @.receipt.delivery == "QUEUED"))'), FALSE))"#,
+                || @.receipt.delivery == "QUEUED"))'), FALSE)
+            OR ({DECISION} = 0 AND COALESCE(jsonb_path_query_array(answers.journal, '$.entries[*] ?
+                (@.receipt.delivery == "SENT" || @.receipt.delivery == "SANDBOX" || @.receipt.delivery == "QUEUED"
+                    || @.receipt.delivery == "NOT_SUPPORTED" || @.receipt.delivery == "NOT_PEPPOL")')
+                -> -1 #>> '{{answer,status}}' = 'RE', FALSE)))"#,
         ProviderApproval::Rejected as i32,
     )
 }
@@ -79,16 +84,23 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         AnswerDelivery::Queued,
         AnswerDelivery::Failed,
         AnswerDelivery::Unknown,
+        AnswerDelivery::NotSupported,
+        AnswerDelivery::NotPeppol,
+        AnswerDelivery::NotSent,
     ] {
         for status in [AnswerStatus::Rejected, AnswerStatus::Accepted] {
-            let entries = vec![
-                entry(AnswerStatus::Received, AnswerDelivery::Sent),
-                entry(status, delivery),
-            ];
-            journals.push(Some(Journal {
-                entries,
-                ..Default::default()
-            }));
+            let first = entry(AnswerStatus::Received, AnswerDelivery::Sent);
+            let undelivered = entry(AnswerStatus::Rejected, AnswerDelivery::NotSupported);
+            for entries in [
+                vec![first, entry(status, delivery)],
+                vec![undelivered.clone(), entry(status, delivery)],
+                vec![entry(status, delivery), undelivered],
+            ] {
+                journals.push(Some(Journal {
+                    entries,
+                    ..Default::default()
+                }));
+            }
         }
     }
     let sql = format!(
