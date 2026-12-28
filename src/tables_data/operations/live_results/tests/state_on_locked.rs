@@ -237,7 +237,7 @@ async fn a_locked_line_follows_its_first_invoice_and_its_removal(pool: sqlx::PgP
         .try_update("invoicing", second, vec![("letter", text("fs"))])
         .await
         .unwrap_err();
-    refused(error, "server-row-lock-sealed");
+    refused(error, "server-record-closed");
     assert_eq!(f.revision("invoicing", second).await, revision);
     assert_eq!(f.read("invoicing", second, "letter").await, "k");
     assert_eq!(f.read("lines", line, "state").await, "k");

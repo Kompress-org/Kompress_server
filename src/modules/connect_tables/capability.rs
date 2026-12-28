@@ -120,6 +120,14 @@ impl Capability for ConnectTablesCapability {
         }
     }
 
+    async fn column_lock_inputs(
+        &self,
+        db: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        super::review::lock_inputs(db, lock).await
+    }
+
     async fn record_inputs(
         &self,
         db: &mut PgConnection,
@@ -143,6 +151,15 @@ impl Capability for ConnectTablesCapability {
                ))",
         )
         .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
+    }
+
+    async fn made_rows(
+        &self,
+        db: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> Result<crate::capabilities::contracts::MadeRows, Status> {
+        super::review::made_rows(db, table, rows).await
     }
 
     fn record_event(

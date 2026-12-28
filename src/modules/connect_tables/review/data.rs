@@ -55,7 +55,7 @@ impl Relation {
                 let value = row.cells.get(&c.id)?;
                 (!value.is_empty() && c.generated_role.is_none()).then(|| api::Field {
                     name: c.display_name.clone(),
-                    value: Some(value.to_proto()),
+                    value: Some(c.preview_value(value)),
                 })
             })
             .collect()

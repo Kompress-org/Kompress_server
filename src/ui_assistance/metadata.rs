@@ -174,25 +174,13 @@ pub(super) async fn validation(
     let Some(table) = ctx.table(table) else {
         return Ok(output);
     };
-    let rows = sqlx::query!(
-        "SELECT column_meta.display_name, validation.config, validation.locked
-         FROM table_validation_rules validation
-         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = validation.table_def_id
-           AND column_meta.physical_name = validation.data_key
-         WHERE validation.table_def_id = $1 ORDER BY column_meta.ordinal",
-        table.id,
-    ).fetch_all(pool).await.map_err(internal)?;
+    let rows = crate::table_validation::repo::get_validations(pool, table.id).await.map_err(internal)?;
     for row in rows {
-        let name = row.display_name;
-        if column.is_some_and(|c| *c != UserText::new(&name)) {
+        if column.is_some_and(|c| *c != UserText::new(&row.display_name)) {
             continue;
         }
-        let value =
-            crate::table_validation::config::deserialize_field_validation(name.clone(), row.config)
-                .map_err(internal)?;
-        output
-            .rules
-            .extend(projections::validation(&name, &value, row.locked));
+        let value = row.validation().map_err(internal)?;
+        output.rules.extend(projections::validation(&value.data_key, &value, value.locked));
     }
     Ok(output)
 }

@@ -266,7 +266,7 @@ async fn execute_copy_profile(
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
-        copy_column_option_aliases(tx, table.id, target_table_id).await?;
+        copy_column_option_aliases(tx, table.id, target_table_id, &columns).await?;
         let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table.id).await?;
         create_physical_table(
             tx,
@@ -835,7 +835,12 @@ async fn copy_column_option_aliases(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     target_table_id: i64,
+    columns: &[ColumnMapping],
 ) -> Result<(), Status> {
+    let editable = columns.iter()
+        .filter(|column| crate::column_types::registry::program_options(&column.field_type).is_none())
+        .map(|column| column.physical_name.clone())
+        .collect::<Vec<_>>();
     sqlx::query!(
         r#"INSERT INTO column_option_value_aliases
                (column_id, canonical_value, display_alias, canonical_display_alias)
@@ -846,9 +851,10 @@ async fn copy_column_option_aliases(
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = $2
             AND target_column.physical_name = source_column.physical_name
-           WHERE source_column.table_definition_id = $1"#,
+           WHERE source_column.table_definition_id = $1 AND source_column.physical_name = ANY($3)"#,
         source_table_id,
         target_table_id,
+        &editable,
     )
     .execute(&mut **tx)
     .await
@@ -921,7 +927,6 @@ fn managed_columns(
                 generated_role: column.generated_role.clone(),
                 hidden_from_forms: column.hidden_from_forms,
                 invoice_template_managed: column.invoice_template_managed,
-                option_aliases: Vec::new(),
             },
         )
         .collect()

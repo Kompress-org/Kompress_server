@@ -58,6 +58,8 @@ async fn delete_table_data_attempt(
 
 pub(crate) enum DeletePurpose {
     Ordinary,
+    /// Can leave the row where it is. By then its owner can be saved already, so the
+    /// caller deletes inside a savepoint and rolls that back when the row stays.
     IfUnused,
     Restore,
 }
@@ -201,6 +203,30 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
+    // As with an edit, the owner is saved before a connection changes anything of it.
+    // That can save this row too and move it to its next version. Whether others still
+    // use the row is decided below by the version found above.
+    let mut live = (current_revision, current_version);
+    if let Some(owners) = crate::tables_data::row_locks::guard_stored_owners(
+        &mut tx,
+        &source,
+        resolved.table_definition_id,
+        &lifecycle,
+        request.record_id,
+    )
+    .await?
+    {
+        super::owned_history::before_change(
+            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
+        ).await?;
+        live = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT row_revision, {version} FROM {qualified_table} WHERE id = $1 AND {scope}"
+        )))
+        .bind(request.record_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
@@ -213,11 +239,10 @@ async fn delete_table_data_attempt_with_transaction(
         &mut transaction, resolved.table_definition_id, request.record_id, event,
     ).await?;
     let mut tx = transaction.as_mut();
-    let owners = crate::tables_data::row_locks::guard_owner_on_delete(
+    crate::tables_data::row_locks::guard_owner_on_delete(
         &mut tx,
         &source,
         resolved.table_definition_id,
-        &lifecycle,
         request.record_id,
     )
     .await?;
@@ -231,7 +256,9 @@ async fn delete_table_data_attempt_with_transaction(
             &mut tx, &resolved, request.record_id, actor_id,
         ).await?);
     }
-    if super::row_versioning::row_version_has_references(
+    let kept = super::row_versioning::row_version_is_kept(&mut tx, &resolved, request.record_id, live.1).await?;
+    let managed = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
+    if (kept && !managed) || super::row_versioning::row_version_has_references(
         &mut tx,
         &resolved,
         request.record_id,
@@ -247,6 +274,14 @@ async fn delete_table_data_attempt_with_transaction(
             "server-4b2d8d0941a7",
         ));
     }
+    if kept {
+        // No record uses the row any more, only saved versions still show it.
+        // They read it as it is now, so that is saved before the row goes.
+        let saved = Box::pin(super::row_versioning::save_row_version_in_tx(
+            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
+        )).await?;
+        live = (saved.row_revision, saved.current_version);
+    }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
             schema_id: resolved.schema_id,
@@ -258,7 +293,7 @@ async fn delete_table_data_attempt_with_transaction(
         mutation: crate::capabilities::RowMutation::Delete,
         result_refresh: false,
         record_id: Some(request.record_id),
-        revision: current_revision,
+        revision: live.0,
         actor_id,
         previous: None,
         changes: None,
@@ -273,19 +308,13 @@ async fn delete_table_data_attempt_with_transaction(
         .await?;
 
     #[cfg(feature = "custom_eshop")]
-    if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+    if managed
         && crate::modules::eshop::shared_revision(
-            &mut tx, resolved.table_definition_id, request.record_id, current_revision, current_version,
+            &mut tx, resolved.table_definition_id, request.record_id, live.0, live.1,
         ).await?
     {
         super::row_versioning::save_row_version_in_tx(
             &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-    }
-
-    if let Some(owners) = owners {
-        super::owned_history::before_change(
-            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
         ).await?;
     }
 

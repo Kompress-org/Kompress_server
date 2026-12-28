@@ -204,6 +204,7 @@ pub(crate) async fn store_field_validation(
             }
         }
     }
+    super::config::omit_program_options(&field_type, &mut validation);
     let config = serialize_field_validation(&validation)?;
     let changed = old
         .as_ref()
@@ -304,9 +305,22 @@ enum ValidationSetItemKind {
 
 pub struct ValidationRuleRow {
     pub data_key: String,
-    pub display_name: Option<String>,
-    pub config: Value,
+    pub display_name: String,
+    pub field_type: common::field_type::FieldType,
+    pub config: Option<Value>,
     pub locked: bool,
+}
+
+impl ValidationRuleRow {
+    pub fn validation(self) -> Result<common::proto::kompress::table_validation::FieldValidation, serde_json::Error> {
+        let mut validation = match self.config {
+            Some(config) => super::config::deserialize_field_validation(self.display_name, config)?,
+            None => super::config::empty_field_validation(self.display_name),
+        };
+        validation.locked = self.locked;
+        super::config::apply_program_options(&self.field_type, &mut validation);
+        Ok(validation)
+    }
 }
 
 pub struct ReusableValidationRuleRow {
@@ -371,22 +385,31 @@ pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
 }
 
 pub async fn get_validations(db: impl sqlx::PgExecutor<'_>, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
-    sqlx::query_as!(
-        ValidationRuleRow,
-        r#"
-        SELECT validation.data_key AS "data_key!", column_meta.display_name AS "display_name?", validation.config AS "config!",
-               validation.locked AS "locked!"
-        FROM table_validation_rules validation
-        LEFT JOIN table_definition_columns column_meta
-          ON column_meta.table_definition_id = validation.table_def_id
-         AND column_meta.physical_name = validation.data_key
-        WHERE validation.table_def_id = $1
-        "#,
+    let rows = sqlx::query!(
+        r#"SELECT c.physical_name AS "data_key?", c.display_name AS "display_name?", c.field_type AS "field_type?",
+                  v.config AS "config?", v.locked AS "locked?"
+           FROM (SELECT physical_name, display_name, field_type, ordinal
+                 FROM table_definition_columns WHERE table_definition_id = $1) c
+           FULL JOIN (SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1) v
+             ON v.data_key = c.physical_name
+           ORDER BY c.ordinal"#,
         table_def_id,
     )
     .fetch_all(db)
-    .await
-    .map_err(Into::into)
+    .await?;
+    let mut rules = Vec::new();
+    for row in rows {
+        let (Some(data_key), Some(display_name), Some(kind)) = (row.data_key, row.display_name, row.field_type) else {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5").into());
+        };
+        let field_type = crate::table_definition::models::decode_field_type(&kind, "field_type")?;
+        if row.config.is_some() || crate::column_types::registry::program_options(&field_type).is_some() {
+            rules.push(ValidationRuleRow {
+                data_key, display_name, field_type, config: row.config, locked: row.locked.unwrap_or(false),
+            });
+        }
+    }
+    Ok(rules)
 }
 
 pub async fn resolve_column_alias(
@@ -394,9 +417,17 @@ pub async fn resolve_column_alias(
     table_def_id: i64,
     alias: &str,
 ) -> Result<Option<String>> {
+    Ok(resolve_column(db, table_def_id, alias).await?.map(|(physical, _)| physical))
+}
+
+pub(crate) async fn resolve_column(
+    db: impl sqlx::PgExecutor<'_>,
+    table_def_id: i64,
+    alias: &str,
+) -> Result<Option<(String, common::field_type::FieldType)>> {
     let rows = sqlx::query!(
         r#"
-        SELECT display_name, physical_name
+        SELECT display_name, physical_name, field_type
         FROM table_definition_columns
         WHERE table_definition_id = $1
         "#,
@@ -405,10 +436,11 @@ pub async fn resolve_column_alias(
     .fetch_all(db)
     .await?;
     let canonical = canonical_alias(alias);
-    Ok(rows
-        .into_iter()
-        .find(|row| canonical_alias(&row.display_name) == canonical)
-        .map(|row| row.physical_name))
+    let Some(row) = rows.into_iter().find(|row| canonical_alias(&row.display_name) == canonical) else {
+        return Ok(None);
+    };
+    let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")?;
+    Ok(Some((row.physical_name, field_type)))
 }
 
 pub async fn is_field_validation_locked(

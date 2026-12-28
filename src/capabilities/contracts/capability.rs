@@ -409,6 +409,15 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Where a user fills in the values this module's lock keeps blank.
+    async fn column_lock_inputs(
+        &self,
+        _connection: &mut PgConnection,
+        _lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        Ok(Vec::new())
+    }
+
     /// Physical columns for which the module needs a save after recalculation.
     async fn record_inputs(
         &self,
@@ -416,6 +425,16 @@ pub(crate) trait Capability {
         _columns: &BTreeSet<(i64, String)>,
     ) -> Result<Vec<(i64, String)>, Status> {
         Ok(Vec::new())
+    }
+
+    /// What the module makes by itself in one table, and which of `_rows` it made.
+    async fn made_rows(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+        _rows: &[i64],
+    ) -> Result<super::MadeRows, Status> {
+        Ok(super::MadeRows::default())
     }
 
     async fn record_event(

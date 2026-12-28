@@ -1,7 +1,7 @@
 //! Only the explicit owner link contributes to a row's saved membership.
 //! The table graph is acyclic by construction. A child points back to its
 //! owner as a normal link, never as another edge to traverse.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use common::proto::kompress::tables_data::{OwnedChildGroup, OwnedChildVersion, OwnedChildren};
 use serde::{Deserialize, Serialize};
@@ -10,17 +10,29 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::row_versioning::{self, SnapshotPurpose};
+use crate::capabilities::contracts::MadeRows;
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
 use crate::tables_data::row_locks::{OwnerChain, owned_child_links};
 
 pub(super) const CHILDREN: &str = "$owned_children";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct SavedGroup {
     pub(super) table_id: i64,
     pub(super) column_id: i64,
     pub(super) rows: Vec<OwnedChildVersion>,
+    // Rows made from another record when this version was saved, with their maker.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) made: BTreeMap<i64, String>,
+}
+
+impl SavedGroup {
+    /// Whether this saved row comes back by itself with the record it was made from.
+    /// It does not when it was entered by hand, or when its maker was switched off since.
+    pub(super) fn remade(&self, id: i64, now: &MadeRows) -> bool {
+        self.made.get(&id).is_some_and(|maker| now.makers.contains_key(maker))
+    }
 }
 
 // Owners and children use profile-local tables, including generated document collections.
@@ -60,6 +72,7 @@ pub(super) async fn capture(
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        let made = crate::capabilities::registry().made_rows(tx, table_id, &ids).await?.rows;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
             let version = Box::pin(row_versioning::preserve(
@@ -67,7 +80,8 @@ pub(super) async fn capture(
             )).await?;
             rows.push(OwnedChildVersion { id, version });
         }
-        groups.push(SavedGroup { table_id, column_id, rows });
+        let made = made.into_iter().map(|(id, row)| (id, row.maker)).collect();
+        groups.push(SavedGroup { table_id, column_id, rows, made });
     }
     if !groups.is_empty() {
         snapshot[CHILDREN] = serde_json::to_value(groups).map_err(crate::error::internal)?;
@@ -164,4 +178,20 @@ pub(super) async fn before_changes(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_row_comes_back_by_itself_only_while_its_maker_is_there() {
+        let saved = serde_json::json!({"table_id":1, "column_id":2, "rows":[], "made":{"7":"module:3"}});
+        let group: SavedGroup = serde_json::from_value(saved).unwrap();
+        let on = MadeRows { makers: [("module:3".to_owned(), vec![])].into(), ..Default::default() };
+        assert!(group.remade(7, &on));
+        // Row 8 was entered by hand. A maker that was switched off makes nothing again.
+        assert!(!group.remade(8, &on));
+        assert!(!group.remade(7, &MadeRows::default()));
+    }
 }

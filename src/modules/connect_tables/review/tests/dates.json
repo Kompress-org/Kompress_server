@@ -173,7 +173,10 @@
       }
     },
     {"name": "drafts", "columns": [{"name": "Number", "field_type": "text"}]},
-    {"name": "debts", "columns": [{"name": "Order", "field_type": "link(Zakazka)"}]},
+    {"name": "debts", "columns": [
+      {"name": "Order", "field_type": "link(Zakazka)"},
+      {"name": "Stav", "linked_value": {"link_column": "Order", "source_column": "Stav"}}
+    ]},
     {"name": "payments", "columns": [{"name": "Debt", "field_type": "link(debts)"}]}
   ]
 }

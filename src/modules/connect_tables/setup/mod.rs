@@ -6,6 +6,8 @@ mod storage;
 mod validate;
 mod values;
 
+use std::collections::BTreeSet;
+
 use common::proto::kompress::connect_tables as api;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Request, Response, Status};
@@ -109,20 +111,31 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         let mut tx = self.db.begin().await.map_err(database)?;
         let schema = enabled(&mut tx, &request.get_ref().profile).await?;
         let mut connections = Vec::new();
-        'definition: for mut def in storage::read(&mut tx, schema, None).await? {
+        let mut hidden_starts = Vec::new();
+        for mut def in storage::read(&mut tx, schema, None).await? {
+            let mut hidden = BTreeSet::new();
             if !manager {
                 for table in storage::identities(&mut def)?.0 {
                     match rbac::authorize_catalogue_read_on(&mut tx, &role, table).await {
                         Err(error) if error.code() == Code::PermissionDenied => {
-                            continue 'definition;
+                            hidden.insert(table);
                         }
                         other => other?,
                     }
                 }
             }
-            connections.push(def);
+            if hidden.is_empty() {
+                connections.push(def);
+            } else if def.follow {
+                // Say only that something starts here, never what it is or what else it uses.
+                for table in super::starts(&def) {
+                    if !hidden.contains(&table.id) && !hidden_starts.contains(table) {
+                        hidden_starts.push(table.clone());
+                    }
+                }
+            }
         }
-        Ok(Response::new(api::Connections { connections }))
+        Ok(Response::new(api::Connections { connections, hidden_starts }))
     }
 
     async fn put_connection(

@@ -317,7 +317,6 @@ async fn register_storage(
                     generated_role: None,
                     hidden_from_forms: spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms),
                     invoice_template_managed: false,
-                    option_aliases: Vec::new(),
                 }))
                 .collect::<Result<_, Status>>()?,
             indexes: Vec::new(),

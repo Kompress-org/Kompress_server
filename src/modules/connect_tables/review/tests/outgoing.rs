@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn money(amount: &str) -> Cell {
     Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap())
@@ -32,11 +32,21 @@ pub(super) async fn edit(
     id: i64,
     fields: &[(&str, CellWrite)],
 ) -> Result<rows::PutTableDataResponse> {
+    edit_in(f, YEAR, table, id, fields).await
+}
+
+async fn edit_in(
+    f: &Fixture,
+    profile: &str,
+    table: &str,
+    id: i64,
+    fields: &[(&str, CellWrite)],
+) -> Result<rows::PutTableDataResponse> {
     let old = get(f, table, id).await;
     tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         &f.api.db,
         rows::PutTableDataRequest {
-            profile_name: YEAR.into(),
+            profile_name: profile.into(),
             table_name: table.into(),
             id,
             expected_revision: old.data["row_revision"].parse().unwrap(),
@@ -51,6 +61,25 @@ pub(super) async fn edit(
         None,
     )
     .await
+}
+
+// What the delete dialog names as something to delete first.
+pub(super) async fn blockers(f: &Fixture, table: &str, id: i64) -> BTreeMap<String, Vec<i64>> {
+    use rows::tables_data_server::TablesData;
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(),
+        indexer_tx: f.api.indexer.clone(),
+    };
+    let input = rows::DeletionBlockersRequest {
+        profile_name: YEAR.into(),
+        table_name: table.into(),
+        id,
+        ..Default::default()
+    };
+    let found = service.list_deletion_blockers(request(f.actor, input)).await.unwrap().into_inner();
+    assert!(!found.restricted);
+    assert!(found.groups.iter().all(|group| group.count == group.ids.len() as i64));
+    found.groups.into_iter().map(|group| (group.table_name, group.ids)).collect()
 }
 
 pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
@@ -1114,8 +1143,14 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     };
     let locked = async |id, item| {
         assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
-        assert!(edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.is_err());
-        assert!(edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.is_err());
+        // The refusal is the sentence stored with the lock, also for a row of the closed record.
+        let closed = crate::i18n::text("server-record-closed");
+        let refusal = edit(&f, "orders", id, &[("Note", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), closed);
+        let refusal = edit(&f, "goods", item, &[("Item", text("New").to_proto().into())]).await.unwrap_err();
+        assert_eq!(refusal.message(), crate::i18n::text_args(
+            "server-owner-sealed", &[("table", "orders".into()), ("detail", closed)],
+        ));
         assert!(delete(&f, "goods", item).await.is_err());
         f.insert(YEAR, "payments", &[("Order", link(id)), ("Amount", money("7.00"))]).await;
     };
@@ -1178,7 +1213,8 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
     locked(a, goods).await;
     let changed = Cell::Temporal("2030-01-01".into());
-    assert!(edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.is_err());
+    let refusal = edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
     assert!(f.try_insert(YEAR, "goods", &[("Order", link(a)), ("Item", text("Late"))]).await.is_err());
     finalize_document(db, draft(a, "Delivery").await, actor, None, None).await.unwrap();
     for input in [paper, sibling] {
@@ -1352,7 +1388,11 @@ async fn dispatch(pool: PgPool) {
         assert_eq!(get(&f, "stock_cards", other).await.data["Available"], ink);
     }
     let vat = f.insert(YEAR, "vat", &[("Dispatch", link(header)), ("Rate", Cell::Decimal(dec!(23)))]).await;
+    // The dispatch line follows the order line, so only the rows entered by hand can be deleted first.
+    assert!(tracked().await.created.contains(&("item".into(), movement)));
     let discount = f.insert(YEAR, "discounts", &[("Dispatch", link(header)), ("VAT row", link(vat))]).await;
+    assert_eq!(blockers(&f, "dispatches", header).await,
+        BTreeMap::from([("discounts".to_owned(), vec![discount]), ("vat".to_owned(), vec![vat])]));
     edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap();
     for (name, row) in [("vat", vat), ("discounts", discount)] {
         let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, name).await.unwrap();
@@ -1559,7 +1599,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     state("k").await;
     // The address follows its directory entry. An existing order keeps its copy.
     let register = async |field: &str, value: &str, expected: &str| {
-        edit(&f, "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
+        edit_in(&f, "global", "company_directory", company, &[(field, text(value).to_proto().into())]).await.unwrap();
         assert_eq!(get(&f, "adresar", buyer).await.data[flag], expected);
         state("k").await;
     };
@@ -1647,8 +1687,10 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let db = &f.api.db;
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = 'data:*'")
         .execute(db).await.unwrap();
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read') ON CONFLICT DO NOTHING")
-        .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
+    for table in ["Zakazka", "debts"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read') ON CONFLICT DO NOTHING")
+            .bind(rbac::table_object(YEAR, table)).execute(db).await.unwrap();
+    }
     rbac::reload(db).await.unwrap();
     let details = crate::table_definition::operations::get_profile_details(db,
         request(actor, common::proto::kompress::table_definition::GetProfileDetailsRequest { profile_name: YEAR.into() }),
@@ -1657,6 +1699,12 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let orders = details.tables.iter().find(|table| table.name == "Zakazka").unwrap();
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["s"], "Zrušiť");
     assert_eq!(orders.column_behaviors["Stav"].enum_labels["fs"], "Odoslané");
+    // A looked up state has the same names, as long as the person can see where it comes from.
+    let looked_up = |details: &td::GetProfileDetailsResponse| {
+        let table = details.tables.iter().find(|table| table.name == "debts").unwrap();
+        table.column_behaviors["Stav"].enum_labels.clone()
+    };
+    assert_eq!(looked_up(&details), orders.column_behaviors["Stav"].enum_labels);
 
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1")
         .bind(rbac::table_object(YEAR, "Zakazka")).execute(db).await.unwrap();
@@ -1669,6 +1717,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         request(actor, td::GetProfileDetailsRequest { profile_name: YEAR.into() }),
     ).await.unwrap().into_inner();
     assert!(!details.tables.iter().any(|table| table.name == "Zakazka"));
+    assert!(looked_up(&details).is_empty());
     let writer = details.tables.iter().find(|table| table.name == "Fakturacia").unwrap();
     let options = &writer.column_behaviors["Stav"].posting_options;
     assert_eq!(options.len(), 1);

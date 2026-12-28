@@ -93,7 +93,7 @@ impl Line {
         prior: Option<&Self>,
         back: Option<&api::Column>,
         refresh_dates: bool,
-    ) -> Result<Option<Values>> {
+    ) -> Result<Option<(Values, Vec<InputSource>)>> {
         if !target.can_create
             || eval
                 .rows
@@ -105,6 +105,7 @@ impl Line {
         }
         let relation = eval.store.relation(need(&target.table)?.id).await?;
         let mut values = Values::new();
+        let mut sources = Vec::new();
         if let Some(back) = back {
             self.locked.insert(back.id);
             if old.is_none() {
@@ -118,6 +119,10 @@ impl Line {
                 continue;
             }
             let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
+            // A check can need an unchanged blank that is omitted from the write.
+            if blank(&value) {
+                sources.extend(eval.blank_sources(expr, column).await?);
+            }
             let mut reset = false;
             let supplied = match kind {
                 Kind::Ask(_) | Kind::Fixed(_) => false,
@@ -169,7 +174,7 @@ impl Line {
             }
             values.insert(column.id, value);
         }
-        Ok(Some(values))
+        Ok(Some((values, sources)))
     }
 }
 
@@ -393,8 +398,74 @@ pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Op
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }
-    let (connection, source) = lock.owner_ref.split_once(':')?;
+    parse_owner(&lock.owner_ref)
+}
+
+pub(super) fn parse_owner(owner: &str) -> Option<(i64, i64)> {
+    let (connection, source) = owner.split_once(':')?;
     Some((connection.parse().ok()?, source.parse().ok()?))
+}
+
+// A locked blank can only be filled in on the source record.
+pub(in crate::modules::connect_tables) async fn lock_inputs(
+    db: &mut PgConnection,
+    lock: &RowLockRecord,
+) -> Result<Vec<InputSource>> {
+    let mut found = Vec::new();
+    let Some((connection, source)) = lock_owner(lock) else {
+        return Ok(found);
+    };
+    let saved: Option<(String, String, Json<Taken>)> = sqlx::query_as(
+        "SELECT s.name, c.name, r.taken FROM table_connection_reviews r
+         JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
+         WHERE r.connection_id = $1 AND r.source_id = $2",
+    )
+    .bind(connection).bind(source)
+    .fetch_optional(&mut *db).await.map_err(database)?;
+    let Some((profile, name, Json(taken))) = saved else {
+        return Ok(found);
+    };
+    let mut store = Store::new(db, crate::auth::rbac::SUPERADMIN);
+    let scope = Scope::load(&mut store, &profile, &name).await?;
+    let Some(root) = store.get_by_id(need(&scope.definition.source)?.id, source, true).await? else {
+        return Ok(found);
+    };
+    let mut document = Document::default();
+    for group in &scope.definition.groups {
+        for target in &group.targets {
+            if need(&target.table)?.id != lock.table_definition_id {
+                continue;
+            }
+            let Some(line) = taken.rows.iter().find(|line| {
+                line.group == group.key && line.targets.get(&target.key) == Some(&lock.row_id)
+            }) else {
+                continue;
+            };
+            if group.each_of.is_none() {
+                document.load_path(&mut store, &root, row_path(group), true, None).await?;
+            } else if document.load_linked(&mut store, &root, group).await.is_err() {
+                continue;
+            }
+            let path = document.source_path(&root, group);
+            let Some(row) = path.rows.iter().find(|r| r.id == line.source) else {
+                continue;
+            };
+            let mut eval = Eval {
+                store: &mut store, path: &path, source: row,
+                rows: line.targets.iter().map(|(key, &id)| (key.clone(), link(id))).collect(),
+                answer: &api::Answer::default(), numbers: &mut Default::default(),
+                parts: vec![], defaults: Default::default(), questions: vec![],
+                missing_result: false, allow_fixed: true,
+            };
+            for pair in &target.pairs {
+                let column = need(&pair.column)?;
+                if line.locked.contains(&column.id) {
+                    found.extend(eval.blank_sources(need(&pair.value)?, column).await?);
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 // A main row can be entirely hand-editable and have no column lock.
@@ -406,7 +477,7 @@ async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connect
     .bind(connection).bind(table).bind(row)
     .fetch_optional(db).await.map_err(database)?;
     if let Some(owner) = owner
-        && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
+        && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
     {
         return Err(change_source(need(&def.source)?));
     }
@@ -504,7 +575,7 @@ fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
     Ok(values)
 }
 
-// Split the rarer operations out of the hot saved-row future so
+// Split the rare prepare/seal paths out of the hot saved-row future so
 // their stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
     transaction: &mut TransactionScope<'_, '_>,
@@ -520,7 +591,7 @@ pub(in crate::modules::connect_tables) fn record_event(
         actor,
         indexer,
     } = event else {
-        return futures::future::Either::Right(Box::pin(before_duplicate_or_delivery(transaction, table, row, event)));
+        return futures::future::Either::Right(Box::pin(prepare_or_seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
         let (posted_by, changed) = match *origin {
@@ -700,9 +771,11 @@ pub(in crate::modules::connect_tables) fn record_event(
                     continue;
                 };
                 let actor = actor.unwrap_or(taken.actor);
+                let direct = matches!(origin, SaveOrigin::Direct) && need(&def.source)?.id == table
+                    && FOLLOWING.try_with(|_| ()).is_err();
                 relations = sync(
                     transaction, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
-                    relations,
+                    direct, relations,
                 )
                 .await?;
             }
@@ -711,38 +784,13 @@ pub(in crate::modules::connect_tables) fn record_event(
     }))
 }
 
-async fn before_duplicate_or_delivery(
+async fn prepare_or_seal(
     transaction: &mut TransactionScope<'_, '_>,
     table: i64,
     row: i64,
     event: &mut RecordEvent<'_>,
 ) -> Result<()> {
     let tx = transaction.as_mut();
-    if let RecordEvent::Duplicating { sources, regenerated, matched } = event {
-        let (tables, rows): (Vec<_>, Vec<_>) = sources.iter().copied().unzip();
-        let connections: Vec<(Json<api::Connection>, Json<Vec<Taken>>)> = sqlx::query_as(
-            "SELECT c.definition, jsonb_agg(r.taken) FROM unnest($1::bigint[], $2::bigint[]) s(table_id, row_id)
-             JOIN table_connections c ON c.source_id = s.table_id AND c.definition @> '{\"follow\":true}'
-             JOIN table_connection_reviews r ON r.connection_id = c.id AND r.source_id = s.row_id
-             GROUP BY c.id",
-        ).bind(tables).bind(rows).fetch_all(&mut **tx).await.map_err(database)?;
-        for (Json(definition), Json(reviews)) in connections {
-            for target in definition.groups.iter().flat_map(|g| &g.targets) {
-                let table = need(&target.table)?.id;
-                for taken in &reviews {
-                    for &row in taken.rows.iter().filter_map(|line| line.targets.get(&target.key)) {
-                        // One source owns a shared row. A row entered by hand is only matched and stays in the copy.
-                        if taken.created.contains(&(target.key.clone(), row)) {
-                            regenerated.insert((table, row));
-                        } else {
-                            matched.insert((table, row));
-                        }
-                    }
-                }
-            }
-        }
-        return Ok(());
-    }
     let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
         "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
@@ -765,7 +813,7 @@ async fn before_duplicate_or_delivery(
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
-        RecordEvent::Saved { .. } | RecordEvent::Duplicating { .. } => unreachable!(),
+        RecordEvent::Saved { .. } => unreachable!(),
         RecordEvent::Prepare {
             pool,
             today,
@@ -796,6 +844,7 @@ async fn before_duplicate_or_delivery(
                 actor,
                 None,
                 Some(*today),
+                false,
                 relations,
             )
             .await?;
@@ -871,6 +920,7 @@ async fn before_duplicate_or_delivery(
                         }
                         plan.edits.push(plan::Edit {
                             table: table.clone(),
+                            sources: Vec::new(),
                             row: Some(id),
                             values: values.clone(),
                             keep_empty: Vec::new(),
@@ -913,8 +963,19 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
     Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
 }
 
+/// The record a connection is writing for, and the rows it has made from it until now.
+/// Their locks are released before the first write, and a version saved from then on still needs them.
+#[derive(Clone)]
+pub(super) struct Following {
+    pub source: i64,
+    pub created: Made,
+}
+
+/// Grows while the connection writes, because a version can be saved between two of its writes.
+pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
+
 tokio::task_local! {
-    pub(super) static FOLLOWING: BTreeMap<i64, i64>;
+    pub(super) static FOLLOWING: BTreeMap<i64, Following>;
 }
 
 async fn sync(
@@ -928,6 +989,7 @@ async fn sync(
     mut actor: uuid::Uuid,
     deleting: Option<(i64, i64)>,
     today: Option<jiff::civil::Date>,
+    direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
     let tx = transaction.as_mut();
@@ -944,19 +1006,22 @@ async fn sync(
         source,
         ..Default::default()
     };
+    let created = Made::new(previous.created.clone().into());
     let purpose = plan::Purpose::Follow {
         previous,
         deleting,
         refresh_dates: today.is_some(),
+        direct,
     };
     let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
     let mut relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
     }
+    plan.made = created.clone();
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    if path.insert(connection, source).is_some() {
+    if path.insert(connection, Following { source, created }).is_some() {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
         ));

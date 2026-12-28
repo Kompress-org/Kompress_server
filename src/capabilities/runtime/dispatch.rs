@@ -2780,6 +2780,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn column_lock_inputs(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> Result<Vec<crate::table_validation::calculated::InputSource>, Status> {
+        match self {
+            Self::Accounting(module) => module.column_lock_inputs(connection, lock).await,
+            Self::ExchangeRates(module) => module.column_lock_inputs(connection, lock).await,
+            Self::DocumentsTypst(module) => module.column_lock_inputs(connection, lock).await,
+            Self::DocumentsText(module) => module.column_lock_inputs(connection, lock).await,
+            Self::FinancialReports(module) => module.column_lock_inputs(connection, lock).await,
+            Self::PostingTemplates(module) => module.column_lock_inputs(connection, lock).await,
+            Self::CarryManual(module) => module.column_lock_inputs(connection, lock).await,
+            Self::CarryAccounts(module) => module.column_lock_inputs(connection, lock).await,
+            Self::LegalArchive(module) => module.column_lock_inputs(connection, lock).await,
+            Self::ConnectTables(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Xml(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Einvoicing(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Eshop(module) => module.column_lock_inputs(connection, lock).await,
+            Self::BankReconciliation(module) => module.column_lock_inputs(connection, lock).await,
+            Self::SingleEntryAccounting(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Sales(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Companies(module) => module.column_lock_inputs(connection, lock).await,
+            Self::CompanyDirectory(module) => module.column_lock_inputs(connection, lock).await,
+            Self::InventoryValuation(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Pricing(module) => module.column_lock_inputs(connection, lock).await,
+        }
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,
@@ -2806,6 +2835,36 @@ impl Module {
             Self::CompanyDirectory(module) => module.record_inputs(connection, columns).await,
             Self::InventoryValuation(module) => module.record_inputs(connection, columns).await,
             Self::Pricing(module) => module.record_inputs(connection, columns).await,
+        }
+    }
+
+    pub(crate) async fn made_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> Result<MadeRows, Status> {
+        match self {
+            Self::Accounting(module) => module.made_rows(connection, table, rows).await,
+            Self::ExchangeRates(module) => module.made_rows(connection, table, rows).await,
+            Self::DocumentsTypst(module) => module.made_rows(connection, table, rows).await,
+            Self::DocumentsText(module) => module.made_rows(connection, table, rows).await,
+            Self::FinancialReports(module) => module.made_rows(connection, table, rows).await,
+            Self::PostingTemplates(module) => module.made_rows(connection, table, rows).await,
+            Self::CarryManual(module) => module.made_rows(connection, table, rows).await,
+            Self::CarryAccounts(module) => module.made_rows(connection, table, rows).await,
+            Self::LegalArchive(module) => module.made_rows(connection, table, rows).await,
+            Self::ConnectTables(module) => module.made_rows(connection, table, rows).await,
+            Self::Xml(module) => module.made_rows(connection, table, rows).await,
+            Self::Einvoicing(module) => module.made_rows(connection, table, rows).await,
+            Self::Eshop(module) => module.made_rows(connection, table, rows).await,
+            Self::BankReconciliation(module) => module.made_rows(connection, table, rows).await,
+            Self::SingleEntryAccounting(module) => module.made_rows(connection, table, rows).await,
+            Self::Sales(module) => module.made_rows(connection, table, rows).await,
+            Self::Companies(module) => module.made_rows(connection, table, rows).await,
+            Self::CompanyDirectory(module) => module.made_rows(connection, table, rows).await,
+            Self::InventoryValuation(module) => module.made_rows(connection, table, rows).await,
+            Self::Pricing(module) => module.made_rows(connection, table, rows).await,
         }
     }
 

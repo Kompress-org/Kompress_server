@@ -2622,6 +2622,8 @@ server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but 
 
 server-company-directory-immutable = Registry company snapshots and source identities cannot be edited
 server-company-directory-invalid-status = Invalid company status
+server-program-options = Kompress manages the choices for '{ $table }.{ $column }', so they cannot be changed.
+server-blueprint-program-options = Kompress manages the choices for '{ $table }.{ $column }'. In a blueprint, remove this column from option_aliases and remove allowed_values from its validation changes.
 server-company-source-invalid = Choose a valid company source
 server-company-source-mismatch = The linked company does not belong to the selected source
 server-company-source-disabled = The provider module for the selected company source is not enabled in this profile
@@ -2752,7 +2754,44 @@ server-table-deletion-carried = table { $table } is carried from it
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
+server-calculated-value = A calculated value
+server-calculated-long = { $column } in { $table } is too long. Maximum length: { $limit } { $unit }.
+server-calculated-short = { $column } in { $table } is too short. Minimum length: { $limit } { $unit }.
+server-calculated-option = { $column } in { $table } is not one of the allowed options.
+server-calculated-empty = { $column } in { $table } cannot be empty.
+server-calculated-required = { $column } in { $table } is required.
+server-calculated-too-large = number too large to fit in target type
+server-calculated-too-small = number too small to fit in target type
+server-calculated-range = { $column } in { $table } is outside the allowed range.
+server-calculated-type = The result for { $column } in { $table } has the wrong type.
+server-calculated-unique = Another record in { $table } already has this value for { $column }.
+server-calculated-rule = In table { $table }: { $detail1 }
+server-calculated-input = An input needed for { $column } in { $table } is missing.
+server-calculated-combination = This combination of values already exists in { $table }.
+server-calculated-format = { $column } in { $table } does not match the required format.
+server-calculated-formula = The formula for { $column } in { $table } could not be evaluated.
+server-calculated-local = Not filled in: { $columns }.
+server-calculated-linked = Not filled in on { $source }: { $columns }.
+server-calculated-source = Not filled in on { $source }: { $columns }
+server-calculated-hidden = This column is not on the form. Contact an administrator.
+server-calculated-administrator = Contact an administrator.
+server-calculated-hidden-input = The input { $column } is not on the form. Contact an administrator.
+server-calculated-record-heading = The change cannot be saved because of record “{ $caption }” (no. { $number }) in { $table }.
+server-calculated-number-heading = The change cannot be saved because of record no. { $number } in { $table }.
+server-calculated-new-heading = The change cannot be saved because of a new record in { $table }.
+server-calculated-restricted = The change would violate a rule in a table you cannot access. Contact an administrator.
+server-calculated-check = { $detail1 }{ $text }{ $detail2 }
+server-calculated-record =
+    { server-calculated-record-heading }
+    { server-calculated-check }
+server-calculated-number =
+    { server-calculated-number-heading }
+    { server-calculated-check }
+server-calculated-new =
+    { server-calculated-new-heading }
+    { server-calculated-check }
 server-derived-input-required = {$input} is required because {$output} needs it
+server-derived-new-input-required = { $link } → new record in { $table } has no { $column }, and { $output } needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 
 server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to be COPIED
@@ -2776,17 +2815,16 @@ server-interaction-invalid-script = Interaction rule “{ $rule }” has an inva
 server-column-interaction-used = { $column } cannot be removed because interaction rule “{ $rule }” uses it. Delete the rule first, or cascade delete interaction rules.
 server-table-rename-interaction-used = Table { $table } cannot be renamed because interaction rule “{ $rule }” names it in a Steel script. Update the rule first.
 server-row-lock-row-missing = The row does not exist or is deleted
-server-row-lock-sealed-permanent = A sealed row lock is permanent
 server-row-lock-not-found = The row lock does not exist
 server-row-lock-columns-delete = The row has columns locked by { $owner } and cannot be deleted
 server-row-lock-column = Column “{ $column }” is locked by { $owner }
-server-row-lock-sealed = The row is sealed by { $owner } and can never be changed
 server-row-lock-frozen = The row is frozen by { $owner } and cannot be changed{ $reason }
 server-row-lock-immutable = The row is frozen or sealed and cannot be changed
 server-row-lock-invalid = Invalid row lock: { $detail }
 server-row-lock-table-missing = The table does not exist in this profile
 server-row-lock-unsupported = This table does not support row locks
 server-row-lock-trigger-conflict = Table { $relation } has a conflicting enforce_row_immutability trigger
+server-profile-approved-sealed = The profile's books are approved. You can no longer change this record.
 server-profile-approved-sealed-insert = The profile's books are approved, so this table takes no new rows
 server-profile-row-locks = The profile cannot be deleted because its tables have locked rows
 server-table-deletion-row-locks = the table has locked rows
@@ -2800,6 +2838,7 @@ server-lifecycle-policy-review = This table has incompatible record settings. As
 server-owner-link = Choose a direct link between user tables in the same profile or between two global user tables.
 server-owner-cycle = A table cannot own itself, even through other tables.
 server-row-restore-stale = This record or the proposed changes have changed. Review the version again.
+server-row-restore-gone = The record that was in { $column } has been deleted since. Restore the version without this item or enter the values again.
 server-row-restore-ledger = Restoring would change ledger movements. Edit the source transaction separately.
 server-row-restore-module = Use the actions of this module to correct its records.
 server-duplicate-movements-changed = The duplicate would post different movements than shown. Nothing was saved. Review the duplicate or create the affected records separately.
@@ -2817,12 +2856,11 @@ server-owner-refresh = A ledger calculation cannot change the owner. Move the re
 server-live-result-refused = Record #{ $row } in { $table } reads this change, but its result cannot be saved: { $reason }
 server-live-result-cycle = The formulas of record #{ $row } in { $table } depend on their own result.
 server-owner-locked = This record belongs to { $table } #{ $row }, which is locked.
-server-owner-sealed = This record belongs to { $table } #{ $row }, which is sealed.
+server-owner-sealed = This record belongs to a record in { $table }. { $detail }
 server-owner-retired = This record belongs to { $table } #{ $row }, which is retired.
 server-owner-children = This record still owns other records. Move or delete them first.
 server-lifecycle-already-retired = Row is already retired
 server-lifecycle-not-retired = Row is not retired
-server-lifecycle-retire-sealed = A sealed row cannot be retired or restored
 server-lifecycle-retired-link = Link { $v0 } cannot point to a retired row
 server-profile-audit-events = The profile cannot be deleted because it has row audit events
 server-lifecycle-policy-approved-profile = This profile's books are already approved, so the table's approval sealing policy cannot be weakened

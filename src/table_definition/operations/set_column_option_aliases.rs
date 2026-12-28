@@ -107,6 +107,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
     let physical_name = column.physical_name;
     let column_name = column.display_name;
+    crate::catalog::shared::option_aliases::require_editable_options(&field_type, &table_name, &column_name)?;
     let vocabulary = crate::catalog::shared::option_aliases::option_vocabulary(
         &field_type,
         &physical_name,

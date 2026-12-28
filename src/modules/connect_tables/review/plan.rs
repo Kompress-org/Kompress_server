@@ -15,11 +15,12 @@ use std::collections::{BTreeSet, HashMap};
 pub(super) enum Purpose {
     Preview,
     Allow,
-    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool },
+    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
 }
 
 pub(super) struct Edit {
     pub table: api::Table,
+    pub sources: Vec<InputSource>,
     pub row: Option<i64>,
     pub values: Values,
     pub keep_empty: Vec<i64>,
@@ -32,9 +33,11 @@ pub(super) struct Plan {
     pub removals: Vec<(api::Table, i64)>,
     pub shared: SharedRows,
     pub taken: Option<Taken>,
+    pub made: super::taken::Made,
     pub tracking_changed: bool,
     prior: Option<Line>,
     refresh_dates: bool,
+    direct: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
@@ -69,6 +72,7 @@ impl Plan {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
                 table: table.clone(),
+                sources: Vec::new(),
                 row,
                 values,
                 keep_empty: pairs.iter().filter(|p| p.lock_empty)
@@ -129,10 +133,11 @@ impl Plan {
         let mut plan = Plan::default();
         let mut previous = Taken::default();
         let mut omitted = None;
-        let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates } = purpose {
+        let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates, direct } = purpose {
             previous = saved;
             omitted = deleting;
             plan.refresh_dates = refresh_dates;
+            plan.direct = direct;
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
             if deleting == Some((table, root.id)) || !scope.matches(&root) {
@@ -382,11 +387,18 @@ impl Plan {
                         }
                         let line = taken.rows.last_mut().ok_or_else(invalid)?;
                         let back = if main { group.link_back.as_ref() } else { None };
-                        if let Some(values) = line.values(eval, group, target, pick.row.as_ref(),
+                        let next = self.edits.len();
+                        if let Some((values, sources)) = line.values(eval, group, target, pick.row.as_ref(),
                             self.prior.as_ref(), back, self.refresh_dates).await?
                         {
                             let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
                             eval.rows.insert(target.key.clone(), value);
+                            if let Some(edit) = self.edits.get_mut(next) {
+                                edit.sources = sources;
+                                for source in &mut edit.sources {
+                                    source.saved = self.direct && source.source_table == eval.path.root.table;
+                                }
+                            }
                         }
                         continue;
                     }
@@ -463,6 +475,7 @@ impl Plan {
         }
         let edit = Edit {
             table: table.clone(),
+            sources: Vec::new(),
             row: memory.old.as_ref().map(|r| r.id),
             keep_empty: Vec::new(),
             values,
@@ -518,6 +531,7 @@ impl Plan {
         let links = eval.store.links(table.id).await?;
         let required = eval.store.required(table.id).await?;
         let mut values = Values::new();
+        let mut sources = Vec::new();
         // A remembered choice supplies a link. Its fields describe a new
         // row only, never edits to a row picked from the catalogue.
         let pairs = if target.remember.is_some() && old.is_some() {
@@ -552,6 +566,9 @@ impl Plan {
             } else {
                 let asked = eval.questions.len();
                 let value = eval.value(expr, Some(column)).await?;
+                if blank(&value) {
+                    sources.extend(eval.blank_sources(expr, column).await?);
+                }
                 match &before {
                     // The row already answers what the source leaves open.
                     Some(old) if question && value.is_empty() && !old.is_empty() => {
@@ -576,7 +593,7 @@ impl Plan {
                     Storage::of(&mapping.field_type),
                     Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
                 );
-            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| after.to_proto());
+            let offered = (!after.link_id().is_some_and(|id| id < 0)).then(|| mapping.preview_value(&after));
             let ticked = eval
                 .answer
                 .accepted
@@ -595,7 +612,7 @@ impl Plan {
                 accepted: write && state == api::CellState::Different,
                 missing: empty && (eval.missing_result || required.contains(&column.id)),
                 unrounded,
-                before: before.as_ref().map(Cell::to_proto),
+                before: before.as_ref().map(|value| mapping.preview_value(value)),
                 after: offered,
                 ..Default::default()
             };
@@ -620,11 +637,15 @@ impl Plan {
             }
             out.cells.push(cell);
         }
+        let next = self.edits.len();
         if let Some(back) = back {
             values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
         let value = self.push(table, old.map(|r| r.id), values, &[]);
         eval.rows.insert(target.key.clone(), value);
+        if let Some(edit) = self.edits.get_mut(next) {
+            edit.sources = sources;
+        }
         Ok(out)
     }
 }

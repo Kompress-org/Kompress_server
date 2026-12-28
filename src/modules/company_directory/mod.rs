@@ -4,6 +4,7 @@ use crate::capabilities::contracts::{
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::column_types::registry::ColumnTypeSpec;
 use common::company_registry::{DIRECTORY_MODULE, DIRECTORY_TABLE};
 use common::proto::kompress::companies::{CompanyDirectory, CompanySource, CompanyStatus};
 use common::field_type::FieldType;
@@ -42,11 +43,16 @@ impl Capability for CompanyDirectoryCapability {
             || column.field_type == FieldType::CompanySource)
     }
 
-    fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::IntrinsicOptions> {
-        (*field_type == FieldType::CompanySource).then_some(crate::capabilities::IntrinsicOptions {
-            values: CompanyDirectory::VALUES,
-            case_insensitive: false,
-        })
+    fn column_types(&self) -> &'static [ColumnTypeSpec] {
+        static TYPES: std::sync::LazyLock<[ColumnTypeSpec; 1]> = std::sync::LazyLock::new(|| {
+            let options = sources().map(|(directory, label)| {
+                (directory.value().expect("A listed directory has a stored value"), label)
+            }).collect();
+            [ColumnTypeSpec::generated(FieldType::CompanySource)
+                .requiring_modules(&[DIRECTORY_MODULE])
+                .with_program_options(options)]
+        });
+        &*TYPES
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
@@ -195,38 +201,29 @@ pub(crate) fn is_company_link(field_type: &FieldType) -> bool {
         common::alias::canonical_table_name(target) == DIRECTORY_TABLE)
 }
 
-pub(crate) fn source_aliases() -> Vec<common::blueprint::OptionAliasContract> {
-    [
-        ("cz", "Czechia (ARES)"),
-        ("international", "International (GLEIF)"),
-        ("manual", "Manual entry"),
-        ("sk", "Slovakia (RPO)"),
-    ]
-        .into_iter()
-        .map(|(value, label)| common::blueprint::OptionAliasContract {
-            canonical_value: value.into(),
-            display_alias: label.into(),
-        })
-        .collect()
+pub(crate) fn sources() -> impl Iterator<Item = (CompanyDirectory, &'static str)> {
+    CompanyDirectory::VALUES.iter().map(|value| {
+        let directory = CompanyDirectory::from_value(value).expect("A listed directory has a stored value");
+        let label = match directory {
+            CompanyDirectory::Sk => "Slovakia (RPO)",
+            CompanyDirectory::Cz => "Czechia (ARES)",
+            CompanyDirectory::International => "International (GLEIF)",
+            CompanyDirectory::Manual => "Manual entry",
+            CompanyDirectory::Unspecified => unreachable!("An unspecified directory has no stored value"),
+        };
+        (directory, label)
+    })
 }
 
 fn source_error(key: &'static str) -> Status {
     crate::i18n::status(tonic::Code::InvalidArgument, key)
 }
 
-pub(crate) fn source_options(
-    aliases: Option<&std::collections::HashMap<String, String>>,
-) -> Vec<common::proto::kompress::table_definition::CompanySourceOption> {
-    [
-        (CompanyDirectory::Sk, "sk"),
-        (CompanyDirectory::Cz, "cz"),
-        (CompanyDirectory::International, "international"),
-        (CompanyDirectory::Manual, "manual"),
-    ].into_iter().map(|(directory, value)| {
+pub(crate) fn source_options() -> Vec<common::proto::kompress::table_definition::CompanySourceOption> {
+    sources().map(|(directory, label)| {
         common::proto::kompress::table_definition::CompanySourceOption {
             directory: directory.into(),
-            value: aliases.and_then(|aliases| aliases.get(value)).cloned()
-                .unwrap_or_else(|| value.into()),
+            value: label.into(),
         }
     }).collect()
 }
@@ -392,13 +389,21 @@ mod source_tests {
     use super::*;
 
     #[test]
-    fn source_metadata_preserves_enum_identity_when_options_are_renamed() {
-        let aliases = std::collections::HashMap::from([("sk".into(), "Local registers".into())]);
-        let options = source_options(Some(&aliases));
-        assert_eq!(options[0].directory, CompanyDirectory::Sk as i32);
-        assert_eq!(options[0].value, "Local registers");
-        assert_eq!(options[1].directory, CompanyDirectory::Cz as i32);
-        assert_eq!(options[1].value, "cz");
+    fn source_metadata_and_validation_share_the_directory_choices() {
+        let options = source_options();
+        let kind = FieldType::CompanySource;
+        let vocabulary = crate::catalog::shared::option_aliases::option_vocabulary(
+            &kind, "1", Some(serde_json::json!({"allowed_values": {"values": ["sk"]}})),
+        ).unwrap().unwrap();
+        assert_eq!(vocabulary.values, CompanyDirectory::VALUES);
+        assert_eq!(options.len(), vocabulary.values.len());
+        for (option, value) in options.iter().zip(vocabulary.values) {
+            assert_eq!(CompanyDirectory::parse(option.directory).unwrap().value(), Some(value.as_str()));
+            assert_eq!(crate::catalog::shared::option_aliases::program_label(&kind, &value), Some(option.value.as_str()));
+            let mut input = Cell::Text(option.value.clone());
+            crate::catalog::shared::option_aliases::resolve_program_cell(&kind, &mut input);
+            assert_eq!(input, Cell::Text(value));
+        }
     }
 
     #[test]
@@ -413,9 +418,11 @@ mod source_tests {
         for value in [Cell::Text("SK".into()), Cell::Text("unknown".into()), Cell::Integer(1)] {
             assert!(read_source(Some(&value)).is_err());
         }
-        let validation = crate::table_validation::config::default_field_validation(
+        let mut validation = crate::table_validation::config::default_field_validation(
             "renamed_source".into(), &FieldType::CompanySource, false,
         );
+        assert!(validation.allowed_values.is_none());
+        crate::table_validation::config::apply_program_options(&FieldType::CompanySource, &mut validation);
         let options = validation.allowed_values.unwrap();
         assert_eq!(options.values, CompanyDirectory::VALUES);
         assert!(options.allow_empty);
@@ -442,7 +449,7 @@ mod source_tests {
 
     #[test]
     fn every_choice_requires_its_provider_even_without_a_link() {
-        for source in [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International, CompanyDirectory::Manual] {
+        for (source, _) in sources() {
             let modules = if source == CompanyDirectory::Manual { vec![] } else { vec![DIRECTORY_MODULE.into()] };
             let disabled = crate::capabilities::registry().selected(&modules).unwrap();
             let error = resolve_source(Some(source), None, &disabled).unwrap_err();

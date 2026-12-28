@@ -125,6 +125,20 @@ impl CapabilityRegistry {
         owner.column_lock_source(connection, lock).await
     }
 
+    // Boxed so a save does not reserve the stack for explaining a refusal.
+    pub(crate) fn column_lock_inputs(
+        &self,
+        connection: &mut PgConnection,
+        lock: &crate::tables_data::row_locks::RowLockRecord,
+    ) -> impl Future<Output = Result<Vec<crate::table_validation::calculated::InputSource>, Status>> {
+        Box::pin(async move {
+            let Some(owner) = self.entries.iter().find(|module| module.id() == lock.owner_module) else {
+                return Ok(Vec::new());
+            };
+            owner.column_lock_inputs(connection, lock).await
+        })
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,
@@ -137,6 +151,26 @@ impl CapabilityRegistry {
             }
         }
         Ok(inputs)
+    }
+
+    /// Which of these rows modules made by themselves, and what makes rows in this table
+    /// at all. Boxed like `record_event`, because deleting a row asks this as well.
+    pub(crate) fn made_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> impl Future<Output = Result<MadeRows, Status>> {
+        Box::pin(async move {
+            let mut made = MadeRows::default();
+            for entry in &self.entries {
+                let found = entry.made_rows(connection, table, rows).await?;
+                made.makers.extend(found.makers);
+                made.searched_from.extend(found.searched_from);
+                made.rows.extend(found.rows);
+            }
+            Ok(made)
+        })
     }
 
     // Boxed once here, so a save keeps only a pointer while its linked saves run.

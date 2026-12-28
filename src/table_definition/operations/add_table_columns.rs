@@ -753,16 +753,6 @@ pub(crate) async fn execute_add_columns(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
 
-        if column.field_type == FieldType::CompanySource {
-            for alias in crate::modules::company_directory::source_aliases() {
-                sqlx::query!("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) SELECT id, $3, $4, $5 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-                    table_def.id, column.physical_name,
-                    alias.canonical_value, alias.display_alias,
-                    canonical_alias(&alias.display_alias))
-                    .execute(&mut **tx).await.map_err(crate::error::internal)?;
-            }
-        }
-
         let validation = default_field_validation(
             column.physical_name.clone(),
             &column.field_type,

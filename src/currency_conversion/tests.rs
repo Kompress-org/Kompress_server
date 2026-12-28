@@ -181,7 +181,6 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
                     generated_role: None,
                     hidden_from_forms: false,
                     invoice_template_managed: false,
-                    option_aliases: Vec::new(),
                 })
                 .collect(),
             indexes: Vec::new(),
