@@ -210,12 +210,15 @@ pub(super) async fn check_environment(
     )
     .bind(schema)
     .bind(id)
-    .fetch_optional(connection)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(changed)?;
     if pinned == Some(true) && expected == api::ProviderEnvironment::Production {
-        return Err(problem::Problem::activated().into());
+        return Err(match storage::real_connection(connection, id).await? {
+            Some(_) => problem::Problem::finished(),
+            None => problem::Problem::activated(),
+        }.into());
     }
     if pinned.is_some() && environment(pinned) != expected {
         return Err(wrong_account());

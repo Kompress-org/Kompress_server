@@ -145,6 +145,12 @@ async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx:
     let uncertain = crate::i18n::text("server-postman-uncertain");
     let history = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap();
     assert_eq!(history[0].submission_advice, uncertain);
+    // After a change of the postman nobody can send it again, so nothing says so.
+    for (disabled, advice) in [(true, ""), (false, uncertain.as_str())] {
+        sqlx::query("UPDATE einvoicing_channels SET disabled = $1").bind(disabled).execute(&pool).await.unwrap();
+        let history = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap();
+        assert_eq!(history[0].submission_advice, advice);
+    }
 
     // The same refusal says more about an invoice nobody has seen yet.
     let stopped = send(doc.id, &doc.check.xml_sha256, busy).await;

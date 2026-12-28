@@ -194,8 +194,12 @@ with the next question to that account, sends nothing and says so. **Digital
 Postman** then offers **Connect for real sending** with a name you can change.
 It connects the same account with the saved key as a new postman, so sandbox
 and real invoices never share a connection. The sandbox connection stays in
-the history. Its invoices that were still on their way are let go, because
-they issued nothing, and their orders are free again.
+the history. Its invoices that iPoštár confirmed as sandbox ones and that were
+still on their way are let go, because they issued nothing, and their orders
+are free again. An invoice whose answer was lost, or that came just when the
+account was activated, may be a real one. It stays uncertain until a person
+looks at iPoštár and records the result. If iPoštár has it, it moves to the
+connection for real sending.
 
 ## Set up SAPI-SK
 

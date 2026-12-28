@@ -144,10 +144,18 @@ impl Accounts {
 
 /// Connections with something to follow. An activated sandbox account can not
 /// report on its tries any more.
-pub(in crate::modules::einvoicing::postman) const FOLLOWED: &str = "NOT c.activated
+const FOLLOWED: &str = "NOT c.activated
     AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
                 WHERE d.channel_id = c.id AND NOT d.retried AND d.provider_document_id <> ''
                   AND d.status IN ('submitted', 'accepted', 'tested'))";
+
+/// The same, but an earlier connection only for as long as its last invoices
+/// are asked about one by one. Later nobody misses its news.
+pub(in crate::modules::einvoicing::postman) const UNSETTLED: &str = "NOT c.activated
+    AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
+                WHERE d.channel_id = c.id AND NOT d.retried AND d.provider_document_id <> ''
+                  AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
+                       AND (NOT c.disabled OR d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))))";
 
 pub(super) async fn collect(
     db: &DatabaseContext, profiles: &[String], failures: &mut Accounts,

@@ -1454,6 +1454,12 @@ async fn outgoing_cursor_keeps_a_late_refusal_for_a_previous_postman_until_verif
         (reqwest::StatusCode::UNAUTHORIZED, "{}".into())
     }, postman::poll(&db, &mut restarted, true)).await.unwrap();
     assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+    // The refused key of an earlier postman matters only while its last invoices can change.
+    for (age, shown) in [(1, true), (30, false)] {
+        sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - make_interval(days => $2) WHERE id = $1")
+            .bind(id).bind(age).execute(&pool).await.unwrap();
+        assert_eq!(service::following_problem(&db, PROFILE, "").await.unwrap().is_some(), shown);
+    }
     IPOSTAR_TRANSPORT.scope(|_, _| panic!("Too early to retry the revoked key"),
         postman::poll(&db, &mut restarted, true)).await.unwrap();
     assert_eq!(snapshot().await, ("out-2".into(), true, 0));

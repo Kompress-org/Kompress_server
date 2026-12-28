@@ -899,6 +899,20 @@ async fn the_newest_known_decision_counts_in_the_window_and_beside_allow(pool: P
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_decision_listed_during_an_answer_is_shown_at_once(pool: PgPool) {
+    let (db, actor, input) = fixture(&pool).await;
+    IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
+    let mut invoice = Invoice::load(&db, &input).await.unwrap();
+    let mut next = invoice.journal.clone();
+    let attempt = next.reserve(actor, draft(Accepted));
+    invoice.replace(&db, PROFILE, next).await.unwrap();
+    sqlx::query("UPDATE e_inbox SET provider_approval = $2, provider_updated_at = '2026-12-05T10:00:00Z' WHERE id = $1")
+        .bind(input.id).bind(i32::from(api::ProviderApproval::Rejected)).execute(&pool).await.unwrap();
+    invoice.finish(&db, attempt, Outcome { decision: None, receipt: Receipt::new(AnswerDelivery::Unknown) }).await.unwrap();
+    assert_eq!(invoice.journal.decision.approval, Some(Approval::Rejected));
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_decision_that_was_not_taken_says_so(pool: PgPool) {
     fn lost(path: &str, body: Option<&str>) -> (StatusCode, String) {
         if path.ends_with("/reject") { (StatusCode::INTERNAL_SERVER_ERROR, "{}".into()) } else { reply(path, body) }

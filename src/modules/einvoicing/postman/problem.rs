@@ -56,11 +56,18 @@ impl Problem {
         Self { kind: Kind::Activated, issue: None, until: None }
     }
 
+    /// The same after the account was connected for real sending. Nothing is
+    /// left to do, the old connection only keeps what was saved.
+    pub fn finished() -> Self {
+        Self { kind: Kind::Unspecified, issue: None, until: None }
+    }
+
     /// What happened and what to do.
     pub fn message(&self) -> String {
         let reason = match (self.kind, self.issue, self.until) {
             (_, Some(Issue::Paused), Some(until)) => return paused(until),
             (Kind::Activated, ..) => return text("server-postman-activated"),
+            (Kind::Unspecified, None, _) => return text("server-postman-sandbox-over"),
             (Kind::Key, ..) => return text("server-postman-why-key"),
             (Kind::Credit, ..) => return text("server-postman-why-credit"),
             (Kind::Access, ..) => return text("server-postman-why-access"),
@@ -204,14 +211,14 @@ impl Work {
         Ok(standing.map(|standing| standing.to_proto()))
     }
 
-    /// What stands in the way now. Only the current postman receives, earlier
-    /// ones are still followed.
+    /// What stands in the way now. Only the current postman receives. Earlier
+    /// ones are followed, but matter only while something they sent can change.
     pub async fn standing(
         self, connection: &mut PgConnection, schema: i64, history: &History,
     ) -> Result<Option<api::PostmanProblem>, Status> {
         let (column, working) = (self.column(), match self {
             Self::Receiving => "NOT c.disabled",
-            Self::Following => super::tracking::FOLLOWED,
+            Self::Following => super::tracking::UNSETTLED,
         });
         let only = match history {
             History::Channel(id) => Some(*id),

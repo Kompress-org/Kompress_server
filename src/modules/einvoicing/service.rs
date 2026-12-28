@@ -670,7 +670,7 @@ pub(crate) async fn send_document(
         // lost answer stays uncertain, whatever stops this try.
         Err(error) => return match Problem::in_status(&error) {
             Some(problem) => Ok(api::SendDocumentResponse {
-                problem: Some(problem.sending(prepared.delivery.state == RecordDelivery::SendAgain)),
+                problem: Some(problem.sending(matches!(prepared.delivery.state, RecordDelivery::SendAgain | RecordDelivery::Unknown))),
                 ..unsent(check)
             }),
             None => Err(error),
@@ -823,31 +823,39 @@ pub(crate) async fn reconcile_delivery(
     {
         return Err(invalid());
     }
+    // A try can turn out to be real if its account was activated in the middle
+    // of it. It then belongs to the connection for real sending.
+    let mut real = None;
     if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
+        if let Some(name) = storage::real_connection(&mut tx, channel.id).await? {
+            real = Some(storage::load_channel(&mut tx, schema, &name).await?);
+        }
         tx.rollback().await.map_err(crate::error::internal)?;
-        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
+        let channel = real.as_ref().unwrap_or(&channel);
+        let report = postman::verify_submission(db, &input.profile_name, schema, channel, provider_id, &xml).await?;
         tx = db.begin().await.map_err(crate::error::internal)?;
         if require_enabled(&mut tx, &input.profile_name).await? != schema {
             return Err(stale());
         }
-        storage::lock_receiver(&mut tx, schema, &channel).await?;
+        storage::lock_receiver(&mut tx, schema, channel).await?;
         resolution = report.status();
         report.save(&mut tx, input.delivery_id).await?;
     }
     let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
          SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
-             resolved_at = clock_timestamp(), provider_document_id = $6
+             resolved_at = clock_timestamp(), provider_document_id = $6,
+             channel_id = COALESCE($9, channel_id), sandbox = sandbox AND $9::BIGINT IS NULL
          WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
     )
     .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
+    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256).bind(real.as_ref().map(|real| real.id))
     .execute(&mut *tx).await.map_err(crate::error::database)?;
     if updated.rows_affected() != 1 {
         return Err(stale());
     }
     storage::notify_delivery(&mut tx, input.delivery_id).await?;
-    let mut updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
+    let mut updated = storage::deliveries(&mut tx, real.as_ref().unwrap_or(&channel), Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
     updated.archive_id = storage::settle_submission(

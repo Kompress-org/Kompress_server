@@ -169,7 +169,7 @@ impl Invoice {
         if update_decision {
             self.persist(&mut tx, journal).await?;
         } else {
-            self.save_history(&mut tx, journal).await?;
+            self.save_history(&mut tx, with_listed(journal, approval, updated)?).await?;
         }
         tx.commit().await.map_err(crate::error::database)
     }
@@ -226,14 +226,17 @@ impl Invoice {
 /// decisions made or read with the answers. Those made on the postman's website
 /// arrive with the list and stand in the inbox row.
 pub(super) fn journal(row: &sqlx::postgres::PgRow) -> Result<Journal, Status> {
-    let mut journal = row
+    let journal = row
         .try_get::<Option<Json<Journal>>, _>("journal")
         .map_err(crate::error::database)?
         .map(|value| value.0)
         .unwrap_or_default();
-    let listed = row.get::<Option<i32>, _>("provider_approval")
-        .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?;
     let updated = row.get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at").map(|at| at.to_jiff());
+    with_listed(journal, row.get("provider_approval"), updated)
+}
+
+fn with_listed(mut journal: Journal, listed: Option<i32>, updated: Option<Timestamp>) -> Result<Journal, Status> {
+    let listed = listed.map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?;
     if let Some(listed) = listed {
         let approval = match listed {
             api::ProviderApproval::Pending => Some(Approval::Pending),

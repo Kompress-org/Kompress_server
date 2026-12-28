@@ -509,6 +509,18 @@ pub(crate) async fn load_channel(
         .ok_or_else(|| channel_not_found(name))
 }
 
+/// The name under which an activated sandbox account is connected for real
+/// sending. Only that connection can still ask iPoštár anything.
+pub(super) async fn real_connection(connection: &mut PgConnection, sandbox: i64) -> Result<Option<String>, Status> {
+    sqlx::query_scalar(
+        "SELECT live.name FROM einvoicing_channels tried
+         JOIN einvoicing_channels live ON live.schema_id = tried.schema_id AND live.protocol = tried.protocol
+              AND live.endpoint = tried.endpoint AND lower(live.participant_id) = lower(tried.participant_id)
+         WHERE tried.id = $1 AND tried.activated AND live.sandbox = FALSE
+         ORDER BY live.disabled, live.id DESC LIMIT 1",
+    ).bind(sandbox).fetch_optional(connection).await.map_err(crate::error::database)
+}
+
 async fn channel_rows(
     connection: &mut PgConnection,
     schema_id: i64,
@@ -882,9 +894,11 @@ impl Attempt {
 }
 
 /// Only a provider with a safe repeat gives a key a lifetime. The reservation
-/// leaves the whole time of a send before its end.
+/// leaves the whole time of a send before its end. Only the connection it left
+/// through can repeat it, so not after a change of the postman.
 const REPEATABLE: &str = "status = 'failed' AND NOT retried
-    AND COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE) AS repeatable";
+    AND COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE)
+    AND EXISTS (SELECT 1 FROM einvoicing_channels c WHERE c.id = channel_id AND NOT c.disabled AND NOT c.activated) AS repeatable";
 
 const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
     d.http_status, d.provider_document_id, d.response, d.route->'submission' AS submission,
@@ -1126,34 +1140,37 @@ pub(super) async fn release_abandoned(db: &DatabaseContext, profile: &str) {
 }
 
 /// The sandbox account sends for real now, so nothing can finish its tries any
-/// more. They never issued anything. Their invoices and orders are free again.
+/// more. A try iPoštár confirmed as one never issued anything, its invoice and
+/// order are free again. Any other submission may have gone out for real while
+/// the account was activated. It stays uncertain, and a person decides.
 pub(super) async fn let_go(db: &DatabaseContext, schema: i64, channel: i64) {
-    let open = sqlx::query_as::<_, (i64, uuid::Uuid, String)>(
-        "SELECT d.id, d.idempotency_key, s.name FROM einvoicing_deliveries d JOIN schemas s ON s.id = d.schema_id
-         WHERE d.schema_id = $1 AND d.channel_id = $2 AND d.sandbox AND NOT d.retried
-           AND d.status IN ('pending', 'submitted', 'failed', 'unconfirmed')",
+    let open = sqlx::query_as::<_, (i64, uuid::Uuid, String, bool)>(
+        "SELECT d.id, d.idempotency_key, s.name, EXISTS (SELECT 1 FROM einvoicing_tracking WHERE delivery_id = d.id)
+         FROM einvoicing_deliveries d JOIN schemas s ON s.id = d.schema_id
+         WHERE d.schema_id = $1 AND d.channel_id = $2 AND d.sandbox AND NOT d.retried AND d.status = 'submitted'",
     ).bind(schema).bind(channel).fetch_all(db).await;
     let open = match open {
         Ok(rows) => rows,
         Err(error) => return tracing::warn!(?error, "Could not list the open sandbox submissions"),
     };
-    for (id, _, profile) in open.into_iter().filter(|(_, key, _)| !super::sending::active(*key)) {
+    for (id, _, profile, confirmed) in open.into_iter().filter(|(_, key, ..)| !super::sending::active(*key)) {
+        let status = if confirmed { DeliveryStatus::Tested } else { DeliveryStatus::Unconfirmed };
         let released = async {
             let mut tx = db.begin().await.map_err(crate::error::database)?;
             let updated = sqlx::query(
                 "UPDATE einvoicing_deliveries SET status = $2, route = route || jsonb_build_object('submission', $3::jsonb)
-                 WHERE id = $1 AND status IN ('pending', 'submitted', 'failed', 'unconfirmed') AND NOT retried",
-            ).bind(id).bind(DeliveryStatus::Tested.as_str())
-                .bind(sqlx::types::Json(Submission { let_go: true, ..Default::default() }))
+                 WHERE id = $1 AND status = 'submitted' AND NOT retried",
+            ).bind(id).bind(status.as_str())
+                .bind(sqlx::types::Json(Submission { let_go: confirmed, ..Default::default() }))
                 .execute(&mut *tx).await.map_err(crate::error::database)?;
             if updated.rows_affected() == 1 {
                 notify_delivery(&mut tx, id).await?;
             }
             tx.commit().await.map_err(crate::error::database)?;
-            Ok::<_, Status>(updated.rows_affected() == 1)
+            Ok::<_, Status>(confirmed && updated.rows_affected() == 1)
         };
         match released.await {
-            Ok(true) => { settle_submission(db, &profile, None, id, DeliveryStatus::Tested).await; }
+            Ok(true) => { settle_submission(db, &profile, None, id, status).await; }
             Ok(false) => {}
             Err(error) => tracing::warn!(id, ?error, "Could not let go of a sandbox submission"),
         }

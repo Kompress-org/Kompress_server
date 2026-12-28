@@ -18,7 +18,7 @@ use crate::modules::xml;
 
 mod changes;
 pub(super) mod poll;
-pub(super) use changes::FOLLOWED;
+pub(super) use changes::UNSETTLED;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(in crate::modules::einvoicing) struct Summary {

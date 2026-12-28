@@ -3290,6 +3290,7 @@ server-postman-wait-later = Try again later.
 server-postman-activated = This iPoštár account now sends for real. Connect it once more on the Digital Postman page.
 server-postman-not-activated = This iPoštár account is still a sandbox. Activate it on iPoštár’s website first.
 server-postman-let-go = The sandbox account was activated before this try finished. Nothing was issued.
+server-postman-sandbox-over = This was a sandbox account. iPoštár has since activated it for real sending, so only what is saved here is left.
 server-postman-earlier-problem = Invoices sent through { $name } can not be followed right now.
 server-postman-nothing-sent = Not sent.
 server-invoice-tested-number = This invoice was already sent in the sandbox. To send it there again, give it a new number.

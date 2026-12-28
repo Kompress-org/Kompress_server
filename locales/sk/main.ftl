@@ -3290,6 +3290,7 @@ server-postman-wait-later = Skúste to neskôr.
 server-postman-activated = Tento účet iPoštár je už zapnutý na skutočné odosielanie. Pripojte ho ešte raz na stránke Digitálny poštár.
 server-postman-not-activated = Tento účet iPoštár je stále testovací. Najprv ho na stránke iPoštár zapnite na skutočné odosielanie.
 server-postman-let-go = Testovací účet bol zapnutý na skutočné odosielanie skôr, ako sa tento pokus skončil. Nič nebolo vystavené.
+server-postman-sandbox-over = Toto bol testovací účet. iPoštár ho už zapol na skutočné odosielanie, preto tu zostáva len to, čo je uložené.
 server-postman-earlier-problem = Faktúry odoslané cez { $name } sa teraz nedajú sledovať.
 server-postman-nothing-sent = Neodoslané.
 server-invoice-tested-number = Táto faktúra už bola odoslaná v testovacom prostredí. Ak ju tam chcete odoslať znova, prideľte jej nové číslo.
