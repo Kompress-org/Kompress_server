@@ -419,8 +419,7 @@ impl DocumentDataServiceImpl {
                 let closure = if snapshot.state == repo::DocumentState::Draft {
                     // The preview is advisory. Issue always rechecks the rule in its own transaction.
                     match self.db_pool.begin().await {
-                        Ok(mut tx) => super::issue::action(&mut tx, &snapshot, false)
-                            .await.ok().flatten().map(|action| action.rule),
+                        Ok(mut tx) => super::issue::preview(&mut tx, &snapshot).await,
                         Err(_) => None,
                     }
                 } else {

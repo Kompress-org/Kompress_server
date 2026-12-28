@@ -203,6 +203,14 @@ async fn state(db: &mut PgConnection, p: &Posting, record: i64) -> Result<String
     ))).bind(record).fetch_optional(db).await.map_err(database)?.ok_or_else(invalid)
 }
 
+/// A missing record or an unresolved rule must not prevent reading a document.
+pub(super) async fn preview(
+    tx: &mut Transaction<'_, Postgres>,
+    snapshot: &DocumentDataSnapshotRow,
+) -> Option<IssueClosure> {
+    action(tx, snapshot, false).await.ok().flatten().map(|action| action.rule)
+}
+
 /// Called for the warning and again under lock before preserving the reviewed sources.
 pub(super) async fn action(
     tx: &mut Transaction<'_, Postgres>,

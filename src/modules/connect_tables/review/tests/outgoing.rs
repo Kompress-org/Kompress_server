@@ -917,6 +917,66 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(pool: PgPool) {
+    use crate::documents::{self, FinalizeDocumentInput, finalize_document, get_document_output};
+    use common::proto::kompress::document_data::{self as docs, document_data_service_server::DocumentDataService};
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    let (profile, rule) = issue_profile();
+    setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let db = f.api.db.pool();
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let order = f.insert(YEAR, "orders", &[("Number", text("1508"))]).await;
+    let posting = f.insert(YEAR, "decisions", &[
+        ("Order", link(order)), ("Value", text("k")), ("Day", Cell::Temporal("2027-01-03".into())),
+    ]).await;
+    let draft = documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
+        .await.unwrap().pop().unwrap();
+    let run = draft.document_run_id;
+    let input = |expected_version_number| FinalizeDocumentInput {
+        profile_name: YEAR.into(), document_run_id: run, expected_version_number,
+    };
+    let refresh = async || {
+        let current = documents::get_latest_snapshot_for_run(db, YEAR, run).await.unwrap().unwrap();
+        service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
+            revision: Some(docs::DocumentRevisionRequest {
+                profile_name: YEAR.into(), document_id: run,
+                expected_version_number: current.history.last().unwrap().last_revision,
+            }),
+            apply_template_version_id: None,
+        })).await.unwrap().into_inner().document.unwrap()
+    };
+    let state = async |value: &str| {
+        edit(&f, "decisions", posting, &[("Value", text(value).to_proto().into())]).await.unwrap();
+    };
+    finalize_document(db, input(draft.version_number), actor, None, None).await.unwrap();
+    let copy = get_document_output(db, YEAR, run, draft.version_number).await.unwrap();
+    assert_eq!(refresh().await.version_number, draft.version_number);
+
+    state("f").await;
+    let closing = refresh().await;
+    assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
+    assert_eq!(closing.document_version, 2);
+    assert_eq!(refresh().await.version_number, closing.version_number);
+    assert!(finalize_document(db, input(draft.version_number), actor, None, Some(rule.clone())).await.is_err());
+    state("k").await;
+    assert_eq!(refresh().await.version_number, draft.version_number);
+    state("f").await;
+    let fresh = refresh().await;
+    assert!(fresh.version_number > closing.version_number);
+    assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
+    finalize_document(db, input(fresh.version_number), actor, None, fresh.issue_closure).await.unwrap();
+    assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
+    assert_eq!(get_document_output(db, YEAR, run, draft.version_number).await.unwrap(), copy);
+    assert_eq!(get_document_output(db, YEAR, run, fresh.version_number).await.unwrap().content, copy.content);
+    assert_eq!(refresh().await.version_number, fresh.version_number);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool: PgPool) {
     use crate::documents::{DocumentState, FinalizeDocumentInput, finalize_document, list_documents};
     use crate::tables_data::{operations::row_batch::TransactionScope, row_locks};
