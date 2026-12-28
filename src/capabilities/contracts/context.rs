@@ -167,3 +167,11 @@ pub(crate) enum RecordEvent<'a> {
     Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
     Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp },
 }
+
+/// Tables whose records a module issues itself, together with the rows below
+/// them. Every profile can attach its own text templates to them.
+#[derive(Default)]
+pub(crate) struct IssuedTables {
+    pub roots: BTreeSet<i64>,
+    pub lists: BTreeSet<i64>,
+}

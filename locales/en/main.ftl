@@ -3608,6 +3608,7 @@ server-link-condition-used = Cannot remove "{ $v0 }". The link "{ $v1 }.{ $v2 }"
 server-document-rule-invalid = Choose an existing posting, a current state and a final state for this table.
 server-document-rule-changed = The closing rule or the record changed. Open the draft again before issuing it.
 server-document-closed = A document has already closed this record. Open the issued document.
+server-document-invoice-page = Issue this invoice on the eFaktúra page. There it is closed together with the record it was made from.
 server-record-closed = This record is closed. You can no longer change it.
 server-document-no-posting = No row in { $table } links to this record through { $link }. The document was not issued.
 server-document-many-postings = Several rows in { $table } link to this record through { $link }. Keep just one before issuing the document.

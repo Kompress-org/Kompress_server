@@ -457,6 +457,11 @@ pub(crate) trait Capability {
         Ok(super::MadeRows::default())
     }
 
+    /// The tables whose records this module issues as documents.
+    async fn issued_tables(&self, _connection: &mut PgConnection) -> Result<super::IssuedTables, Status> {
+        Ok(super::IssuedTables::default())
+    }
+
     async fn record_event(
         &self,
         _tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,

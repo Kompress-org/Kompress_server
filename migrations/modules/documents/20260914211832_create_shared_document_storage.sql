@@ -10,8 +10,8 @@ CREATE TABLE active_templates (
     existing_tables JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
-    FOREIGN KEY (root_table_definition_id, schema_id)
-        REFERENCES table_definitions(id, schema_id) ON DELETE RESTRICT,
+    -- Only an attached template can have a shared main table, see the trigger.
+    FOREIGN KEY (root_table_definition_id) REFERENCES table_definitions(id) ON DELETE RESTRICT,
     UNIQUE (schema_id, template_id)
 );
 
@@ -38,6 +38,7 @@ DECLARE
     stored_input_table_name TEXT;
     applied_version_template_id BIGINT;
     root_schema_id BIGINT;
+    root_is_shared BOOLEAN;
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
@@ -53,13 +54,14 @@ BEGIN
     SELECT template_id INTO applied_version_template_id
     FROM doc_versions
     WHERE id = NEW.applied_template_version_id;
-    SELECT schema_id, table_name INTO root_schema_id, root_table_name
+    SELECT schema_id, is_global, table_name INTO root_schema_id, root_is_shared, root_table_name
     FROM table_definitions
     WHERE id = NEW.root_table_definition_id;
     IF stored_template_name IS DISTINCT FROM NEW.template_name
        OR stored_input_table_name IS DISTINCT FROM NEW.input_table_name
        OR applied_version_template_id IS DISTINCT FROM NEW.template_id
-       OR root_schema_id IS DISTINCT FROM expected_schema_id
+       OR (root_schema_id IS DISTINCT FROM expected_schema_id
+           AND NOT (root_is_shared AND NEW.existing_tables IS NOT NULL))
        OR root_table_name IS DISTINCT FROM NEW.input_table_name THEN
         RAISE EXCEPTION 'Enabled document template references are inconsistent';
     END IF;
@@ -162,6 +164,10 @@ CREATE TABLE doc_snapshots (
     UNIQUE (schema_id, id, document_run_id)
 );
 
+-- The documents of one record, whichever profile issued them.
+CREATE INDEX doc_snapshots_record ON doc_snapshots
+    (((source_records->0->>'table_def_id')::bigint), ((source_records->0->>'record_id')::bigint));
+
 CREATE FUNCTION reject_document_snapshot_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -222,8 +228,6 @@ CREATE TABLE doc_bindings (
     CONSTRAINT document_template_bindings_source_pair CHECK (
         (source_table_definition_id IS NULL) = (source_column_definition_id IS NULL)
     ),
-    FOREIGN KEY (table_definition_id, schema_id)
-        REFERENCES table_definitions (id, schema_id) ON DELETE CASCADE,
     FOREIGN KEY (column_definition_id, table_definition_id)
         REFERENCES table_definition_columns (id, table_definition_id) ON DELETE CASCADE,
     CONSTRAINT document_template_bindings_source_table

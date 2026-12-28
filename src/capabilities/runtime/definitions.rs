@@ -510,7 +510,7 @@ impl CapabilityRegistry {
     ) -> Result<(), Status> {
         let mut selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
-        if phase == DefinitionPhase::BeforeDelete && table.global {
+        if matches!(phase, DefinitionPhase::BeforeDelete | DefinitionPhase::BeforeRename) && table.global {
             selected.include_reference_guards();
         }
         if state.is_some_and(|state| {

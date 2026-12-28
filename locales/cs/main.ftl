@@ -3608,6 +3608,7 @@ server-link-condition-used = Sloupec „{ $v0 }“ nelze odstranit. Odkaz „{ $
 server-document-rule-invalid = Vyberte existující zápis, výchozí stav a konečný stav této tabulky.
 server-document-rule-changed = Pravidlo uzavření nebo záznam se změnily. Před vystavením znovu otevřete návrh.
 server-document-closed = Záznam již uzavřel vystavený doklad. Otevřete tento doklad.
+server-document-invoice-page = Tuto fakturu vystavte na stránce E-faktura. Tam se uzavře spolu se záznamem, ze kterého vznikla.
 server-record-closed = Záznam je uzavřený. Už ho nemůžete změnit.
 server-document-no-posting = V tabulce { $table } chybí řádek, který přes sloupec { $link } odkazuje na tento záznam. Doklad se nevystavil.
 server-document-many-postings = V tabulce { $table } odkazuje na tento záznam přes sloupec { $link } více řádků. Před vystavením dokladu ponechte pouze jeden.

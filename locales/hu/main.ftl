@@ -3608,6 +3608,7 @@ server-link-condition-used = A(z) „{ $v0 }” oszlop nem törölhető. A(z) �
 server-document-rule-invalid = Válasszon a táblához létező bejegyzést, kiinduló állapotot és végállapotot.
 server-document-rule-changed = A lezárási szabály vagy a rekord megváltozott. Kiállítás előtt nyissa meg újra a tervezetet.
 server-document-closed = A rekordot egy kiállított bizonylat már lezárta. Nyissa meg ezt a bizonylatot.
+server-document-invoice-page = Ezt a számlát az E-számla oldalon állítsa ki. Ott azzal a rekorddal együtt zárul le, amelyből készült.
 server-record-closed = A rekord le van zárva. Már nem módosíthatja.
 server-document-no-posting = A(z) { $table } táblában nincs olyan sor, amely a(z) { $link } oszlopon keresztül erre a rekordra hivatkozik. A bizonylat nem készült el.
 server-document-many-postings = A(z) { $table } tábla több sora hivatkozik erre a rekordra a(z) { $link } oszlopban. Kiállítás előtt csak egy ilyen sor maradjon.

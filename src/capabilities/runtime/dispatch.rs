@@ -2928,6 +2928,31 @@ impl Module {
         }
     }
 
+    pub(crate) async fn issued_tables(&self, connection: &mut PgConnection) -> Result<IssuedTables, Status> {
+        match self {
+            Self::Accounting(module) => module.issued_tables(connection).await,
+            Self::ExchangeRates(module) => module.issued_tables(connection).await,
+            Self::DocumentsTypst(module) => module.issued_tables(connection).await,
+            Self::DocumentsText(module) => module.issued_tables(connection).await,
+            Self::FinancialReports(module) => module.issued_tables(connection).await,
+            Self::PostingTemplates(module) => module.issued_tables(connection).await,
+            Self::CarryManual(module) => module.issued_tables(connection).await,
+            Self::CarryAccounts(module) => module.issued_tables(connection).await,
+            Self::LegalArchive(module) => module.issued_tables(connection).await,
+            Self::ConnectTables(module) => module.issued_tables(connection).await,
+            Self::Xml(module) => module.issued_tables(connection).await,
+            Self::Einvoicing(module) => module.issued_tables(connection).await,
+            Self::Eshop(module) => module.issued_tables(connection).await,
+            Self::BankReconciliation(module) => module.issued_tables(connection).await,
+            Self::SingleEntryAccounting(module) => module.issued_tables(connection).await,
+            Self::Sales(module) => module.issued_tables(connection).await,
+            Self::Companies(module) => module.issued_tables(connection).await,
+            Self::CompanyDirectory(module) => module.issued_tables(connection).await,
+            Self::InventoryValuation(module) => module.issued_tables(connection).await,
+            Self::Pricing(module) => module.issued_tables(connection).await,
+        }
+    }
+
     pub(crate) async fn record_event(
         &self,
         tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,

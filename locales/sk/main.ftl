@@ -3608,6 +3608,7 @@ server-link-condition-used = Stĺpec „{ $v0 }“ nemožno odstrániť. Odkaz �
 server-document-rule-invalid = Vyberte existujúci zápis, východiskový stav a konečný stav tejto tabuľky.
 server-document-rule-changed = Pravidlo uzavretia alebo záznam sa zmenili. Pred vystavením znova otvorte návrh.
 server-document-closed = Záznam už uzavrel vystavený doklad. Otvorte tento doklad.
+server-document-invoice-page = Túto faktúru vystavte na stránke eFaktúra. Tam sa uzavrie spolu so záznamom, z ktorého vznikla.
 server-record-closed = Záznam je uzavretý. Už ho nemôžete zmeniť.
 server-document-no-posting = V tabuľke { $table } chýba riadok, ktorý cez stĺpec { $link } odkazuje na tento záznam. Doklad sa nevystavil.
 server-document-many-postings = V tabuľke { $table } odkazuje na tento záznam cez stĺpec { $link } viac riadkov. Pred vystavením dokladu ponechajte iba jeden.

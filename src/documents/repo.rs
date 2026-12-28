@@ -189,11 +189,22 @@ async fn record_document_attempt(
     request: &PrepareDocumentRequest,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let mut tx = write_transaction::begin(db).await?;
-    let context = profile_context(&mut tx, &request.profile_name).await?;
+    let snapshot = record_document_on(&mut tx, role, actor, request).await?;
+    write_transaction::commit(tx, actor).await?;
+    Ok(snapshot)
+}
+
+pub(crate) async fn record_document_on(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    actor: Option<Uuid>,
+    request: &PrepareDocumentRequest,
+) -> Result<Option<DocumentDataSnapshotRow>> {
+    let context = profile_context(tx, &request.profile_name).await?;
     let template = request.expected_template_version_id;
-    let root = enabled_root(&mut tx, &context, &request.template_name, template).await?;
-    crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
-    let attached = saved_attachment(&mut tx, context.schema_id, template).await?.is_some();
+    let root = enabled_root(tx, &context, &request.template_name, template).await?;
+    crate::auth::rbac::authorize_catalogue_read_on(tx, role, root).await?;
+    let attached = saved_attachment(tx, context.schema_id, template).await?.is_some();
     let selected = sqlx::query_as::<_, (i64, i32)>(
         "SELECT cycle.document_run_id, cycle.last_revision
          FROM doc_draft_cycles cycle
@@ -207,24 +218,22 @@ async fn record_document_attempt(
          ORDER BY (cycle.finalized_at IS NOT NULL) DESC, cycle.document_version DESC LIMIT 1",
     )
     .bind(context.schema_id).bind(template).bind(root).bind(request.record_id)
-    .fetch_optional(&mut *tx).await?;
+    .fetch_optional(&mut **tx).await?;
     let snapshot = match selected {
         Some((run, revision)) => {
             if attached {
-                lock_run(&mut tx, &context, run).await?;
+                lock_run(tx, &context, run).await?;
             }
-            snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(revision)).await?
+            snapshot_on(tx, &context, run, SnapshotSelection::Revision(revision)).await?
         }
         None => None,
     };
     if attached && !snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Finalized) {
         let opened = super::autogenerate::open_attachment(
-            &mut tx, &context, role, actor, request, root, snapshot,
+            tx, &context, role, actor, request, root, snapshot,
         ).await?;
-        write_transaction::commit(tx, actor).await?;
         return Ok(Some(opened));
     }
-    tx.commit().await?;
     Ok(snapshot)
 }
 
@@ -447,24 +456,48 @@ async fn finalize_attempt(
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
-    let context = profile_context(&mut tx, &input.profile_name).await?;
+    let finalized = finalize_on(&mut tx, db, input, actor, pdf, expected_closure, IssuedBy::Person).await?;
+    write_transaction::commit(tx, Some(actor)).await?;
+    Ok(finalized)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IssuedBy {
+    Person,
+    /// The module that owns the record closes it in the same transaction.
+    Module,
+}
+
+/// Without a time nothing was issued. The current data are saved as a new
+/// draft to review, so the transaction still has to be committed.
+pub(crate) async fn finalize_on(
+    tx: &mut Transaction<'_, Postgres>,
+    db: &PgPool,
+    input: &FinalizeDocumentInput,
+    actor: Uuid,
+    pdf: Option<&RenderedDocumentPdf>,
+    expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
+    by: IssuedBy,
+) -> Result<Option<Timestamp>> {
+    let context = profile_context(tx, &input.profile_name).await?;
     let run = input.document_run_id;
-    let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
-    let closure = super::issue::action(&mut tx, &draft, true).await?;
+    let draft = lock_latest(tx, &context, run, input.expected_version_number).await?;
+    let closure = super::issue::action(tx, &draft, true).await?;
     require_draft(&draft)?;
+    if by == IssuedBy::Person {
+        super::attached::require_closed(tx, &draft).await?;
+    }
     if closure.as_ref().map(|action| &action.rule) != expected_closure {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-rule-changed").into());
     }
-    let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
-        write_transaction::commit(tx, Some(actor)).await?;
+    let Some(sources) = super::autogenerate::preserve_reviewed_sources(tx, &context, &draft, actor).await? else {
         return Ok(None);
     };
-    let output = issue_output(&mut tx, &context, &draft, pdf).await?;
-    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output).await?;
+    let output = issue_output(tx, &context, &draft, pdf).await?;
+    let finalized_at = mark_finalized(tx, &context, &draft, sources, actor, &output).await?;
     if let Some(closure) = closure {
-        closure.apply(&mut tx, db, &context, actor, run, finalized_at).await?;
+        closure.apply(tx, db, &context, actor, run, finalized_at).await?;
     }
-    write_transaction::commit(tx, Some(actor)).await?;
     Ok(Some(finalized_at))
 }
 
@@ -1037,7 +1070,7 @@ pub(super) async fn stored_lists(
             "SELECT c.id FROM table_definition_columns c
              JOIN table_definitions t ON t.id = c.table_definition_id
              JOIN table_definition_links l ON l.column_id = c.id
-             WHERE t.schema_id = $1 AND t.table_name = $2 AND c.display_name = $3
+             WHERE (t.schema_id = $1 OR t.is_global) AND t.table_name = $2 AND c.display_name = $3
                AND NOT t.deleted AND c.child_link_column_id IS NULL",
         ).bind(schema).bind(&list.table_name).bind(&list.parent_link)
             .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
@@ -1087,7 +1120,7 @@ pub(super) async fn saved_attachment(
         let names = sqlx::query_as::<_, (i64, String, String)>(
             "SELECT c.id, t.table_name, c.display_name FROM table_definition_columns c
              JOIN table_definitions t ON t.id = c.table_definition_id
-             WHERE t.schema_id = $1 AND NOT t.deleted AND c.id = ANY($2)",
+             WHERE (t.schema_id = $1 OR t.is_global) AND NOT t.deleted AND c.id = ANY($2)",
         ).bind(schema).bind(&ids).fetch_all(connection).await.map_err(crate::error::database)?;
         for list in stored {
             let Some((_, table, link)) = names.iter().find(|row| row.0 == list.link_column_id) else {

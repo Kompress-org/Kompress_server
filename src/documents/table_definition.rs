@@ -410,6 +410,7 @@ async fn bind_existing_tables(
     scopes: Vec<TableScope>,
     tables: &TextTemplateAttachment,
 ) -> Result<i64, Status> {
+    use super::attached::Place;
     use super::repo::{PathStart, ResolvedTemplateBinding, SourceColumn, follow_shown, linked_path, persist_binding, shown_columns};
     use crate::catalog::shared::column_mapping::load_table_column_mappings;
 
@@ -428,10 +429,8 @@ async fn bind_existing_tables(
                 ))
         }).transpose()?;
         let name = list.map_or(input, |list| &list.table_name);
-        let table = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2
-             AND NOT deleted AND NOT is_global AND table_kind = 'dynamic'",
-        ).bind(schema).bind(name).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        let place = if list.is_some() { Place::List } else { Place::Main };
+        let table = super::attached::table_id(tx, schema, name, place).await?
             .ok_or_else(|| crate::i18n::status_args(
                 tonic::Code::InvalidArgument, "server-document-input-table", &[("table", name.to_owned())],
             ))?;
