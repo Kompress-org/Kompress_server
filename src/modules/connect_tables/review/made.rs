@@ -1,7 +1,7 @@
 //! Following connections make rows by themselves. Those rows come, change and go with
 //! their source, so a person who copies, restores or deletes decides only about the source.
 use super::super::{ID, row_path};
-use super::taken::{Taken, parse_owner};
+use super::taken::{FOLLOWING, Taken, parse_owner};
 use super::*;
 use crate::{
     capabilities::contracts::{MadeRow, MadeRows},
@@ -9,6 +9,7 @@ use crate::{
 };
 use sqlx::{PgConnection, types::Json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub(in crate::modules::connect_tables) async fn made_rows(
     db: &mut PgConnection,
@@ -87,12 +88,19 @@ pub(in crate::modules::connect_tables) async fn made_rows(
     .await
     .map_err(database)?;
     let rows = rows.iter().copied().collect::<BTreeSet<_>>();
-    for (connection, record, Json(taken)) in reviews {
+    // While a connection writes, its rows have no locks and their review can be gone already.
+    let mut reviews = reviews
+        .into_iter()
+        .map(|(connection, record, Json(taken))| (connection, record, Arc::new(taken.created)))
+        .collect::<Vec<_>>();
+    let following = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
+    reviews.extend(following.into_iter().map(|(connection, now)| (connection, now.source, now.created)));
+    for (connection, record, created) in reviews {
         let Some((source, targets)) = made.get(&connection) else {
             continue;
         };
         // A row entered by hand is only found by its keys. It is never among the created ones.
-        for (key, row) in &taken.created {
+        for (key, row) in created.iter() {
             if targets.contains(key.as_str()) && rows.contains(row) {
                 let maker = format!("{ID}:{connection}");
                 let source = (*source, record);

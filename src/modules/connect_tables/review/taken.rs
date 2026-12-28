@@ -410,7 +410,7 @@ async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connect
     .bind(connection).bind(table).bind(row)
     .fetch_optional(db).await.map_err(database)?;
     if let Some(owner) = owner
-        && !FOLLOWING.try_with(|path| path.get(&connection) == Some(&owner)).unwrap_or(false)
+        && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
     {
         return Err(change_source(need(&def.source)?));
     }
@@ -892,8 +892,16 @@ async fn preferences(db: &mut PgConnection, actor: &mut uuid::Uuid) -> Result<Us
     Ok(UserTablePreferences { timezone: "UTC".into(), phone_country: "SK".into() })
 }
 
+/// The record a connection is writing for, and the rows it had made from it until now.
+/// Their locks are released before the first write, and a version saved from then on still needs them.
+#[derive(Clone)]
+pub(super) struct Following {
+    pub source: i64,
+    pub created: Arc<BTreeSet<(String, i64)>>,
+}
+
 tokio::task_local! {
-    pub(super) static FOLLOWING: BTreeMap<i64, i64>;
+    pub(super) static FOLLOWING: BTreeMap<i64, Following>;
 }
 
 async fn sync(
@@ -923,6 +931,7 @@ async fn sync(
         source,
         ..Default::default()
     };
+    let created = Arc::new(previous.created.clone());
     let purpose = plan::Purpose::Follow {
         previous,
         deleting,
@@ -935,7 +944,7 @@ async fn sync(
     }
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    if path.insert(connection, source).is_some() {
+    if path.insert(connection, Following { source, created }).is_some() {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
         ));

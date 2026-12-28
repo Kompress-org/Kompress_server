@@ -1367,10 +1367,8 @@ pub(crate) async fn guard_owner_on_delete(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     table_id: i64,
-    policy: &TableLifecyclePolicy,
     row_id: i64,
-) -> Result<Option<OwnerChain>, Status> {
-    let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
+) -> Result<(), Status> {
     let mut followed = None;
     for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
         let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
@@ -1396,7 +1394,7 @@ pub(crate) async fn guard_owner_on_delete(
             Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
         ));
     }
-    Ok(owners)
+    Ok(())
 }
 
 /// Keep the same definition locks for deletion and history, including links

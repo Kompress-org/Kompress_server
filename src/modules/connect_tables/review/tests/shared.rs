@@ -70,9 +70,13 @@ async fn lock_sources(f: &Fixture, table: i64, row: i64) -> Vec<i64> {
 
 // Orders own their goods and one row for each rate, which a connection makes from the goods.
 async fn orders_with_rates(pool: PgPool) -> Fixture {
+    imported(pool, include_str!("shared_rates.json").into()).await
+}
+
+async fn imported(pool: PgPool, profile: String) -> Fixture {
     use crate::modules::{connect_tables::setup, xml};
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
-    setup::tests::import(&db, YEAR, include_str!("shared_rates.json").into(), writer.actor).await;
+    setup::tests::import(&db, YEAR, profile, writer.actor).await;
     let actor = fixture::reviewer(&db).await;
     let (indexer, _) = tokio::sync::mpsc::channel(128);
     Fixture { api: ReviewService { db, indexer }, actor }
@@ -240,6 +244,100 @@ async fn restoring_an_order_asks_only_about_its_goods_and_keeps_each_rate_once(p
     totals(&f, order, &initial[..2]).await;
     assert_eq!(restore(&f, order, version).await, decided(&[("goods", entered, Missing), ("rates", manual, Missing)]));
     totals(&f, order, &initial).await;
+}
+
+async fn rate_row(f: &Fixture, order: i64, rate: Decimal) -> i64 {
+    let (rates, columns) = table(f, "rates").await;
+    f.records(rates, 20).await.iter().find(|row| {
+        row.cells[&columns["Order"]].link_id() == Some(order) && row.cells[&columns["Rate"]] == Cell::Decimal(rate)
+    }).unwrap().id
+}
+
+// As if nobody had changed the order since yesterday.
+async fn untouched(f: &Fixture, order: i64) {
+    let aged = sqlx::query(
+        "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - INTERVAL '24 hours'
+         WHERE table_definition_id = $1 AND row_id = $2",
+    ).bind(table(f, "orders").await.0).bind(order).execute(&f.api.db).await.unwrap();
+    assert_eq!(aged.rows_affected(), 1);
+}
+
+// The versions of an order with the rows it owned.
+async fn saved(f: &Fixture, order: i64) -> Vec<(i64, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT version_number, snapshot -> '$owned_children' FROM table_row_versions
+         WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number",
+    ).bind(table(f, "orders").await.0).bind(order).fetch_all(&f.api.db).await.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn deleting_a_line_of_an_untouched_order_first_saves_the_order_as_it_was(pool: PgPool) {
+    use RowRestoreIssue::Missing;
+    let f = orders_with_rates(pool).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    good(&f, order, dec!(23), "10").await;
+    let only = good(&f, order, dec!(5), "40").await;
+    let rate = rate_row(&f, order, dec!(5)).await;
+    let initial = [(dec!(23), "10", "2.30"), (dec!(5), "40", "2")];
+    fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Good", "link(goods)")]).await;
+    let note = f.insert(YEAR, "notes", &[("Good", link(only))]).await;
+    untouched(&f, order).await;
+
+    // The refused delete leaves nothing behind, also no version.
+    assert!(delete(&f, "goods", only).await.is_err());
+    assert!(saved(&f, order).await.is_empty());
+    totals(&f, order, &initial).await;
+    delete(&f, "notes", note).await.unwrap();
+
+    // The program saves the order once, with the rate as the connection had made it.
+    delete(&f, "goods", only).await.unwrap();
+    totals(&f, order, &initial[..1]).await;
+    let versions = saved(&f, order).await;
+    assert_eq!(versions.len(), 1, "{versions:?}");
+    let before = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
+        profile_name: YEAR.into(), table_name: "rates".into(), id: rate, version: 1,
+    }, "UTC").await.unwrap().data;
+    assert_eq!((before["Base"].as_str(), before["Tax"].as_str()), ("40.00", "2.00"));
+
+    // So only the line is asked about, and the rate comes back and goes with it.
+    assert_eq!(restore(&f, order, versions[0].0).await, BTreeSet::from([("goods".to_owned(), only, Missing)]));
+    totals(&f, order, &initial).await;
+    let (goods, line) = table(&f, "goods").await;
+    let back = f.records(goods, 20).await.iter()
+        .find(|row| row.cells[&line["Rate"]] == Cell::Decimal(dec!(5))).unwrap().id;
+    delete(&f, "goods", back).await.unwrap();
+    totals(&f, order, &initial[..1]).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(pool: PgPool) {
+    // Here the goods belong to nobody, so taking away a rate is the first change of its order.
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("shared_rates.json")).unwrap();
+    assert_eq!(profile["tables"][1]["name"], "goods");
+    profile["tables"][1].as_object_mut().unwrap().remove("lifecycle_policy").unwrap();
+    let f = imported(pool, profile.to_string()).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    let (kept, gone) = (good(&f, order, dec!(23), "10").await, good(&f, order, dec!(5), "40").await);
+    let (used, unused) = (rate_row(&f, order, dec!(23)).await, rate_row(&f, order, dec!(5)).await);
+    fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Rate", "link(rates)")]).await;
+    f.insert(YEAR, "notes", &[("Rate", link(used))]).await;
+    untouched(&f, order).await;
+    let (rates, _) = table(&f, "rates").await;
+
+    // The note still uses this rate, so it stays and its order gets no version.
+    delete(&f, "goods", kept).await.unwrap();
+    assert!(exists(&f, rates, used).await);
+    assert!(saved(&f, order).await.is_empty());
+
+    // The version knows that the connection had made the other rate.
+    delete(&f, "goods", gone).await.unwrap();
+    assert!(!exists(&f, rates, unused).await);
+    let versions = saved(&f, order).await;
+    assert_eq!(versions.len(), 1, "{versions:?}");
+    let made = versions[0].1[0]["made"].as_object().unwrap();
+    assert_eq!(made.keys().collect::<Vec<_>>(), [&unused.to_string()]);
 }
 
 #[sqlx::test(migrations = false)]

@@ -32,7 +32,7 @@ impl Plan {
         actor: Uuid,
         preferences: UserTablePreferences,
         mut relations: HashMap<i64, Arc<Relation>>,
-        path: BTreeMap<i64, i64>,
+        path: BTreeMap<i64, taken::Following>,
     ) -> futures::future::BoxFuture<'a, Result<HashMap<i64, Arc<Relation>>>> {
         let schema = scope.schema;
         let definition = scope.definition.clone();
