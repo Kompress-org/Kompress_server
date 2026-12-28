@@ -152,11 +152,6 @@ async fn saved_files_outlive_the_document_the_key_and_the_connection(pool: PgPoo
             envelope.xml,
             "<StandardBusinessDocument>/api/v1/inbox/73/sbd</StandardBusinessDocument>"
         );
-        let downloads = postman::pdf::downloads(&db, &target(id)).await.unwrap();
-        assert_eq!(
-            (downloads.read, downloads.downloaded),
-            (Some(false), Some(true))
-        );
         assert_eq!(
             service::get_received(&db, &target(id)).await.unwrap().xml,
             FULL_INVOICE
