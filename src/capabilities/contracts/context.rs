@@ -135,6 +135,12 @@ pub(crate) enum SaveOrigin<'a> {
 }
 
 pub(crate) enum RecordEvent<'a> {
+    // Saving copies of these rows makes some of their children again and looks up others.
+    Duplicating {
+        sources: &'a [(i64, i64)],
+        regenerated: &'a mut std::collections::BTreeSet<(i64, i64)>,
+        matched: &'a mut std::collections::BTreeSet<(i64, i64)>,
+    },
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
         mutation: RowMutation,

@@ -604,6 +604,23 @@ async fn plan(
         }
     }
 
+    if copies.rows.len() > 1 {
+        // Children made by an omitted row are left out with it.
+        let sources = copies.ids.keys().copied().collect::<Vec<_>>();
+        let (mut regenerated, mut matched) = Default::default();
+        let event = crate::capabilities::contracts::RecordEvent::Duplicating {
+            sources: &sources,
+            regenerated: &mut regenerated,
+            matched: &mut matched,
+        };
+        crate::capabilities::registry().record_event(
+            &mut super::row_batch::TransactionScope::Borrowed(tx), root_id, request.id, event,
+        ).await?;
+        // Keep the omitted IDs so links cannot point back into the original tree.
+        copies.rows.retain(|row| row.owner.is_none() || !regenerated.contains(&row.key));
+        // A saved copy looks for its matching rows, so they have to be there first.
+        copies.rows.sort_by_key(|row| !matched.contains(&row.key));
+    }
     copies.include_omitted_targets(tx).await?;
     let mut inserted_rows = Vec::new();
     for mut item in copies.ordered() {

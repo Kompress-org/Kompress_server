@@ -504,7 +504,7 @@ fn seal_values(target: &api::Target, relation: &Relation) -> Result<Values> {
     Ok(values)
 }
 
-// Split the rare prepare/seal paths out of the hot saved-row future so
+// Split the rarer operations out of the hot saved-row future so
 // their stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
     transaction: &mut TransactionScope<'_, '_>,
@@ -520,7 +520,7 @@ pub(in crate::modules::connect_tables) fn record_event(
         actor,
         indexer,
     } = event else {
-        return futures::future::Either::Right(Box::pin(prepare_or_seal(transaction, table, row, event)));
+        return futures::future::Either::Right(Box::pin(before_duplicate_or_delivery(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
         let (posted_by, changed) = match *origin {
@@ -711,13 +711,38 @@ pub(in crate::modules::connect_tables) fn record_event(
     }))
 }
 
-async fn prepare_or_seal(
+async fn before_duplicate_or_delivery(
     transaction: &mut TransactionScope<'_, '_>,
     table: i64,
     row: i64,
     event: &mut RecordEvent<'_>,
 ) -> Result<()> {
     let tx = transaction.as_mut();
+    if let RecordEvent::Duplicating { sources, regenerated, matched } = event {
+        let (tables, rows): (Vec<_>, Vec<_>) = sources.iter().copied().unzip();
+        let connections: Vec<(Json<api::Connection>, Json<Vec<Taken>>)> = sqlx::query_as(
+            "SELECT c.definition, jsonb_agg(r.taken) FROM unnest($1::bigint[], $2::bigint[]) s(table_id, row_id)
+             JOIN table_connections c ON c.source_id = s.table_id AND c.definition @> '{\"follow\":true}'
+             JOIN table_connection_reviews r ON r.connection_id = c.id AND r.source_id = s.row_id
+             GROUP BY c.id",
+        ).bind(tables).bind(rows).fetch_all(&mut **tx).await.map_err(database)?;
+        for (Json(definition), Json(reviews)) in connections {
+            for target in definition.groups.iter().flat_map(|g| &g.targets) {
+                let table = need(&target.table)?.id;
+                for taken in &reviews {
+                    for &row in taken.rows.iter().filter_map(|line| line.targets.get(&target.key)) {
+                        // One source owns a shared row. A row entered by hand is only matched and stays in the copy.
+                        if taken.created.contains(&(target.key.clone(), row)) {
+                            regenerated.insert((table, row));
+                        } else {
+                            matched.insert((table, row));
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     let found: Option<(i64, String, String, Json<Taken>)> = sqlx::query_as(
         "SELECT c.id, s.name, c.name, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id JOIN schemas s ON s.id = c.schema_id
@@ -740,7 +765,7 @@ async fn prepare_or_seal(
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
-        RecordEvent::Saved { .. } => unreachable!(),
+        RecordEvent::Saved { .. } | RecordEvent::Duplicating { .. } => unreachable!(),
         RecordEvent::Prepare {
             pool,
             today,

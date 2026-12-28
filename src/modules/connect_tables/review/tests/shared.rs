@@ -1,7 +1,7 @@
 use super::*;
 use super::{
     nested::save,
-    outgoing::{delete, edit},
+    outgoing::{delete, edit, money},
 };
 use serde_json::json;
 use sqlx::types::Json;
@@ -63,6 +63,88 @@ async fn lock_sources(f: &Fixture, table: i64, row: i64) -> Vec<i64> {
     .fetch_all(&f.api.db)
     .await
     .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
+    use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_resolution::resolve_visible_table};
+    use crate::modules::{connect_tables::setup, xml};
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    setup::tests::import(&db, YEAR, include_str!("shared_rates.json").into(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let original = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    let high = Cell::Decimal(dec!(23));
+    let low = Cell::Decimal(dec!(5));
+    for (rate, amount) in [(&high, "10"), (&high, "20"), (&low, "40")] {
+        f.insert(YEAR, "goods", &[
+            ("Order", link(original)), ("Rate", rate.clone()), ("Amount", money(amount)),
+        ]).await;
+    }
+    // A rate entered by hand is still copied, and the copied goods find it instead of making another one.
+    let entered = Cell::Decimal(dec!(19));
+    let manual = f.insert(YEAR, "rates", &[("Order", link(original)), ("Rate", entered.clone())]).await;
+    f.insert(YEAR, "goods", &[
+        ("Order", link(original)), ("Rate", entered.clone()), ("Amount", money("50")),
+    ]).await;
+    let table = async |name: &str| {
+        let id = resolve_visible_table(&f.api.db, YEAR, name).await.unwrap().table_definition_id;
+        let columns = load_table_column_mappings(&f.api.db, id, &[]).await.unwrap()
+            .into_iter().map(|column| (column.display_name, column.id))
+            .collect::<std::collections::HashMap<_, _>>();
+        (id, columns)
+    };
+    let (orders, _) = table("orders").await;
+    let (goods, line) = table("goods").await;
+    let (rates, rate) = table("rates").await;
+    let preferences = tables_data::grpc::load_user_table_preferences(f.api.db.pool(), actor).await.unwrap();
+    let duplicate = async |request, operation| {
+        tables_data::operations::record_duplicate::duplicate(
+            &f.api.db, request, actor, "accountant", &preferences, &f.api.indexer, operation,
+        ).await.unwrap()
+    };
+    let mut request = RecordDuplicateRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: original,
+        expected_revision: write::revision(&mut f.api.db.acquire().await.unwrap(), orders, original)
+            .await.unwrap().unwrap(),
+        ..Default::default()
+    };
+    let preview = duplicate(request.clone(), None).await;
+    let copied_rates = preview.rows.iter().filter(|row| row.table_name == "rates")
+        .map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(copied_rates, [manual]);
+    request.preview_token = preview.preview_token;
+    let copy = duplicate(request, Some(uuid::Uuid::new_v4())).await.new_id;
+    let totals = async |order: i64, expected: &[(Cell, Cell, Cell)]| {
+        let rows = f.records(rates, 20).await;
+        let rows = rows.iter().filter(|row| row.cells[&rate["Order"]].link_id() == Some(order))
+            .map(|row| &row.cells).collect::<Vec<_>>();
+        assert_eq!(rows.len(), expected.len(), "{rows:?}");
+        for (key, base, tax) in expected {
+            assert!(rows.iter().any(|row| {
+                row[&rate["Rate"]] == *key && row[&rate["Base"]] == *base && row[&rate["Tax"]] == *tax
+            }), "{rows:?}");
+        }
+    };
+    let entered = (entered, money("50"), money("9.50"));
+    let initial = [(high.clone(), money("30"), money("6.90")), (low.clone(), money("40"), money("2")), entered.clone()];
+    totals(copy, &initial).await;
+    let lines = f.records(goods, 20).await;
+    let copied = |amount: &str| lines.iter().find(|row| {
+        row.cells[&line["Order"]].link_id() == Some(copy) && row.cells[&line["Amount"]] == money(amount)
+    }).unwrap().id;
+    let first = copied("10");
+    edit(&f, "goods", first, &[("Amount", money("12").to_proto().into())]).await.unwrap();
+    totals(copy, &[(high.clone(), money("32"), money("7.36")), initial[1].clone(), entered.clone()]).await;
+    edit(&f, "goods", first, &[("Rate", low.to_proto().into())]).await.unwrap();
+    totals(copy, &[(high, money("20"), money("4.60")), (low.clone(), money("52"), money("2.60")), entered.clone()]).await;
+    delete(&f, "goods", copied("20")).await.unwrap();
+    totals(copy, &[(low, money("52"), money("2.60")), entered]).await;
+    totals(original, &initial).await;
 }
 
 #[sqlx::test(migrations = false)]
