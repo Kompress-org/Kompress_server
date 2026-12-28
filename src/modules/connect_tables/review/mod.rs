@@ -1,6 +1,7 @@
 mod data;
 mod evaluate;
 pub(crate) mod grpc;
+mod made;
 mod plan;
 mod reduced;
 mod select;
@@ -8,6 +9,7 @@ mod sources;
 mod taken;
 mod write;
 
+pub(super) use made::made_rows;
 pub(super) use taken::{lock_owner, record_event};
 
 #[cfg(test)]

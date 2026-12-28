@@ -3,8 +3,11 @@ use super::{
     nested::save,
     outgoing::{delete, edit, money},
 };
+use common::proto::kompress::tables_data::{self as rows, RowRestoreAction, RowRestoreIssue};
+use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::types::Json;
+use std::collections::{BTreeSet, HashMap};
 
 async fn setup(pool: PgPool) -> (Fixture, i64) {
     let f = Fixture::new(pool).await;
@@ -65,42 +68,59 @@ async fn lock_sources(f: &Fixture, table: i64, row: i64) -> Vec<i64> {
     .unwrap()
 }
 
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
-    use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_resolution::resolve_visible_table};
+// Orders own their goods and one row for each rate, which a connection makes from the goods.
+async fn orders_with_rates(pool: PgPool) -> Fixture {
     use crate::modules::{connect_tables::setup, xml};
-    use common::proto::kompress::tables_data::RecordDuplicateRequest;
-
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     setup::tests::import(&db, YEAR, include_str!("shared_rates.json").into(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;
-    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
-    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let (indexer, _) = tokio::sync::mpsc::channel(128);
+    Fixture { api: ReviewService { db, indexer }, actor }
+}
+
+async fn table(f: &Fixture, name: &str) -> (i64, HashMap<String, i64>) {
+    use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_resolution::resolve_visible_table};
+    let id = resolve_visible_table(&f.api.db, YEAR, name).await.unwrap().table_definition_id;
+    let columns = load_table_column_mappings(&f.api.db, id, &[]).await.unwrap();
+    (id, columns.into_iter().map(|column| (column.display_name, column.id)).collect())
+}
+
+async fn good(f: &Fixture, order: i64, rate: Decimal, amount: &str) -> i64 {
+    f.insert(YEAR, "goods", &[
+        ("Order", link(order)), ("Rate", Cell::Decimal(rate)), ("Amount", money(amount)),
+    ]).await
+}
+
+// Every rate of the order exactly once, with its base and tax.
+async fn totals(f: &Fixture, order: i64, expected: &[(Decimal, &str, &str)]) {
+    let (rates, rate) = table(f, "rates").await;
+    let rows = f.records(rates, 20).await;
+    let rows = rows.iter().filter(|row| row.cells[&rate["Order"]].link_id() == Some(order))
+        .map(|row| &row.cells).collect::<Vec<_>>();
+    assert_eq!(rows.len(), expected.len(), "{rows:?}");
+    for &(key, base, tax) in expected {
+        assert!(rows.iter().any(|row| {
+            row[&rate["Rate"]] == Cell::Decimal(key) && row[&rate["Base"]] == money(base) && row[&rate["Tax"]] == money(tax)
+        }), "{rows:?}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+
+    let f = orders_with_rates(pool).await;
+    let actor = f.actor;
     let original = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
-    let high = Cell::Decimal(dec!(23));
-    let low = Cell::Decimal(dec!(5));
-    for (rate, amount) in [(&high, "10"), (&high, "20"), (&low, "40")] {
-        f.insert(YEAR, "goods", &[
-            ("Order", link(original)), ("Rate", rate.clone()), ("Amount", money(amount)),
-        ]).await;
+    for (rate, amount) in [(dec!(23), "10"), (dec!(23), "20"), (dec!(5), "40")] {
+        good(&f, original, rate, amount).await;
     }
     // A rate entered by hand is still copied, and the copied goods find it instead of making another one.
-    let entered = Cell::Decimal(dec!(19));
-    let manual = f.insert(YEAR, "rates", &[("Order", link(original)), ("Rate", entered.clone())]).await;
-    f.insert(YEAR, "goods", &[
-        ("Order", link(original)), ("Rate", entered.clone()), ("Amount", money("50")),
-    ]).await;
-    let table = async |name: &str| {
-        let id = resolve_visible_table(&f.api.db, YEAR, name).await.unwrap().table_definition_id;
-        let columns = load_table_column_mappings(&f.api.db, id, &[]).await.unwrap()
-            .into_iter().map(|column| (column.display_name, column.id))
-            .collect::<std::collections::HashMap<_, _>>();
-        (id, columns)
-    };
-    let (orders, _) = table("orders").await;
-    let (goods, line) = table("goods").await;
-    let (rates, rate) = table("rates").await;
+    let manual = f.insert(YEAR, "rates", &[("Order", link(original)), ("Rate", Cell::Decimal(dec!(19)))]).await;
+    good(&f, original, dec!(19), "50").await;
+    let (orders, _) = table(&f, "orders").await;
+    let (goods, line) = table(&f, "goods").await;
     let preferences = tables_data::grpc::load_user_table_preferences(f.api.db.pool(), actor).await.unwrap();
     let duplicate = async |request, operation| {
         tables_data::operations::record_duplicate::duplicate(
@@ -119,32 +139,107 @@ async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
     assert_eq!(copied_rates, [manual]);
     request.preview_token = preview.preview_token;
     let copy = duplicate(request, Some(uuid::Uuid::new_v4())).await.new_id;
-    let totals = async |order: i64, expected: &[(Cell, Cell, Cell)]| {
-        let rows = f.records(rates, 20).await;
-        let rows = rows.iter().filter(|row| row.cells[&rate["Order"]].link_id() == Some(order))
-            .map(|row| &row.cells).collect::<Vec<_>>();
-        assert_eq!(rows.len(), expected.len(), "{rows:?}");
-        for (key, base, tax) in expected {
-            assert!(rows.iter().any(|row| {
-                row[&rate["Rate"]] == *key && row[&rate["Base"]] == *base && row[&rate["Tax"]] == *tax
-            }), "{rows:?}");
-        }
-    };
-    let entered = (entered, money("50"), money("9.50"));
-    let initial = [(high.clone(), money("30"), money("6.90")), (low.clone(), money("40"), money("2")), entered.clone()];
-    totals(copy, &initial).await;
+    let entered = (dec!(19), "50", "9.50");
+    let initial = [(dec!(23), "30", "6.90"), (dec!(5), "40", "2"), entered];
+    totals(&f, copy, &initial).await;
     let lines = f.records(goods, 20).await;
     let copied = |amount: &str| lines.iter().find(|row| {
         row.cells[&line["Order"]].link_id() == Some(copy) && row.cells[&line["Amount"]] == money(amount)
     }).unwrap().id;
     let first = copied("10");
     edit(&f, "goods", first, &[("Amount", money("12").to_proto().into())]).await.unwrap();
-    totals(copy, &[(high.clone(), money("32"), money("7.36")), initial[1].clone(), entered.clone()]).await;
-    edit(&f, "goods", first, &[("Rate", low.to_proto().into())]).await.unwrap();
-    totals(copy, &[(high, money("20"), money("4.60")), (low.clone(), money("52"), money("2.60")), entered.clone()]).await;
+    totals(&f, copy, &[(dec!(23), "32", "7.36"), initial[1], entered]).await;
+    edit(&f, "goods", first, &[("Rate", Cell::Decimal(dec!(5)).to_proto().into())]).await.unwrap();
+    totals(&f, copy, &[(dec!(23), "20", "4.60"), (dec!(5), "52", "2.60"), entered]).await;
     delete(&f, "goods", copied("20")).await.unwrap();
-    totals(copy, &[(low, money("52"), money("2.60")), entered]).await;
-    totals(original, &initial).await;
+    totals(&f, copy, &[(dec!(5), "52", "2.60"), entered]).await;
+    totals(&f, original, &initial).await;
+}
+
+// Restore the order with its lines. Everything missing comes back and everything added goes.
+// Returns the rows somebody had to decide about.
+async fn restore(f: &Fixture, order: i64, version: i64) -> BTreeSet<(String, i64, RowRestoreIssue)> {
+    let (orders, _) = table(f, "orders").await;
+    let run = async |request, apply| {
+        tables_data::operations::row_restore::run(
+            &f.api.db, request, orders, f.actor, "accountant", "SK", &f.api.indexer, apply,
+        ).await.unwrap()
+    };
+    let mut request = rows::RowRestoreRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
+        version, include_owned: true, ..Default::default()
+    };
+    let mut decided = BTreeSet::new();
+    for item in run(request.clone(), false).await.items {
+        let issue = item.issue();
+        let action = match issue {
+            RowRestoreIssue::Unspecified => continue,
+            RowRestoreIssue::Missing => RowRestoreAction::Recreate,
+            RowRestoreIssue::Extra => RowRestoreAction::DeleteExtra,
+            other => panic!("{other:?}: {item:?}"),
+        };
+        request.item_decisions.push(rows::RowRestoreDecision { key: item.decision_key, action: action.into() });
+        decided.insert((item.table_name, item.id, issue));
+    }
+    request.preview_token = run(request.clone(), false).await.preview_token;
+    run(request, true).await;
+    decided
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn restoring_an_order_asks_only_about_its_goods_and_keeps_each_rate_once(pool: PgPool) {
+    use RowRestoreIssue::{Extra, Missing};
+    let f = orders_with_rates(pool).await;
+    let (orders, _) = table(&f, "orders").await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    let first = good(&f, order, dec!(23), "10").await;
+    let second = good(&f, order, dec!(23), "20").await;
+    let only = good(&f, order, dec!(5), "40").await;
+    let manual = f.insert(YEAR, "rates", &[("Order", link(order)), ("Rate", Cell::Decimal(dec!(19)))]).await;
+    let entered = good(&f, order, dec!(19), "50").await;
+    let initial = [(dec!(23), "30", "6.90"), (dec!(5), "40", "2"), (dec!(19), "50", "9.50")];
+    let save = async || {
+        let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), orders, order)
+            .await.unwrap().unwrap();
+        tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
+            profile_name: YEAR.into(), table_name: "orders".into(), id: order, expected_revision,
+        }, f.actor).await.unwrap().saved_version
+    };
+    let decided = |rows: &[(&str, i64, RowRestoreIssue)]| {
+        rows.iter().map(|&(table, id, issue)| (table.to_owned(), id, issue)).collect::<BTreeSet<_>>()
+    };
+
+    // A line with a new rate was added since. Its rate goes with it.
+    let version = save().await;
+    let added = good(&f, order, dec!(10), "100").await;
+    assert_eq!(restore(&f, order, version).await, decided(&[("goods", added, Extra)]));
+    totals(&f, order, &initial).await;
+
+    // The only line of one rate and one of two lines of another were deleted since.
+    let version = save().await;
+    for line in [first, only] {
+        delete(&f, "goods", line).await.unwrap();
+    }
+    totals(&f, order, &[(dec!(23), "20", "4.60"), initial[2]]).await;
+    assert_eq!(restore(&f, order, version).await, decided(&[("goods", first, Missing), ("goods", only, Missing)]));
+    totals(&f, order, &initial).await;
+
+    // The rate of a line was changed since, once to a new rate and once to one that is there.
+    for rate in [dec!(10), dec!(5)] {
+        let version = save().await;
+        edit(&f, "goods", second, &[("Rate", Cell::Decimal(rate).to_proto().into())]).await.unwrap();
+        assert_eq!(restore(&f, order, version).await, decided(&[]));
+        totals(&f, order, &initial).await;
+    }
+
+    // Nothing makes a rate entered by hand, so the person decides about it. Its line finds it again.
+    let version = save().await;
+    delete(&f, "goods", entered).await.unwrap();
+    delete(&f, "rates", manual).await.unwrap();
+    totals(&f, order, &initial[..2]).await;
+    assert_eq!(restore(&f, order, version).await, decided(&[("goods", entered, Missing), ("rates", manual, Missing)]));
+    totals(&f, order, &initial).await;
 }
 
 #[sqlx::test(migrations = false)]

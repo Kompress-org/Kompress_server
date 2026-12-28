@@ -2809,6 +2809,36 @@ impl Module {
         }
     }
 
+    pub(crate) async fn made_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> Result<MadeRows, Status> {
+        match self {
+            Self::Accounting(module) => module.made_rows(connection, table, rows).await,
+            Self::ExchangeRates(module) => module.made_rows(connection, table, rows).await,
+            Self::DocumentsTypst(module) => module.made_rows(connection, table, rows).await,
+            Self::DocumentsText(module) => module.made_rows(connection, table, rows).await,
+            Self::FinancialReports(module) => module.made_rows(connection, table, rows).await,
+            Self::PostingTemplates(module) => module.made_rows(connection, table, rows).await,
+            Self::CarryManual(module) => module.made_rows(connection, table, rows).await,
+            Self::CarryAccounts(module) => module.made_rows(connection, table, rows).await,
+            Self::LegalArchive(module) => module.made_rows(connection, table, rows).await,
+            Self::ConnectTables(module) => module.made_rows(connection, table, rows).await,
+            Self::Xml(module) => module.made_rows(connection, table, rows).await,
+            Self::Einvoicing(module) => module.made_rows(connection, table, rows).await,
+            Self::Eshop(module) => module.made_rows(connection, table, rows).await,
+            Self::BankReconciliation(module) => module.made_rows(connection, table, rows).await,
+            Self::SingleEntryAccounting(module) => module.made_rows(connection, table, rows).await,
+            Self::Sales(module) => module.made_rows(connection, table, rows).await,
+            Self::Companies(module) => module.made_rows(connection, table, rows).await,
+            Self::CompanyDirectory(module) => module.made_rows(connection, table, rows).await,
+            Self::InventoryValuation(module) => module.made_rows(connection, table, rows).await,
+            Self::Pricing(module) => module.made_rows(connection, table, rows).await,
+        }
+    }
+
     pub(crate) async fn record_event(
         &self,
         tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,

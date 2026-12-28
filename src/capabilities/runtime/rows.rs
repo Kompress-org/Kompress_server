@@ -139,6 +139,26 @@ impl CapabilityRegistry {
         Ok(inputs)
     }
 
+    /// Which of these rows modules made by themselves, and what makes rows in this table
+    /// at all. Boxed like `record_event`, because deleting a row asks this as well.
+    pub(crate) fn made_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> impl Future<Output = Result<MadeRows, Status>> {
+        Box::pin(async move {
+            let mut made = MadeRows::default();
+            for entry in &self.entries {
+                let found = entry.made_rows(connection, table, rows).await?;
+                made.makers.extend(found.makers);
+                made.searched_from.extend(found.searched_from);
+                made.rows.extend(found.rows);
+            }
+            Ok(made)
+        })
+    }
+
     // Boxed once here, so a save keeps only a pointer while its linked saves run.
     pub(crate) fn record_event(
         &self,

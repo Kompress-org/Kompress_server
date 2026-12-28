@@ -1,6 +1,8 @@
 //! Restore compatible inputs and historical COPIED terms. Every difference
 //! in membership requires an explicit choice and a fresh server preview.
 //! Missing lines are inserted as new records. Deletion never cascades.
+//! Rows that a module makes from other records are left to it: they follow
+//! the records the person decides about, so nobody is asked to add or delete them.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use uuid::Uuid;
 
 use super::{copied_fields, owned_history, put_table_data, row_history, row_versioning};
 use crate::auth::rbac::{self, action};
+use crate::capabilities::contracts::MadeRows;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::option_aliases::{OutputAliases, load_output_aliases};
@@ -108,6 +111,7 @@ struct Table {
     ignored: HashSet<String>,
     posting_inputs: HashSet<String>,
     posts: bool,
+    made: MadeRows,
 }
 
 impl Table {
@@ -141,6 +145,7 @@ impl Table {
             target, source, schema_revision, policy, columns, copies, dependencies,
             aliases, visibility, ignored, posting_inputs,
             posts: super::ledger_review::can_post(tx, id).await?,
+            made: crate::capabilities::registry().made_rows(tx, id, &[]).await?,
         }))
     }
 
@@ -332,6 +337,20 @@ fn saved_groups(snapshot: &serde_json::Value) -> Result<Vec<owned_history::Saved
         .transpose().map(Option::unwrap_or_default).map_err(crate::error::data_loss)
 }
 
+/// The restored table and everything it owns, directly or further down.
+async fn tree_tables(
+    tx: &mut Transaction<'_, Postgres>, root: &ResolvedTable,
+) -> Result<BTreeSet<i64>, Status> {
+    let mut tree = BTreeSet::from([root.table_definition_id]);
+    let mut pending = vec![root.table_definition_id];
+    while let Some(table) = pending.pop() {
+        for (child, _, _) in row_locks::owned_child_links(tx, table, root.schema_id).await? {
+            if tree.insert(child) { pending.push(child) }
+        }
+    }
+    Ok(tree)
+}
+
 /// Both the table and owner column must be the same physical identities.
 /// A reused table name or a newly configured ownership link cannot substitute
 /// for an old collection. Lock live members and previously moved rows too.
@@ -340,6 +359,7 @@ async fn children(
     role: &str,
     member: &Member,
     snapshot: &serde_json::Value,
+    tree: &BTreeSet<i64>,
     response: &mut RowRestoreResponse,
     pending: &mut VecDeque<Member>,
     tables: &mut HashMap<i64, Arc<Table>>,
@@ -349,12 +369,13 @@ async fn children(
     let parent = &member.table.target;
     let groups = saved_groups(snapshot)?;
     let mut saved = groups.into_iter()
-        .map(|group| ((group.table_id, group.column_id), group.rows))
+        .map(|group| ((group.table_id, group.column_id), group))
         .collect::<BTreeMap<_, _>>();
     for (table_id, column_id, owner) in row_locks::owned_child_links(
         tx, parent.table_definition_id, parent.schema_id,
     ).await? {
-        let rows = saved.remove(&(table_id, column_id)).unwrap_or_default();
+        let group = saved.remove(&(table_id, column_id)).unwrap_or_default();
+        let rows = &group.rows;
         if rows.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
         let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         let table = child_table(tx, role, tables, parent.schema_id, table_id, column_id).await?;
@@ -366,10 +387,22 @@ async fn children(
             table.source.physical_relation(), table.source.scope_predicate(),
         ))).bind(member.id).bind(&ids).bind((MAX_ITEMS - response.items.len() + 1) as i64)
             .fetch_all(&mut **tx).await.map_err(internal)?;
+        if live.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
         let mut live = live.into_iter().map(|(id, owner, revision)| (id, (owner, revision)))
             .collect::<BTreeMap<_, _>>();
+        let ids = live.keys().copied().collect::<Vec<_>>();
+        let made = crate::capabilities::registry().made_rows(tx, table_id, &ids).await?.rows;
         for row in rows {
             let existing = live.remove(&row.id);
+            let left_to_maker = match existing {
+                // Somebody can have typed into a free column of a made row. Compare that, unless
+                // the record the row follows is restored as well and can replace the row.
+                Some((owner, _)) => made.get(&row.id)
+                    .is_some_and(|made| owner != member.id || tree.contains(&made.source.0)),
+                // Of a row that is gone, only the saved version knows whether it was made.
+                None => group.remade(row.id, &table.made),
+            };
+            if left_to_maker { continue }
             let issue = match existing {
                 None => RowRestoreIssue::Missing,
                 Some((id, _)) if id != member.id => RowRestoreIssue::Moved,
@@ -434,6 +467,7 @@ async fn children(
             }
         }
         for (id, (_, revision)) in live {
+            if made.contains_key(&id) { continue }
             let slot = add_item(response, &table.target.table_name, id, 0, RowRestoreIssue::Extra)?;
             let item = &mut response.items[slot];
             item.current_owner = Some(member.id);
@@ -454,7 +488,9 @@ async fn children(
         }
     }
     // A previous collection whose table or ownership declaration disappeared.
-    for ((id, _), rows) in saved {
+    for ((id, _), group) in saved {
+        let made = crate::capabilities::registry().made_rows(tx, id, &[]).await?;
+        let rows = group.rows.iter().filter(|row| !group.remade(row.id, &made)).collect::<Vec<_>>();
         if rows.is_empty() { continue }
         let name: Option<String> = sqlx::query_scalar(
             "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2 AND NOT deleted",
@@ -529,7 +565,11 @@ async fn plan_recreation(
         {
             return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
         }
-        let groups = saved_groups(&snapshot)?;
+        let mut groups = saved_groups(&snapshot)?;
+        for group in &mut groups {
+            let made = crate::capabilities::registry().made_rows(tx, group.table_id, &[]).await?;
+            group.rows = group.rows.iter().filter(|row| !group.remade(row.id, &made)).copied().collect();
+        }
         if groups.iter().any(|group| !group.rows.is_empty()) {
             let schema = table.target.schema_id;
             let links = row_locks::owned_child_links(tx, table_id, schema).await?;
@@ -563,6 +603,26 @@ async fn plan_recreation(
     Ok(BranchPlan::Ready(branch))
 }
 
+/// The row that whatever makes rows here would take instead of the saved one.
+async fn same_row(
+    tx: &mut Transaction<'_, Postgres>, table: &Table, saved: &BTreeMap<i64, row_history::Field>, owner: i64,
+) -> Result<Option<(i64, row_history::Live)>, Status> {
+    let keys = table.made.makers.values().flatten().filter(|keys| !keys.is_empty()).collect::<Vec<_>>();
+    if keys.is_empty() { return Ok(None) }
+    let owner_column = table.policy.owner_link_column.as_ref().ok_or_else(stale)?;
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE {} = $1 AND NOT deleted AND {} ORDER BY id",
+        table.source.physical_relation(), quote(owner_column), table.source.scope_predicate(),
+    ))).bind(owner).fetch_all(&mut **tx).await.map_err(internal)?;
+    for id in ids {
+        let live = table.current(tx, id).await?;
+        let same = |key: &i64| live.fields.iter().any(|now| now.id == *key && (&now.physical == owner_column
+            || !now.value.is_empty() && saved.get(key).is_some_and(|old| old.value.same_value(&now.value))));
+        if keys.iter().any(|keys| keys.iter().all(same)) { return Ok(Some((id, live))) }
+    }
+    Ok(None)
+}
+
 async fn recreate(
     pool: &PgPool, tx: &mut Transaction<'_, Postgres>, node: &Recreation, owner: i64,
     request: &RowRestoreRequest, actor: Uuid, role: &str, phone_country: &str,
@@ -579,6 +639,19 @@ async fn recreate(
     let saved = row_history::saved_fields(&original, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let owner_column = table.policy.owner_link_column.as_ref().ok_or_else(stale)?;
+    // Another row stands in for this one by now. The records using it would find two.
+    if let Some((id, live)) = same_row(tx, table, &saved, owner).await? {
+        let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
+        for field in live.fields {
+            if common::system_column::is_system_column(&field.physical)
+                || node.parent.is_some() && &field.physical == owner_column { continue }
+            item.changes.push(RowRestoreChange {
+                column: field.name.clone(), field_type: row_history::public_type(&field.field_type).into(),
+                after: Some(field.public_cell(&table.aliases, &field.name).to_proto()), ..Default::default()
+            });
+        }
+        return Ok(id);
+    }
     let modes = super::value_overrides::manual_modes(tx, table_id, member.id).await?;
     let mut choices = HashMap::new();
     let mut data = HashMap::new();
@@ -983,6 +1056,7 @@ async fn run_attempt(
     let mut proof = actor.as_bytes().to_vec();
     request.encode_length_delimited(&mut proof).map_err(internal)?;
     let mut response = RowRestoreResponse::default();
+    let tree = if request.include_owned { tree_tables(&mut tx, &table.target).await? } else { BTreeSet::new() };
     let mut pending = VecDeque::from([Member {
         table, id: request.id, version: request.version, slot: None, destination: None,
     }]);
@@ -1004,7 +1078,7 @@ async fn run_attempt(
         };
         if request.include_owned {
             children(
-                &mut tx, role, &member, &snapshot, &mut response, &mut pending, &mut tables,
+                &mut tx, role, &member, &snapshot, &tree, &mut response, &mut pending, &mut tables,
                 &mut membership, &mut proof,
             ).await?;
         }
@@ -1050,6 +1124,10 @@ async fn run_attempt(
             &mut tx, &table.target, &table.source, request.id, actor, Some(request.version),
         ).await?;
     }
+    // Saving a record can look for its row in another table of this tree. Those rows
+    // come back before the records using them, and are deleted after them.
+    let searched = |table: &Table| table.made.searched_from.iter().any(|source| tree.contains(source));
+    edits[1..].sort_by_key(|edit| !searched(&edit.member.table));
     // A parent's snapshot may have advanced this child's revision during
     // this transaction. Every input revision above is bound to the review.
     for edit in edits.iter_mut().filter(|edit| edit.writes()) {
@@ -1067,7 +1145,13 @@ async fn run_attempt(
         ).await?;
     }
 
+    // What was added since goes before anything comes back.
+    membership.operations.sort_by_key(|operation| match operation {
+        MembershipWrite::Delete { table, .. } => (1, searched(table)),
+        MembershipWrite::Recreate(branch) => (2, branch.first().is_none_or(|node| !searched(&node.member.table))),
+    });
     let mut notifications = Vec::new();
+    let mut looked_up = Vec::new();
     for operation in membership.operations {
         match operation {
             MembershipWrite::Recreate(branch) => {
@@ -1082,6 +1166,9 @@ async fn run_attempt(
                         &mut response, &mut proof,
                     ).await?;
                     created.push(id);
+                    if searched(&node.member.table) {
+                        looked_up.push((node.member.slot.ok_or_else(incomplete)?, node.member.table.clone(), id));
+                    }
                     notifications.push(IndexCommand::AddOrUpdate(IndexCommandData {
                         profile_name: request.profile_name.clone(),
                         table_name: node.member.table.target.table_name.clone(), row_id: id,
@@ -1120,6 +1207,15 @@ async fn run_attempt(
     }
 
     super::live_results::settle(&mut tx, Some(actor)).await?;
+    // The records that came back after these rows can have changed their results.
+    for (slot, table, id) in looked_up {
+        let after = table.current(&mut tx, id).await?;
+        for change in &mut response.items[slot].changes {
+            if let Some(field) = after.fields.iter().find(|field| field.name == change.column) {
+                change.after = Some(field.public_cell(&table.aliases, &field.name).to_proto());
+            }
+        }
+    }
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;

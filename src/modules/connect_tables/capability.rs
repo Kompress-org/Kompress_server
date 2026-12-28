@@ -145,6 +145,15 @@ impl Capability for ConnectTablesCapability {
         .bind(tables).bind(names).fetch_all(db).await.map_err(internal)
     }
 
+    async fn made_rows(
+        &self,
+        db: &mut PgConnection,
+        table: i64,
+        rows: &[i64],
+    ) -> Result<crate::capabilities::contracts::MadeRows, Status> {
+        super::review::made_rows(db, table, rows).await
+    }
+
     fn record_event(
         &self,
         tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,

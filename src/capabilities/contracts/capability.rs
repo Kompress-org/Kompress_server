@@ -418,6 +418,16 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
+    /// What the module makes by itself in one table, and which of `_rows` it made.
+    async fn made_rows(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+        _rows: &[i64],
+    ) -> Result<super::MadeRows, Status> {
+        Ok(super::MadeRows::default())
+    }
+
     async fn record_event(
         &self,
         _tx: &mut crate::tables_data::operations::row_batch::TransactionScope<'_, '_>,
