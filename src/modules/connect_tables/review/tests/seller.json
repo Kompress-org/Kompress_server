@@ -1,0 +1,110 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "warehouse",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [
+      {
+        "name": "Dates", "source": {"name": "Zakazka"}, "follow": true,
+        "groups": [{"key": "dates", "main": "entry", "targets": [{
+          "key": "entry", "table": {"name": "Fakturacia"}, "can_create": true,
+          "pairs": [
+            {"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}},
+            {"column": {"name": "Datum"}, "value": {"kind": {"Ask": {"key": "day", "label": "Datum", "initial": {"kind": {"Today": {}}}}}}},
+            {"column": {"name": "Datum_splatnosti"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_splatnosti"}}}, "lock_empty": true}
+          ]
+        }]}]
+      },
+      {
+        "name": "Drafts", "source": {"name": "Zakazka"}, "follow": true, "seal_source": true,
+        "conditions": [{"column": {"name": "Stav"}, "values": ["k"]}],
+        "groups": [{"key": "document", "main": "invoice", "targets": [
+          {
+            "key": "buyer", "table": {"name": "einvoice_adresar", "global": true}, "can_create": true,
+            "find": [{"pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Firma"}}}}]}],
+            "pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Firma"}}}}]
+          },
+          {
+            "key": "seller", "table": {"name": "einvoice_adresar", "global": true}, "can_create": true,
+            "find": [{"pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Child": {
+              "via": {"table": {"name": "Fakturacia"}, "name": "Zakazka"}, "column": {"name": "Firma_dodavatela"}
+            }}}}]}],
+            "pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Child": {
+              "via": {"table": {"name": "Fakturacia"}, "name": "Zakazka"}, "column": {"name": "Firma_dodavatela"}
+            }}}}]
+          },
+          {
+            "key": "invoice", "table": {"name": "einvoices", "global": true}, "can_create": true,
+            "pairs": [
+              {"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Number"}}}},
+              {"column": {"name": "Seller"}, "value": {"kind": {"Row": "seller"}}},
+              {"column": {"name": "Buyer"}, "value": {"kind": {"Row": "buyer"}}}
+            ]
+          },
+          {
+            "key": "account", "table": {"name": "einvoice_accounts", "global": true}, "can_create": true,
+            "pairs": [
+              {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+              {"column": {"name": "IBAN"}, "value": {"kind": {"Ask": {
+                "key": "iban", "label": "IBAN", "suggest_from": "seller",
+                "suggest_column": {"table": {"name": "einvoice_adresar", "global": true}, "name": "Ucet"}
+              }}}}
+            ]
+          },
+          {
+            "key": "posting", "table": {"name": "Fakturacia"},
+            "find": [{"pairs": [{"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+            "on_seal": [{"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fs"}}}}}],
+            "on_issue": [{"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fv"}}}}}],
+            "seal_date": {"name": "Datum"}
+          }
+        ]}]
+      }
+    ]
+  },
+  "tables": [
+    {"name": "companies", "global": true, "columns": [
+      {"name": "Name", "field_type": "text"}, {"name": "City", "field_type": "text"}
+    ]},
+    {"name": "adresar", "global": true, "columns": [
+      {"name": "Firma", "field_type": "link(companies)", "required": true}
+    ]},
+    {"name": "einvoice_adresar", "global": true, "columns": [
+      {"name": "Firma", "field_type": "link(companies)", "required": true},
+      {"name": "Nazov", "linked_value": {"link_column": "Firma", "source_column": "Name", "mode": "Copied", "overridable": true}},
+      {"name": "Mesto", "linked_value": {"link_column": "Firma", "source_column": "City", "mode": "Copied", "overridable": true}},
+      {"name": "Ucet", "field_type": "text"}
+    ]},
+    {"name": "einvoices", "global": true, "columns": [
+      {"name": "Number", "field_type": "text"}, {"name": "Note", "field_type": "text"},
+      {"name": "Buyer", "field_type": "link(einvoice_adresar)"},
+      {"name": "Seller", "field_type": "link(einvoice_adresar)"},
+      {"name": "Seller name", "linked_value": {"link_column": "Seller", "source_column": "Nazov", "mode": "Copied", "overridable": true}},
+      {"name": "Seller city", "linked_value": {"link_column": "Seller", "source_column": "Mesto", "mode": "Copied", "overridable": true}}
+    ]},
+    {"name": "einvoice_accounts", "global": true, "columns": [
+      {"name": "Invoice", "field_type": "link(einvoices)"}, {"name": "IBAN", "field_type": "text"}
+    ]},
+    {"name": "Zakazka", "columns": [
+      {"name": "Number", "field_type": "text"},
+      {"name": "Odberatel", "field_type": "link(adresar)"},
+      {"name": "Firma", "linked_value": {"link_column": "Odberatel", "source_column": "Firma"}},
+      {"name": "Datum_splatnosti", "field_type": "date"},
+      {"name": "Stav", "field_type": "enum_ledger(e, k, fs!, fv!)"}
+    ]},
+    {"name": "Fakturacia", "columns": [
+      {"name": "Zakazka", "field_type": "link(Zakazka)", "required": true, "unique": true},
+      {"name": "Dodavatel", "field_type": "link(adresar)"},
+      {"name": "Firma_dodavatela", "linked_value": {"link_column": "Dodavatel", "source_column": "Firma"}},
+      {"name": "Datum", "field_type": "date", "required": true},
+      {"name": "Datum_splatnosti", "field_type": "date"},
+      {"name": "Stav", "field_type": "text", "ledger_postings": [{"link_column": "Zakazka", "target_column": "Stav", "date_column": "Datum"}]}
+    ], "scripts": [
+      {"column": "Stav", "enforcement": "overridable", "script": "(if (has-var? \"Datum_splatnosti\") \"k\" \"e\")", "description": "Complete the order when the due date is set."}
+    ]}
+  ]
+}

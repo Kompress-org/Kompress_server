@@ -1520,6 +1520,122 @@ async fn parcels(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn child_seller_follows_the_same_draft_until_issue(pool: PgPool) {
+    use tables_data::operations::{owner_move, row_batch::TransactionScope};
+
+    let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
+    setup::tests::import(&db, YEAR, include_str!("seller.json").into(), writer.actor).await;
+    let actor = fixture::reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    let f = Fixture { api: ReviewService { db, indexer }, actor };
+    let party = async |name: &str, city: &str| {
+        let company = f.insert("global", "companies", &[("Name", text(name)), ("City", text(city))]).await;
+        let address = f.insert("global", "adresar", &[("Firma", link(company))]).await;
+        (company, address)
+    };
+    let (_, buyer) = party("Customer", "Bratislava").await;
+    let (first, a) = party("A", "Nitra").await;
+    let (second, b) = party("B", "Trnava").await;
+    let (third, c) = party("C", "Prešov").await;
+    let iban_a = "SK3112000000198742637541";
+    let iban_b = "DE89370400440532013000";
+    let seller_b = f.insert("global", "einvoice_adresar", &[("Firma", link(second)), ("Ucet", text(iban_b))]).await;
+    let tracked = async |order: i64, name: &str| {
+        let (table, sqlx::types::Json(taken)) = sqlx::query_as::<_, (i64, sqlx::types::Json<taken::Taken>)>(
+            "SELECT r.target_table, r.taken FROM table_connection_reviews r
+             JOIN table_connections c ON c.id = r.connection_id WHERE c.name = $1 AND r.source_id = $2",
+        ).bind(name).bind(order).fetch_one(&f.api.db).await.unwrap();
+        (table, taken)
+    };
+    let choose = async |posting: i64, address: i64| -> Result<()> {
+        let request = rows::PutTableDataRequest {
+            profile_name: YEAR.into(), table_name: "Fakturacia".into(), id: posting,
+            expected_revision: get(&f, "Fakturacia", posting).await.data["row_revision"].parse().unwrap(),
+            data: HashMap::from([("Dodavatel".into(), link(address).to_proto().into())]),
+        };
+        let mut review = rows::OwnerMoveReview::default();
+        for apply in [false, true] {
+            let (_, preview) = owner_move::run(
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None, review, apply,
+            ).await?;
+            review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
+        }
+        Ok(())
+    };
+    let complete = async |number: &str| {
+        let order = f.insert(YEAR, "Zakazka", &[("Number", text(number)), ("Odberatel", link(buyer))]).await;
+        let posting = tracked(order, "Dates").await.1.rows[0].targets["entry"];
+        choose(posting, a).await.unwrap();
+        let due = Cell::Temporal("2027-01-03".into());
+        edit(&f, "Zakazka", order, &[("Datum_splatnosti", due.to_proto().into())]).await.unwrap();
+        assert_eq!(get(&f, "Zakazka", order).await.data["Stav"], "k");
+        (order, posting)
+    };
+    let (order, posting) = complete("01").await;
+    let (table, draft) = tracked(order, "Drafts").await;
+    let targets = &draft.rows[0].targets;
+    let invoice = targets["invoice"];
+    let account = targets["account"];
+    let seller_a = targets["seller"];
+    assert!(draft.created.contains(&("seller".into(), seller_a)));
+    edit_in(&f, "global", "einvoice_adresar", seller_a, &[("Ucet", text(iban_a).to_proto().into())]).await.unwrap();
+    let (other, other_posting) = complete("02").await;
+    let shared = tracked(other, "Drafts").await.1;
+    assert_eq!(shared.rows[0].targets["seller"], seller_a);
+    let other_invoice = shared.rows[0].targets["invoice"];
+    edit(&f, "einvoices", invoice, &[("Note", text("Keep").to_proto().into())]).await.unwrap();
+
+    let expect = async |seller: i64, name: &str, city: &str, iban: &str| {
+        let current = tracked(order, "Drafts").await.1;
+        let line = &current.rows[0].targets;
+        assert_eq!((line["invoice"], line["account"], line["seller"]), (invoice, account, seller));
+        let header = get(&f, "einvoices", invoice).await.data;
+        assert_eq!(header["Seller"], seller.to_string());
+        assert_eq!(header["Seller name"], name);
+        assert_eq!(header["Seller city"], city);
+        assert_eq!(header["Buyer"], targets["buyer"].to_string());
+        assert_eq!(header["Note"], "Keep");
+        let payment = get(&f, "einvoice_accounts", account).await.data;
+        assert_eq!(payment.get("IBAN").map(String::as_str).unwrap_or_default(), iban);
+        assert_eq!(get(&f, "einvoice_adresar", seller_a).await.data["Firma"], first.to_string());
+        assert_eq!(get(&f, "einvoice_adresar", seller_b).await.data["Firma"], second.to_string());
+        assert_eq!(get(&f, "einvoices", other_invoice).await.data["Seller"], seller_a.to_string());
+    };
+    choose(posting, b).await.unwrap();
+    expect(seller_b, "B", "Trnava", iban_b).await;
+    edit(&f, "einvoice_accounts", account, &[("IBAN", text("manual").to_proto().into())]).await.unwrap();
+    edit(&f, "Zakazka", order, &[("Number", text("01a").to_proto().into())]).await.unwrap();
+    expect(seller_b, "B", "Trnava", "manual").await;
+    choose(posting, a).await.unwrap();
+    expect(seller_a, "A", "Nitra", iban_a).await;
+    choose(posting, c).await.unwrap();
+    let seller_c = tracked(order, "Drafts").await.1.rows[0].targets["seller"];
+    assert_eq!(get(&f, "einvoice_adresar", seller_c).await.data["Firma"], third.to_string());
+    expect(seller_c, "C", "Prešov", "").await;
+    choose(posting, b).await.unwrap();
+    expect(seller_b, "B", "Trnava", iban_b).await;
+
+    for (source, entry, id, by, state) in [
+        (order, posting, invoice, SealedBy::Document, "fv"),
+        (other, other_posting, other_invoice, SealedBy::Delivery, "fs"),
+    ] {
+        let mut tx = f.api.db.begin().await.unwrap();
+        record_event(&mut TransactionScope::Borrowed(&mut tx), table, id,
+            &mut crate::capabilities::contracts::RecordEvent::Sealed {
+                pool: f.api.db.pool(), at: jiff::Timestamp::now(), by,
+            }).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(get(&f, "Zakazka", source).await.data["Stav"], state);
+        assert_eq!(get(&f, "Fakturacia", entry).await.data["Stav"], state);
+        assert!(tracked(source, "Drafts").await.1.sealed);
+        assert_eq!(choose(entry, c).await.unwrap_err().code(), Code::FailedPrecondition);
+    }
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Dodavatel"], b.to_string());
+    expect(seller_b, "B", "Trnava", iban_b).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn followed_dates_and_named_exceptions(pool: PgPool) {
     use common::proto::kompress::table_definition as td;
 

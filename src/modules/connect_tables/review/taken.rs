@@ -2,7 +2,7 @@ use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
-    sources::{Document, Scope, SourcePath, ancestor},
+    sources::{Document, Scope, ancestor},
     *,
 };
 use crate::{
@@ -46,22 +46,25 @@ pub(super) struct Line {
 
 impl Line {
     // A manually selected address belongs to the draft until its match keys change.
-    pub fn read(group: &api::Group, path: &SourcePath<'_>, row: &Record) -> Result<Self> {
+    pub async fn read(group: &api::Group, eval: &mut Eval<'_, '_>) -> Result<Self> {
         let mut line = Self {
             group: group.key.clone(),
-            source: row.id,
+            source: eval.source.id,
             ..Default::default()
         };
         for target in &group.targets {
             for pair in target.find.iter().flat_map(|m| &m.pairs) {
-                if let Kind::Source(c) = need(&need(&pair.value)?.kind)? {
-                    let value = path.read(row, c)?;
-                    let key = value.link_id().map_or(value, link);
-                    line.keys
-                        .entry(target.key.clone())
-                        .or_default()
-                        .push(key.to_proto());
-                }
+                let expr = need(&pair.value)?;
+                let value = match need(&expr.kind)? {
+                    Kind::Source(c) => eval.path.read(eval.source, c)?,
+                    _ if plan::certain::reads_child(expr) => eval.value(expr, pair.column.as_ref()).await?,
+                    _ => continue,
+                };
+                let key = value.link_id().map_or(value, link);
+                line.keys
+                    .entry(target.key.clone())
+                    .or_default()
+                    .push(key.to_proto());
             }
         }
         Ok(line)
@@ -115,7 +118,17 @@ impl Line {
         for pair in &target.pairs {
             let column = need(&pair.column)?;
             let expr = need(&pair.value)?;
-            if old.is_some() && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
+            // A suggestion belongs to the selected row. Keep edits until that row changes,
+            // then also clear a stale suggestion when the new row has no value.
+            let mut reset = match &expr.kind {
+                Some(Kind::Ask(ask)) if !ask.suggest_next && ask.suggest_column.is_some() => {
+                    let key = &ask.suggest_from;
+                    group.targets.iter().any(|t| t.key == *key)
+                        && prior.is_some_and(|p| p.targets.get(key).copied() != eval.rows.get(key).and_then(Cell::link_id))
+                }
+                _ => false,
+            };
+            if old.is_some() && !reset && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
                 continue;
             }
             let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
@@ -123,7 +136,6 @@ impl Line {
             if blank(&value) {
                 sources.extend(eval.blank_sources(expr, column).await?);
             }
-            let mut reset = false;
             let supplied = match kind {
                 Kind::Ask(_) | Kind::Fixed(_) => false,
                 Kind::Row(key) => {
@@ -143,7 +155,7 @@ impl Line {
                 }
                 _ => true,
             };
-            if old.is_some() && !supplied {
+            if old.is_some() && !supplied && !reset {
                 continue;
             }
             if matches!(kind, Kind::Today(_)) && old.is_some() && !refresh_dates {
@@ -209,6 +221,15 @@ impl Taken {
                 {
                     return Ok(true);
                 }
+            }
+        }
+        for child in child_lookups(def) {
+            let via = need(&child.via)?;
+            if need(&via.table)?.id == table
+                && let Some(record) = store.get_by_id(table, row, true).await?
+                && record.read(via)?.link_id() == Some(self.source)
+            {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -575,6 +596,23 @@ fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
     Ok(values)
 }
 
+// A child can also receive the final posting. Only its lookup inputs start a refresh.
+fn child_changed(
+    child: &api::Child,
+    relation: &Relation,
+    current: &Record,
+    previous: &PhysicalRow<Cell>,
+) -> Result<bool> {
+    let filters = child.find.iter().flat_map(|test| &test.pairs).filter_map(|pair| pair.column.as_ref());
+    for column in child.via.iter().chain(&child.column).chain(filters) {
+        let name = &relation.column(column.id)?.physical_name;
+        if let Some(old) = previous.get(name) && !old.same_value(&current.read(column)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Split the rare prepare/seal paths out of the hot saved-row future so
 // their stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
@@ -613,35 +651,44 @@ pub(in crate::modules::connect_tables) fn record_event(
         ).bind(table).bind(changed).fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
         for (connection, profile, Json(def)) in definitions {
             let tx = transaction.as_mut();
-            let mut relations = HashMap::new();
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
             if need(&def.source)?.id == table {
                 sources.insert(row);
-            } else {
-                let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+            }
+            let mut relations = {
+                let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
                 store.set_cache_reads(true);
-                for group in def.groups.iter().filter(|g| g.each_of.is_none()) {
-                    for (i, column) in row_path(group).enumerate() {
-                        if need(&column.table)?.id != table {
-                            continue;
-                        }
-                        let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
-                        let relation = store.relation(table).await?;
-                        let name = &relation.column(column.id)?.physical_name;
-                        let before = previous.and_then(|p| p.get(name)).and_then(Cell::link_id);
-                        let after = current.read(column)?.link_id();
-                        // The first link may have changed. Both parents still lead
-                        // to their source through the remaining links.
-                        for parent in [before, after].into_iter().flatten() {
-                            if let Some(id) = ancestor(&mut store, parent, &group.through[i..], true).await? {
-                                sources.insert(id);
-                            }
+                let paths = def.groups.iter().filter(|g| g.each_of.is_none()).flat_map(|group| {
+                    row_path(group).enumerate().map(move |(i, column)| (column, &group.through[i..], None))
+                });
+                let children = child_lookups(&def).filter_map(|child| {
+                    Some((child.via.as_ref()?, &[][..], Some(child)))
+                });
+                for (column, through, child) in paths.chain(children) {
+                    if need(&column.table)?.id != table {
+                        continue;
+                    }
+                    let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
+                    let relation = store.relation(table).await?;
+                    if let (Some(child), Some(old)) = (child, *previous)
+                        && !child_changed(child, &relation, &current, old)?
+                    {
+                        continue;
+                    }
+                    let name = &relation.column(column.id)?.physical_name;
+                    let before = previous.and_then(|p| p.get(name)).and_then(Cell::link_id);
+                    let after = current.read(column)?.link_id();
+                    // The first link may have changed. Both parents still lead
+                    // to their source through the remaining links.
+                    for parent in [before, after].into_iter().flatten() {
+                        if let Some(id) = ancestor(&mut store, parent, through, true).await? {
+                            sources.insert(id);
                         }
                     }
                 }
-                relations = store.into_relations();
-            }
+                store.into_relations()
+            };
             if sources.is_empty() {
                 if deleting.is_some() {
                     guard_review(tx, connection, &def, table, row).await?;
