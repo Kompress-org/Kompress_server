@@ -877,3 +877,111 @@ async fn only_a_closed_period_is_told_to_all_rows_at_once(pool: PgPool) {
             .all(|reason| reason.contains("2026-01-31 is closed"))
     );
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool: PgPool) {
+    let f = with_companies(pool).await;
+    let db = &f.api.db;
+    // Every address shows the name and the tax number of its company.
+    let shown = |name: &str, source: &str| td::ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(td::LinkedValueDefinition {
+            link_column: "Company".into(),
+            source_column: source.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    crate::table_definition::post_table_definition(
+        db,
+        td::PostTableDefinitionRequest {
+            profile_name: YEAR.into(),
+            table_name: "review_partners".into(),
+            columns: vec![
+                td::ColumnDefinition {
+                    name: "Company".into(),
+                    field_type: "link(company_directory)".into(),
+                    ..Default::default()
+                },
+                shown("Title", "name"),
+                shown("Tax number", "tax_id"),
+            ],
+            row_display_columns: vec!["Title".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fixture::table(
+        db,
+        YEAR,
+        "review_papers",
+        &[("Number", "text"), ("Partner", "link(review_partners)")],
+    )
+    .await;
+    let source = json!({"name": "review_documents", "global": true});
+    let tax = json!({"kind": {"Source": {"table": source, "name": "Tax"}}});
+    let directory = json!({"name": "company_directory", "global": true});
+    let definition = serde_json::from_value(json!({
+        "profile": YEAR, "name": "papers", "source": source,
+        "groups": [
+            {
+                "key": "partner", "main": "partner",
+                "targets": [{
+                    "key": "partner", "table": {"name": "review_partners"}, "can_create": true,
+                    "find": [{"pairs": [{"column": {"name": "Tax number"}, "value": tax}]}],
+                    "pairs": [{"column": {"name": "Company"}, "value": {"kind": {"Lookup": {
+                        "table": directory, "find": [{"pairs": [{"column": {"name": "tax_id"}, "value": tax}]}]
+                    }}}}]
+                }]
+            },
+            {
+                "key": "paper", "main": "paper", "link_back": {"name": "Document"},
+                "targets": [{
+                    "key": "paper", "table": {"name": "review_papers"}, "can_create": true,
+                    "pairs": [{"column": {"name": "Partner"}, "value": {"kind": {"Row": "partner"}}}]
+                }]
+            }
+        ]
+    }))
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    setup::put(&mut tx, definition, "").await.unwrap();
+    tx.commit().await.unwrap();
+    keep_only(&f, "papers").await;
+
+    let named = async |name: &str, tax: &str| {
+        let id = company(&f, tax, "").await;
+        sqlx::query("UPDATE company_directory SET name = $1 WHERE id = $2")
+            .bind(name)
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+        id
+    };
+    // The directory knows both. Only the one without a number has an address.
+    let old = named("Elektro Šťastný, s.r.o.", "").await;
+    named("ELEKTRO ŠŤASTNÝ", "555").await;
+    f.insert(YEAR, "review_partners", &[("Company", link(old))])
+        .await;
+    let rows = open(&f, bill(&f, "555").await, &[]).await;
+    let looked = look(&f, &rows).await.unwrap();
+    let reason = doubt(&looked, rows.source).unwrap();
+    assert!(
+        reason.starts_with("Elektro Šťastný, s.r.o. is already"),
+        "{reason}"
+    );
+    assert!(created(&f, &rows).await.is_empty());
+    // With another number the old one is somebody else.
+    sqlx::query("UPDATE company_directory SET tax_id = '900' WHERE id = $1")
+        .bind(old)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        created(&f, &rows).await,
+        ["review_partners", "review_papers"]
+    );
+}

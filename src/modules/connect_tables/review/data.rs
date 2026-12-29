@@ -654,34 +654,84 @@ impl<'a> Store<'a> {
     }
 
     /// The records with the same name as a new one would get, each with its name.
-    /// The name is the first display column with a text. Capital letters, accents,
-    /// spaces, signs and the legal form of a company make no difference.
-    pub async fn namesakes(&mut self, table: i64, values: &BTreeMap<i64, Cell>) -> Result<Vec<(String, Record)>> {
-        let relation = self.relation(table).await?;
-        let named = relation.display.iter()
-            .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name))
-            .find_map(|column| match values.get(&column.id) {
-                Some(Cell::Text(text)) if !text.trim().is_empty() => Some((column, text)),
+    /// Capital letters, accents, spaces, signs and the legal form of a company
+    /// make no difference. The name is the first display column with one: a text
+    /// of its own, a value shown through a link such as the name of the company,
+    /// or the link itself.
+    pub fn namesakes<'s>(
+        &'s mut self,
+        table: i64,
+        values: &'s BTreeMap<i64, Cell>,
+        depth: usize,
+    ) -> BoxFuture<'s, Result<Vec<(String, Record)>>> {
+        Box::pin(async move {
+            let relation = self.relation(table).await?;
+            let links = self.links(table).await?;
+            let shown: HashMap<i64, (i64, i64)> = sqlx::query_as::<_, (i64, i64, i64)>(
+                "SELECT shown.output_column_id, shown.link_column_id, shown.source_column_id
+                 FROM table_definition_link_projections shown
+                 JOIN table_definition_columns col ON col.id = shown.output_column_id WHERE col.table_definition_id = $1",
+            )
+            .bind(table).fetch_all(&mut *self.db).await.map_err(database)?
+            .into_iter().map(|(output, via, source)| (output, (via, source))).collect();
+            let name = |cell: Option<&Cell>| match cell {
+                Some(Cell::Text(text)) if !text.trim().is_empty() => Some(text.clone()),
                 _ => None,
-            });
-        let Some((column, name)) = named else {
-            return Ok(vec![]);
-        };
-        let plain = |text: &str| format!(
-            "replace(regexp_replace(company_search_fold({text}), '{LEGAL_FORM}', ''), ' ', '')"
-        );
-        let field = format!("r.{}::TEXT", quote(&column.physical_name));
-        let sql = format!(
-            "SELECT r.id FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> ''",
-            relation.source.read_sql(), plain(&field), plain("$1::TEXT"), plain("$1::TEXT"),
-        );
-        let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
-            .bind(name).fetch_all(&mut *self.db).await.map_err(database)?;
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let rows = self.rows(table, Filter { ids, include_retired: true, ..Filter::default() }).await?;
-        Ok(rows.into_iter().map(|row| (row.cells.get(&column.id).map(Cell::to_string).unwrap_or_default(), row)).collect())
+            };
+            let linked = |column: i64| {
+                let id = values.get(&column).and_then(Cell::link_id).filter(|id| *id > 0)?;
+                Some((links.get(&column)?.target, id))
+            };
+            let display = relation.display.iter()
+                .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name));
+            for column in display {
+                let mut text = name(values.get(&column.id));
+                if text.is_none()
+                    && let Some((via, source)) = shown.get(&column.id)
+                    && let Some((target, id)) = linked(*via)
+                    && let Some(row) = self.get_by_id(target, id, true).await?
+                {
+                    text = name(row.cells.get(source));
+                }
+                if let Some(text) = text {
+                    let plain = |text: &str| format!(
+                        "replace(regexp_replace(company_search_fold({text}), '{LEGAL_FORM}', ''), ' ', '')"
+                    );
+                    let field = format!("r.{}::TEXT", quote(&column.physical_name));
+                    let sql = format!(
+                        "SELECT r.id FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> ''",
+                        relation.source.read_sql(), plain(&field), plain("$1::TEXT"), plain("$1::TEXT"),
+                    );
+                    let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
+                        .bind(text).fetch_all(&mut *self.db).await.map_err(database)?;
+                    if ids.is_empty() {
+                        return Ok(vec![]);
+                    }
+                    let rows = self.rows(table, Filter { ids, include_retired: true, ..Filter::default() }).await?;
+                    return Ok(rows.into_iter()
+                        .map(|row| (name(row.cells.get(&column.id)).unwrap_or_default(), row)).collect());
+                }
+                if depth > 0
+                    && let Some((target, id)) = linked(column.id)
+                    && let Some(row) = self.get_by_id(target, id, true).await?
+                {
+                    let same = self.namesakes(target, &row.cells, depth - 1).await?;
+                    let names = same.into_iter().map(|(name, row)| (row.id, name)).collect::<HashMap<_, _>>();
+                    let ids = names.keys().copied().chain([id]).collect::<BTreeSet<_>>();
+                    let filter = Filter {
+                        tests: vec![(column.id, ids.into_iter().map(link).collect())],
+                        include_retired: true,
+                        ..Filter::default()
+                    };
+                    let rows = self.rows(table, filter).await?;
+                    return Ok(rows.into_iter().map(|row| {
+                        let named = row.cells.get(&column.id).and_then(Cell::link_id).and_then(|id| names.get(&id));
+                        (named.cloned().unwrap_or_default(), row)
+                    }).collect());
+                }
+            }
+            Ok(vec![])
+        })
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

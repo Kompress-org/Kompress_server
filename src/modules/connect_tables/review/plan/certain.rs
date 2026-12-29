@@ -6,6 +6,7 @@ use super::super::data::{Filter, Record};
 use super::super::evaluate::usable;
 use super::super::sources::{Document, SourcePath};
 use super::*;
+use crate::catalog::shared::link_paths::MAX_DEPTH;
 use api::value::Kind;
 use std::collections::BTreeMap;
 
@@ -591,7 +592,7 @@ impl Look<'_> {
                         new.insert(column.id, value);
                     }
                 }
-                for (name, row) in eval.store.namesakes(table, &new).await? {
+                for (name, row) in eval.store.namesakes(table, &new, MAX_DEPTH).await? {
                     let other = numbers
                         .iter()
                         .any(|(id, number)| contradicts(row.cells.get(id), number));
