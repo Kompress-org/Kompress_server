@@ -535,3 +535,331 @@ async fn a_late_warning_is_found_for_a_document_no_connection_takes(pool: PgPool
         Code::PermissionDenied
     );
 }
+
+fn json_of(body: Option<&str>) -> serde_json::Value {
+    serde_json::from_str(body.unwrap()).unwrap()
+}
+
+/// It takes a decision only together with its message.
+fn sends(path: &str, body: Option<&str>) -> (StatusCode, String) {
+    let approval = match path {
+        "/api/v1/inbox/73/approve" => "approved",
+        "/api/v1/inbox/73/reject" => "rejected",
+        _ => return waits(path, body),
+    };
+    assert_eq!(json_of(body)["notify_supplier"], true);
+    ok(json!({
+        "id": 73, "approval": approval, "approvalBy": "owner (API)", "approvalAt": "2026-12-05T10:00:00Z",
+        "response": {"status": "SENT", "id": 88}
+    }))
+}
+
+fn because(reason: api::AnswerReason) -> Option<api::InvoiceAnswer> {
+    Some(api::InvoiceAnswer {
+        status: api::AnswerStatus::Rejected.into(),
+        reason_code: Some(reason.into()),
+        reason: "Please correct it.".into(),
+    })
+}
+
+impl Case {
+    /// The last message about the document, as the page shows it.
+    async fn latest(&self, id: i64) -> Option<(api::AnswerStatus, api::AnswerDelivery)> {
+        let document = self.read(id).await.document.unwrap();
+        let latest = document.answer_summary.unwrap().latest?;
+        assert!(!latest.decision_only);
+        Some((latest.answer.as_ref().unwrap().status(), latest.delivery()))
+    }
+
+    async fn waiting(&self) -> Option<answers::decide::Message> {
+        let message: Option<sqlx::types::Json<answers::decide::Message>> =
+            sqlx::query_scalar("SELECT message FROM einvoicing_received_decisions")
+                .fetch_one(self.db.pool())
+                .await
+                .unwrap();
+        message.map(|message| message.0)
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_promise_to_pay_never_goes_out_against_a_newer_rejection(pool: PgPool) {
+    // Eva rejected on the website while iPoštár could not be reached from here.
+    fn rejected(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" {
+            listed("rejected", Some("2099-01-01T10:00:00Z"))
+        } else {
+            waits(path, body)
+        }
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    let promise = api::DecideReceivedInvoiceRequest {
+        tell_supplier: message(api::AnswerStatus::Accepted),
+        ..case.decision(id, Approval::Approved)
+    };
+    case.decide(promise).await.unwrap();
+    case.tell(silent).await;
+    case.later().await;
+    case.tell(rejected).await;
+    let theirs = case.decided(id).await;
+    assert_eq!(
+        (theirs.approval(), theirs.postman_waiting),
+        (Approval::Rejected, false)
+    );
+    // The person hears that the promise never went out.
+    assert_eq!(
+        case.latest(id).await,
+        Some((api::AnswerStatus::Accepted, api::AnswerDelivery::NotSent))
+    );
+    assert!(case.waiting().await.is_none());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_new_decision_replaces_the_message_a_round_already_holds(pool: PgPool) {
+    static SENT: AtomicU32 = AtomicU32::new(0);
+    fn counted(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox/73/reject" {
+            // The corrected reason, not the first one.
+            assert_eq!(json_of(body)["reason_code"], "QTY");
+            SENT.fetch_add(1, SeqCst);
+        }
+        sends(path, body)
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    let document = case.asked(id).document.unwrap();
+    let decide = async |approval: Approval, message: Option<api::InvoiceAnswer>| {
+        let input = api::DecideReceivedInvoiceRequest {
+            tell_supplier: message,
+            ..case.decision(id, approval)
+        };
+        case.decide(input).await.unwrap();
+        let entry: Option<Uuid> =
+            sqlx::query_scalar("SELECT entry FROM einvoicing_received_decisions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        (entry, case.waiting().await)
+    };
+    // What a round has read just before the next decision.
+    let (approval, promise) =
+        decide(Approval::Approved, message(api::AnswerStatus::Accepted)).await;
+    let (rejection, price) = decide(Approval::Rejected, because(api::AnswerReason::Price)).await;
+    let old = answers::decide::tell(&case.db, &document, approval, promise);
+    IPOSTAR_TRANSPORT.scope(waits, old).await.unwrap();
+    assert!(case.waiting().await.is_some());
+    // The same rejection with another reason. The first one never goes out.
+    decide(Approval::Rejected, because(api::AnswerReason::Quantity)).await;
+    let old = answers::decide::tell(&case.db, &document, rejection, price);
+    assert!(IPOSTAR_TRANSPORT.scope(waits, old).await.is_err());
+    case.tell(counted).await;
+    assert_eq!(SENT.load(SeqCst), 1);
+    assert_eq!(
+        case.latest(id).await,
+        Some((api::AnswerStatus::Rejected, api::AnswerDelivery::Sent))
+    );
+    let view = IPOSTAR_TRANSPORT
+        .scope(silent, answers::open(&case.db, &document, true, None))
+        .await
+        .unwrap();
+    let messages = view
+        .history
+        .iter()
+        .filter(|entry| !entry.decision_only)
+        .map(|entry| entry.delivery());
+    // Only the promise is told as not sent, a corrected text is none.
+    assert_eq!(
+        messages.collect::<Vec<_>>(),
+        [api::AnswerDelivery::NotSent, api::AnswerDelivery::Sent]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_message_about_a_lost_document_is_told_as_not_sent(pool: PgPool) {
+    fn gone(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/inbox" => ok(json!({"documents": []})),
+            "/api/v1/inbox/73" | "/api/v1/inbox/73/responses" => {
+                (StatusCode::NOT_FOUND, "{}".into())
+            }
+            _ => waits(path, body),
+        }
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    let input = api::DecideReceivedInvoiceRequest {
+        tell_supplier: because(api::AnswerReason::Price),
+        ..case.decision(id, Approval::Rejected)
+    };
+    case.decide(input).await.unwrap();
+    case.tell(gone).await;
+    assert_eq!(
+        case.latest(id).await,
+        Some((api::AnswerStatus::Rejected, api::AnswerDelivery::NotFound))
+    );
+    let decision = case.decided(id).await;
+    assert_eq!(
+        (decision.approval(), decision.postman_waiting),
+        (Approval::Rejected, false)
+    );
+    assert!(decision.postman_refused.contains("may not see it"));
+
+    // Perhaps only the key could not see it. Another one asks again, about the
+    // decision and never about the message.
+    let channel: i64 = sqlx::query_scalar("SELECT channel_id FROM e_inbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut connection = case.db.acquire().await.unwrap();
+    telling::ask_again(&mut connection, channel).await.unwrap();
+    drop(connection);
+    case.tell(takes).await;
+    let decision = case.decided(id).await;
+    assert!(decision.postman_refused.is_empty() && !decision.postman_waiting);
+    assert_eq!(
+        case.latest(id).await,
+        Some((api::AnswerStatus::Rejected, api::AnswerDelivery::NotFound))
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn telling_the_supplier_later_changes_nothing_about_the_approval(pool: PgPool) {
+    fn approved(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" {
+            listed("approved", Some("2026-12-02T10:00:00Z"))
+        } else {
+            sends(path, body)
+        }
+    }
+    // Perhaps iPoštár takes no second approval.
+    fn refuses(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox/73/approve" {
+            (StatusCode::CONFLICT, "{}".into())
+        } else {
+            approved(path, body)
+        }
+    }
+    let case = Case::new(&pool).await;
+    case.table(
+        YEAR,
+        "Bills",
+        &[("Number", "text"), ("Document", "link(received_invoices)")],
+    )
+    .await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    let row = text(case.read(id).await.items[0].row);
+    let bill = case
+        .insert(YEAR, "Bills", &[("Number", "1"), ("Document", &row)])
+        .await;
+    let input = api::DecideReceivedInvoiceRequest {
+        note: "Checked with Eva".into(),
+        ..case.decision(id, Approval::Approved)
+    };
+    case.decide(input).await.unwrap();
+    case.tell(takes).await;
+    let before = case.decided(id).await;
+    assert_eq!(
+        (before.decided_by.as_str(), before.note.as_str()),
+        ("anna", "Checked with Eva")
+    );
+    case.delete("Bills", bill).await;
+
+    let tell = || api::DecideReceivedInvoiceRequest {
+        tell_supplier: message(api::AnswerStatus::Accepted),
+        ..case.decision(id, Approval::Approved)
+    };
+    for (postman, delivery) in [
+        (refuses as Reply, api::AnswerDelivery::NotSent),
+        (approved as Reply, api::AnswerDelivery::Sent),
+    ] {
+        case.decide(tell()).await.unwrap();
+        case.tell(postman).await;
+        assert_eq!(
+            case.latest(id).await,
+            Some((api::AnswerStatus::Accepted, delivery))
+        );
+        let checklist = case.read(id).await;
+        assert_eq!(summary(&checklist).decision.as_ref(), Some(&before));
+        // Whoever only tells the supplier did not look at the links.
+        assert!(summary(&checklist).changed_since_decision);
+    }
+    // It went out, so one more click sends nothing.
+    case.decide(tell()).await.unwrap();
+    case.tell(nobody).await;
+    // The time iPoštár tells for it now is no other decision either.
+    let document = case.asked(id).document.unwrap();
+    fn later(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" {
+            listed("approved", Some("2026-12-05T10:00:07Z"))
+        } else {
+            waits(path, body)
+        }
+    }
+    IPOSTAR_TRANSPORT
+        .scope(later, answers::open(&case.db, &document, true, None))
+        .await
+        .unwrap();
+    assert_eq!(case.decided(id).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_look_at_the_account_nobody_answered_is_made_up_for_later(pool: PgPool) {
+    use crate::modules::einvoicing::postman::inbox::{background::Failures, warnings};
+    use common::proto::kompress::common::record_warning::Kind as Warning;
+    fn warns(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path != "/api/v1/inbox/73" {
+            return waits(path, body);
+        }
+        ok(json!({"id": 73, "warnings": [{"code": "iban_changed", "message": "…5671"}]}))
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    // Long after the looks that were planned at the arrival.
+    sqlx::query(
+        "UPDATE e_inbox SET settled_at = settled_at - INTERVAL '30 days', warnings_due = NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let asked = case.asked(id).document.unwrap();
+    let answer = case
+        .server
+        .recheck_received_invoice(request(case.anna, asked));
+    let document = IPOSTAR_TRANSPORT
+        .scope(silent, answer)
+        .await
+        .unwrap()
+        .into_inner();
+    // The person can read that nobody knows.
+    assert!(
+        matches!(document.warnings[..], [ref warning] if matches!(warning.kind, Some(Warning::UncheckedWarnings(_))))
+    );
+    assert!(case.read(id).await.document.unwrap().warnings.is_empty());
+
+    // The background asks again, also after a restart, and only until it knows.
+    let collect = async |postman: Reply| {
+        IPOSTAR_TRANSPORT
+            .scope(
+                postman,
+                warnings::collect(&case.db, &mut Failures::default()),
+            )
+            .await
+            .unwrap();
+    };
+    collect(silent).await;
+    collect(warns).await;
+    let document = case.read(id).await.document.unwrap();
+    assert!(
+        matches!(document.warnings[..], [ref warning] if matches!(warning.kind, Some(Warning::ProviderWarning(_))))
+    );
+    collect(nobody).await;
+}
