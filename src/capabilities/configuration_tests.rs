@@ -517,8 +517,8 @@ async fn reading_goes_on_during_a_setup_and_only_a_save_waits_for_it(pool: sqlx:
 }
 
 /// The table "notes" of "first" as a blueprint, ready to be set up in "second".
-async fn notes_blueprint(db: &DatabaseContext) -> ImportProfileBlueprintRequest {
-    notes_table(db, "notes").await;
+async fn notes_blueprint(db: &DatabaseContext, links: &[&str]) -> ImportProfileBlueprintRequest {
+    notes_table(db, "notes", links).await;
     let blueprint_json = crate::table_definition::export_profile_blueprint(
         db,
         ExportProfileBlueprintRequest { profile_name: "first".into(), table_names: vec!["notes".into()] },
@@ -544,12 +544,14 @@ async fn notes_blueprint(db: &DatabaseContext) -> ImportProfileBlueprintRequest 
     }
 }
 
-async fn notes_table(db: &DatabaseContext, name: &str) {
-    let column = ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() };
+async fn notes_table(db: &DatabaseContext, name: &str, links: &[&str]) {
+    let column = |name: &str, field_type: String| ColumnDefinition { name: name.into(), field_type, ..Default::default() };
+    let mut columns = vec![column("Note", "text".into())];
+    columns.extend(links.iter().map(|&target| column(target, format!("link({target})"))));
     let request = PostTableDefinitionRequest {
         profile_name: "first".into(),
         table_name: name.into(),
-        columns: vec![column],
+        columns,
         ..Default::default()
     };
     crate::table_definition::post_table_definition(db, request).await.unwrap();
@@ -571,7 +573,7 @@ async fn setup_works(pool: &sqlx::PgPool) {
 async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
-    let request = notes_blueprint(&db).await;
+    let request = notes_blueprint(&db, &[]).await;
     let reading = crate::catalog::shared::read_plan_cache::read(&db).await;
     let importing = tokio::spawn({
         let db = db.clone();
@@ -588,7 +590,7 @@ async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
 async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
-    let request_blueprint = notes_blueprint(&db).await;
+    let request_blueprint = notes_blueprint(&db, &[]).await;
     // The lock of its destination keeps the setup in the middle of its work.
     let mut busy = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(20260903, hashtext('second'))").execute(&mut *busy).await.unwrap();
@@ -596,7 +598,7 @@ async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: s
     let others = Box::pin(async {
         setup_works(&pool).await;
         let switch = Box::pin(set_configuration(&db, request("first", &["exchange_rates"])));
-        let table = Box::pin(notes_table(&db, "more_notes"));
+        let table = Box::pin(notes_table(&db, "more_notes", &[]));
         let reader = async {
             // By now both of them wait.
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -610,6 +612,39 @@ async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: s
     });
     let all = async { tokio::join!(importing, others) };
     let (imported, ()) = tokio::time::timeout(Duration::from_secs(60), all).await.expect("they wait for each other");
+    assert!(imported.unwrap().success);
+}
+
+/// Every connection gives up after 300 ms here. A setup that already makes tables does not.
+#[sqlx::test(migrations = false)]
+async fn a_setup_keeps_its_work_while_somebody_saves_in_a_shared_table(
+    options: sqlx::postgres::PgPoolOptions, connection: sqlx::postgres::PgConnectOptions,
+) {
+    let pool = options.connect_with(connection.options([("lock_timeout", "300ms")])).await.unwrap();
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    let shared = PostTableDefinitionRequest {
+        global: true,
+        table_name: "codes".into(),
+        columns: vec![ColumnDefinition { name: "Code".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    crate::table_definition::post_table_definition(&db, shared).await.unwrap();
+    let blueprint = notes_blueprint(&db, &["codes"]).await;
+    let mut save = pool.begin().await.unwrap();
+    sqlx::query(r#"LOCK TABLE "global"."codes" IN ROW EXCLUSIVE MODE"#).execute(&mut *save).await.unwrap();
+    let importing = Box::pin(crate::table_definition::import_profile_blueprint(&db, blueprint, uuid::Uuid::nil()));
+    let saving = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+        ).fetch_one(&mut *save).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        save.rollback().await.unwrap();
+    };
+    let all = async { tokio::join!(importing, saving) };
+    let (imported, ()) = tokio::time::timeout(Duration::from_secs(60), all).await.expect("the setup gave up before the save ended");
     assert!(imported.unwrap().success);
 }
 

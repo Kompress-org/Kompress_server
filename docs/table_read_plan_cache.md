@@ -46,10 +46,17 @@ Every transaction that changes plan metadata must:
 2. Perform the transaction's metadata and physical schema changes.
 3. Commit with `schema_change.commit(tx)` instead of `tx.commit()`.
 
-A setup of many tables, such as a blueprint import or a profile copy, can take a
-minute. It calls `begin_setup(&pool)` instead, so rows stay readable, and
-`setup.finish()` before the commit, which excludes the readers for at most the
-commit. Reads that also save rows call `read_before_save(&pool)` instead of
+A setup of many tables, such as a blueprint import or a profile copy, can take
+minutes, so rows stay readable while it works:
+
+1. `begin_setup(&pool)` before its SQL transaction.
+2. `write_transaction::wait_long_for_locks` before the first table is made. Until
+   then a setup gives up after the ordinary 5 seconds, because it has nothing to lose.
+3. `write_transaction::commit_setup` excludes the readers for the commit. It tries
+   for 15 seconds, lets everybody read for 15 seconds and tries again, for up to 15
+   minutes. One long reader can not undo the whole work.
+
+Reads that also save rows call `read_before_save(&pool)` instead of
 `read(&pool)`. They wait for a running setup before they take the schema gate or
 a database connection.
 

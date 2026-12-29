@@ -284,7 +284,7 @@ async fn import_attempt(
     }
     let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
-    write_transaction::commit_schema(tx, Some(actor), setup.finish().await?).await?;
+    write_transaction::commit_setup(tx, Some(actor), setup).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(
@@ -2838,6 +2838,7 @@ async fn apply_blueprint(
             }
         }
     }
+    write_transaction::wait_long_for_locks(tx).await?;
     create_tables(tx, target, target_schema_id, &created, &mut ids).await?;
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;

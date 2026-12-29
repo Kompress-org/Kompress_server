@@ -35,6 +35,28 @@ pub(crate) async fn commit_schema(
     change.commit(tx).await.map_err(crate::error::database)
 }
 
+/// [`commit_schema`] for a setup of many tables. It calculates first, so the
+/// readers stand only for the commit itself.
+pub(crate) async fn commit_setup(
+    mut tx: Transaction<'static, Postgres>,
+    actor: Option<Uuid>,
+    setup: crate::catalog::shared::read_plan_cache::Setup,
+) -> Result<(), Status> {
+    live_results::settle(&mut tx, actor).await?;
+    setup.finish().await?.commit(tx).await.map_err(crate::error::database)
+}
+
+/// Called when a setup starts to make its tables. Until then it gives up after the
+/// ordinary limit, because it has nothing to lose and nobody can save while it waits.
+pub(crate) async fn wait_long_for_locks(tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{}s", crate::db::SETUP_WAIT.as_secs()))
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::database)?;
+    Ok(())
+}
+
 pub(crate) async fn commit(
     mut tx: Transaction<'_, Postgres>,
     actor: Option<Uuid>,

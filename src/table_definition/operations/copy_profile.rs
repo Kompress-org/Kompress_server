@@ -125,7 +125,7 @@ async fn copy_profile_attempt(
     .await
     {
         Ok(stats) => {
-            write_transaction::commit_schema(tx, None, setup.finish().await?).await?;
+            write_transaction::commit_setup(tx, None, setup).await?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
@@ -262,6 +262,7 @@ async fn execute_copy_profile(
         &mut warnings,
     )?;
 
+    write_transaction::wait_long_for_locks(tx).await?;
     for table in &source_tables {
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;

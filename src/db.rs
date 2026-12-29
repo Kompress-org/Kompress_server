@@ -27,6 +27,9 @@ const BACKGROUND_CONNECTIONS: u32 = 4;
 /// How long a statement waits for somebody else's change. Then the person is
 /// told to try again, see `error::internal`.
 const LOCK_WAIT: &str = "5s";
+/// The same for a setup of many tables that has already made some of them, and for
+/// its end. All of its work is lost when it gives up.
+pub(crate) const SETUP_WAIT: Duration = Duration::from_secs(15 * 60);
 /// Longer than [`LOCK_WAIT`], so a request behind waiting ones still gets its turn.
 pub(crate) const CONNECTION_WAIT: Duration = Duration::from_secs(10);
 

@@ -194,13 +194,15 @@ pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaCha
     }
 }
 
-/// How long the end of a setup waits for those who read rows. A reader can wait
-/// for a table the setup has changed. It gives up first where waiting for a lock
-/// has a limit, see `db::LOCK_WAIT`. Anywhere else the setup has to.
-const READERS_WAIT: Duration = Duration::from_secs(30);
+/// The end of a setup keeps new readers out for so long and waits for the running
+/// ones. A reader can itself wait for a connection and then for a table the setup
+/// has changed, see `db::CONNECTION_WAIT` and `db::LOCK_WAIT`, so it fits in.
+const READERS_ROUND: Duration = Duration::from_secs(15);
+/// Then everybody reads freely before the next round.
+const READERS_PAUSE: Duration = Duration::from_secs(15);
 
-/// Work that creates many tables and can take a minute. Rows stay readable until
-/// [`Setup::finish`]. Acquire before beginning the SQL transaction, like
+/// Work that creates many tables and can take minutes. Rows stay readable until
+/// [`Setup::finish`]. Acquire before anything of the database, like
 /// [`begin_schema_change`].
 pub(crate) struct Setup {
     cache: Arc<DatabaseReadPlans>,
@@ -214,11 +216,19 @@ pub(crate) async fn begin_setup(database: &DatabaseContext) -> Setup {
 }
 
 impl Setup {
-    /// Stops the readers for the commit.
+    /// Stops the readers for the commit. One of them can go on for minutes. The work
+    /// is not lost for that, and nobody else stands longer than a round.
     pub(crate) async fn finish(self) -> Result<SchemaChange, Status> {
-        let guard = tokio::time::timeout(READERS_WAIT, self.cache.gate.clone().write_owned())
-            .await
-            .map_err(|_| crate::error::change_running("a setup waited too long for readers"))?;
+        let began = tokio::time::Instant::now();
+        let guard = loop {
+            match tokio::time::timeout(READERS_ROUND, self.cache.gate.clone().write_owned()).await {
+                Ok(guard) => break guard,
+                Err(_) if began.elapsed() >= crate::db::SETUP_WAIT => {
+                    return Err(crate::error::change_running("a setup waited too long for readers"));
+                }
+                Err(_) => tokio::time::sleep(READERS_PAUSE).await,
+            }
+        };
         Ok(SchemaChange {
             cache: self.cache,
             _guard: guard,
@@ -406,9 +416,41 @@ mod tests {
             sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
         );
         let _reader = read(&pool).await;
+        let began = tokio::time::Instant::now();
         let refused = begin_setup(&pool).await.finish().await.err().unwrap();
         assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
+        assert!(began.elapsed() >= crate::db::SETUP_WAIT);
         assert!(pool.read_plans.setups.try_write().is_ok());
+    }
+
+    /// One person reads for four minutes. The setup keeps its work and the others can read.
+    #[tokio::test(start_paused = true)]
+    async fn read_plan_cache_the_end_of_a_setup_lets_readers_pass_between_its_rounds() {
+        use tokio::time::{Instant, sleep};
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
+        let long = read(&pool).await;
+        let setup = begin_setup(&pool).await;
+        let began = Instant::now();
+        let others = async {
+            // In the middle of a round a page waits for its end, not for the long reader.
+            sleep(READERS_ROUND / 2).await;
+            let asked = Instant::now();
+            drop(read(&pool).await);
+            assert!(asked.elapsed() <= READERS_ROUND, "{:?}", asked.elapsed());
+            // The next requests of the same page do not wait at all.
+            let asked = Instant::now();
+            drop(read(&pool).await);
+            sleep(READERS_PAUSE / 2).await;
+            drop(read(&pool).await);
+            assert!(asked.elapsed() <= READERS_PAUSE, "{:?}", asked.elapsed());
+            sleep(Duration::from_secs(240)).await;
+            drop(long);
+        };
+        let (change, ()) = tokio::join!(setup.finish(), others);
+        assert!(change.is_ok());
+        assert!(began.elapsed() >= Duration::from_secs(240) && began.elapsed() < Duration::from_secs(300));
     }
 
     #[tokio::test]
