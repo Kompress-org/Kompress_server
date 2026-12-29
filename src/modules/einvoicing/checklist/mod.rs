@@ -142,7 +142,7 @@ pub(super) async fn read(
 
 /// Asks the postman once more for late warnings, for a document of any type and
 /// whether anybody took it into the tables or not. Its answer changes nothing
-/// about a decision, and without one the document is told as it is.
+/// about a decision. Without one the document says that nobody could check it.
 pub(super) async fn recheck(
     db: &DatabaseContext,
     request: &api::GetReceivedDocumentRequest,
@@ -152,10 +152,14 @@ pub(super) async fn recheck(
         let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
         items::find(&mut connection, schema, request).await?
     };
-    warnings::recheck_document(db, id).await?;
+    let checked = warnings::recheck_document(db, id).await?;
     let mut connection = db.acquire().await.map_err(crate::error::database)?;
     let mut documents = storage::received_documents(&mut connection, &[id]).await?;
-    documents.pop().ok_or_else(items::unknown)
+    let mut document = documents.pop().ok_or_else(items::unknown)?;
+    if !checked {
+        document.warnings.push(warnings::unchecked());
+    }
+    Ok(document)
 }
 
 /// Which columns of the document hold a number that other tables repeat.
