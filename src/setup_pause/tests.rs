@@ -156,6 +156,10 @@ async fn unfinished_work_has_one_start_deadline_then_requests_resume() {
         assert!(poll!(&mut setup).is_pending());
         let error = setup.await.err().unwrap();
         assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(
+            error.metadata().get("kompress-message-key").unwrap(),
+            "server-error-setup-not-started"
+        );
         assert!((START_WAIT..START_WAIT + Duration::from_secs(1)).contains(&start.elapsed()));
         assert!(poll!(&mut queued).is_ready());
         drop(step);
@@ -190,8 +194,8 @@ fn only_setup_notices_sign_in_sessions_and_health_pass() {
         "/kompress.auth.AuthService/Logout",
         "/kompress.auth.AuthService/GetAuthorization",
         "/kompress.auth.TwoFactorAuth/BeginSetup",
-        "/kompress.ssh_auth.SshAuth/Verify",
-        "/kompress.connection_management.ConnectionManagement/Heartbeat",
+        "/kompress.ssh_auth.SshAuth/BeginLogin",
+        "/kompress.connection_management.ConnectionManagement/TouchSession",
         "/kompress.search.SearchHealth/GetHealth",
         "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
     ] {
@@ -315,4 +319,66 @@ async fn a_window_without_a_profile_receives_the_pause_and_must_reauthenticate()
         open.next().await.unwrap().unwrap_err().code(),
         tonic::Code::Unauthenticated
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn abandoned_work_keeps_cancelling_but_releases_the_pause_after_a_minute() {
+    let pause = SetupPause::default();
+    let working = pause.begin(StartedBy::default()).await.unwrap();
+    let (release, wait) = oneshot::channel();
+    let (finished, mut done) = oneshot::channel();
+    working.cancel_in_background(async move {
+        wait.await.unwrap();
+        finished.send(()).unwrap();
+    });
+    drop(working);
+    advance(Duration::from_secs(59)).await;
+    assert!(pause.current.borrow().is_some());
+    assert!(pause.requests.try_read().is_err());
+    advance(Duration::from_secs(1)).await;
+    drop(
+        tokio::time::timeout(Duration::from_millis(10), pause.step())
+            .await
+            .unwrap(),
+    );
+    resumed(&pause);
+    assert!(poll!(&mut done).is_pending());
+    release.send(()).unwrap();
+    done.await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_input_does_not_queue_for_setup_or_announce_a_pause() {
+    use crate::table_definition::{copy_profile, import_profile_blueprint};
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, ImportProfileBlueprintRequest,
+    };
+    let db = crate::db::DatabaseContext::new(
+        sqlx::PgPool::connect_lazy("postgres://localhost/pause_test").unwrap(),
+    );
+    let background = db.on(db.pool().clone());
+    let working = db.setup_pause.begin(StartedBy::default()).await.unwrap();
+    let notice = background.setup_pause.subscribe();
+    assert!(notice.borrow().is_some());
+    let copy = CopyProfileRequest {
+        source_profile_name: "first".into(),
+        target_profile_name: "first".into(),
+        ..Default::default()
+    };
+    let mut invalid_copy = Box::pin(copy_profile(&db, copy));
+    assert!(
+        matches!(poll!(&mut invalid_copy), Poll::Ready(Err(error)) if error.code() == tonic::Code::InvalidArgument)
+    );
+    drop(working);
+    let notice = db.setup_pause.subscribe();
+    let mut invalid_import = Box::pin(import_profile_blueprint(
+        &db,
+        ImportProfileBlueprintRequest::default(),
+        Uuid::nil(),
+    ));
+    assert!(
+        matches!(poll!(&mut invalid_import), Poll::Ready(Err(error)) if error.code() == tonic::Code::InvalidArgument)
+    );
+    assert!(!notice.has_changed().unwrap());
+    resumed(&db.setup_pause);
 }

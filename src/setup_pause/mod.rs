@@ -6,6 +6,7 @@ mod layer;
 mod tests;
 
 pub(crate) use layer::PauseLayer;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, watch};
@@ -53,6 +54,25 @@ struct Guards {
 #[derive(Clone)]
 pub(crate) struct Working {
     _guards: Arc<Guards>,
+}
+
+impl Working {
+    // A database problem must not keep the whole server paused. Keep trying
+    // to cancel the transaction even after everyone else has resumed.
+    pub(crate) fn cancel_in_background(&self, cancel: impl Future<Output = ()> + Send + 'static) {
+        let working = self.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        tokio::spawn(async move {
+            tokio::pin!(cancel);
+            if tokio::time::timeout_at(deadline, &mut cancel)
+                .await
+                .is_err()
+            {
+                drop(working);
+                cancel.await;
+            }
+        });
+    }
 }
 
 impl SetupPause {

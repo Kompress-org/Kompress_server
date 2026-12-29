@@ -237,20 +237,10 @@ impl Drop for Running {
     fn drop(&mut self) {
         let Some(transaction) = self.transaction.take() else { return };
         let pool = self.pool.clone();
-        let working = self.working.clone();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        tokio::spawn(async move {
-            let cancel = cancel_abandoned(&pool, &transaction);
-            tokio::pin!(cancel);
-            tokio::select! {
-                _ = pool.close_event() => return,
-                _ = &mut cancel => return,
-                _ = tokio::time::sleep_until(deadline) => drop(working),
-            }
-            // A database problem must not keep the whole server paused.
+        self.working.cancel_in_background(async move {
             tokio::select! {
                 _ = pool.close_event() => (),
-                _ = cancel => (),
+                _ = cancel_abandoned(&pool, &transaction) => (),
             }
         });
     }
