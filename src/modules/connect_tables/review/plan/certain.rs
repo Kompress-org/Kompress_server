@@ -378,8 +378,9 @@ impl Look<'_> {
                 tried.doubt = self.already_there(plan, &mut eval, &out, &create).await?;
             }
             if let Some(key) = create.first() {
-                let target = self.group.targets.iter().find(|target| target.key == *key);
-                let new = named("server-checklist-new", target.map_or("", label));
+                let mut targets = self.group.targets.iter();
+                let target = targets.find(|target| target.key == *key).ok_or_else(invalid)?;
+                let new = named("server-checklist-new", &need(&target.table)?.name);
                 tried.notice = join(tried.notice, Some(new));
             }
             tried.rows = eval.rows;
@@ -567,7 +568,7 @@ impl Look<'_> {
         };
         let ids = BTreeSet::from([row.id]);
         let names = eval.store.names(table, &ids, MAX_DEPTH).await?;
-        let table = label(main).to_owned();
+        let table = need(&main.table)?.name.clone();
         Ok(Some(
             match names.get(&row.id).filter(|name| !name.is_empty()) {
                 Some(name) => crate::i18n::text_args(
