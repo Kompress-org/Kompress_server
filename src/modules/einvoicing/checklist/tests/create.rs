@@ -207,16 +207,7 @@ async fn the_same_invoice_received_twice_is_left_to_the_person(pool: PgPool) {
     assert_eq!(progress(&case.read(second).await), (2, 5));
 
     // The other one was a mistake and is deleted, so this one is certain again.
-    let record: i64 = sqlx::query_scalar("SELECT kept.record_id FROM e_inbox JOIN xml_imports kept ON kept.id = import_id WHERE e_inbox.id = $1")
-        .bind(first)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE global.received_invoices SET deleted = TRUE WHERE id = $1")
-        .bind(record)
-        .execute(&pool)
-        .await
-        .unwrap();
+    case.delete_document(first).await;
     let created = case.create(case.anna, second).await.unwrap();
     assert_eq!(tables(&created.created), ["Rates", "Rates", "Goods"]);
 }

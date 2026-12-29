@@ -431,6 +431,47 @@ impl Case {
         .unwrap();
     }
 
+    /// Deletes the record of a document the way the program does. It owns its
+    /// rows, so they go before it.
+    async fn delete_document(&self, id: i64) {
+        use crate::tables_data::operations::row_batch::RowBatch;
+        use crate::tables_data::{read_source_record, row_locks};
+        let (schema, table, record): (i64, i64, i64) = sqlx::query_as(
+            "SELECT own.schema_id, kept.table_id, kept.record_id FROM e_inbox inbox JOIN xml_imports kept ON kept.id = inbox.import_id
+             JOIN table_definitions own ON own.id = kept.table_id WHERE inbox.id = $1",
+        )
+        .bind(id)
+        .fetch_one(self.db.pool())
+        .await
+        .unwrap();
+        let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+        let mut batch = RowBatch::begin(self.db.pool(), &self.server.indexer_tx, options)
+            .await
+            .unwrap();
+        let mut pending = vec![(table, vec![record])];
+        let mut owned = Vec::new();
+        while let Some((table, ids)) = pending.pop() {
+            let below = row_locks::lock_owned_children(batch.connection(), schema, table, &ids);
+            pending.extend(below.await.unwrap());
+            owned.push((table, ids));
+        }
+        for (table, ids) in owned.into_iter().rev() {
+            let name = crate::catalog::repo::tables::name_by_id(batch.connection(), table);
+            let name = name.await.unwrap().unwrap();
+            for record_id in ids {
+                let row = read_source_record(batch.connection(), table, record_id, &[]);
+                let input = rows::DeleteTableDataRequest {
+                    profile_name: SHARED.into(),
+                    table_name: name.clone(),
+                    record_id,
+                    expected_revision: row.await.unwrap().revision,
+                };
+                batch.delete(input, self.anna).await.unwrap();
+            }
+        }
+        batch.commit().await.unwrap();
+    }
+
     async fn count(&self, table: &str) -> i64 {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM \"{YEAR}\".\"{table}\" WHERE NOT deleted"

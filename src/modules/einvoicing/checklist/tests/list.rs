@@ -78,16 +78,7 @@ async fn every_document_is_in_exactly_one_view(pool: PgPool) {
         .await
         .unwrap();
     }
-    let record: i64 = sqlx::query_scalar("SELECT kept.record_id FROM e_inbox JOIN xml_imports kept ON kept.id = import_id WHERE e_inbox.id = $1")
-        .bind(deleted)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE global.received_invoices SET deleted = TRUE WHERE id = $1")
-        .bind(record)
-        .execute(&pool)
-        .await
-        .unwrap();
+    case.delete_document(deleted).await;
 
     // A document nobody could take into the tables can still be decided.
     let checklist = case.read(refused).await;
