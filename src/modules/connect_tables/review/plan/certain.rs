@@ -524,9 +524,10 @@ impl Look<'_> {
     }
 
     /// A found row has to fit everything the document says about it, not only
-    /// one of its numbers. Without any number a name never links anything by
-    /// itself, but one that is there already is not new for certain. An unknown
-    /// name is new, and a person has to know that.
+    /// one of its numbers. A name never links anything by itself. But somebody of
+    /// that name who is there already is only new for certain when they have
+    /// another number of the same kind. Without any number even an unknown name
+    /// is new only as far as anybody knows, and a person has to read that.
     async fn recognise(
         &self,
         eval: &mut Eval<'_, '_>,
@@ -548,6 +549,7 @@ impl Look<'_> {
                 row => eval.store.get_by_id(table, row, false).await?,
             };
             let mut asked = false;
+            let mut numbers = Values::new();
             for test in &target.find {
                 if !eval.meets(&test.only_when).await? {
                     continue;
@@ -565,6 +567,11 @@ impl Look<'_> {
                     }
                 } else if usable(&values) {
                     asked = true;
+                    let told = test.pairs.iter().filter(|pair| told(pair));
+                    for column in told.filter_map(|pair| pair.column.as_ref()) {
+                        let number = values.get(&column.id).cloned().unwrap_or(Cell::Empty);
+                        numbers.insert(column.id, number);
+                    }
                     let any = Filter {
                         include_retired: true,
                         ..Filter::equal(&values)
@@ -574,16 +581,27 @@ impl Look<'_> {
                     }
                 }
             }
-            if found.is_none() && !asked {
-                let mut told = Values::new();
+            // A record of the document itself, such as the bill, is no company.
+            let own = self.group.link_back.is_some() && target.key == self.group.main;
+            if found.is_none() && !own {
+                let mut new = Values::new();
                 for cell in &shown.cells {
                     if let (Some(column), Some(value)) = (&cell.column, &cell.after) {
                         let value = Cell::from_request(value.clone(), &column.name)?;
-                        told.insert(column.id, value);
+                        new.insert(column.id, value);
                     }
                 }
-                if let Some(name) = eval.store.namesake(table, &told).await? {
-                    return Ok((Some(named("server-checklist-namesake", &name)), None));
+                for (name, row) in eval.store.namesakes(table, &new).await? {
+                    let other = numbers
+                        .iter()
+                        .any(|(id, number)| contradicts(row.cells.get(id), number));
+                    if !other {
+                        let key = match self.group.each {
+                            None => "server-checklist-namesake",
+                            Some(_) => "server-checklist-known",
+                        };
+                        return Ok((Some(named(key, &name)), None));
+                    }
                 }
             }
             if found.is_none() && !asked && notice.is_none() {

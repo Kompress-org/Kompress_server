@@ -39,7 +39,7 @@ One line stands for the whole invoice, one for each VAT row and one for each lin
 - Lines in a unit of time and lines with a minus are left to you. So are documents with a date in another year or outside every year, until something of them is linked here.
 - A line counted in boxes, kilograms or anything else than single pieces stays with you until a person has told how many pieces that is. The program never takes the suggested one piece for an answer and never remembers it. Without that number it also claims no difference in the count.
 - When another document of the same supplier has the same number, everything of both stays with you, and the items name the other document.
-- A supplier without any number is created as a new company, and the checklist says so before you click. When a company of the same name is already in the address book, the supplier and what needs it stay with you. Capital letters, accents, spaces and the legal form make no difference there. A name alone never links anything.
+- A supplier without any number is created as a new company, and the checklist says so before you click. When a company of the same name is already in the address book, the supplier and what needs it stay with you, also when the document has a number that the known company does not have. Only when both have a different number of the same kind it is another company and is created. Capital letters, accents, spaces and the legal form make no difference there. A name alone never links anything.
 - When a connection can not be read, only this shortcut is missing. Everything else on the page works.
 - Two people who click at the same time get every record once.
 

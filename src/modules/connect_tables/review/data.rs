@@ -653,10 +653,10 @@ impl<'a> Store<'a> {
         })
     }
 
-    /// A record with the same name as a new one would get. The name is the first
-    /// display column with a text. Capital letters, accents, spaces, signs and
-    /// the legal form of a company make no difference.
-    pub async fn namesake(&mut self, table: i64, values: &BTreeMap<i64, Cell>) -> Result<Option<String>> {
+    /// The records with the same name as a new one would get, each with its name.
+    /// The name is the first display column with a text. Capital letters, accents,
+    /// spaces, signs and the legal form of a company make no difference.
+    pub async fn namesakes(&mut self, table: i64, values: &BTreeMap<i64, Cell>) -> Result<Vec<(String, Record)>> {
         let relation = self.relation(table).await?;
         let named = relation.display.iter()
             .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name))
@@ -665,17 +665,23 @@ impl<'a> Store<'a> {
                 _ => None,
             });
         let Some((column, name)) = named else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let plain = |text: &str| format!(
             "replace(regexp_replace(company_search_fold({text}), '{LEGAL_FORM}', ''), ' ', '')"
         );
         let field = format!("r.{}::TEXT", quote(&column.physical_name));
         let sql = format!(
-            "SELECT {field} FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> '' ORDER BY r.id LIMIT 1",
+            "SELECT r.id FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> ''",
             relation.source.read_sql(), plain(&field), plain("$1::TEXT"), plain("$1::TEXT"),
         );
-        sqlx::query_scalar(AssertSqlSafe(sql)).bind(name).fetch_optional(&mut *self.db).await.map_err(database)
+        let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(name).fetch_all(&mut *self.db).await.map_err(database)?;
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let rows = self.rows(table, Filter { ids, include_retired: true, ..Filter::default() }).await?;
+        Ok(rows.into_iter().map(|row| (row.cells.get(&column.id).map(Cell::to_string).unwrap_or_default(), row)).collect())
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

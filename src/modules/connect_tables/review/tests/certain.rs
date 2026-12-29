@@ -284,7 +284,12 @@ async fn a_supplier_without_any_number_is_created_but_not_silently(pool: PgPool)
         created(&f, &rows).await,
         ["company_directory", "review_bills"]
     );
-    // With a number nothing is said, whether the supplier is known or not.
+    // With a number nothing is said, whether the supplier is known or not. The
+    // new company of the same name has another one by now.
+    sqlx::query("UPDATE company_directory SET tax_id = '900' WHERE name = '380'")
+        .execute(&f.api.db)
+        .await
+        .unwrap();
     company(&f, "100", "").await;
     for tax in ["100", "555"] {
         let source = bill(&f, tax).await;
@@ -750,6 +755,39 @@ async fn a_supplier_without_a_number_is_new_only_when_nobody_has_the_name(pool: 
     let rows = open_bill("elektro šťastná").await;
     assert!(doubt(&look(&f, &rows).await.unwrap(), rows.source).is_some());
     assert!(created(&f, &rows).await.is_empty());
+
+    // The document tells a number that nobody has. The known company has none of
+    // that kind, so nobody can tell whether it is the same one.
+    let numbered = async |name: &str| {
+        let cells = [("Type", text(name)), ("Tax", text("555"))];
+        let source = f.insert("global", "review_documents", &cells).await;
+        open(&f, source, &[]).await
+    };
+    sqlx::query("UPDATE company_directory SET registration_number = '77' WHERE id = $1")
+        .bind(known)
+        .execute(&f.api.db)
+        .await
+        .unwrap();
+    let rows = numbered("Elektro Šťastný").await;
+    let looked = look(&f, &rows).await.unwrap();
+    assert!(
+        doubt(&looked, rows.source)
+            .unwrap()
+            .starts_with("Elektro Šťastný, s.r.o. is already")
+    );
+    assert!(created(&f, &rows).await.is_empty());
+    // With another number of the same kind it is somebody else.
+    sqlx::query("UPDATE company_directory SET tax_id = '900' WHERE id = $1")
+        .bind(known)
+        .execute(&f.api.db)
+        .await
+        .unwrap();
+    let new = look(&f, &rows).await.unwrap().remove(&rows.source).unwrap();
+    assert!(new.doubt.is_none() && new.notice.is_none());
+    assert_eq!(
+        created(&f, &rows).await,
+        ["company_directory", "review_bills"]
+    );
 }
 
 #[sqlx::test(migrations = false)]
