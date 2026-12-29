@@ -3689,6 +3689,8 @@ server-checklist-namesake = { $name } už je v adresári, ale žiadne číslo ne
 server-checklist-no-year = Dátum { $date } je mimo tohto roka. Vytvorte tu záznamy po jednom, alebo najprv založte jeho rok.
 server-checklist-twice = Iný doklad tohto dodávateľa s číslom { $number } prišiel { $date }. Ak sú správne oba, vytvorte záznamy po jednom.
 server-checklist-twice-here = Iný doklad tohto dodávateľa s číslom { $number } tu už je. Ak sú správne oba, vytvorte záznamy po jednom.
+server-checklist-same = { $name } v { $table } nemá prepojenie a môže ísť o to isté. Prepojte ho, alebo vytvorte nový záznam.
+server-checklist-same-nameless = Záznam v { $table } nemá prepojenie a môže ísť o to isté. Prepojte ho, alebo vytvorte nový záznam.
 server-checklist-unsettled = Tento doklad ešte neprišiel celý.
 server-checklist-deleted = Tento doklad už nie je v prijatých tabuľkách. Ak chcete prepojiť záznamy, importujte ho znova.
 

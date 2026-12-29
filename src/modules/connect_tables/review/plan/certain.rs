@@ -4,6 +4,7 @@
 
 use super::super::data::{Filter, Record};
 use super::super::evaluate::usable;
+use super::super::repeats::{Measure, number, origin};
 use super::super::sources::{Document, SourcePath};
 use super::*;
 use crate::catalog::shared::link_paths::MAX_DEPTH;
@@ -22,6 +23,10 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
     pub doubts: &'a BTreeMap<(i64, i64), String>,
     /// Rows with a count that is not one of single pieces.
     pub packed: &'a BTreeSet<(i64, i64)>,
+    /// The columns of the source with a count or an amount, and the one with the
+    /// number of the document.
+    pub measures: &'a BTreeMap<i64, Measure>,
+    pub number: Option<i64>,
     /// What a table refused when it was written, with the reason.
     pub refused: &'a BTreeMap<Place, String>,
     /// The table of the remembered choices refused one.
@@ -183,6 +188,27 @@ fn contradicts(known: Option<&Cell>, told: &Cell) -> bool {
     !told.is_empty() && told.link_id().is_none() && plain(known) != plain(told)
 }
 
+/// Both have a value, and not the same one. A credit note turns the sign round.
+fn differs(known: Option<&Cell>, told: Option<&Cell>) -> bool {
+    let (Some(known), Some(told)) = (known, told) else {
+        return false;
+    };
+    if known.is_empty() || told.is_empty() {
+        return false;
+    }
+    let size = |cell: &Cell| {
+        let (value, money) = number(Some(cell))?;
+        Some((
+            value.abs(),
+            money.map(|money| money.currency().iso_alpha_code),
+        ))
+    };
+    match (size(known), size(told)) {
+        (Some(known), Some(told)) => known != told,
+        _ => !known.same_value(told),
+    }
+}
+
 /// The plan before a row, to go back to.
 struct Mark {
     edits: usize,
@@ -212,6 +238,18 @@ impl Mark {
     }
 }
 
+/// The values a new record would get.
+fn written(target: &api::ReviewTarget) -> Result<Values> {
+    let mut values = Values::new();
+    for cell in &target.cells {
+        if let (Some(column), Some(value)) = (&cell.column, &cell.after) {
+            let value = Cell::from_request(value.clone(), &column.name)?;
+            values.insert(column.id, value);
+        }
+    }
+    Ok(values)
+}
+
 /// What a look at one row gave.
 #[derive(Default)]
 struct Tried {
@@ -230,6 +268,8 @@ struct Look<'a> {
     earlier: &'a HashMap<String, Cell>,
     /// Its count is not one of single pieces.
     packed: bool,
+    measures: &'a BTreeMap<i64, Measure>,
+    number: Option<i64>,
 }
 
 impl Look<'_> {
@@ -289,8 +329,9 @@ impl Look<'_> {
     ) -> Result<Tried> {
         let mark = Mark::of(plan, numbers);
         let mut create = Vec::new();
+        let mut choice = api::Choice::Unspecified;
         loop {
-            let answer = self.answer(api::Choice::Unspecified, &create);
+            let answer = self.answer(choice, &create);
             let mut out = api::ReviewRow::default();
             let mut eval = self.eval(&mut *store, &answer, &mut *numbers);
             plan.line(&mut eval, self.scope, self.group, &mut out, false)
@@ -306,6 +347,14 @@ impl Look<'_> {
             if !fresh.is_empty() {
                 drop(eval);
                 create.extend(fresh);
+                mark.undo(plan, numbers);
+                continue;
+            }
+            // The review asks a person about every record without a link that fits.
+            // Here its values decide whether it could be the same one at all.
+            if choice == api::Choice::Unspecified && self.only_open(&mut eval, &out).await? {
+                drop(eval);
+                choice = api::Choice::Create;
                 mark.undo(plan, numbers);
                 continue;
             }
@@ -376,8 +425,66 @@ impl Look<'_> {
         .collect()
     }
 
+    /// Nothing is open but records that somebody entered without a link.
+    async fn only_open(&self, eval: &mut Eval<'_, '_>, out: &api::ReviewRow) -> Result<bool> {
+        let main = &self.group.main;
+        let shown = out.targets.iter().find(|target| target.key == *main);
+        let Some(shown) = shown.filter(|shown| shown.needs_choice && !shown.candidates.is_empty())
+        else {
+            return Ok(false);
+        };
+        let can_create = |target: &api::Target| target.key == *main && target.can_create;
+        if self.group.link_back.is_none() || !self.group.targets.iter().any(can_create) {
+            return Ok(false);
+        }
+        let open = eval.fitting(self.group, false).await?;
+        Ok(shown
+            .candidates
+            .iter()
+            .all(|candidate| open.contains(&candidate.row)))
+    }
+
+    /// Whether a record without a link could be the one this row would create.
+    /// The number of the document decides. Without one nothing the document says
+    /// about amounts and dates may contradict. Goods have no number of their own,
+    /// so the count decides.
+    fn could_be(&self, main: &api::Target, new: &Values, record: &Record) -> bool {
+        let differ = |column: i64| differs(record.cells.get(&column), new.get(&column));
+        let pairs = || {
+            let filled = main.pairs.iter();
+            filled.filter_map(|pair| Some((pair.column.as_ref()?.id, pair.value.as_ref()?, pair)))
+        };
+        let numbered = pairs().find(|(_, value, _)| {
+            nested(vec![*value]).iter().any(|value| {
+                matches!(&value.kind, Some(Kind::Source(column)) if Some(column.id) == self.number)
+            })
+        });
+        if let Some((column, ..)) = numbered
+            && let Some(known) = record.cells.get(&column).filter(|known| !known.is_empty())
+        {
+            return !contradicts(Some(known), new.get(&column).unwrap_or(&Cell::Empty));
+        }
+        let counted = pairs().filter(|(_, value, _)| {
+            origin(value, self.measures)
+                .is_some_and(|(source, _)| self.measures.get(&source) == Some(&Measure::Quantity))
+        });
+        let counted = counted.map(|(column, ..)| column).collect::<Vec<_>>();
+        if self.group.each.is_some() && !counted.is_empty() {
+            return !counted.into_iter().any(differ);
+        }
+        let mut told = pairs().filter(|(column, _, pair)| {
+            let compared = match new.get(column) {
+                Some(Cell::Temporal(_)) => self.group.each.is_none(),
+                cell => number(cell).is_some(),
+            };
+            compared && told(pair)
+        });
+        !told.any(|(column, ..)| differ(column))
+    }
+
     /// The goods are new, but only for this supplier: the catalogue has a row
-    /// with the same name, or a card and a delivery that name no supplier.
+    /// with the same name. Or a record without a link could be the same one, also
+    /// a delivery on a card that names no supplier.
     async fn already_there(
         &self,
         plan: &Plan,
@@ -427,8 +534,41 @@ impl Look<'_> {
             .targets
             .iter()
             .find(|target| target.key == self.group.main);
-        let open = eval.fitting(self.group, true).await?;
-        Ok((!open.is_empty()).then(|| named("server-checklist-choose", main.map_or("", label))))
+        let shown = out
+            .targets
+            .iter()
+            .find(|target| target.key == self.group.main);
+        let (Some(main), Some(shown)) = (main, shown) else {
+            return Ok(None);
+        };
+        let ids = eval.fitting(self.group, true).await?;
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let table = need(&main.table)?.id;
+        let filter = Filter {
+            ids,
+            ..Filter::default()
+        };
+        let new = written(shown)?;
+        let rows = eval.store.rows(table, filter).await?;
+        let Some(row) = rows.iter().find(|row| self.could_be(main, &new, row)) else {
+            return Ok(None);
+        };
+        let ids = BTreeSet::from([row.id]);
+        let names = eval.store.names(table, &ids, MAX_DEPTH).await?;
+        let table = label(main).to_owned();
+        Ok(Some(
+            match names.get(&row.id).filter(|name| !name.is_empty()) {
+                Some(name) => crate::i18n::text_args(
+                    "server-checklist-same",
+                    &[("name", name.clone()), ("table", table)],
+                ),
+                None => {
+                    crate::i18n::text_args("server-checklist-same-nameless", &[("table", table)])
+                }
+            },
+        ))
     }
 
     /// Only what the connection reads for certain. A suggested number is not,
@@ -585,13 +725,7 @@ impl Look<'_> {
             // A record of the document itself, such as the bill, is no company.
             let own = self.group.link_back.is_some() && target.key == self.group.main;
             if found.is_none() && !own {
-                let mut new = Values::new();
-                for cell in &shown.cells {
-                    if let (Some(column), Some(value)) = (&cell.column, &cell.after) {
-                        let value = Cell::from_request(value.clone(), &column.name)?;
-                        new.insert(column.id, value);
-                    }
-                }
+                let new = written(shown)?;
                 for (name, row) in eval.store.namesakes(table, &new, MAX_DEPTH).await? {
                     let other = numbers
                         .iter()
@@ -722,6 +856,8 @@ async fn pass(
                 source,
                 earlier: &earlier,
                 packed: wanted.packed.contains(&row),
+                measures: wanted.measures,
+                number: wanted.number,
             };
             if state == api::RowState::Linked && group.each.is_none() {
                 let linked = match doc.linked_main(store, group).await? {

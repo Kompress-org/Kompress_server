@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::common::record_warning::Kind;
+use common::proto::kompress::einvoicing::ChecklistItemKind as ItemKind;
 use common::proto::kompress::{connect_tables as connected, einvoicing as api};
 use futures::future::BoxFuture;
 use sqlx::PgConnection;
@@ -12,6 +13,7 @@ use tonic::{Code, Status};
 
 use super::super::{received, storage};
 use super::items::{self, Checked, Item};
+use super::tables::Field;
 use crate::auth::rbac::SUPERADMIN;
 use crate::capabilities::RowOptions;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
@@ -108,6 +110,13 @@ fn packed(item: &Item) -> bool {
     item.quantity.is_some() && !is_one_of(&item.unit, &SINGLE) && !is_one_of(&item.unit, &TIME)
 }
 
+/// The column with the number the supplier gave the document.
+fn number(checked: &Checked) -> Option<i64> {
+    let mut parts = checked.received.iter().flat_map(|received| &received.parts);
+    let document = parts.find(|part| part.kind == ItemKind::Document)?;
+    Some(document.fields.get(&Field::Title)?.id)
+}
+
 /// Finished items too, because their records are compared.
 pub(super) fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
     let items = checked.items.iter().filter(|item| packed(item));
@@ -123,6 +132,8 @@ pub(super) fn open_rows(checked: &Checked, source: (i64, i64), twice: Option<&St
             .filter_map(|item| Some((item.row, twice.cloned().or_else(|| doubt(item))?)))
             .collect(),
         packed: packed_rows(checked),
+        measures: super::measures(checked),
+        number: number(checked),
     }
 }
 

@@ -3689,6 +3689,8 @@ server-checklist-namesake = { $name } is already in the address book, but no num
 server-checklist-no-year = The date { $date } is outside this year. Create the records here one by one, or set up its year first.
 server-checklist-twice = Another document of this supplier with the number { $number } came on { $date }. Create the records one by one if both are right.
 server-checklist-twice-here = Another document of this supplier with the number { $number } is already here. Create the records one by one if both are right.
+server-checklist-same = { $name } in { $table } has no link and may be the same. Link it, or create a new one.
+server-checklist-same-nameless = A record in { $table } has no link and may be the same. Link it, or create a new one.
 server-checklist-unsettled = This document has not arrived completely yet.
 server-checklist-deleted = This document is no longer in the received tables. Import it again to link its records.
 

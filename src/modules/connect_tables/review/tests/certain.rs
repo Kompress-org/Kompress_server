@@ -35,6 +35,8 @@ async fn open(f: &Fixture, source: i64, lines: &[i64]) -> OpenRows {
         open,
         doubts: BTreeMap::new(),
         packed: BTreeSet::new(),
+        measures: [(column_of(f, each, "Quantity").await, Measure::Quantity)].into(),
+        number: None,
     }
 }
 
@@ -712,7 +714,7 @@ async fn goods_that_may_be_there_already_are_left_to_the_person(pool: PgPool) {
             &[("Item", link(item)), ("Number", text("77"))],
         )
         .await;
-    let delivery = [("Card", link(card)), ("Quantity", Cell::Decimal(dec!(10)))];
+    let delivery = [("Card", link(card)), ("Quantity", Cell::Decimal(dec!(5)))];
     f.insert(YEAR, "review_receipts", &delivery).await;
     let (source, lines) = document(&f, &["B"]).await;
     let rows = open(&f, source, &lines).await;

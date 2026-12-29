@@ -42,6 +42,10 @@ pub(crate) struct OpenRows {
     /// Rows with a count that is not one of single pieces. What is in a package
     /// only a person knows.
     pub packed: BTreeSet<(i64, i64)>,
+    /// The columns of the source that hold a count or an amount.
+    pub measures: BTreeMap<i64, Measure>,
+    /// The column with the number of the document itself.
+    pub number: Option<i64>,
 }
 
 /// What is known about one open row.
@@ -234,6 +238,8 @@ pub(crate) async fn look(
             open: &rows.open,
             doubts: &taker.doubts,
             packed: &rows.packed,
+            measures: &rows.measures,
+            number: rows.number,
             refused: &BTreeMap::new(),
             forget: false,
         };
@@ -285,6 +291,8 @@ pub(crate) async fn create(
             open: &rows.open,
             doubts: &taker.doubts,
             packed: &rows.packed,
+            measures: &rows.measures,
+            number: rows.number,
             refused: refusals.places.get(name).unwrap_or(&nothing),
             forget: refusals.forget.contains(name),
         };

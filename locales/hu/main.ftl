@@ -3689,6 +3689,8 @@ server-checklist-namesake = { $name } már szerepel a címjegyzékben, de egyetl
 server-checklist-no-year = A(z) { $date } dátum ezen az éven kívül esik. Hozza létre itt a rekordokat egyenként, vagy előbb állítsa be az évét.
 server-checklist-twice = Ettől a szállítótól { $number } számmal egy másik bizonylat is érkezett, a dátuma { $date }. Ha mindkettő helyes, hozza létre a rekordokat egyenként.
 server-checklist-twice-here = Ettől a szállítótól { $number } számmal már van itt egy másik bizonylat. Ha mindkettő helyes, hozza létre a rekordokat egyenként.
+server-checklist-same = { $name } itt: { $table } nincs összekapcsolva, és lehet, hogy ugyanaz. Kapcsolja össze, vagy hozzon létre új rekordot.
+server-checklist-same-nameless = Egy rekord itt: { $table } nincs összekapcsolva, és lehet, hogy ugyanaz. Kapcsolja össze, vagy hozzon létre új rekordot.
 server-checklist-unsettled = Ez a bizonylat még nem érkezett meg teljesen.
 server-checklist-deleted = Ez a bizonylat már nincs a fogadott táblákban. A rekordok hozzákapcsolásához importálja újra.
 

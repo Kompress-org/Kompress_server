@@ -246,6 +246,10 @@ impl Case {
             ]
         }))
         .unwrap();
+        self.put(connection).await;
+    }
+
+    async fn put(&self, connection: connected::Connection) {
         let input = connected::PutConnectionRequest {
             connection: Some(connection),
             ..Default::default()

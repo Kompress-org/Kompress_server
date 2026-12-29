@@ -345,3 +345,130 @@ async fn a_rejected_double_does_not_hold_up_the_right_one(pool: PgPool) {
             .is_empty()
     );
 }
+
+/// Bills and deliveries of a supplier, each with a link to the supplier.
+async fn with_partners(case: &Case) {
+    case.table(YEAR, "Partners", &[("Tax", "text")]).await;
+    let bills = [
+        ("Number", "text"),
+        ("Partner", "link(Partners)"),
+        ("Total", "money"),
+        ("Day", "date"),
+        ("Document", "link(received_invoices)"),
+    ];
+    case.table(YEAR, "Papers", &bills).await;
+    case.table(
+        YEAR,
+        "Stock",
+        &[
+            ("Count", "numeric"),
+            ("Partner", "link(Partners)"),
+            ("Line", "link(received_lines)"),
+        ],
+    )
+    .await;
+    let table = |name: &str| json!({"name": name, "global": true});
+    let read =
+        |from: &str, name: &str| json!({"kind": {"Source": {"table": table(from), "name": name}}});
+    let partner = json!({"kind": {"Row": "partner"}});
+    let tax = json!({"column": {"name": "Tax"}, "value": read("received_invoices", "Seller electronic address")});
+    let definition = json!({
+        "profile": YEAR, "name": "papers", "source": table("received_invoices"),
+        "groups": [
+            {
+                "key": "partner", "main": "partner",
+                "targets": [{
+                    "key": "partner", "table": {"name": "Partners"}, "can_create": true, "find": [{"pairs": [tax]}], "pairs": [tax]
+                }]
+            },
+            {
+                "key": "document", "main": "paper", "link_back": {"name": "Document"},
+                "targets": [{
+                    "key": "paper", "table": {"name": "Papers"}, "can_create": true,
+                    "pairs": [
+                        {"column": {"name": "Number"}, "value": read("received_invoices", "Number")},
+                        {"column": {"name": "Partner"}, "value": partner},
+                        {"column": {"name": "Total"}, "value": read("received_invoices", "Payable amount")},
+                        {"column": {"name": "Day"}, "value": read("received_invoices", "Issue date")}
+                    ]
+                }]
+            },
+            {
+                "key": "goods", "main": "delivery", "link_back": {"name": "Line"},
+                "each": {"table": table("received_lines"), "name": "Invoice"},
+                "targets": [{
+                    "key": "delivery", "table": {"name": "Stock"}, "can_create": true,
+                    "pairs": [
+                        {"column": {"name": "Partner"}, "value": partner},
+                        {"column": {"name": "Count"}, "value": read("received_lines", "Quantity")}
+                    ]
+                }]
+            }
+        ]
+    });
+    case.put(serde_json::from_value(definition).unwrap()).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_record_without_a_link_waits_only_when_it_could_be_the_same(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    with_partners(&case).await;
+    let partner = text(
+        case.insert(YEAR, "Partners", &[("Tax", "2020123456")])
+            .await,
+    );
+    let id = case.receive("1", FULL_INVOICE).await;
+    let same = "Papers has no link and may be the same";
+    for (cells, waits) in [
+        // Another number is another bill, whatever it costs.
+        (vec![("Number", "INV-6"), ("Total", "131.00")], None),
+        // The same number is the same bill, however somebody wrote it.
+        (
+            vec![("Number", "inv 7"), ("Total", "99.00")],
+            Some("inv 7 in Papers has no link"),
+        ),
+        // Without a number the amount and the date decide.
+        (vec![("Total", "131.00")], Some(same)),
+        (vec![("Total", "131.00"), ("Day", "2027-01-10")], Some(same)),
+        (vec![("Total", "99.00")], None),
+        (vec![("Total", "131.00"), ("Day", "2026-06-01")], None),
+    ] {
+        let cells = cells
+            .into_iter()
+            .chain([("Partner", partner.as_str())])
+            .collect::<Vec<_>>();
+        let old = case.insert(YEAR, "Papers", &cells).await;
+        let checklist = case.read(id).await;
+        let reason = &of(&checklist, Kind::Document)[0].not_certain;
+        match waits {
+            Some(waits) => assert!(reason.contains(waits), "{cells:?}: {reason}"),
+            None => assert!(reason.is_empty(), "{cells:?}: {reason}"),
+        }
+        // What is not in question does not wait with it.
+        assert!(
+            of(&checklist, Kind::Line)
+                .iter()
+                .all(|line| line.not_certain.is_empty())
+        );
+        case.delete("Papers", old).await;
+    }
+
+    // Goods have no number of their own, so the count decides.
+    case.insert(
+        YEAR,
+        "Papers",
+        &[("Number", "INV-6"), ("Partner", &partner)],
+    )
+    .await;
+    for count in ["10", "2"] {
+        case.insert(YEAR, "Stock", &[("Count", count), ("Partner", &partner)])
+            .await;
+    }
+    let checklist = case.read(id).await;
+    let lines = of(&checklist, Kind::Line);
+    assert!(lines[0].not_certain.contains("2 in Stock has no link"));
+    assert!(lines[1].not_certain.is_empty());
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(tables(&created.created), ["Papers", "Stock"]);
+}

@@ -53,7 +53,7 @@ pub(crate) struct Held {
 
 /// The source column a value repeats, and what it is multiplied with, such as
 /// the pieces in a package. A price or a part of a discount repeats nothing.
-fn origin<'a>(
+pub(super) fn origin<'a>(
     value: &'a api::Value,
     measures: &BTreeMap<i64, Measure>,
 ) -> Option<(i64, Vec<&'a api::Value>)> {
@@ -111,7 +111,7 @@ fn repeats<'a>(group: &'a api::Group, measures: &BTreeMap<i64, Measure>) -> Vec<
 
 /// A count, or an amount that also names its currency. An empty column holds
 /// nothing.
-fn number(cell: Option<&Cell>) -> Option<(Decimal, Option<IsoMoney>)> {
+pub(super) fn number(cell: Option<&Cell>) -> Option<(Decimal, Option<IsoMoney>)> {
     match cell? {
         Cell::Empty => Some((Decimal::ZERO, None)),
         Cell::Integer(value) => Some((Decimal::from(*value), None)),
