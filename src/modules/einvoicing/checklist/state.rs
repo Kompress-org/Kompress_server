@@ -70,14 +70,17 @@ pub(in crate::modules::einvoicing) async fn load(
     let columns = links::columns(connection, &received).await?;
 
     query.push("), alive (table_id, record_id) AS (SELECT NULL::BIGINT, NULL::BIGINT WHERE FALSE");
-    let parts = received.iter().flat_map(|received| {
-        received
-            .parts
-            .iter()
-            .map(move |part| (received.document, part))
-    });
+    let parts = received
+        .iter()
+        .flat_map(|received| {
+            received
+                .parts
+                .iter()
+                .map(move |part| (received.document, part))
+        })
+        .collect::<Vec<_>>();
     let whole = parts
-        .clone()
+        .iter()
         .filter(|(_, part)| part.kind == Kind::Document);
     for (document, part) in whole {
         query.push(format!(
