@@ -3,8 +3,11 @@ use super::runtime::selection::*;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use common::proto::kompress::table_definition::{
-    GetModuleConfigurationRequest, ModuleScope as ProtoScope, SetModuleConfigurationRequest, module_scope,
+    ColumnDefinition, ExportProfileBlueprintRequest, GetModuleConfigurationRequest, ImportProfileBlueprintRequest,
+    ModuleScope as ProtoScope, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+    SetModuleConfigurationRequest, module_scope,
 };
+use std::time::Duration;
 
 fn scope(name: &str) -> Option<ProtoScope> {
     Some(if name == GLOBAL_SCHEMA_NAME {
@@ -493,7 +496,6 @@ async fn transaction_selection_blocks_configuration_changes_until_completion(poo
 /// One setup of tables keeps the lock for up to a minute. Every page reads the modules.
 #[sqlx::test(migrations = false)]
 async fn reading_goes_on_during_a_setup_and_only_a_save_waits_for_it(pool: sqlx::PgPool) {
-    use std::time::Duration;
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
     let mut running = pool.begin().await.unwrap();
@@ -514,39 +516,18 @@ async fn reading_goes_on_during_a_setup_and_only_a_save_waits_for_it(pool: sqlx:
     waiting.await.unwrap();
 }
 
-#[sqlx::test(migrations = false)]
-async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
-    use common::proto::kompress::table_definition::{
-        ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
-        PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
-    };
-    use std::time::Duration;
-    setup(&pool).await;
-    let db = DatabaseContext::new(pool.clone());
-    crate::table_definition::post_table_definition(
-        &db,
-        PostTableDefinitionRequest {
-            profile_name: "first".into(),
-            table_name: "notes".into(),
-            columns: vec![ColumnDefinition {
-                name: "Note".into(),
-                field_type: "text".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+/// The table "notes" of "first" as a blueprint, ready to be set up in "second".
+async fn notes_blueprint(db: &DatabaseContext) -> ImportProfileBlueprintRequest {
+    notes_table(db, "notes").await;
     let blueprint_json = crate::table_definition::export_profile_blueprint(
-        &db,
+        db,
         ExportProfileBlueprintRequest { profile_name: "first".into(), table_names: vec!["notes".into()] },
     )
     .await
     .unwrap()
     .blueprint_json;
     let plan = crate::table_definition::plan_profile_blueprint_import(
-        &db,
+        db,
         PlanProfileBlueprintImportRequest {
             keep_existing_tables: vec![],
             target_profile_name: "second".into(),
@@ -555,34 +536,81 @@ async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
+    ImportProfileBlueprintRequest {
+        keep_existing_tables: vec![],
+        target_profile_name: "second".into(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    }
+}
 
+async fn notes_table(db: &DatabaseContext, name: &str) {
+    let column = ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() };
+    let request = PostTableDefinitionRequest {
+        profile_name: "first".into(),
+        table_name: name.into(),
+        columns: vec![column],
+        ..Default::default()
+    };
+    crate::table_definition::post_table_definition(db, request).await.unwrap();
+}
+
+/// Returns as soon as a setup has the lock of the module selection.
+async fn setup_works(pool: &sqlx::PgPool) {
+    while sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(SELECTION_LOCK)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    let request = notes_blueprint(&db).await;
     let reading = crate::catalog::shared::read_plan_cache::read(&db).await;
     let importing = tokio::spawn({
         let db = db.clone();
-        async move {
-            let request = ImportProfileBlueprintRequest {
-                keep_existing_tables: vec![],
-                target_profile_name: "second".into(),
-                blueprint_json,
-                expected_plan_sha256: plan.plan_sha256,
-            };
-            crate::table_definition::import_profile_blueprint(&db, request, uuid::Uuid::nil()).await
-        }
+        async move { crate::table_definition::import_profile_blueprint(&db, request, uuid::Uuid::nil()).await }
     });
-    let started = async {
-        while sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-            .bind(SELECTION_LOCK)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(20), started).await.expect("the setup waits for whoever reads rows");
+    tokio::time::timeout(Duration::from_secs(20), setup_works(&pool)).await.expect("the setup waits for whoever reads rows");
     assert!(!importing.is_finished());
     drop(reading);
     assert!(importing.await.unwrap().unwrap().success);
+}
+
+/// Neither has a limit for locks here, so a circle would never end.
+#[sqlx::test(migrations = false)]
+async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    let request_blueprint = notes_blueprint(&db).await;
+    // The lock of its destination keeps the setup in the middle of its work.
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(20260903, hashtext('second'))").execute(&mut *busy).await.unwrap();
+    let importing = Box::pin(crate::table_definition::import_profile_blueprint(&db, request_blueprint, uuid::Uuid::nil()));
+    let others = Box::pin(async {
+        setup_works(&pool).await;
+        let switch = Box::pin(set_configuration(&db, request("first", &["exchange_rates"])));
+        let table = Box::pin(notes_table(&db, "more_notes"));
+        let reader = async {
+            // By now both of them wait.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::timeout(Duration::from_secs(5), crate::catalog::shared::read_plan_cache::read(&db))
+                .await
+                .expect("waiting for a setup stops the readers");
+            busy.rollback().await.unwrap();
+        };
+        let (switched, (), ()) = tokio::join!(switch, table, reader);
+        assert_eq!(switched.unwrap().selected_modules, ["exchange_rates"]);
+    });
+    let all = async { tokio::join!(importing, others) };
+    let (imported, ()) = tokio::time::timeout(Duration::from_secs(60), all).await.expect("they wait for each other");
+    assert!(imported.unwrap().success);
 }
 
 #[sqlx::test(migrations = false)]

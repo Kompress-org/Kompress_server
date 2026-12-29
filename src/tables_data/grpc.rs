@@ -143,7 +143,7 @@ impl TablesDataService {
         let actor = rbac::claims(&request)?.sub;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let _plans = crate::catalog::shared::read_plan_cache::read_before_save(&self.db_pool).await;
         let result = super::operations::copied_fields::run(
             &self.db_pool, &self.indexer_tx, &role, actor, &preferences, request.into_inner(), apply,
         ).await?;
@@ -184,7 +184,7 @@ impl TablesDataService {
         apply: bool,
     ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
         let args = request.get_ref();
-        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let _plans = crate::catalog::shared::read_plan_cache::read_before_save(&self.db_pool).await;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let table = rbac::guard::authorize_table_read_for_role(
             &self.db_pool, &role, &args.profile_name, &args.table_name,

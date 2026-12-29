@@ -56,6 +56,11 @@ fn gave_up_waiting(detail: &str) -> Option<&'static str> {
     }
 }
 
+/// For a wait that ended here and not in the database.
+pub(crate) fn change_running(detail: &str) -> Status {
+    waited_too_long("server-error-change-running", detail.to_string())
+}
+
 fn waited_too_long(key: &'static str, detail: String) -> Status {
     tracing::warn!(error = %detail, "request gave up waiting");
     let mut status = crate::i18n::status(Code::DeadlineExceeded, key);

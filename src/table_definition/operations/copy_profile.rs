@@ -113,6 +113,7 @@ async fn copy_profile_attempt(
         ));
     }
 
+    let setup = crate::catalog::shared::read_plan_cache::begin_setup(db_pool).await;
     let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_copy_profile(
@@ -124,9 +125,7 @@ async fn copy_profile_attempt(
     .await
     {
         Ok(stats) => {
-            // Only now, so rows stay readable while a whole year is copied.
-            let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-            write_transaction::commit_schema(tx, None, schema_change).await?;
+            write_transaction::commit_schema(tx, None, setup.finish().await?).await?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
