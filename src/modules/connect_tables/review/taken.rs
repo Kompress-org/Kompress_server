@@ -53,18 +53,20 @@ impl Line {
             ..Default::default()
         };
         for target in &group.targets {
-            for pair in target.find.iter().flat_map(|m| &m.pairs) {
-                let expr = need(&pair.value)?;
-                let value = match need(&expr.kind)? {
-                    Kind::Source(c) => eval.path.read(eval.source, c)?,
-                    _ if plan::certain::reads_child(expr) => eval.value(expr, pair.column.as_ref()).await?,
-                    _ => continue,
-                };
-                let key = value.link_id().map_or(value, link);
-                line.keys
-                    .entry(target.key.clone())
-                    .or_default()
-                    .push(key.to_proto());
+            for test in &target.find {
+                for pair in &test.pairs {
+                    let expr = need(&pair.value)?;
+                    let value = match need(&expr.kind)? {
+                        Kind::Source(c) => eval.path.read(eval.source, c)?,
+                        _ if plan::certain::reads_child(expr) => eval.value(expr, pair.column.as_ref()).await?,
+                        _ => continue,
+                    };
+                    let key = value.link_id().map_or(value, link);
+                    line.keys
+                        .entry(target.key.clone())
+                        .or_default()
+                        .push(key.to_proto());
+                }
             }
         }
         Ok(line)
@@ -223,7 +225,8 @@ impl Taken {
                 }
             }
         }
-        for child in child_lookups(def) {
+        let children: Vec<_> = child_lookups(def).collect();
+        for child in children {
             let via = need(&child.via)?;
             if need(&via.table)?.id == table
                 && let Some(record) = store.get_by_id(table, row, true).await?
@@ -596,6 +599,30 @@ fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
     Ok(values)
 }
 
+struct EventPath<'a> {
+    column: &'a api::Column,
+    through: &'a [api::Column],
+    child: Option<&'a api::Child>,
+}
+
+// Finish walking the definition before the save future awaits any row reads.
+fn event_paths(def: &api::Connection, table: i64) -> Result<Vec<EventPath<'_>>> {
+    let mut paths = Vec::new();
+    for group in def.groups.iter().filter(|g| g.each_of.is_none()) {
+        for (i, column) in row_path(group).enumerate() {
+            if need(&column.table)?.id == table {
+                paths.push(EventPath { column, through: &group.through[i..], child: None });
+            }
+        }
+    }
+    for child in child_lookups(def) {
+        if let Some(column) = &child.via && need(&column.table)?.id == table {
+            paths.push(EventPath { column, through: &[], child: Some(child) });
+        }
+    }
+    Ok(paths)
+}
+
 // A child can also receive the final posting. Only its lookup inputs start a refresh.
 fn child_changed(
     child: &api::Child,
@@ -620,7 +647,7 @@ pub(in crate::modules::connect_tables) fn record_event(
     table: i64,
     row: i64,
     event: &mut RecordEvent<'_>,
-) -> impl Future<Output = Result<()>> {
+) -> impl Future<Output = Result<()>> + Send {
     let RecordEvent::Saved {
         mutation,
         origin,
@@ -659,16 +686,7 @@ pub(in crate::modules::connect_tables) fn record_event(
             let mut relations = {
                 let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
                 store.set_cache_reads(true);
-                let paths = def.groups.iter().filter(|g| g.each_of.is_none()).flat_map(|group| {
-                    row_path(group).enumerate().map(move |(i, column)| (column, &group.through[i..], None))
-                });
-                let children = child_lookups(&def).filter_map(|child| {
-                    Some((child.via.as_ref()?, &[][..], Some(child)))
-                });
-                for (column, through, child) in paths.chain(children) {
-                    if need(&column.table)?.id != table {
-                        continue;
-                    }
+                for EventPath { column, through, child } in event_paths(&def, table)? {
                     let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
                     let relation = store.relation(table).await?;
                     if let (Some(child), Some(old)) = (child, *previous)
