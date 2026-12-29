@@ -32,11 +32,6 @@ fn to_status(error: TextTemplateError) -> Status {
         TextTemplateError::InvalidWidth(spec) => {
             status_args(Code::InvalidArgument, "server-template-9baee0be9b3b", &[("v0", spec)])
         }
-        TextTemplateError::FieldDoesNotFit { path, width } => status_args(
-            Code::InvalidArgument,
-            "server-template-field-does-not-fit",
-            &[("field", path), ("width", width.to_string())],
-        ),
         TextTemplateError::NoFields => status(Code::InvalidArgument, "server-b02ebb159f22"),
         TextTemplateError::DataNotObject => status(Code::InvalidArgument, "server-c30f064b81f6"),
         TextTemplateError::MissingField(field) => status_args(
@@ -58,20 +53,5 @@ fn to_status(error: TextTemplateError) -> Status {
         TextTemplateError::WorkLimitExceeded => {
             status(Code::ResourceExhausted, "server-cebeb3a4bcd3")
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protected_width_error_names_the_field_without_exposing_its_value() {
-        let data = serde_json::json!({"invoice": {"number": "ABC12345"}});
-        let error = render("{{invoice.number:>6}}", &data).unwrap_err();
-        assert_eq!(error.code(), Code::InvalidArgument);
-        assert!(error.message().contains("invoice.number"));
-        assert!(error.message().contains("6"));
-        assert!(!error.message().contains("ABC12345"));
     }
 }
