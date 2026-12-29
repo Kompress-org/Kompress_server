@@ -400,8 +400,23 @@ pub(super) mod database {
         let (review, books) = crate::modules::einvoicing::prepared::export_for_review(
             &mut tx, schema, &template, invoice, None,
         ).await.unwrap();
-        assert_eq!(books["AccountingSupplierParty"], "adresar");
+        let seller_book = &books["AccountingSupplierParty"];
+        assert_eq!(seller_book.name, "adresar");
+        assert!(!seller_book.tax_id_overridable);
+        assert_eq!(seller_book.draft_address, "Seller electronic address");
+        assert_eq!(seller_book.draft_scheme, "Seller electronic address scheme");
         assert!(review.xml.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
+        tx.rollback().await.unwrap();
+
+        let buyer_book = &books["AccountingCustomerParty"];
+        try_type_over(&db, "global", "einvoices", invoice, &[
+            (&buyer_book.draft_address, "9501101530003"), (&buyer_book.draft_scheme, "0088"),
+        ]).await.unwrap();
+        let corrected = xml::export(&db, "global", &template, invoice).await.unwrap();
+        assert!(corrected.contains(r#"schemeID="0088">9501101530003</cbc:EndpointID>"#));
+        assert_eq!(values(&db, "global", "adresar", customer, &[
+            "Electronic address", "Electronic address scheme",
+        ]).await, ["", ""]);
     }
 
     #[sqlx::test(migrations = false)]

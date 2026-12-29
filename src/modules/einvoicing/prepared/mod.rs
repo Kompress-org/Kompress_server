@@ -107,7 +107,14 @@ pub(super) async fn read(
 }
 
 type Headers = BTreeMap<i64, xml::service::Record>;
-pub(super) type AddressBooks = BTreeMap<&'static str, String>;
+pub(super) type AddressBooks = BTreeMap<&'static str, AddressBook>;
+
+pub(super) struct AddressBook {
+    pub name: String,
+    pub tax_id_overridable: bool,
+    pub draft_address: String,
+    pub draft_scheme: String,
+}
 
 async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Template, ids: &[i64]) -> Result<Headers, Status> {
     for (_, target) in &template.scopes[0].linked {
