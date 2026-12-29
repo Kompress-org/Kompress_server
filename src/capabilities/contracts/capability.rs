@@ -473,6 +473,15 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
+    /// Whether staged inserts in this table must raise record events before commit.
+    async fn follows_import(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+    ) -> Result<bool, Status> {
+        Ok(false)
+    }
+
     /// Physical columns for which the module needs a save after recalculation.
     async fn record_inputs(
         &self,

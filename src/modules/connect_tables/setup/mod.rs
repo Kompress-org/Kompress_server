@@ -126,7 +126,7 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
             }
             if hidden.is_empty() {
                 connections.push(def);
-            } else if def.follow {
+            } else if def.follow && super::remaining(&def).is_none() {
                 // Say only that something starts here, never what it is or what else it uses.
                 for table in super::starts(&def) {
                     if !hidden.contains(&table.id) && !hidden_starts.contains(table) {

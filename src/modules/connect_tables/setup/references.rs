@@ -133,6 +133,16 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
     conditions(&mut expr.only_when, source, f)?;
     match expr.kind.as_mut().ok_or_else(invalid)? {
         Kind::Source(column) => f(Reference::Column(column), Role::Input)?,
+        Kind::Remaining(rule) => {
+            column(&mut rule.amount, source, Role::Input, f)?;
+            column(&mut rule.owner, source, Role::Input, f)?;
+            column(&mut rule.item, source, Role::Input, f)?;
+            let via = rule.via.as_mut().ok_or_else(invalid)?;
+            f(Reference::Column(via), Role::Input)?;
+            let usage = via.table.as_ref().ok_or_else(invalid)?;
+            column(&mut rule.used_item, usage, Role::Input, f)?;
+            column(&mut rule.used_amount, usage, Role::Input, f)?;
+        }
         Kind::Share(share) => {
             column(&mut share.amount, source, Role::Input, f)?;
             f(Reference::Column(share.by.as_mut().ok_or_else(invalid)?), Role::Existing)?;

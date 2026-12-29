@@ -129,6 +129,8 @@ pub(crate) struct ModuleContext<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum SaveOrigin<'a> {
     Direct,
+    // Imported rows run only the connections needed to settle their balances.
+    Import { pending: &'a BTreeSet<i64> },
     // A row can have both postings and recalculated inputs in the same save.
     Indirect {
         writer: (i64, i64),

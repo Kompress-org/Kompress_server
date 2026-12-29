@@ -787,6 +787,8 @@ impl ImportChanges {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         actor: Uuid,
+        pool: &sqlx::PgPool,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     ) -> Result<(), Status> {
         let Self { schema, rows, changes, balances } = std::mem::take(self);
         let Some(schema) = schema else { return Ok(()) };
@@ -799,6 +801,11 @@ impl ImportChanges {
             &mut saves, tx, changes, balances, Some(actor), &mut Default::default(),
         ).await?;
 
+        let watched = capabilities::registry().follows_import(tx, schema.id).await?;
+        let mut pending_ids = BTreeSet::new();
+        if watched {
+            pending_ids.extend(rows.iter().map(|row| row.id));
+        }
         let read = schema.source.read_sql();
         let table = TableContext {
             schema_id: schema.table.schema_id, profile_name: &schema.table.schema_name,
@@ -823,6 +830,17 @@ impl ImportChanges {
                     table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,
                 }, &mut Default::default()).await?;
+                if watched {
+                    pending_ids.remove(&id);
+                    let event = capabilities::contracts::RecordEvent::Saved {
+                        mutation: RowMutation::Insert,
+                        origin: capabilities::contracts::SaveOrigin::Import { pending: &pending_ids },
+                        previous: None, pool, actor: Some(actor), indexer,
+                    };
+                    capabilities::registry().record_event(
+                        &mut super::super::row_batch::TransactionScope::Borrowed(tx), schema.id, id, event,
+                    ).await?;
+                }
                 Ok(())
             }.await;
             result.map_err(|status| crate::tables_data::import::import_row_failure(status, pending.index))?;

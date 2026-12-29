@@ -246,7 +246,7 @@ async fn apply_rows_in_transaction(
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
         // The next table can copy results of the previous one, such as an invoice total.
         if row_index > 0 && rows[row_index - 1].0 != *table_name {
-            changes.follow(transaction, actor_id).await?;
+            changes.follow(transaction, actor_id, pool, indexer_tx).await?;
         }
         let reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::try_from(
             row.reference_match,
@@ -286,7 +286,7 @@ async fn apply_rows_in_transaction(
         inserted.push((table_name.clone(), response.inserted_id));
     }
 
-    changes.follow(transaction, actor_id).await?;
+    changes.follow(transaction, actor_id, pool, indexer_tx).await?;
     Ok(inserted)
 }
 

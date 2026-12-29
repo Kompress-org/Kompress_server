@@ -73,7 +73,7 @@ async fn orders_with_rates(pool: PgPool) -> Fixture {
     imported(pool, include_str!("shared_rates.json").into()).await
 }
 
-async fn imported(pool: PgPool, profile: String) -> Fixture {
+pub(super) async fn imported(pool: PgPool, profile: String) -> Fixture {
     use crate::modules::{connect_tables::setup, xml};
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     setup::tests::import(&db, YEAR, profile, writer.actor).await;
@@ -82,7 +82,7 @@ async fn imported(pool: PgPool, profile: String) -> Fixture {
     Fixture { api: ReviewService { db, indexer }, actor }
 }
 
-async fn table(f: &Fixture, name: &str) -> (i64, HashMap<String, i64>) {
+pub(super) async fn table(f: &Fixture, name: &str) -> (i64, HashMap<String, i64>) {
     use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_resolution::resolve_visible_table};
     let id = resolve_visible_table(&f.api.db, YEAR, name).await.unwrap().table_definition_id;
     let columns = load_table_column_mappings(&f.api.db, id, &[]).await.unwrap();

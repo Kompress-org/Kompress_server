@@ -92,6 +92,7 @@ impl Line {
     pub async fn values(
         &mut self,
         eval: &mut Eval<'_, '_>,
+        scope: &Scope,
         group: &api::Group,
         target: &api::Target,
         old: Option<&Record>,
@@ -133,7 +134,13 @@ impl Line {
             if old.is_some() && !reset && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
                 continue;
             }
-            let (value, kind) = eval.value_with_kind(expr, Some(column)).await?;
+            let (value, kind) = match need(&expr.kind)? {
+                kind @ Kind::Remaining(_) => {
+                    let amount = scope.remaining.get(&eval.source.id).ok_or_else(invalid)?;
+                    (Cell::Decimal(*amount), kind)
+                }
+                _ => eval.value_with_kind(expr, Some(column)).await?,
+            };
             // A check can need an unchanged blank that is omitted from the write.
             if blank(&value) {
                 sources.extend(eval.blank_sources(expr, column).await?);
@@ -660,7 +667,7 @@ pub(in crate::modules::connect_tables) fn record_event(
     };
     futures::future::Either::Left(Box::pin(async move {
         let (posted_by, changed) = match *origin {
-            SaveOrigin::Direct => (None, None),
+            SaveOrigin::Direct | SaveOrigin::Import { .. } => (None, None),
             SaveOrigin::Indirect { writer, ledger_columns } => (
                 (!ledger_columns.is_empty()).then_some(writer),
                 previous.map(|cells| cells.keys().cloned().collect::<Vec<_>>()),
@@ -674,10 +681,22 @@ pub(in crate::modules::connect_tables) fn record_event(
                    SELECT 1 FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
                    WHERE i.connection_id = c.id AND f.table_definition_id = $1 AND f.physical_name = ANY($2)
                ))
+               AND (NOT $3 OR c.definition @? '$.groups[*].targets[*].pairs[*].value.kind.Remaining')
              ORDER BY c.id FOR SHARE OF c",
-        ).bind(table).bind(changed).fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
+        ).bind(table).bind(changed).bind(matches!(origin, SaveOrigin::Import { .. }))
+            .fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
         for (connection, profile, Json(def)) in definitions {
             let tx = transaction.as_mut();
+            let rule = super::super::remaining(&def);
+            let usage = rule.and_then(|r| r.via.as_ref()).and_then(|c| c.table.as_ref());
+            let uses = usage.is_some_and(|t| t.id == table);
+            if rule.is_some() && need(&def.groups[0].targets[0].table)?.id == table
+                && matches!(origin, SaveOrigin::Direct | SaveOrigin::Import { .. })
+                && *mutation == RowMutation::Insert
+                && !FOLLOWING.try_with(|path| path.contains_key(&connection)).unwrap_or(false)
+            {
+                return Err(change_source(need(&def.source)?));
+            }
             let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
             if need(&def.source)?.id == table {
@@ -707,7 +726,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 }
                 store.into_relations()
             };
-            if sources.is_empty() {
+            if sources.is_empty() && !uses {
                 if deleting.is_some() {
                     guard_review(tx, connection, &def, table, row).await?;
                 } else if matches!(origin, SaveOrigin::Direct) {
@@ -717,7 +736,11 @@ pub(in crate::modules::connect_tables) fn record_event(
             }
             let scope = {
                 let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                let scope = Scope::load(&mut store, &profile, &def.name).await?;
+                let mut scope = Scope::load(&mut store, &profile, &def.name).await?;
+                if rule.is_some() {
+                    remaining::refresh(&mut store, &mut scope, connection, table, row, *previous, deleting, *origin).await?;
+                    sources.extend(scope.remaining.keys().copied());
+                }
                 relations = store.into_relations();
                 scope
             };
@@ -878,7 +901,7 @@ async fn prepare_or_seal(
         return Ok(());
     }
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
-    let scope = Scope::load(&mut store, &profile, &name).await?;
+    let mut scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
         RecordEvent::Saved { .. } => unreachable!(),
         RecordEvent::Prepare {
@@ -897,6 +920,10 @@ async fn prepare_or_seal(
             store
                 .lock(need(&scope.definition.source)?.id, taken.source)
                 .await?;
+            if super::super::remaining(&scope.definition).is_some() {
+                let source = need(&scope.definition.source)?.id;
+                remaining::refresh(&mut store, &mut scope, connection, source, taken.source, None, None, SaveOrigin::Direct).await?;
+            }
             let relations = store.into_relations();
             let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
             let actor = taken.actor;

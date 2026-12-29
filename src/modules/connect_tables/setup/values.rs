@@ -229,6 +229,9 @@ impl Scope<'_> {
             Kind::ThisRecord(_) => Type::link(self.current),
             Kind::SourceRecord(_) => Type::link(self.source),
             Kind::Source(column) => Type::from(self.source_column(column)?),
+            // Remaining is a whole output of a following connection. Its
+            // grouping and eligibility cannot depend on an enclosing expression.
+            Kind::Remaining(_) => return Err(invalid()),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {
                 let table = require(&lookup.table)?;
