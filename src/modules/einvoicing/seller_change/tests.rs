@@ -310,6 +310,10 @@ async fn the_same_draft_follows_the_seller_there_and_back(pool: PgPool) {
     let seller_b = f.party(b, &[("Ucet", text(IBAN_B)), ("Currency code", text("CZK"))]).await;
 
     let debt = f.review(DEBTS, order).await.unwrap()["rows"][0]["targets"]["issued_invoice"].as_i64().unwrap();
+    let payment = f.insert(SHARED, "Uhrada", &[
+        ("Datum", day("2027-01-06")), ("Faktura", link(debt)),
+        ("Suma", Cell::Money(common::iso_money::money_from_strings("EUR", "100.00").unwrap())),
+    ]).await;
     let below = async || {
         let mut found = Vec::new();
         for table in ["einvoice_lines", "einvoice_vat", "einvoice_accounts", "einvoices"] {
@@ -332,6 +336,9 @@ async fn the_same_draft_follows_the_seller_there_and_back(pool: PgPool) {
         assert_eq!((read("Buyer name"), read("Note")), ("Kupec".into(), "Nechať".into()));
         assert_eq!(f.value(SHARED, "einvoice_accounts", first.account, "IBAN").await, iban);
         assert_eq!(f.value(SHARED, "Evidencia_faktur", debt, "Spolu").await, "390.00");
+        assert_eq!(f.value(SHARED, "Uhrada", payment, "Faktura").await, debt.to_string());
+        assert_eq!(f.value(SHARED, "Evidencia_faktur", debt, "Uhradene").await, "100.00");
+        assert_eq!(f.value(SHARED, "Evidencia_faktur", debt, "Zostava").await, "290.00");
         // The lines, the rates and the account are the rows from before, not new ones.
         assert_eq!(below().await, before);
     };
@@ -426,6 +433,37 @@ async fn exported_invoice_routes_from_the_current_seller_to_the_same_buyer(pool:
     exported("2010000003", "2010000002", IBAN_B).await;
     f.choose(order, a).await.unwrap();
     exported("2010000002", "2010000003", IBAN_A).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_interrupted_delivery_still_prevents_switching_sellers(pool: PgPool) {
+    use crate::modules::einvoicing::{service, storage, tests::database::{CHANNEL, ipostar::configure}};
+
+    let f = Year::new(&pool, year()).await;
+    configure(&f.db, "0245:2010000002", "fixture").await;
+    let customer = f.firm("Kupec", "Bratislava", "10000001").await;
+    let a = f.firm("Alfa", "Nitra", "10000002").await;
+    let b = f.firm("Beta", "Trnava", "10000003").await;
+    f.party(a, &[("Ucet", text(IBAN_A))]).await;
+    let order = f.order("1", customer).await;
+    f.choose(order, a).await.unwrap();
+    let draft = f.finish(order, "2700001").await;
+    let blocked = async || {
+        let error = f.choose(order, b).await.unwrap_err();
+        assert_eq!(key(&error), "server-connect-sending", "{error}");
+        assert_eq!(f.draft(order).await, draft);
+        assert_eq!(f.value(YEAR, "Fakturacia", order.posting, "Dodavatel").await, a.address.to_string());
+        assert_eq!(f.value(SHARED, "einvoice_accounts", draft.account, "IBAN").await, IBAN_A);
+    };
+    // Reserve locally, then simulate losing the worker before a reply arrives.
+    let reservation = service::reserve_for_test(&f.db, SHARED, CHANNEL, draft.invoice, true).await;
+    blocked().await;
+    drop(reservation);
+    storage::release_abandoned(&f.db, SHARED).await;
+    let history = service::list_deliveries(&f.db, SHARED, CHANNEL, draft.invoice).await.unwrap();
+    assert_eq!(history[0].submission_advice, crate::i18n::text("server-postman-uncertain"));
+    blocked().await;
 }
 
 #[sqlx::test(migrations = false)]

@@ -513,13 +513,31 @@
     {
       "name": "Evidencia_faktur",
       "global": true,
-      "row_display_columns": ["Faktura", "Firma", "Smer"],
+      "default_currency": "EUR",
+      "row_display_columns": ["Faktura", "Firma", "Smer", "Zostava"],
       "columns": [
         {"name": "Faktura", "field_type": "text"},
         {"name": "Firma", "field_type": "link(adresar)"},
         {"name": "Smer", "field_type": "text"},
         {"name": "Datum_splatnosti", "field_type": "date"},
-        {"name": "Spolu", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+        {"name": "Spolu", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Uhradene", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Zostava", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+      ],
+      "scripts": [
+        {"column": "Uhradene", "script": "(steel_related_aggregate \"sum\" \"Uhrada\" \"Suma\" \"Uhrada\")", "description": "Súčet úhrad"},
+        {"column": "Zostava", "script": "(if (has-var? \"Spolu\") (money-sub (steel_get_column \"Spolu\") (steel_get_column \"Uhradene\")) (money-mul (steel_get_column \"Uhradene\") -1))", "description": "Spolu - Uhradené, po storne len - Uhradené"}
+      ]
+    },
+    {
+      "name": "Uhrada",
+      "global": true,
+      "default_currency": "EUR",
+      "row_display_columns": ["Datum"],
+      "columns": [
+        {"name": "Datum", "field_type": "date", "required": true},
+        {"name": "Faktura", "field_type": "link(Evidencia_faktur)", "required": true},
+        {"name": "Suma", "field_type": "money", "currency": "EUR", "rounding": "half_up", "required": true}
       ]
     }
   ]
