@@ -23,7 +23,7 @@ use crate::auth::rbac::guard::readable_table_definitions;
 use crate::capabilities::RowOptions;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
-use crate::modules::connect_tables::{self, Created, OpenRows, Person, Refusals};
+use crate::modules::connect_tables::{self, Created, Direction, OpenRows, Person, Refusals};
 use crate::search::IndexCommand;
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::write_transaction;
@@ -38,6 +38,13 @@ const TIME: [&str; 16] = [
 /// Units of the recommendations 20 and 21 that are one single piece. Everything
 /// else, such as a box or a kilogram, can be any number of pieces.
 const SINGLE: [&str; 6] = ["H87", "C62", "EA", "NAR", "PCE", "XPP"];
+
+/// Units of the recommendation 20 that measure goods: the kilogram, gram and
+/// tonne, the metre, centimetre and millimetre, the square and the cubic metre,
+/// the litre and the millilitre.
+const MEASURE: [&str; 10] = [
+    "KGM", "GRM", "TNE", "MTR", "CMT", "MMT", "MTK", "MTQ", "LTR", "MLT",
+];
 
 fn is_one_of(unit: &str, units: &[&str]) -> bool {
     let unit = unit.trim();
@@ -265,12 +272,17 @@ pub(super) fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
     items.map(|item| item.row).collect()
 }
 
+/// `form` says how a document that no connection takes goes into the forms.
 pub(super) fn open_rows(
     checked: &Checked,
     source: (i64, i64),
     against: Option<&String>,
     unconfirmed: BTreeSet<String>,
+    form: Option<Direction>,
 ) -> OpenRows {
+    let measured = checked.items.iter().filter(|item| is_one_of(&item.unit, &MEASURE));
+    let parts = checked.received.iter().flat_map(|received| &received.parts);
+    let units = parts.filter_map(|part| Some(part.fields.get(&Field::Unit)?.id));
     OpenRows {
         source,
         open: checked.open().map(|item| item.row).collect(),
@@ -278,8 +290,11 @@ pub(super) fn open_rows(
             .open()
             .filter_map(|item| Some((item.row, against.cloned().or_else(|| doubt(item))?)))
             .collect(),
+        form,
         packed: packed_rows(checked),
+        measured: measured.map(|item| item.row).collect(),
         measures: super::measures(checked),
+        units: units.collect(),
         number: number(checked),
         unconfirmed,
     }
@@ -343,7 +358,7 @@ async fn attempt(
         return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
     };
     let against = against(connection, person, &checked, source, asked.year).await?;
-    let rows = open_rows(&checked, source, against.as_ref(), unconfirmed.clone());
+    let rows = open_rows(&checked, source, against.as_ref(), unconfirmed.clone(), None);
     if rows.open.is_empty() {
         return Ok(Created::Records(Vec::new()));
     }

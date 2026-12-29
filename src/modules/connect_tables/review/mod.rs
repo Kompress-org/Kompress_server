@@ -13,7 +13,7 @@ mod write;
 
 pub(super) use made::made_rows;
 pub(super) use taken::{lock_inputs, lock_owner, record_event};
-pub(crate) use checklist::{Created, Known, OpenRows, Person, Refusals, create, labels, look};
+pub(crate) use checklist::{Created, Direction, Known, OpenRows, Person, Refusals, create, labels, look};
 pub(crate) use repeats::{Held, LinkedRow, Measure, Number, held};
 
 #[cfg(test)]

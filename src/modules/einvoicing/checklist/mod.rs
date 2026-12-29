@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::decimal::format_decimal;
 use common::iso_money::{money_to_proto, optional_money_to_proto};
-use common::proto::kompress::einvoicing::{self as api, ChecklistField};
+use common::proto::kompress::einvoicing::{self as api, ChecklistField, ReceivedKind};
 use sqlx::PgConnection;
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -29,7 +29,9 @@ use super::{answers, service, storage};
 use crate::auth::rbac::guard::readable_table_definitions;
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::db::DatabaseContext;
-use crate::modules::connect_tables::{self, Held, Known, LinkedRow, Measure, Number, Person};
+use crate::modules::connect_tables::{
+    self, Direction, Held, Known, LinkedRow, Measure, Number, Person,
+};
 use items::{Checked, Item};
 use tables::Field;
 
@@ -115,8 +117,9 @@ pub(super) async fn read(
         let found = connect_tables::held(&mut tx, person, source, &measures, &packed, &linked);
         held = or_nothing(found.await);
         if checked.open().next().is_some() && !asked.year.is_empty() {
+            let form = documents.first().and_then(|document| form(document.kind()));
             // Boxed, because the connections are nested deep already.
-            let look = Box::pin(look(&mut tx, person, &checked, source, &asked));
+            let look = Box::pin(look(&mut tx, person, &checked, source, &asked, form));
             known = or_nothing(look.await);
         }
     }
@@ -127,6 +130,11 @@ pub(super) async fn read(
     let count = |rows: usize| u32::try_from(rows).unwrap_or(u32::MAX);
     summary.total = count(checked.items.len());
     summary.done = summary.total - count(checked.open().count());
+    // A shortcut that would create nothing is none.
+    let certain = |known: &BTreeMap<(i64, i64), Known>| {
+        let mut known = known.iter();
+        known.any(|(row, known)| known.certain && !refused.contains_key(row))
+    };
     let shown = Shown {
         checked: &checked,
         year: asked.year,
@@ -139,7 +147,7 @@ pub(super) async fn read(
     Ok(api::InvoiceChecklist {
         document: Some(document),
         items: checked.items.iter().map(|item| shown.item(item)).collect(),
-        can_create_missing: known.is_some(),
+        can_create_missing: known.as_ref().is_some_and(certain),
         unavailable: checked.unavailable.clone(),
     })
 }
@@ -170,6 +178,16 @@ pub(super) async fn packed(
     Ok(packed.map(|(id, _)| id).collect())
 }
 
+/// How the values of a document that no connection takes go into the forms. On a
+/// self-billed one we are the supplier, so nothing of it fits there.
+fn form(kind: ReceivedKind) -> Option<Direction> {
+    match kind {
+        ReceivedKind::Invoice | ReceivedKind::DebitNote => Some(Direction::Same),
+        ReceivedKind::CreditNote => Some(Direction::Reversed),
+        ReceivedKind::SelfBilling | ReceivedKind::Unspecified => None,
+    }
+}
+
 /// What the connections of the year know about what is still missing.
 async fn look(
     connection: &mut PgConnection,
@@ -177,10 +195,11 @@ async fn look(
     checked: &Checked,
     source: (i64, i64),
     asked: &Asked<'_>,
+    form: Option<Direction>,
 ) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
     let against = create::against(connection, person, checked, source, asked.year).await?;
     let unconfirmed = accounts::unconfirmed(connection, asked.inbox).await?;
-    let open = create::open_rows(checked, source, against.as_ref(), unconfirmed);
+    let open = create::open_rows(checked, source, against.as_ref(), unconfirmed, form);
     connect_tables::look(connection, person, asked.year, &open).await
 }
 
@@ -322,6 +341,8 @@ impl Shown<'_> {
             different.map(move |in_tables| difference(held, *in_tables))
         });
         let doubt = self.refused.get(&item.row).filter(|_| !item.done());
+        // Only beside the reason that names it.
+        let may_be = known.filter(|_| doubt.is_none()).and_then(|known| self.may_be(known));
         let doubt =
             doubt.or(known.and_then(|known| known.doubt.as_ref().or(known.notice.as_ref())));
         api::ChecklistItem {
@@ -342,7 +363,24 @@ impl Shown<'_> {
             differences: differences.collect(),
             targets: self.targets(item, known),
             not_certain: doubt.cloned().unwrap_or_default(),
+            may_be,
         }
+    }
+
+    /// The record that may be the one the item would create. Nothing links it
+    /// but a person.
+    fn may_be(&self, known: &Known) -> Option<api::LinkableRecord> {
+        let same = known.may_be.as_ref()?;
+        let mut columns = self.checked.columns.iter();
+        let column = columns
+            .find(|column| column.id == same.column && self.readable.contains(&column.table))?;
+        Some(api::LinkableRecord {
+            profile: column.profile.clone(),
+            table: column.table_name.clone(),
+            column: column.name.clone(),
+            record: same.record,
+            display: same.name.clone(),
+        })
     }
 
     /// The link itself is always known. The rest only when a connection fills

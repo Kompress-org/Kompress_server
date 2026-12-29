@@ -10,6 +10,8 @@ use super::*;
 use crate::catalog::shared::link_paths::MAX_DEPTH;
 use crate::column_types::iban::plain_iban;
 use api::value::Kind;
+use common::proto::kompress::common::CellValue;
+use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 /// A group of the connection and a source row in it.
@@ -24,9 +26,12 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
     pub doubts: &'a BTreeMap<(i64, i64), String>,
     /// Rows with a count that is not one of single pieces.
     pub packed: &'a BTreeSet<(i64, i64)>,
-    /// The columns of the source with a count or an amount, and the one with the
-    /// number of the document.
+    /// Of these, the ones counted in a measure such as a kilogram.
+    pub measured: &'a BTreeSet<(i64, i64)>,
+    /// The columns of the source with a count or an amount, those with the unit
+    /// of a count, and the one with the number of the document.
     pub measures: &'a BTreeMap<i64, Measure>,
+    pub units: &'a BTreeSet<i64>,
     pub number: Option<i64>,
     /// Bank accounts nobody confirmed, without spaces and in capitals.
     pub unconfirmed: &'a BTreeSet<String>,
@@ -36,6 +41,22 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
     pub forget: bool,
 }
 
+/// What a new record would get in one column.
+pub(in crate::modules::connect_tables::review) struct Filled {
+    pub name: String,
+    pub value: String,
+    /// A count or an amount of the document. Neither a rate nor the price of one
+    /// piece is one.
+    pub size: bool,
+}
+
+/// A record without a link that may be the one a row would create.
+pub(in crate::modules::connect_tables::review) struct Same {
+    pub record: i64,
+    /// Empty when it has none.
+    pub name: String,
+}
+
 /// What is known about one open row.
 pub(in crate::modules::connect_tables::review) struct Verdict {
     pub row: (i64, i64),
@@ -43,10 +64,12 @@ pub(in crate::modules::connect_tables::review) struct Verdict {
     pub back: i64,
     /// Why it waits for a person.
     pub doubt: Option<String>,
+    /// The record this doubt is about.
+    pub same: Option<Same>,
     /// What a person should know before it is created.
     pub notice: Option<String>,
-    /// Known values of a new record, by the name of the column.
-    pub values: BTreeMap<String, String>,
+    /// Known values of a new record.
+    pub values: Vec<Filled>,
 }
 
 pub(in crate::modules::connect_tables::review) struct Certain {
@@ -136,9 +159,7 @@ fn needs(group: &api::Group) -> BTreeSet<&str> {
 
 /// The questions about a number something is counted with, such as the pieces
 /// in a package, for which the connection only suggests a fixed one.
-pub(in crate::modules::connect_tables::review) fn suggested(
-    group: &api::Group,
-) -> BTreeSet<String> {
+fn factors(group: &api::Group) -> Vec<&api::Ask> {
     let operands = values(group)
         .into_iter()
         .filter_map(|value| match &value.kind {
@@ -159,10 +180,30 @@ pub(in crate::modules::connect_tables::review) fn suggested(
             .iter()
             .any(|value| matches!(value.kind, Some(Kind::Fixed(_))))
     };
-    asked
-        .filter(|ask| fixed(ask))
-        .map(|ask| ask.key.clone())
-        .collect()
+    asked.filter(fixed).collect()
+}
+
+pub(in crate::modules::connect_tables::review) fn suggested(
+    group: &api::Group,
+) -> BTreeSet<String> {
+    let asked = factors(group).into_iter();
+    asked.map(|ask| ask.key.clone()).collect()
+}
+
+/// The answers for goods that are counted as on the document. None: the
+/// connection suggests another number than one, and only a person knows why.
+fn as_counted(group: &api::Group) -> Option<HashMap<String, CellValue>> {
+    let one = |ask: &api::Ask| {
+        let initial = ask.initial.as_deref()?;
+        let Some(Kind::Fixed(value)) = &initial.kind else {
+            return None;
+        };
+        let known = Cell::from_request(value.clone(), &ask.key).ok()?;
+        let (known, money) = number(Some(&known))?;
+        (initial.only_when.is_empty() && money.is_none() && known == Decimal::ONE)
+            .then(|| (ask.key.clone(), value.clone()))
+    };
+    factors(group).into_iter().map(one).collect()
 }
 
 /// The document itself says it. A fixed value and the next number say nothing
@@ -260,8 +301,9 @@ fn written(target: &api::ReviewTarget) -> Result<Values> {
 struct Tried {
     rows: HashMap<String, Cell>,
     doubt: Option<String>,
+    same: Option<Same>,
     notice: Option<String>,
-    values: BTreeMap<String, String>,
+    values: Vec<Filled>,
 }
 
 struct Look<'a> {
@@ -275,7 +317,10 @@ struct Look<'a> {
     parents: &'a BTreeSet<&'a str>,
     /// Its count is not one of single pieces.
     packed: bool,
+    /// It is counted in a measure such as a kilogram.
+    measured: bool,
     measures: &'a BTreeMap<i64, Measure>,
+    units: &'a BTreeSet<i64>,
     number: Option<i64>,
     unconfirmed: &'a BTreeSet<String>,
 }
@@ -341,9 +386,13 @@ impl Look<'_> {
     ) -> Result<Tried> {
         let mark = Mark::of(plan, numbers);
         let mut create = Vec::new();
+        let mut inputs = HashMap::new();
         let mut choice = api::Choice::Unspecified;
         loop {
-            let answer = self.answer(choice, &create);
+            let answer = api::Answer {
+                inputs: inputs.clone(),
+                ..self.answer(choice, &create)
+            };
             let mut out = api::ReviewRow::default();
             let mut eval = self.eval(&mut *store, &answer, &mut *numbers);
             plan.line(&mut eval, self.scope, self.group, &mut out, false)
@@ -358,6 +407,11 @@ impl Look<'_> {
             let fresh = self.new_goods(&mut eval, &out).await?;
             if !fresh.is_empty() {
                 drop(eval);
+                // Nothing is packed in a kilogram, so new goods are counted as on the
+                // document from now on, and that is remembered for this unit.
+                if self.measured && fresh.iter().all(|key| self.by_unit(key)) {
+                    inputs = as_counted(self.group).unwrap_or_default();
+                }
                 create.extend(fresh);
                 mark.undo(plan, numbers);
                 continue;
@@ -378,8 +432,13 @@ impl Look<'_> {
             if tried.doubt.is_none() {
                 (tried.doubt, tried.notice) = self.recognise(&mut eval, &out).await?;
             }
-            if tried.doubt.is_none() {
-                tried.doubt = self.already_there(plan, &mut eval, &out, &create).await?;
+            if tried.doubt.is_none() && !inputs.is_empty() {
+                tried.doubt = self.another_unit(&mut eval, &create).await?;
+            }
+            if tried.doubt.is_none()
+                && let Some((doubt, same)) = self.already_there(plan, &mut eval, &out, &create).await?
+            {
+                (tried.doubt, tried.same) = (Some(doubt), same);
             }
             if tried.doubt.is_none() {
                 let (doubt, notice) = self.withhold(plan, &mark, eval.store).await?;
@@ -395,6 +454,54 @@ impl Look<'_> {
             tried.rows = eval.rows;
             return Ok(tried);
         }
+    }
+
+    /// This value reads the unit of the document.
+    fn reads_unit(&self, value: Option<&api::Value>) -> bool {
+        nested(value.into_iter().collect()).iter().any(
+            |value| matches!(&value.kind, Some(Kind::Source(column)) if self.units.contains(&column.id)),
+        )
+    }
+
+    /// The choice of these goods is remembered for each unit of its own. Without
+    /// that, what counts for a kilogram would also count for a box of them.
+    fn by_unit(&self, key: &str) -> bool {
+        let target = self.group.targets.iter().find(|target| target.key == key);
+        target
+            .and_then(|target| target.remember.as_ref())
+            .is_some_and(|remember| remember.keys.iter().any(|pair| self.reads_unit(pair.value.as_ref())))
+    }
+
+    /// The same goods of the supplier are remembered in another unit, so they are
+    /// not new. How the two units belong together only a person knows.
+    async fn another_unit(
+        &self,
+        eval: &mut Eval<'_, '_>,
+        create: &[String],
+    ) -> Result<Option<String>> {
+        for target in &self.group.targets {
+            let Some(remember) = &target.remember else {
+                continue;
+            };
+            if !create.contains(&target.key) {
+                continue;
+            }
+            let mut keys = remember.keys.clone();
+            keys.retain(|pair| !self.reads_unit(pair.value.as_ref()));
+            let same = eval.pairs(&keys).await?;
+            if !usable(&same) {
+                continue;
+            }
+            let goods = need(&remember.row)?;
+            let known = eval.store.rows(need(&remember.table)?.id, Filter::equal(&same)).await?;
+            for row in known {
+                if let Some(id) = row.read(goods)?.link_id() {
+                    let name = eval.store.label(need(&target.table)?.id, id).await?;
+                    return Ok(Some(named("server-checklist-known", &name)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// This value is a bank account nobody confirmed.
@@ -449,7 +556,7 @@ impl Look<'_> {
         plan: &mut Plan,
         store: &mut Store<'_>,
         numbers: &mut Numbers,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> Result<Vec<Filled>> {
         let answer = self.answer(api::Choice::Create, &[]);
         let mut out = api::ReviewRow::default();
         let mut eval = self.eval(store, &answer, numbers);
@@ -458,7 +565,7 @@ impl Look<'_> {
             .await
         {
             Ok(()) => Ok(self.known(&out)),
-            Err(error) => doubtful(error).map(|_| BTreeMap::new()),
+            Err(error) => doubtful(error).map(|_| Vec::new()),
         }
     }
 
@@ -547,6 +654,29 @@ impl Look<'_> {
             })
     }
 
+    /// This value repeats a size of the document, or is calculated from one. An
+    /// amount divided by the count is the price of one piece.
+    fn repeats_size(&self, value: &api::Value, cell: &Cell) -> bool {
+        let counts = |value: &api::Value| {
+            origin(value, self.measures)
+                .is_some_and(|(source, _)| self.measures.get(&source) == Some(&Measure::Quantity))
+        };
+        if let Some(Kind::Divide(op)) = &value.kind
+            && op.right.as_deref().is_some_and(counts)
+        {
+            return false;
+        }
+        let summed = |value: &&api::Value| match &value.kind {
+            Some(Kind::Reduced(_) | Kind::Share(_)) => true,
+            Some(Kind::Child(child)) => {
+                let column = child.column.as_ref();
+                column.is_some_and(|column| self.measures.contains_key(&column.id))
+            }
+            _ => false,
+        };
+        self.is_size(value, Some(cell)) || nested(vec![value]).iter().any(summed)
+    }
+
     /// The goods are new, but only for this supplier: the catalogue has a row
     /// with the same name. Or a record without a link could be the same one, also
     /// a delivery on a card that names no supplier.
@@ -556,7 +686,7 @@ impl Look<'_> {
         eval: &mut Eval<'_, '_>,
         out: &api::ReviewRow,
         create: &[String],
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, Option<Same>)>> {
         let new = self
             .group
             .targets
@@ -588,7 +718,7 @@ impl Look<'_> {
             let table = need(&target.table)?.id;
             if let Some(row) = eval.store.rows(table, Filter::equal(&same)).await?.first() {
                 let name = eval.store.label(table, row.id).await?;
-                return Ok(Some(named("server-checklist-known", &name)));
+                return Ok(Some((named("server-checklist-known", &name), None)));
             }
         }
         if self.group.link_back.is_none() || out.choice() != api::Choice::Create {
@@ -621,24 +751,25 @@ impl Look<'_> {
             return Ok(None);
         };
         let ids = BTreeSet::from([row.id]);
-        let names = eval.store.names(table, &ids, MAX_DEPTH).await?;
+        let mut names = eval.store.names(table, &ids, MAX_DEPTH).await?;
         let table = need(&main.table)?.name.clone();
-        Ok(Some(
-            match names.get(&row.id).filter(|name| !name.is_empty()) {
-                Some(name) => crate::i18n::text_args(
-                    "server-checklist-same",
-                    &[("name", name.clone()), ("table", table)],
-                ),
-                None => {
-                    crate::i18n::text_args("server-checklist-same-nameless", &[("table", table)])
-                }
-            },
-        ))
+        let same = Same {
+            record: row.id,
+            name: names.remove(&row.id).unwrap_or_default(),
+        };
+        let doubt = match same.name.is_empty() {
+            false => crate::i18n::text_args(
+                "server-checklist-same",
+                &[("name", same.name.clone()), ("table", table)],
+            ),
+            true => crate::i18n::text_args("server-checklist-same-nameless", &[("table", table)]),
+        };
+        Ok(Some((doubt, Some(same))))
     }
 
     /// Only what the connection reads for certain. A suggested number is not,
     /// and neither is a row that does not exist yet or an account nobody confirmed.
-    fn known(&self, out: &api::ReviewRow) -> BTreeMap<String, String> {
+    fn known(&self, out: &api::ReviewRow) -> Vec<Filled> {
         let main = self
             .group
             .targets
@@ -649,7 +780,7 @@ impl Look<'_> {
             .iter()
             .find(|target| target.key == self.group.main && target.row == 0);
         let (Some(main), Some(shown)) = (main, shown) else {
-            return BTreeMap::new();
+            return Vec::new();
         };
         let numbered = |id: i64| {
             main.pairs.iter().any(|pair| {
@@ -661,8 +792,17 @@ impl Look<'_> {
         let known = |cell: &api::Cell| {
             let column = cell.column.as_ref()?;
             let value = Cell::from_request(cell.after.clone()?, &column.name).ok()?;
-            (!value.is_empty() && !numbered(column.id) && self.account(&value).is_none())
-                .then(|| (column.name.clone(), value.to_string()))
+            if value.is_empty() || numbered(column.id) || self.account(&value).is_some() {
+                return None;
+            }
+            let mut pairs = main.pairs.iter();
+            let pair = pairs.find(|pair| pair.column.as_ref().is_some_and(|own| own.id == column.id));
+            let told = pair.and_then(|pair| pair.value.as_ref());
+            Some(Filled {
+                name: column.name.clone(),
+                size: told.is_some_and(|told| self.repeats_size(told, &value)),
+                value: value.to_string(),
+            })
         };
         shown.cells.iter().filter_map(known).collect()
     }
@@ -905,7 +1045,7 @@ async fn pass(
         .iter()
         .filter(|group| group.each_of.is_none())
     {
-        let back = group.link_back.as_ref().map(|column| column.id);
+        let back = group.link_back.as_ref();
         // Nothing would tell that such a row was made before.
         if back.is_none() && (group.each.is_some() || unused.contains(&group.key)) {
             continue;
@@ -924,7 +1064,9 @@ async fn pass(
                 earlier: &earlier,
                 parents: &parents,
                 packed: wanted.packed.contains(&row),
+                measured: wanted.measured.contains(&row),
                 measures: wanted.measures,
+                units: wanted.units,
                 number: wanted.number,
                 unconfirmed: wanted.unconfirmed,
             };
@@ -1009,8 +1151,9 @@ async fn pass(
             if let Some(back) = back {
                 verdicts.push(Verdict {
                     row,
-                    back,
+                    back: back.id,
                     doubt: tried.doubt,
+                    same: tried.same,
                     notice: tried.notice,
                     values: tried.values,
                 });

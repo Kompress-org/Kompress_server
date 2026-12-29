@@ -13,6 +13,7 @@ use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::retry::is_retryable_transaction_failure;
 use sqlx::PgConnection;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
@@ -33,17 +34,34 @@ impl Person<'_> {
     }
 }
 
+/// Which way a document goes that no connection takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    /// As the documents the connections are for.
+    Same,
+    /// The other way round, such as a credit note.
+    Reversed,
+}
+
 /// One source record and its rows that nobody linked or marked yet, by table
 /// and row. The doubts name those a person has to do, with the reason.
 pub(crate) struct OpenRows {
     pub source: (i64, i64),
     pub open: BTreeSet<(i64, i64)>,
     pub doubts: BTreeMap<(i64, i64), String>,
+    /// When no connection takes the record, those for others still say what
+    /// belongs in a form. None: they say nothing about it.
+    pub form: Option<Direction>,
     /// Rows with a count that is not one of single pieces. What is in a package
     /// only a person knows.
     pub packed: BTreeSet<(i64, i64)>,
+    /// Of these, the ones in a measure such as a kilogram. Nothing is packed in
+    /// one, so for new goods it counts as it is.
+    pub measured: BTreeSet<(i64, i64)>,
     /// The columns of the source that hold a count or an amount.
     pub measures: BTreeMap<i64, Measure>,
+    /// The columns with the unit of a count.
+    pub units: BTreeSet<i64>,
     /// The column with the number of the document itself.
     pub number: Option<i64>,
     /// Bank accounts nobody confirmed, without spaces and in capitals. They stay
@@ -51,11 +69,24 @@ pub(crate) struct OpenRows {
     pub unconfirmed: BTreeSet<String>,
 }
 
+/// A record without a link that may be the one a row would create.
+pub(crate) struct MayBe {
+    /// The column of the record that would link the row.
+    pub column: i64,
+    pub record: i64,
+    /// Empty when it has none.
+    pub name: String,
+}
+
 /// What is known about one open row.
 #[derive(Default)]
 pub(crate) struct Known {
+    /// A connection creates it without asking.
+    pub certain: bool,
     /// Why it waits for a person.
     pub doubt: Option<String>,
+    /// The record this doubt is about.
+    pub may_be: Option<MayBe>,
     /// What a person should know before it is created.
     pub notice: Option<String>,
     /// Values of a new record by the name of its columns, for each link column
@@ -125,8 +156,9 @@ impl Dates {
     }
 }
 
-/// A connection that takes the record.
+/// A connection that takes the record, or that only says what belongs in a form.
 struct Taker {
+    takes: bool,
     scope: Scope,
     doc: Document,
     doubts: BTreeMap<(i64, i64), String>,
@@ -143,7 +175,8 @@ fn mapped(scope: &Scope, doc: &Document, root: &Record) -> BTreeSet<(i64, i64)> 
 }
 
 /// A connection that is off, unfinished or not readable for this person takes
-/// nothing. Everything else works without one.
+/// nothing. Everything else works without one. When none takes the record, those
+/// for other documents still help with the forms, but create nothing.
 async fn takers(
     store: &mut Store<'_>,
     profile: &str,
@@ -159,7 +192,7 @@ async fn takers(
     .await
     .map_err(database)?;
     let mut root = None;
-    let mut takers = Vec::new();
+    let (mut takers, mut others) = (Vec::new(), Vec::new());
     for name in names {
         let scope = match Scope::review(store, profile, &name).await {
             Ok(scope) => scope,
@@ -172,16 +205,35 @@ async fn takers(
             root = store.get_by_id(rows.source.0, rows.source.1, false).await?;
         }
         let Some(record) = root.as_ref().filter(|record| scope.matches(record)) else {
+            others.push(scope);
             continue;
         };
         match scope.document(store, record, false, None).await {
             Ok(doc) => takers.push(Taker {
+                takes: true,
                 scope,
                 doc,
                 doubts: rows.doubts.clone(),
             }),
             Err(error) => {
                 doubtful(error)?;
+            }
+        }
+    }
+    if let Some(record) = root.as_ref().filter(|_| takers.is_empty() && rows.form.is_some()) {
+        let by_hand = rows.open.iter().map(|row| (*row, String::new()));
+        let by_hand = by_hand.collect::<BTreeMap<_, _>>();
+        for scope in others {
+            match scope.document(store, record, false, None).await {
+                Ok(doc) => takers.push(Taker {
+                    takes: false,
+                    scope,
+                    doc,
+                    doubts: by_hand.clone(),
+                }),
+                Err(error) => {
+                    doubtful(error)?;
+                }
             }
         }
     }
@@ -229,7 +281,7 @@ async fn takers(
 }
 
 /// What the connections of the year know about the open rows. None: none of
-/// them takes the record.
+/// them takes the record or helps with its forms.
 pub(crate) async fn look(
     db: &mut PgConnection,
     person: &Person<'_>,
@@ -246,25 +298,56 @@ pub(crate) async fn look(
             open: &rows.open,
             doubts: &taker.doubts,
             packed: &rows.packed,
+            measured: &rows.measured,
             measures: &rows.measures,
+            units: &rows.units,
             number: rows.number,
             unconfirmed: &rows.unconfirmed,
             refused: &BTreeMap::new(),
             forget: false,
         };
         let certain = Plan::certain(&mut store, &taker.scope, &root, &taker.doc, &wanted).await?;
+        let reversed = !taker.takes && rows.form == Some(Direction::Reversed);
         for verdict in certain.verdicts {
+            // A credit note takes back what the connection adds. Which sign that has
+            // in these tables only a person knows.
+            let mut filled = verdict.values;
+            filled.retain(|value| !reversed || !value.size);
+            let values = filled.into_iter().map(|value| (value.name, value.value));
+            let values = values.collect::<BTreeMap<_, _>>();
             let entry = known.entry(verdict.row).or_default();
-            entry.doubt = entry.doubt.take().or(verdict.doubt);
+            match entry.values.entry(verdict.back) {
+                Entry::Vacant(entry) => {
+                    entry.insert(values);
+                }
+                // What two connections tell in two ways is not certain.
+                Entry::Occupied(mut entry) => {
+                    let told = entry.get_mut();
+                    told.retain(|name, value| values.get(name).is_some_and(|other| other == value));
+                }
+            }
+            if !taker.takes {
+                continue;
+            }
+            entry.certain |= verdict.doubt.is_none();
+            if entry.doubt.is_none() {
+                entry.doubt = verdict.doubt;
+                entry.may_be = verdict.same.map(|same| MayBe {
+                    column: verdict.back,
+                    record: same.record,
+                    name: same.name,
+                });
+            }
             entry.notice = entry.notice.take().or(verdict.notice);
-            entry.values.insert(verdict.back, verdict.values);
         }
     }
-    for row in &rows.open {
-        known.entry(*row).or_insert_with(|| Known {
-            doubt: Some(crate::i18n::text("server-checklist-unmapped")),
-            ..Default::default()
-        });
+    if takers.iter().any(|taker| taker.takes) {
+        for row in &rows.open {
+            known.entry(*row).or_insert_with(|| Known {
+                doubt: Some(crate::i18n::text("server-checklist-unmapped")),
+                ..Default::default()
+            });
+        }
     }
     Ok(Some(known))
 }
@@ -281,6 +364,8 @@ pub(crate) async fn create(
     let found = {
         let mut store = person.store(batch.connection())?;
         let found = takers(&mut store, profile, rows).await?;
+        // One that only helps with a form creates nothing.
+        let found = found.filter(|(_, takers)| takers.iter().all(|taker| taker.takes));
         if found.is_some() {
             store.lock(rows.source.0, rows.source.1).await?;
         }
@@ -300,7 +385,9 @@ pub(crate) async fn create(
             open: &rows.open,
             doubts: &taker.doubts,
             packed: &rows.packed,
+            measured: &rows.measured,
             measures: &rows.measures,
+            units: &rows.units,
             number: rows.number,
             unconfirmed: &rows.unconfirmed,
             refused: refusals.places.get(name).unwrap_or(&nothing),

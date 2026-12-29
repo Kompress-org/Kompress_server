@@ -34,8 +34,11 @@ async fn open(f: &Fixture, source: i64, lines: &[i64]) -> OpenRows {
         source: (documents, source),
         open,
         doubts: BTreeMap::new(),
+        form: None,
         packed: BTreeSet::new(),
+        measured: BTreeSet::new(),
         measures: [(column_of(f, each, "Quantity").await, Measure::Quantity)].into(),
+        units: BTreeSet::new(),
         number: None,
         unconfirmed: BTreeSet::new(),
     }
