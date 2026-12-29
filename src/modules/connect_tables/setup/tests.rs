@@ -130,13 +130,8 @@ pub(in crate::modules::connect_tables) async fn import_year(
         .iter_mut()
         .find(|t| t["name"] == "received_invoices")
         .unwrap();
-    invoices.as_object_mut().unwrap().remove("scripts");
-    invoices["columns"].as_array_mut().unwrap().retain(|c| {
-        !matches!(
-            c["name"].as_str(),
-            Some("Seller" | "Buyer" | "Counted amount")
-        )
-    });
+    invoices["columns"].as_array_mut().unwrap()
+        .retain(|c| !matches!(c["name"].as_str(), Some("Seller" | "Buyer")));
     let mut blueprint = year_file();
     // The connection from an order has its own test, its invoice tables are not here.
     blueprint["profile"]["table_connections"].as_array_mut().unwrap()
