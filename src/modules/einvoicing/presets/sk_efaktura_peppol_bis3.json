@@ -6492,21 +6492,6 @@
             "source_column": "Electronic address scheme"
           },
           "name": "Buyer electronic address scheme"
-        },
-        {
-          "field_type": "money",
-          "name": "Counted amount",
-          "rounding": "half_up",
-          "row_currency": {
-            "column": "Currency code",
-            "fill": {
-              "kind": "default_from_source",
-              "source": {
-                "link_column": "Seller",
-                "source_column": "Currency code"
-              }
-            }
-          }
         }
       ],
       "global": true,
@@ -6523,12 +6508,6 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Surcharge\" \"einvoice_discounts\")"
-        },
-        {
-          "column": "Counted amount",
-          "description": "",
-          "enforcement": "strict",
-          "script": "(money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\")))"
         },
         {
           "column": "Discount total",
@@ -7218,16 +7197,6 @@
         {
           "field_type": "link(einvoice_adresar)",
           "name": "Buyer"
-        },
-        {
-          "field_type": "money",
-          "name": "Counted amount",
-          "row_currency": {
-            "column": "Currency code",
-            "fill": {
-              "kind": "manual"
-            }
-          }
         }
       ],
       "global": true,
@@ -7237,14 +7206,6 @@
         "Seller name",
         "Issue date",
         "Payable amount"
-      ],
-      "scripts": [
-        {
-          "column": "Counted amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))) void) (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))))"
-        }
       ]
     },
     {
