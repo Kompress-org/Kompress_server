@@ -904,15 +904,26 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
     };
     expect(seller, buyer, "A", iban).await;
-    let set = async |key: &str, value: Cell| {
-        edit(&f, "Zakazka", order, &[(key, value.to_proto().into())]).await.unwrap();
+    let choose = async |column: &str, contact: i64| {
+        let request = rows::PutTableDataRequest {
+            profile_name: YEAR.into(), table_name: "Zakazka".into(), id: order,
+            expected_revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+            data: HashMap::from([(column.into(), link(contact).to_proto().into())]),
+        };
+        let mut review = rows::OwnerMoveReview::default();
+        for apply in [false, true] {
+            let (_, preview) = tables_data::operations::owner_move::run(
+                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, false, &[], None, review, apply,
+            ).await.unwrap();
+            review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
+        }
     };
-    set("Dodavatel", link(other)).await;
+    choose("Dodavatel", other).await;
     expect(other, buyer, "B", "").await;
-    set("Odberatel", link(first)).await;
-    set("Dodavatel", link(seller)).await;
+    choose("Odberatel", first).await;
+    choose("Dodavatel", seller).await;
     expect(seller, first, "A", iban).await;
-    set("Datum_splatnosti", Cell::Empty).await;
+    edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());
     for id in [seller, other, first, buyer] {
         assert!(!get(&f, "adresar", id).await.data["Kontakt"].is_empty());
