@@ -6,30 +6,24 @@ use common::proto::kompress::table_definition as td;
 use serde_json::json;
 
 /// The connection `bills` finds the supplier in the company directory by its
-/// tax number and makes an unknown one there. The bill links the company.
+/// tax number and makes an unknown one there. The bill links the company. The
+/// directory belongs to the year: it is either there or shared, never both, and
+/// a table of the year can not link a shared one.
 pub(super) async fn with_companies(pool: PgPool) -> Fixture {
     let f = Fixture::new(pool).await;
     let db = &f.api.db;
-    for (profile, modules) in [
-        ("global", vec!["company_directory".into()]),
-        (
-            YEAR,
-            vec!["connect_tables".into(), "company_directory".into()],
-        ),
-    ] {
-        crate::capabilities::runtime::configuration::set_configuration(
-            db,
-            td::SetModuleConfigurationRequest {
-                scope: Some(td::ModuleScope {
-                    target: Some(td::module_scope::Target::ProfileName(profile.into())),
-                }),
-                enabled_modules: modules,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    }
+    crate::capabilities::runtime::configuration::set_configuration(
+        db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName(YEAR.into())),
+            }),
+            enabled_modules: vec!["connect_tables".into(), "company_directory".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let company = "link(company_directory)";
     fixture::table(
         db,
@@ -46,7 +40,7 @@ pub(super) async fn with_companies(pool: PgPool) -> Fixture {
             "key": "document", "main": "bill", "link_back": {"name": "Invoice"},
             "targets": [
                 {
-                    "key": "company", "table": {"name": "company_directory", "global": true}, "can_create": true,
+                    "key": "company", "table": {"name": "company_directory"}, "can_create": true,
                     "find": [{"pairs": [{"column": {"name": "tax_id"}, "value": read("Tax")}]}],
                     "pairs": [
                         {"column": {"name": "name"}, "value": read("Type")},
@@ -73,8 +67,9 @@ pub(super) async fn with_companies(pool: PgPool) -> Fixture {
 pub(super) async fn registered(f: &Fixture) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO company_directory (schema_id, source, source_id, name, country_code, tax_id)
-         SELECT id, 1, '77', 'Registered', 'SK', '123' FROM schemas WHERE name = 'global' RETURNING id",
+         SELECT id, 1, '77', 'Registered', 'SK', '123' FROM schemas WHERE name = $1 RETURNING id",
     )
+    .bind(YEAR)
     .fetch_one(&f.api.db)
     .await
     .unwrap()

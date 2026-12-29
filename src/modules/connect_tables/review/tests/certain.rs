@@ -229,10 +229,11 @@ async fn two_numbers(f: &Fixture) {
 async fn company(f: &Fixture, tax: &str, number: &str) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO company_directory (schema_id, name, country_code, tax_id, registration_number)
-         SELECT id, 'Company', 'SK', $1, $2 FROM schemas WHERE name = 'global' RETURNING id",
+         SELECT id, 'Company', 'SK', $1, $2 FROM schemas WHERE name = $3 RETURNING id",
     )
     .bind(tax)
     .bind(number)
+    .bind(YEAR)
     .fetch_one(&f.api.db)
     .await
     .unwrap()
@@ -924,7 +925,7 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
     .await;
     let source = json!({"name": "review_documents", "global": true});
     let tax = json!({"kind": {"Source": {"table": source, "name": "Tax"}}});
-    let directory = json!({"name": "company_directory", "global": true});
+    let directory = json!({"name": "company_directory"});
     let definition = serde_json::from_value(json!({
         "profile": YEAR, "name": "papers", "source": source,
         "groups": [
