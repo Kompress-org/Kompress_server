@@ -23,6 +23,7 @@ pub(super) enum Purpose {
 
 #[derive(Clone)]
 pub(super) struct Edit {
+    pub registered: Option<Box<common::proto::kompress::companies::CompanySuggestion>>,
     pub table: api::Table,
     pub sources: Vec<InputSource>,
     pub row: Option<i64>,
@@ -79,6 +80,7 @@ impl Plan {
     fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
+                registered: None,
                 table: table.clone(),
                 sources: Vec::new(),
                 row,
@@ -95,6 +97,9 @@ impl Plan {
         hash.update(definition.encode_length_delimited_to_vec());
         hash.update(self.review.encode_length_delimited_to_vec());
         for edit in &self.edits {
+            if let Some(company) = &edit.registered {
+                hash.update(company.encode_length_delimited_to_vec());
+            }
             hash.update(edit.table.id.to_be_bytes());
             hash.update(edit.row.unwrap_or_default().to_be_bytes());
             hash.update((edit.values.len() as u64).to_be_bytes());
@@ -503,6 +508,7 @@ impl Plan {
             }
         }
         let edit = Edit {
+            registered: None,
             table: table.clone(),
             sources: Vec::new(),
             row: memory.old.as_ref().map(|r| r.id),
@@ -554,6 +560,20 @@ impl Plan {
                 display: eval.store.label(table.id, id).await?,
             });
         }
+        match &pick.supplier {
+            supplier::Action::Register(company) => {
+                if eval.answer.typed.iter().any(|t| t.target == target.key) {
+                    return Err(invalid());
+                }
+                supplier::show_registered(&mut out, &relation, target, need(&company.details)?)?;
+                let value = self.push(table, None, Values::new(), &[]);
+                self.edits.last_mut().ok_or_else(invalid)?.registered = Some(company.clone());
+                eval.rows.insert(target.key.clone(), value);
+                return Ok(out);
+            }
+            supplier::Action::Choose(reason) => out.display.clone_from(reason),
+            _ => {}
+        }
         if pick.needs_choice || eval.rows.get(&target.key).and_then(Cell::link_id).is_some_and(|id| id < 0) {
             return Ok(out);
         }
@@ -565,7 +585,9 @@ impl Plan {
         // register, is linked as it is. Its values are only shown. Otherwise the
         // review would offer what no save accepts.
         let mut only_link = old.is_some() && target.remember.is_some();
-        if let Some(row) = old && !only_link && eval.store.unchangeable(table.id, row.id).await? {
+        if let Some(row) = old && !only_link
+            && (matches!(pick.supplier, supplier::Action::Link) || eval.store.unchangeable(table.id, row.id).await?)
+        {
             only_link = true;
             for pair in &target.pairs {
                 let column = need(&pair.column)?;
@@ -609,7 +631,7 @@ impl Plan {
                 .filter(|v| !v.is_empty());
             eval.missing_result = false;
             let mut suggested = if let Some(value) = typed {
-                if old.is_some() || links.contains_key(&column.id) {
+                if old.is_some() || links.contains_key(&column.id) || pick.supplier.account(column.id) {
                     return Err(invalid());
                 }
                 eval.show_parts(expr).await?;
@@ -631,6 +653,7 @@ impl Plan {
                     _ => value,
                 }
             };
+            pick.supplier.review(column.id, before.as_ref(), &mut suggested, &mut out.display);
             if let Cell::Money(amount) = &suggested
                 && let Some(currency) = mapping.currency.as_deref()
                 && amount.currency().iso_alpha_code != currency
@@ -653,7 +676,10 @@ impl Plan {
                 .iter()
                 .any(|a| a.target == target.key && a.row == out.row
                     && a.column == column.id && a.after == offered);
-            let (state, write) = change(before.as_ref(), &after, ticked, total);
+            let (mut state, write) = change(before.as_ref(), &after, ticked, total);
+            if state == api::CellState::New && pick.supplier.account(column.id) {
+                state = if after.is_empty() { api::CellState::Same } else { api::CellState::Filled };
+            }
             let empty = if write {
                 after.is_empty()
             } else {

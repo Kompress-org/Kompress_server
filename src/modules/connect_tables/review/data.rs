@@ -217,6 +217,7 @@ struct QueryKey {
 
 pub(super) struct Store<'a> {
     pub db: &'a mut PgConnection,
+    pub registry: Option<sqlx::PgPool>,
     pub role: &'a str,
     pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
@@ -241,6 +242,7 @@ impl<'a> Store<'a> {
     ) -> Self {
         Self {
             db,
+            registry: None,
             role,
             today: jiff::Zoned::now().date(),
             relations,

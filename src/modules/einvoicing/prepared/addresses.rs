@@ -80,13 +80,14 @@ async fn tax_number(
     tx: &mut PgConnection,
     table: i64,
     address: &str,
-) -> Result<Option<(String, i64, String)>, Status> {
+) -> Result<Option<(String, i64, String, String, i16)>, Status> {
     sqlx::query_as(
-        "SELECT link.physical_name, linked.linked_table_id, number.physical_name
+        "SELECT link.physical_name, linked.linked_table_id, number.physical_name, book.table_name, linked.mode
          FROM table_definition_columns address
          JOIN table_definition_link_projections copied ON copied.output_column_id = address.id
          JOIN table_definition_columns link ON link.id = copied.link_column_id
          JOIN table_definition_links linked ON linked.column_id = link.id
+         JOIN table_definitions book ON book.id = linked.linked_table_id
          JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
          JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
          JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
@@ -100,23 +101,33 @@ async fn tax_number(
 }
 
 /// Without the right to read the linked records the addresses stay as they are.
+/// Keep the actual source names for any addresses the user still needs to fill in.
 pub(super) async fn complete(
     tx: &mut PgConnection,
     template: &Template,
     role: Option<&str>,
     mut records: Vec<&mut Record>,
-) -> Result<(), Status> {
-    for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-        let Some(party) = Party::of(&template.root, party) else { continue };
+) -> Result<super::AddressBooks, Status> {
+    let mut books = super::AddressBooks::new();
+    for role_name in ["AccountingSupplierParty", "AccountingCustomerParty"] {
+        let Some(party) = Party::of(&template.root, role_name) else { continue };
         records.sort_by_key(|record| !party.incomplete(record));
         let open = records.partition_point(|record| party.incomplete(record));
         if open == 0 {
             continue;
         }
-        let Some((link, table, column)) = tax_number(tx, template.scopes[0].table_id, party.address).await? else {
+        let Some((link, table, column, name, mode)) = tax_number(tx, template.scopes[0].table_id, party.address).await? else {
             continue;
         };
         if let Some(role) = role && rbac::authorize_catalogue_read_on(tx, role, table).await.is_err() {
+            continue;
+        }
+        books.insert(role_name, name);
+        // A versioned party already supplied its endpoint. Looking up the
+        // current DIČ could silently route a draft to a different address.
+        if crate::table_definition::models::parse_link_mode(mode)?
+            == common::proto::kompress::table_definition::LinkMode::Copied
+        {
             continue;
         }
         let linked = |record: &Record| value(record, &link).parse::<i64>().ok();
@@ -132,7 +143,7 @@ pub(super) async fn complete(
             }
         }
     }
-    Ok(())
+    Ok(books)
 }
 
 #[test]

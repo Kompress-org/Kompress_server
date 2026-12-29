@@ -1,0 +1,168 @@
+{
+  "name": "adresar",
+  "global": true,
+  "create": true,
+  "default_currency": "EUR",
+  "columns": [
+    {
+      "name": "Firma",
+      "field_type": "link(company_directory)",
+      "required": true
+    },
+    {
+      "name": "KZ",
+      "field_type": "text"
+    },
+    {
+      "name": "vztah",
+      "field_type": "text"
+    },
+    {
+      "name": "Banka",
+      "field_type": "text"
+    },
+    {
+      "name": "Ucet",
+      "field_type": "text"
+    },
+    {
+      "name": "SkladM",
+      "field_type": "text"
+    },
+    {
+      "name": "Kontakt",
+      "field_type": "text"
+    },
+    {
+      "name": "tel.",
+      "field_type": "text"
+    },
+    {
+      "name": "SkladU",
+      "field_type": "text"
+    },
+    {
+      "name": "Fax.",
+      "field_type": "text"
+    },
+    {
+      "name": "Ulica",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "street"
+      }
+    },
+    {
+      "name": "PSC",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "postal_code"
+      }
+    },
+    {
+      "name": "Mesto",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "city"
+      }
+    },
+    {
+      "name": "Stat",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "country_code"
+      }
+    },
+    {
+      "name": "ICO",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "registration_number"
+      }
+    },
+    {
+      "name": "Nazov",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "name"
+      }
+    },
+    {
+      "name": "DIC",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "tax_id"
+      }
+    },
+    {
+      "name": "IC DPH",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "vat_id"
+      }
+    },
+    {
+      "name": "Pravna forma",
+      "linked_value": {
+        "link_column": "Firma",
+        "source_column": "legal_form"
+      }
+    },
+    {
+      "name": "Email",
+      "field_type": "text"
+    },
+    {
+      "name": "Electronic address scheme",
+      "field_type": "text"
+    },
+    {
+      "name": "Electronic address",
+      "field_type": "text"
+    },
+    {
+      "name": "Register entry",
+      "field_type": "text"
+    },
+    {
+      "name": "Registration ID scheme",
+      "field_type": "text"
+    },
+    {
+      "name": "Currency code",
+      "field_type": "currency"
+    },
+    {
+      "name": "Legal information",
+      "field_type": "text"
+    }
+  ],
+  "row_display_columns": [
+    "Nazov"
+  ],
+  "scripts": [
+    {
+      "column": "Electronic address",
+      "enforcement": "overridable",
+      "script": "(if (and (equal? (steel_get_column \"Stat\") \"SK\") (has-var? \"DIC\")) (steel_get_column \"DIC\") void)",
+      "description": "Elektronickou adresou slovenskej firmy je jej DIČ."
+    },
+    {
+      "column": "Electronic address scheme",
+      "enforcement": "overridable",
+      "script": "(if (equal? (steel_get_column \"Stat\") \"SK\") \"0245\" void)",
+      "description": "Schéma elektronickej adresy slovenskej firmy je 0245."
+    },
+    {
+      "column": "Registration ID scheme",
+      "enforcement": "overridable",
+      "script": "(if (and (equal? (steel_get_column \"Stat\") \"SK\") (has-var? \"ICO\")) \"0158\" void)",
+      "description": "Schéma slovenského IČO je 0158."
+    },
+    {
+      "column": "Legal information",
+      "script": "(if (has-var? \"Pravna forma\") (if (and (has-var? \"Register entry\") (not (equal? (steel_get_column \"Pravna forma\") (steel_get_column \"Register entry\")))) (string-append (steel_get_column \"Pravna forma\") \", \" (steel_get_column \"Register entry\")) (steel_get_column \"Pravna forma\")) (steel_get_column \"Register entry\"))",
+      "description": "Právna forma a zápis v registri na faktúre dodávateľa."
+    }
+  ]
+}

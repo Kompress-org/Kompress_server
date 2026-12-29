@@ -70,9 +70,10 @@ pub async fn run_server(
     database_mode: DatabaseMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
-    let database = crate::db::DatabaseContext::new(db_pool.clone());
+    let mut database = crate::db::DatabaseContext::new(db_pool.clone());
     let background = crate::db::background_pool(db_config);
     let data_pool = crate::data_db::connect(db_config)?;
+    database.data = Some(data_pool.clone());
     // Unreachable or broken data must not stop the server; its readers report it.
     if let Err(error) = crate::data_db::prepare(&db_pool, &data_pool).await {
         tracing::error!(%error, "Data database is not ready");

@@ -14,6 +14,7 @@ pub(super) fn validate(
     format: &Format,
     content: &str,
     today: Date,
+    books: &prepared::AddressBooks,
 ) -> Result<(xml::XmlElement, Checked), Status> {
     let document = xml::parse(content)?;
     let mut checked = format.check(&document, today);
@@ -34,7 +35,7 @@ pub(super) fn validate(
             });
         }
     }
-    checked.issues.extend(missing_addresses(&document));
+    checked.issues.extend(missing_addresses(&document, books));
     if checked.can_send() {
         let routing =
             routing::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
@@ -51,7 +52,7 @@ pub(super) fn validate(
 
 /// Says whose electronic address is missing and where it is filled in. The
 /// path stays with it for whoever needs the technical detail.
-fn missing_addresses(document: &xml::XmlElement) -> Vec<Issue> {
+fn missing_addresses(document: &xml::XmlElement, books: &prepared::AddressBooks) -> Vec<Issue> {
     let root = Node(document);
     let customer = prepared::recipient(root);
     ["AccountingSupplierParty", "AccountingCustomerParty"].into_iter().filter_map(|party| {
@@ -71,7 +72,8 @@ fn missing_addresses(document: &xml::XmlElement) -> Vec<Issue> {
             severity: Severity::Error,
             path: format!("cac:{party}/cac:Party/cbc:EndpointID{field}"),
             message: crate::i18n::text_args(key, &[
-                ("name", name.to_string()), ("table", super::presets::ADDRESS_BOOK.to_string()),
+                ("name", name.to_string()),
+                ("table", books.get(party).cloned().unwrap_or_else(|| crate::i18n::text("server-invoice-address-book"))),
             ]),
         })
     }).collect()
@@ -88,7 +90,11 @@ fn a_missing_address_names_the_party_and_the_place_to_fill_it_in() {
             r#"<Invoice xmlns:cac="{CAC}" xmlns:cbc="{}">{}{}</Invoice>"#, super::received::CBC,
             party("AccountingSupplierParty", "Our firm", seller), party("AccountingCustomerParty", name, buyer),
         );
-        missing_addresses(&xml::parse(&xml).unwrap())
+        let books = prepared::AddressBooks::from([
+            ("AccountingSupplierParty", "einvoice_adresar".into()),
+            ("AccountingCustomerParty", "adresar".into()),
+        ]);
+        missing_addresses(&xml::parse(&xml).unwrap(), &books)
     };
     let address = r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#;
     assert!(issues(address, address, "Customer").is_empty());
@@ -103,6 +109,7 @@ fn a_missing_address_names_the_party_and_the_place_to_fill_it_in() {
     assert_eq!(theirs.len(), 1);
     assert_eq!(theirs[0].path, "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID");
     assert!(theirs[0].message.contains("Pražské stoly") && !theirs[0].message.contains("cac:"));
+    assert!(theirs[0].message.contains("adresar") && !theirs[0].message.contains("einvoice_adresar"));
 
     assert_eq!(issues("", "", "").len(), 2);
 }

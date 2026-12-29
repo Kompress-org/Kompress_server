@@ -91,7 +91,12 @@ impl Plan {
             let mapped = MappedRow { data: PhysicalRow::from_storage(data), sources: &edit.sources };
             let table_name = table.name.clone();
             let profile_name = if table.global { "global" } else { profile }.to_string();
-            let row = if let Some(id) = edit.row {
+            let row = if let Some(company) = &edit.registered {
+                let relation = relations.get(&table.id).ok_or_else(invalid)?;
+                crate::modules::companies::grpc::insert_registered(
+                    batch.connection(), relation.source.schema_id, need(&company.key)?, need(&company.details)?,
+                ).await?.ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-connect-review-stale"))?
+            } else if let Some(id) = edit.row {
                 // Earlier writes may have refreshed derived fields of this row.
                 let expected_revision =
                     revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))

@@ -9,6 +9,7 @@ mod remaining;
 mod repeats;
 mod select;
 mod sources;
+mod supplier;
 mod taken;
 mod write;
 

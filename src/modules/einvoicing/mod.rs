@@ -21,11 +21,14 @@ mod local_validation;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;
+#[cfg(test)]
+pub(crate) use presets::warehouse_preset;
 mod prepared;
 mod printed;
 mod protocol;
 mod providers;
 mod received;
+pub(crate) use received::{mapped_fields, supplier_account_allowed};
 mod received_files;
 mod received_list;
 mod review;
@@ -36,6 +39,7 @@ mod storage;
 mod submission;
 mod transport;
 mod ubl;
+mod warehouse;
 
 pub(crate) use capability::EinvoicingCapability;
 use local_validation::LocalValidators;

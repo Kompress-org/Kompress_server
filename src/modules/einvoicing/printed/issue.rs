@@ -18,7 +18,7 @@ use crate::documents::{
     self, DocumentFormat, DocumentState, FinalizeDocumentInput, IssuedBy, attached,
 };
 use crate::error::database;
-use crate::modules::einvoicing::{format::Issue, prepared, service, storage};
+use crate::modules::einvoicing::{format::Issue, prepared, service, storage, warehouse};
 use crate::modules::xml;
 use crate::tables_data::{
     operations::{row_batch::TransactionScope, row_lifecycle},
@@ -112,7 +112,9 @@ impl Subject {
         let (layout, template) = service::select_layout(tx, schema, &channel, record, base).await?;
         let (_, format) = storage::load_format(tx, &layout.format).await?;
         let exported = prepared::export(tx, schema, &template, record, None).await?;
-        let mut issues = law::check(&format, &xml::parse(&exported.xml)?);
+        let document = xml::parse(&exported.xml)?;
+        let mut issues = law::check(&format, &document);
+        warehouse::review(tx, db, table, &document, warehouse::Output::Paper, &mut issues).await?;
         for (table, original) in exported.linked_repeats {
             if !storage::accepted(tx, schema, table, original, &channel).await? {
                 issues.push(Issue {

@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, ModuleContext, TableGroup};
+use crate::capabilities::contracts::{Capability, ModuleContext, RowContext, RowMutation, RowPhase, TableGroup};
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
@@ -104,6 +104,18 @@ impl Capability for EinvoicingCapability {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-readonly"));
         }
         Ok(())
+    }
+
+    async fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_, ()>,
+    ) -> Result<Option<()>, Status> {
+        if phase == RowPhase::AfterWrite && context.mutation == RowMutation::Update && !context.result_refresh {
+            super::warehouse::guard_change(tx, context).await?;
+        }
+        Ok(None)
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

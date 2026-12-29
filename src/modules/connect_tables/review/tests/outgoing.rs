@@ -126,7 +126,7 @@ async fn check(
 }
 
 #[sqlx::test(migrations = false)]
-#[ignore = "requires CONNECT_ERP"]
+#[ignore = "requires CONNECT_ERP pointing to the first Sklad a predaj profile"]
 #[serial_test::serial]
 async fn outgoing_follow(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), exercise(pool))
@@ -176,6 +176,7 @@ async fn exercise(pool: PgPool) {
                 "Due date",
                 "Delivery date",
                 "Type code",
+                "Currency code",
                 "Seller",
                 "Buyer",
                 "Tax exclusive total",
@@ -228,7 +229,21 @@ async fn exercise(pool: PgPool) {
     connections
         .as_array_mut()
         .unwrap()
-        .retain(|c| c["follow"] == true);
+        .retain(|c| c["seal_source"] == true);
+    // This scenario drives the posting itself. Keep the first profile's buyer
+    // lookup and direct seller, with invoice VAT calculated from the lines.
+    for group in connections[0]["groups"].as_array_mut().unwrap() {
+        let targets = group["targets"].as_array_mut().unwrap();
+        targets.retain(|t| matches!(t["key"].as_str(), Some("buyer" | "invoice" | "account" | "posting" | "vat" | "line")));
+        for target in targets {
+            let Some(pairs) = target.get_mut("pairs").and_then(|v| v.as_array_mut()) else { continue };
+            pairs.retain(|p| !matches!(p["column"]["name"].as_str(), Some(
+                "Tax point date" | "Order reference" | "Delivery note" | "Delivery name" | "Delivery street"
+                | "Delivery city" | "Delivery postal code" | "Delivery country" | "Payment ID" | "Seller item ID"
+                | "Taxable amount" | "Tax amount"
+            )));
+        }
+    }
     let name = connections[0]["name"].as_str().unwrap().to_owned();
     // The complete year is imported by the receipt tests.
     let tables: std::collections::HashSet<_> =
@@ -249,9 +264,6 @@ async fn exercise(pool: PgPool) {
     year["profile"]["table_connections"] = connections;
     year["tables"].as_array_mut().unwrap().sort_by_key(|t| t["name"] != fields["line"]);
     for table in year["tables"].as_array_mut().unwrap() {
-        if table["name"] == fields["posting"] {
-            continue;
-        }
         let table = table.as_object_mut().unwrap();
         for key in [
             "carry",
@@ -259,6 +271,9 @@ async fn exercise(pool: PgPool) {
             "indexes",
             "scripts",
             "row_display_columns",
+            "hidden_from_forms",
+            "validations",
+            "option_aliases",
         ] {
             table.remove(key);
         }
@@ -340,7 +355,8 @@ async fn exercise(pool: PgPool) {
                 (fields["order_number"], text(order)),
                 (fields["number"], text(number)),
                 (fields["buyer"], link(address)),
-                (fields["date"], date.clone()),
+                (fields["seller"], link(seller)),
+                (fields["delivery"], date.clone()),
             ],
         )
         .await
@@ -379,8 +395,11 @@ async fn exercise(pool: PgPool) {
     let draft = tracked(source).await;
     assert_eq!(draft.rows[0].targets["posting"], posting);
     let invoice = draft.rows[0].targets["invoice"];
-    assert_eq!(draft.rows[0].targets["seller"], seller);
+    let selected = draft.rows[0].targets["buyer"];
+    assert_eq!(get(&f, "einvoice_adresar", selected).await.data[fields["company"]], customer.to_string());
     let initial = get(&f, "einvoices", invoice).await;
+    assert_eq!(initial.data["Seller"], seller.to_string());
+    assert_eq!(initial.data["Buyer"], selected.to_string());
     assert_eq!(initial.data["Number"], "2601");
     assert_eq!(initial.data["Delivery date"], "2026-12-01");
     assert!(
@@ -409,14 +428,7 @@ async fn exercise(pool: PgPool) {
             &[(fields["company"], link(party("Manual").await))],
         )
         .await;
-    edit(
-        &f,
-        "einvoices",
-        invoice,
-        &[("Buyer", link(buyer).to_proto().into())],
-    )
-    .await
-    .unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Buyer", link(buyer).to_proto().into())]).await.is_err());
     let buyer_revision = get(&f, "einvoices", invoice).await.data["row_revision"].clone();
     edit(
         &f,
@@ -576,7 +588,7 @@ async fn exercise(pool: PgPool) {
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
-    assert!(edit(&f, fields["order"], source, &[(fields["date"], Cell::Empty.to_proto().into())]).await.is_err());
+    assert!(edit(&f, fields["order"], source, &[(fields["delivery"], Cell::Empty.to_proto().into())]).await.is_err());
     assert!(edit(&f, fields["line"], first, &[(fields["quantity"], Cell::Decimal(dec!(4)).to_proto().into())]).await.is_err());
     let later = Cell::Temporal("2026-12-02".into());
     edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
@@ -722,18 +734,18 @@ async fn exercise(pool: PgPool) {
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
     unretire(YEAR, fields["order"], source, retired).await;
 
-    edit(&f, "einvoices", recreated, &[("Seller", link(seller).to_proto().into())]).await.unwrap();
+    assert_eq!(get(&f, "einvoices", recreated).await.data["Seller"], seller.to_string());
     let retired = retire("global", "einvoices", recreated).await;
     let unfinished = f
         .insert(
             YEAR,
             fields["order"],
-            &[(fields["order_number"], text("1509"))],
+            &[(fields["order_number"], text("1509")), (fields["seller"], link(seller))],
         )
         .await;
     let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
-    assert_eq!(tracked(unfinished).await.rows[0].targets["seller"], seller);
+    assert_eq!(get(&f, "einvoices", empty).await.data["Seller"], seller.to_string());
     unretire("global", "einvoices", recreated, retired).await;
     delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
@@ -854,6 +866,79 @@ async fn exercise(pool: PgPool) {
     .await
     .unwrap();
     assert!(detached);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_account(pool: PgPool) {
+    let f = fixture::warehouse(&pool).await;
+    let company = async |name: &str| {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO company_directory (schema_id, name, country_code)
+             SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap()
+    };
+    let contact = async |firm, name: &str, iban: &str| {
+        f.insert("global", "adresar", &[("Firma", link(firm)), ("Kontakt", text(name)), ("Ucet", text(iban))]).await
+    };
+    let customer = company("Buyer").await;
+    let first = contact(customer, "First", "").await;
+    let buyer = contact(customer, "Second", "").await;
+    let iban = "SK3112000000198742637541";
+    let seller = contact(company("A").await, "Office", iban).await;
+    let other = contact(company("B").await, "Branch", "").await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let order = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")), ("Obj", text("PO-1")),
+        ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
+        ("Datum_vystavenia", day), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
+    ]).await;
+    let draft = async || {
+        sqlx::query_scalar::<_, sqlx::types::Json<taken::Taken>>(
+            "SELECT r.taken FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
+             WHERE c.name = 'Faktúra zo Zákazky' AND r.source_id = $1",
+        ).bind(order).fetch_optional(&pool).await.unwrap().map(|row| row.0)
+    };
+    let original = draft().await.unwrap();
+    let targets = &original.rows[0].targets;
+    assert!(!targets.contains_key("buyer") && !targets.contains_key("seller"));
+    let (invoice, account, posting) = (targets["invoice"], targets["account"], targets["posting"]);
+    let expect = async |issuer: i64, buyer: i64, name: &str, bank: &str| {
+        let header = get(&f, "einvoices", invoice).await.data;
+        assert_eq!(header["Seller"], issuer.to_string());
+        assert_eq!(header["Buyer"], buyer.to_string());
+        assert_eq!(header["Seller name"], name);
+        assert_eq!(header["Order reference"], "PO-1");
+        assert_eq!(header["Currency code"], "EUR");
+        assert_eq!(header["Due date"], "2027-01-20");
+        assert_eq!(get(&f, "Fakturacia", posting).await.data["Dodavatel"], issuer.to_string());
+        assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
+    };
+    expect(seller, buyer, "A", iban).await;
+    let set = async |key: &str, value: Cell| {
+        edit(&f, "Zakazka", order, &[(key, value.to_proto().into())]).await.unwrap();
+    };
+    let account_name = async |value: Cell| {
+        edit(&f, "einvoice_accounts", account, &[("Account name", value.to_proto().into())]).await.unwrap();
+    };
+    account_name(text("A only")).await;
+    assert!(edit(&f, "Zakazka", order, &[("Dodavatel", link(other).to_proto().into())]).await.is_err());
+    assert_eq!(get(&f, "Zakazka", order).await.data["Dodavatel"], seller.to_string());
+    expect(seller, buyer, "A", iban).await;
+    account_name(Cell::Empty).await;
+    set("Dodavatel", link(other)).await;
+    expect(other, buyer, "B", "").await;
+    set("Odberatel", link(first)).await;
+    set("Dodavatel", link(seller)).await;
+    expect(seller, first, "A", iban).await;
+    set("Datum_splatnosti", Cell::Empty).await;
+    assert!(draft().await.is_none());
+    for id in [seller, other, first, buyer] {
+        assert!(!get(&f, "adresar", id).await.data["Kontakt"].is_empty());
+    }
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, "global", "adresar").await.unwrap();
+    assert_eq!(f.records(table.table_definition_id, 10).await.len(), 4);
 }
 
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
