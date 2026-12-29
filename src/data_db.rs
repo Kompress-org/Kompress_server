@@ -13,6 +13,10 @@ static MIGRATOR: Migrator = sqlx::migrate!("./migrations/data");
 
 const DEFAULT_NAME: &str = "kompress_data";
 
+/// Two for each register sync, the rest for the search of companies. The number
+/// for the accounting database would only take connections from PostgreSQL.
+const CONNECTIONS: u32 = 6;
+
 /// The data database name: `RUST_DATA_DB_NAME`, or `kompress_data`. One data database serves
 /// every accounting database on the server, so switching between them keeps the data.
 pub fn name() -> String {
@@ -30,7 +34,7 @@ pub fn connect(config: &DatabaseConfig) -> Result<PgPool, String> {
         return Err("RUST_DATA_DB_NAME must differ from RUST_DB_NAME".into());
     }
     Ok(PgPoolOptions::new()
-        .max_connections(config.max_connections)
+        .max_connections(CONNECTIONS)
         .acquire_timeout(crate::db::CONNECTION_WAIT)
         .connect_lazy_with(config.for_database(name).connect_options()))
 }
