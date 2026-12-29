@@ -386,6 +386,8 @@ fn storage_error(
             Some(code @ ("40001" | "40P01")) if update => {
                 return internal(format!("Failed to update the row: SQLSTATE {code}"));
             }
+            // The wait for somebody else's change was too long.
+            Some("55P03") if update => return internal(&error),
             _ => {}
         }
     }

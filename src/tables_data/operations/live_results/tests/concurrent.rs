@@ -16,6 +16,25 @@ pub(super) async fn blocked_by(connection: &mut sqlx::PgConnection) {
     }
 }
 
+/// A rebuild of the search index lets the row be read and locked, only not changed.
+#[sqlx::test(migrations = false)]
+async fn an_update_that_waits_too_long_says_so(
+    options: sqlx::postgres::PgPoolOptions, connection: sqlx::postgres::PgConnectOptions,
+) {
+    let limited = connection.options([("lock_timeout", "300ms")]);
+    let f = Fixture::new(options.connect_with(limited).await.unwrap()).await;
+    f.define("item", vec![column("amount", "integer")]).await;
+    let id = f.insert("item", vec![("amount", int(1))]).await;
+    let source = table_source::load(f.pool.pool(), f.ids("item").await.1).await.unwrap();
+    let mut rebuild = f.pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {} IN SHARE MODE", source.physical_relation())))
+        .execute(&mut *rebuild).await.unwrap();
+    let error = f.try_update("item", id, vec![("amount", int(2))]).await.unwrap_err();
+    assert_eq!(error.code(), Code::DeadlineExceeded, "{}", error.message());
+    rebuild.rollback().await.unwrap();
+    f.update("item", id, vec![("amount", int(2))]).await;
+}
+
 async fn edit(batch: &mut RowBatch<'_>, request: PutTableDataRequest) -> Result<(), Status> {
     batch
         .update(
