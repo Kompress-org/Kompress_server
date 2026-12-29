@@ -21,6 +21,8 @@ mod local_validation;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;
+#[cfg(test)]
+pub(crate) use presets::warehouse_preset;
 mod prepared;
 mod printed;
 mod protocol;
