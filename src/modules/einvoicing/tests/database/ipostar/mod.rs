@@ -483,7 +483,7 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
         if code == "380" {
             for extra in [" ".repeat(5_000_000), "<cac:InvoiceLine/>".repeat(5_000)] {
                 let xml = doc.check.xml.replace("</Invoice>", &format!("{extra}</Invoice>"));
-                let (_, checked) = crate::modules::einvoicing::review::validate(&channel, &format, &xml, date).unwrap();
+                let (_, checked) = crate::modules::einvoicing::review::validate(&channel, &format, &xml, date, &Default::default()).unwrap();
                 assert!(!checked.can_send());
                 assert!(checked.issues.iter().any(|issue| issue.message.contains(&xml.len().to_string())));
             }

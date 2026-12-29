@@ -593,7 +593,7 @@ async fn guard_added(
     Ok(())
 }
 
-fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
+pub(super) fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
     let mut values = Values::new();
     for pair in pairs {
         let c = need(&pair.column)?;
@@ -602,6 +602,27 @@ fn seal_values(pairs: &[api::Pair], relation: &Relation) -> Result<Values> {
         };
         let column = relation.column(c.id)?;
         values.insert(c.id, fit(input(value, Some(column))?, column)?);
+    }
+    Ok(values)
+}
+
+// The guards compare stored options. The ordinary row writer accepts public names.
+pub(super) async fn public_names(
+    store: &mut Store<'_>,
+    table: i64,
+    relation: &Relation,
+    mut values: Values,
+) -> Result<Values> {
+    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
+        &mut *store.db, table,
+    ).await?;
+    for (id, value) in &mut values {
+        if let Cell::Text(stored) = value
+            && let Some(alias) = aliases.get(&relation.column(*id)?.display_name)
+                .and_then(|names| names.get(stored))
+        {
+            stored.clone_from(alias);
+        }
     }
     Ok(values)
 }
@@ -971,19 +992,7 @@ async fn prepare_or_seal(
                         SealedBy::Document => &target.on_issue,
                     };
                     let stored = seal_values(pairs, &relation)?;
-                    let mut values = stored.clone();
-                    // The guard compares stored options. The ordinary row writer accepts public names.
-                    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-                        &mut *store.db, table.id,
-                    ).await?;
-                    for (id, value) in &mut values {
-                        if let Cell::Text(stored) = value
-                            && let Some(alias) = aliases.get(&relation.column(*id)?.display_name)
-                                .and_then(|names| names.get(stored))
-                        {
-                            stored.clone_from(alias);
-                        }
-                    }
+                    let mut values = public_names(&mut store, table.id, &relation, stored.clone()).await?;
                     if let Some(c) = &target.seal_date {
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }

@@ -234,6 +234,9 @@ impl Scope {
         if scope.definition.follow {
             return Err(super::taken::change_source(need(&scope.definition.source)?));
         }
+        if scope.definition.button.is_some() {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-button-only"));
+        }
         Ok(scope)
     }
 
@@ -338,12 +341,14 @@ impl Scope {
             doc.summary.display = store.label(root.table, root.id).await?;
         }
         let groups = &self.definition.groups;
+        // Without a person, a retired row still belongs to the record, as it does in the record's totals.
+        let retired = self.definition.follow || self.definition.button.is_some();
         let mut mapped = BTreeSet::new();
         for group in groups.iter().filter(|g| g.each_of.is_none()) {
-            mapped.insert(doc.load_path(store, root, row_path(group), self.definition.follow, deleting).await?);
+            mapped.insert(doc.load_path(store, root, row_path(group), retired, deleting).await?);
         }
         for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
-            mapped.insert(doc.load_path(store, root, track.path.iter(), self.definition.follow, deleting).await?);
+            mapped.insert(doc.load_path(store, root, track.path.iter(), retired, deleting).await?);
         }
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.

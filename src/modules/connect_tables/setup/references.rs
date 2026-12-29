@@ -77,6 +77,14 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
             column(&mut group.link_back, main, Role::LinkBack, f)?;
         }
     }
+    if let Some(button) = &mut def.button {
+        if let Some(stock) = &mut button.stock {
+            for slot in [&mut stock.quantity, &mut stock.owner] {
+                f(Reference::Column(slot.as_mut().ok_or_else(invalid)?), Role::Existing)?;
+            }
+        }
+        pairs(button.on_success.as_mut_slice(), source, source, Role::Existing, f)?;
+    }
     Ok(())
 }
 

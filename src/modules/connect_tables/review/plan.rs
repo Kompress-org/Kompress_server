@@ -76,7 +76,7 @@ pub(super) fn change(
 impl Plan {
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
-    fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
+    pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
                 table: table.clone(),

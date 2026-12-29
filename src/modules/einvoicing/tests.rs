@@ -312,6 +312,118 @@ pub(super) mod database {
         assert!(allowed.is_none_or(|value| value.is_null()));
     }
 
+    #[test]
+    fn warehouse_reuses_the_routes_and_has_no_receipt_party_lookup() {
+        let options = presets::all();
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].blueprint_json, presets::SK_EFAKTURA);
+        assert_eq!(options[1].name, "sk-efaktura-peppol-bis3-sklad-a-predaj");
+        let standalone = common::blueprint::parse(&options[0].blueprint_json).unwrap();
+        let warehouse = common::blueprint::parse(&options[1].blueprint_json).unwrap();
+        assert_eq!(warehouse.profile.settings["einvoicing"], standalone.profile.settings["einvoicing"]);
+        assert_eq!(warehouse.modules, standalone.modules);
+        assert!(!options[1].blueprint_json.contains("einvoice_adresar"));
+        let book = warehouse.tables.iter().find(|t| t.name == "adresar").unwrap();
+        assert_eq!(book.scripts.len(), 3);
+        assert!(!book.columns.iter().any(|c| c.name == "Legal information"));
+        let outgoing = warehouse.tables.iter().find(|t| t.name == "einvoices").unwrap();
+        let original = standalone.tables.iter().find(|t| t.name == "einvoices").unwrap();
+        let mut expected = original.clone();
+        for column in &mut expected.columns {
+            if matches!(column.name.as_str(), "Seller" | "Buyer") {
+                column.field_type = Some(common::field_type::FieldType::Link("adresar".into()));
+            }
+        }
+        assert_eq!(outgoing, &expected);
+        let received = warehouse.tables.iter().find(|t| t.name == RECEIVED).unwrap();
+        assert!(!received.columns.iter().any(|c| matches!(c.name.as_str(), "Seller" | "Buyer")));
+        let mappings = |preset: &common::blueprint::Blueprint| preset.profile.settings["xml_mappings"].as_array().unwrap().clone();
+        let mut expected = mappings(&standalone);
+        for mapping in &mut expected {
+            if let Some(rules) = mapping.get_mut("link_rules").and_then(|v| v.as_array_mut()) {
+                rules.retain(|rule| rule["link_column"] == "Original");
+            }
+        }
+        assert_eq!(mappings(&warehouse), expected);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn warehouse_uses_the_selected_contacts_and_the_original_invoice_fields(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+        let (db, writer) = setup(&pool, &[]).await;
+        import_blueprint(&db, "global", presets::warehouse_preset(), writer.actor).await;
+        let preview = async |json: &str| {
+            crate::table_definition::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
+                target_profile_name: "global".into(), blueprint_json: json.into(), ..Default::default()
+            }).await.unwrap()
+        };
+        let same = preview(presets::warehouse_preset()).await;
+        assert!(same.can_import, "{:?}", same.actions);
+        assert!(same.actions.iter().any(|a| a.resource == "global/adresar" && a.action == "reuse"));
+        let wrong = preview(presets::SK_EFAKTURA).await;
+        assert!(!wrong.can_import);
+        assert!(wrong.actions.iter().any(|a| a.resource == "global/einvoices" && a.action == "conflict"));
+
+        let company = async |name: &str, country: &str, number: &str, tax: &str| {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO company_directory (schema_id, name, country_code, registration_number, tax_id, legal_form)
+                 SELECT id, $1, $2, $3, $4, 's.r.o.' FROM schemas WHERE name = 'global' RETURNING id",
+            ).bind(name).bind(country).bind(number).bind(tax).fetch_one(&pool).await.unwrap().to_string()
+        };
+        let seller = company("Warehouse", "SK", "01234567", "2020123456").await;
+        let buyer = company("Customer", "CZ", "00088888", "123456789").await;
+        let issuer = insert(&db, "global", "adresar", &[
+            ("Firma", &seller), ("Register entry", "OR 123/B"),
+            ("Email", "a@example.org"), ("Currency code", "EUR"),
+        ]).await;
+        let customer = insert(&db, "global", "adresar", &[("Firma", &buyer), ("Kontakt", "Peter")]).await;
+        assert_eq!(values(&db, "global", "adresar", customer, &[
+            "Electronic address", "Electronic address scheme", "Registration ID scheme",
+        ]).await, ["", "", ""]);
+        let draft = async |number: &str| {
+            insert(&db, "global", "einvoices", &[
+                ("Number", number), ("Seller", &issuer.to_string()), ("Buyer", &customer.to_string()),
+                ("Currency code", "EUR"), ("Issue date", "2027-01-03"),
+            ]).await
+        };
+        let invoice = draft("100").await;
+        let other = draft("101").await;
+        assert!(try_type_over(&db, "global", "einvoices", other, &[("Number", "100")]).await.is_err());
+        try_type_over(&db, "global", "adresar", issuer, &[("Email", "b@example.org")]).await.unwrap();
+        let template = xml::template(&db, "global", MAPPING).await.unwrap();
+        let document = xml::export(&db, "global", &template, invoice).await.unwrap();
+        assert!(document.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
+        assert!(document.contains(r#"schemeID="0158">01234567</cbc:CompanyID>"#));
+        assert!(document.contains(">OR 123/B</cbc:CompanyLegalForm>"));
+        assert!(document.contains(">Peter</cbc:Name>"));
+        assert!(document.contains("a@example.org"));
+
+        try_type_over(&db, "global", "einvoices", invoice, &[("Seller electronic address", "")]).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let schema = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'global'")
+            .fetch_one(&mut *tx).await.unwrap();
+        let (review, books) = crate::modules::einvoicing::prepared::export_for_review(
+            &mut tx, schema, &template, invoice, None,
+        ).await.unwrap();
+        let seller_book = &books["AccountingSupplierParty"];
+        assert_eq!(seller_book.name, "adresar");
+        assert!(!seller_book.tax_id_overridable);
+        assert_eq!(seller_book.draft_address, "Seller electronic address");
+        assert_eq!(seller_book.draft_scheme, "Seller electronic address scheme");
+        assert!(review.xml.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
+        tx.rollback().await.unwrap();
+
+        let buyer_book = &books["AccountingCustomerParty"];
+        try_type_over(&db, "global", "einvoices", invoice, &[
+            (&buyer_book.draft_address, "9501101530003"), (&buyer_book.draft_scheme, "0088"),
+        ]).await.unwrap();
+        let corrected = xml::export(&db, "global", &template, invoice).await.unwrap();
+        assert!(corrected.contains(r#"schemeID="0088">9501101530003</cbc:EndpointID>"#));
+        assert_eq!(values(&db, "global", "adresar", customer, &[
+            "Electronic address", "Electronic address scheme",
+        ]).await, ["", ""]);
+    }
+
     #[sqlx::test(migrations = false)]
     async fn vat_currency_is_validated_and_missing_tax_stays_empty(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
@@ -3460,9 +3572,18 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn retry_uses_one_archive_and_matches_only_existing_parties(pool: sqlx::PgPool) {
+        archived_receipt(pool, presets::SK_EFAKTURA, false).await;
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn warehouse_archives_receipts_and_links_credit_notes_without_contacts(pool: sqlx::PgPool) {
+        archived_receipt(pool, presets::warehouse_preset(), true).await;
+    }
+
+    async fn archived_receipt(pool: sqlx::PgPool, preset: &str, warehouse: bool) {
         use crate::modules::einvoicing::postman::inbox::import_again;
         let (db, writer) = setup(&pool, &[]).await;
-        import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
+        import_blueprint(&db, "global", preset, writer.actor).await;
         if crate::auth::rbac::init_rbac(&pool).await.is_err() {
             crate::auth::rbac::reload(&pool).await.unwrap();
         }
@@ -3471,9 +3592,13 @@ pub(super) mod database {
         account.participant_id = "0245:2020654321".into();
         service::put_channel(&db, account).await.unwrap();
         let (schema, channel) = service::load_channel(&db, "global", CHANNEL).await.unwrap();
-        let seller = insert(&db, "global", "einvoice_adresar", &[
-            ("Electronic address", "2020123456"), ("Electronic address scheme", "0245"),
-        ]).await;
+        let contact = if warehouse {
+            None
+        } else {
+            Some(insert(&db, "global", "einvoice_adresar", &[
+                ("Electronic address", "2020123456"), ("Electronic address scheme", "0245"),
+            ]).await)
+        };
         let (indexer, _rx) = mpsc::channel(64);
         let receipt = async |provider_id: &str, xml: &str| {
             let mut tx = db.begin().await.unwrap();
@@ -3498,15 +3623,29 @@ pub(super) mod database {
         let mut invoice = first.or(second).unwrap();
         assert_eq!(invoice.archive_id, Some(archive));
         let id = invoice.record_id.unwrap();
-        let linked = values(&db, "global", RECEIVED, id, &["Seller", "Buyer"]).await;
-        assert_eq!(linked, [seller.to_string(), String::new()]);
         storage::report_links(&db, crate::auth::rbac::SUPERADMIN, std::slice::from_mut(&mut invoice)).await.unwrap();
-        assert!(invoice.unfilled_links.iter().any(|link| link.link_column == "Buyer"));
+        if let Some(seller) = contact {
+            let linked = values(&db, "global", RECEIVED, id, &["Seller", "Buyer"]).await;
+            assert_eq!(linked, [seller.to_string(), String::new()]);
+            assert!(invoice.unfilled_links.iter().any(|link| link.link_column == "Buyer"));
+        } else {
+            assert!(!invoice.unfilled_links.iter().any(|link| matches!(link.link_column.as_str(), "Seller" | "Buyer")));
+            assert_eq!(values(&db, "global", RECEIVED, id, &[
+                "Seller name", "Seller electronic address", "Buyer vat id", "Payee name",
+            ]).await, ["Seller s.r.o.", "2020123456", "SK2020654321", "Factor"]);
+            assert_eq!(child_ids(&db, "received_accounts", "Invoice", id).await.len(), 2);
+        }
         let (credit, _) = receipt("credit", FULL_CREDIT_NOTE).await;
         let credit = import_again(&db, &indexer, &writer, &credit).await.unwrap().record_id.unwrap();
         let refs = matching_ids(&db, "received_references", "Invoice", &credit.to_string()).await;
         assert_eq!(refs.len(), 1);
         assert_eq!(values(&db, "global", "received_references", refs[0], &["Original"]).await, [id.to_string()]);
+        if warehouse {
+            assert!(!crate::catalog::shared::table_data_state::table_has_rows(&pool, "global", "adresar").await.unwrap());
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM company_directory WHERE schema_id = $1")
+                .bind(schema).fetch_one(&pool).await.unwrap(), 0);
+            return;
+        }
         // Reproduce the old preset, then remove its group through table settings.
         let table = crate::catalog::repo::tables::id_in_schema(&pool, schema, RECEIVED).await.unwrap().unwrap();
         let set_groups = async |unique_groups: Vec<td::UniqueGroup>| {
