@@ -427,3 +427,111 @@ async fn two_people_decide_one_after_the_other(pool: PgPool) {
     .unwrap();
     assert_eq!(entries, 1);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_late_warning_is_found_for_a_document_no_connection_takes(pool: PgPool) {
+    use common::proto::kompress::common::{
+        provider_warning::Code as Warned, record_warning::Kind as Warning,
+    };
+    fn warns(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path != "/api/v1/inbox/73" {
+            return waits(path, body);
+        }
+        ok(json!({"id": 73, "warnings": [{"code": "iban_changed", "message": "…5671"}]}))
+    }
+    fn gone(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox/73" {
+            (StatusCode::NOT_FOUND, "{}".into())
+        } else {
+            waits(path, body)
+        }
+    }
+    fn changed(document: &api::ReceivedDocument) -> bool {
+        document.warnings.iter().any(|warning| {
+            matches!(&warning.kind, Some(Warning::ProviderWarning(warning)) if warning.code() == Warned::IbanChanged)
+        })
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    // Only invoices are taken by a connection.
+    case.connect("380").await;
+    let id = case.receive("73", FULL_CREDIT_NOTE).await;
+    let ask = async |actor: Uuid, postman: Reply| {
+        let answer = case
+            .server
+            .recheck_received_invoice(request(actor, case.asked(id).document.unwrap()));
+        IPOSTAR_TRANSPORT
+            .scope(postman, answer)
+            .await
+            .map(|response| response.into_inner())
+    };
+    let before = case.read(id).await;
+    assert!(!before.can_create_missing);
+    // Nobody hears of a postman that can not be reached, and nothing changes.
+    assert!(!changed(&ask(case.anna, silent).await.unwrap()));
+    assert_eq!(case.read(id).await, before);
+
+    // Approved before the answer came. The person has to see it all the same.
+    case.decide(case.decision(id, Approval::Approved))
+        .await
+        .unwrap();
+    let table: i64 =
+        sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = 'e_inbox'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("kompress_record_change").await.unwrap();
+    let document = ask(case.anna, warns).await.unwrap();
+    assert!(changed(&document));
+    assert_eq!(
+        document.checklist.unwrap().decision.unwrap().approval(),
+        Approval::Approved
+    );
+    // An open window reads again by itself.
+    let announced =
+        async { while listener.recv().await.unwrap().payload() != format!("{table}:{id}") {} };
+    tokio::time::timeout(std::time::Duration::from_secs(5), announced)
+        .await
+        .unwrap();
+    drop(listener);
+    assert!(changed(case.read(id).await.document.as_ref().unwrap()));
+    let input = api::ListReceivedDocumentsRequest {
+        profile_name: SHARED.into(),
+        view: api::InboxView::Approved.into(),
+        year: YEAR.into(),
+        ..Default::default()
+    };
+    let page = case
+        .server
+        .list_received_documents(request(case.anna, input))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(page.documents.len() == 1 && changed(&page.documents[0]));
+
+    // Neither a silent postman nor one that lost the document takes it back,
+    // also when the document never got into the received tables.
+    sqlx::query("UPDATE e_inbox SET import_id = NULL, import_error = 'unknown type'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for postman in [silent as Reply, gone] {
+        assert!(changed(&ask(case.anna, postman).await.unwrap()));
+    }
+
+    // Whoever may read the checklist may ask, and nobody else.
+    let inbox = rbac::table_object(SHARED, "e_inbox");
+    role(&case.db, "checklist_reader", &[(&inbox, "read")]).await;
+    role(&case.db, "checklist_stranger", &[]).await;
+    let reader = user(&case.db, "reader", "checklist_reader").await;
+    let stranger = user(&case.db, "stranger", "checklist_stranger").await;
+    assert!(changed(&ask(reader, warns).await.unwrap()));
+    assert_eq!(
+        ask(stranger, nobody).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+}

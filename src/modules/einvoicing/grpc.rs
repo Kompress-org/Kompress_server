@@ -680,6 +680,18 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(self.checklist(&request, input.checklist.as_ref(), &Default::default()).await?))
     }
 
+    async fn recheck_received_invoice(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut document = checklist::recheck(&self.db_pool, input).await?;
+        storage::report_links(&self.db_pool, &role, std::slice::from_mut(&mut document)).await?;
+        Ok(Response::new(document))
+    }
+
     async fn list_providers(
         &self,
         request: Request<ListProvidersRequest>,

@@ -23,6 +23,7 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
+use super::postman::inbox::warnings;
 use super::{answers, service, storage};
 use crate::auth::rbac::guard::readable_table_definitions;
 use crate::catalog::shared::table_resolution::require_data_scope;
@@ -137,6 +138,24 @@ pub(super) async fn read(
         can_create_missing: known.is_some(),
         unavailable: checked.unavailable.clone(),
     })
+}
+
+/// Asks the postman once more for late warnings, for a document of any type and
+/// whether anybody took it into the tables or not. Its answer changes nothing
+/// about a decision, and without one the document is told as it is.
+pub(super) async fn recheck(
+    db: &DatabaseContext,
+    request: &api::GetReceivedDocumentRequest,
+) -> Result<api::ReceivedDocument, Status> {
+    let id = {
+        let mut connection = db.acquire().await.map_err(crate::error::database)?;
+        let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
+        items::find(&mut connection, schema, request).await?
+    };
+    warnings::recheck_document(db, id).await?;
+    let mut connection = db.acquire().await.map_err(crate::error::database)?;
+    let mut documents = storage::received_documents(&mut connection, &[id]).await?;
+    documents.pop().ok_or_else(items::unknown)
 }
 
 /// Which columns of the document hold a number that other tables repeat.
