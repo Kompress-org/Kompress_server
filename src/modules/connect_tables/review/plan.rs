@@ -548,14 +548,32 @@ impl Plan {
         let required = eval.store.required(table.id).await?;
         let mut values = Values::new();
         let mut sources = Vec::new();
+        // A row that its module lets nobody change, such as a company from a
+        // register, is linked as it is. Its values are only shown. Otherwise the
+        // review would offer what no save accepts.
+        let mut only_link = old.is_some() && target.remember.is_some();
+        if let Some(row) = old && !only_link && eval.store.unchangeable(table.id, row.id).await? {
+            only_link = true;
+            for pair in &target.pairs {
+                let column = need(&pair.column)?;
+                let value = row.read(column)?;
+                let shown = relation.column(column.id)?.preview_value(&value);
+                let mut cell = api::Cell {
+                    column: Some(column.clone()),
+                    state: api::CellState::Same.into(),
+                    before: Some(shown.clone()),
+                    after: Some(shown),
+                    ..Default::default()
+                };
+                if let (Some(link), Some(id)) = (links.get(&column.id), value.link_id()) {
+                    cell.before_display = eval.store.label(link.target, id).await?;
+                    cell.after_display.clone_from(&cell.before_display);
+                }
+                out.cells.push(cell);
+            }
+        }
         // A remembered choice supplies a link. Its fields describe a new
-        // row only, never edits to a row picked from the catalogue. A row that
-        // its module lets nobody change, such as a company from a register, is
-        // linked as it is. Otherwise the review would offer what no save accepts.
-        let only_link = match old {
-            Some(row) => target.remember.is_some() || eval.store.unchangeable(table.id, row.id).await?,
-            None => false,
-        };
+        // row only, never edits to a row picked from the catalogue.
         let pairs = if only_link {
             &[][..]
         } else {

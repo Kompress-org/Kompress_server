@@ -101,8 +101,28 @@ async fn a_company_from_a_register_is_linked_and_never_changed(pool: PgPool) {
     let first = review().await;
     let shown = f.preview(&first).await.unwrap();
     assert!(shown.complete);
+    // The person sees its values, but nothing is offered for a change.
     let linked = target(&shown, "company");
-    assert_eq!((linked.row, linked.cells.len()), (company, 0));
+    assert_eq!(linked.row, company);
+    let values = linked.cells.iter().map(|cell| {
+        assert_eq!(cell.state(), api::CellState::Same);
+        assert!(!cell.missing && !cell.accepted && cell.before == cell.after);
+        let name = cell.column.as_ref().unwrap().name.as_str();
+        (
+            name,
+            Cell::from_request(cell.after.clone().unwrap(), name)
+                .unwrap()
+                .to_string(),
+        )
+    });
+    let values = values.collect::<Vec<_>>();
+    let known = [
+        ("name", "Registered"),
+        ("country_code", "SK"),
+        ("tax_id", "123"),
+        ("city", ""),
+    ];
+    assert_eq!(values, known.map(|(name, value)| (name, value.to_owned())));
     let written = f.allow(&first, &shown).await.unwrap();
     assert_eq!(city(&f, company).await, (String::new(), 1));
     let bill = written
