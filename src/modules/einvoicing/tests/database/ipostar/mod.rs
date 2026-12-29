@@ -1238,8 +1238,8 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     crate::modules::xml::service::delete_mapping(&db, PROFILE, renamed).await.unwrap();
     check_saved().await;
 
-    // No internal approval. The queued supplier answer alone must warn in review.
-    use crate::modules::einvoicing::answers;
+    // A rejection made here warns in review, also while its message is queued.
+    use crate::modules::einvoicing::{answers, checklist};
     let input = api::GetReceivedDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), id: document.id,
     };
@@ -1253,22 +1253,22 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
             _ => reply(path, body),
         }
     }, async {
-        let view = answers::open(&db, &input, true, None).await.unwrap();
-        let confirmation = answers::Confirmation::read(&api::SendInvoiceAnswerRequest {
-            notify_supplier: true,
-            approval_note: String::new(),
-            document: Some(input.clone()),
-            revision: view.revision,
-            answer: Some(api::InvoiceAnswer {
+        let reject = api::DecideReceivedInvoiceRequest {
+            checklist: Some(api::ChecklistRequest { document: Some(input.clone()), ..Default::default() }),
+            decision: api::ProviderApproval::Rejected.into(),
+            tell_supplier: Some(api::InvoiceAnswer {
                 status: api::AnswerStatus::Rejected.into(),
                 reason_code: Some(api::AnswerReason::Price.into()),
                 ..Default::default()
             }),
-        }, actor).unwrap();
-        answers::open(&db, &input, true, Some(confirmation)).await.unwrap()
+            ..Default::default()
+        };
+        checklist::decide(&db, actor, &reject).await.unwrap();
+        checklist::telling::round(&db).await.unwrap();
+        answers::open(&db, &input, true).await.unwrap()
     }).await;
-    assert_eq!(result.history[0].delivery(), api::AnswerDelivery::Queued);
-    assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Unspecified);
+    assert_eq!(result.history.last().unwrap().delivery(), api::AnswerDelivery::Queued);
+    assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Rejected);
     let mut tx = db.begin().await.unwrap();
     let modules = crate::capabilities::for_table_on(&mut tx, table).await.unwrap();
     let review = modules.record_warnings(&mut tx, rbac::SUPERADMIN, table, &[record]).await.unwrap();

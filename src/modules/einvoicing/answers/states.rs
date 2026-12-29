@@ -87,8 +87,7 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
     let mut journals = vec![None];
     for status in [AnswerStatus::Accepted, AnswerStatus::Rejected] {
         let mut journal = Journal::default();
-        let answer = entry(status, AnswerDelivery::NotFound).answer;
-        journal.keep(uuid::Uuid::new_v4(), "anna".into(), answer, None);
+        journal.record(uuid::Uuid::new_v4(), "anna".into(), status, None, None);
         journals.push(Some(journal));
         // Decided here beside a message that says the opposite.
         for told in [AnswerStatus::Accepted, AnswerStatus::Rejected] {

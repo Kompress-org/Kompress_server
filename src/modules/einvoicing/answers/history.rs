@@ -7,7 +7,6 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct Journal {
     pub decision: Decision,
-    pub pending_decision: Option<Uuid>,
     /// The entry with the present decision while only we know it. The postman
     /// was not told yet, or could not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,7 +92,7 @@ impl Journal {
     /// A decision of the postman that a newer one kept here outweighs. The
     /// postman may lose it too, so it stays in the history. No message
     /// belongs to it. `at` is its time, or the one of the listing.
-    pub fn remember(&mut self, decision: Decision, at: Timestamp) {
+    fn remember(&mut self, decision: Decision, at: Timestamp) {
         let status = match decision.approval {
             Some(Approval::Approved) => AnswerStatus::Accepted,
             Some(Approval::Rejected) => AnswerStatus::Rejected,
@@ -209,23 +208,12 @@ impl Journal {
     }
 
     pub fn can_keep(&self) -> bool {
-        self.pending_decision.is_none() && self.unresolved().is_none()
-    }
-
-    /// A decision the postman can not take. Nothing is sent.
-    pub fn keep(&mut self, actor: Uuid, name: String, answer: Answer, note: Option<String>) {
-        let attempt = self.reserve(actor, answer);
-        self.decide(attempt, name, note);
-        if let Some(entry) = self.entries.last_mut() {
-            entry.receipt = Receipt::new(AnswerDelivery::NotFound);
-        }
+        self.unresolved().is_none()
     }
 
     /// A decision that counts here at once, whatever the postman knows or
     /// thinks. An older one of the postman stays in the history.
     pub fn record(&mut self, actor: Uuid, name: String, status: AnswerStatus, note: Option<String>, listed: Option<Timestamp>) -> Uuid {
-        // The answer to a private decision that is still on its way comes too late.
-        self.pending_decision = None;
         if self.own().is_none() {
             let earlier = self.decision.clone();
             let at = earlier.approval_at.or(listed).unwrap_or_else(Timestamp::now);
@@ -279,7 +267,7 @@ impl Journal {
 
     /// Accepting or rejecting is a decision too, and here it counts alone,
     /// whatever becomes of the message.
-    pub fn decide(&mut self, attempt: Uuid, name: String, note: Option<String>) {
+    fn decide(&mut self, attempt: Uuid, name: String, note: Option<String>) {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt)) else { return };
         let approval = match entry.answer.status {
             AnswerStatus::Accepted => Approval::Approved,
@@ -296,7 +284,7 @@ impl Journal {
     }
 
     pub fn allows(&self, next: AnswerStatus) -> bool {
-        self.pending_decision.is_none() && self.entries.iter().all(|entry| {
+        self.entries.iter().all(|entry| {
             match entry.receipt.delivery {
                 AnswerDelivery::Unknown => entry.attempt.is_none(),
                 AnswerDelivery::Queued | AnswerDelivery::Sent | AnswerDelivery::Sandbox => {

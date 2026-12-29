@@ -570,19 +570,7 @@ impl Einvoicing for EinvoicingService {
             Err(status) if status.code() == tonic::Code::PermissionDenied => false,
             Err(status) => return Err(status),
         };
-        Ok(Response::new(answers::open(&self.db_pool, input, may_answer, None).await?))
-    }
-
-    async fn send_invoice_answer(
-        &self,
-        request: Request<SendInvoiceAnswerRequest>,
-    ) -> Result<Response<InvoiceAnswers>, Status> {
-        let input = request.get_ref();
-        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
-        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
-        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
-        let confirmed = answers::Confirmation::read(input, actor)?;
-        Ok(Response::new(answers::open(&self.db_pool, document, true, Some(confirmed)).await?))
+        Ok(Response::new(answers::open(&self.db_pool, input, may_answer).await?))
     }
 
     async fn resolve_invoice_answer(

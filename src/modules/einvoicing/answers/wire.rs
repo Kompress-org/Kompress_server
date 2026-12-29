@@ -62,17 +62,6 @@ pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
     Ok(answer)
 }
 
-pub(super) fn private_decision(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
-    let status = read_status(value.status)?;
-    if !matches!(status, AnswerStatus::Accepted | AnswerStatus::Rejected) {
-        return Err(invalid());
-    }
-    if value.reason_code.is_some() || !value.reason.is_empty() {
-        return read(value);
-    }
-    Ok(Answer { status, reason_code: None, reason: None })
-}
-
 fn status(value: AnswerStatus) -> i32 {
     let code = match value {
         AnswerStatus::Received => api::AnswerStatus::Received,
@@ -234,8 +223,6 @@ impl Journal {
         let fresh = matches!(
             state,
             api::AnswerViewState::Current | api::AnswerViewState::Changed | api::AnswerViewState::LimitedHistory
-                // While the present decision is not read, the pending one blocks.
-                | api::AnswerViewState::DecisionNotSaved | api::AnswerViewState::DecisionUncertain
         );
         let allowed = rules::ALL
             .into_iter()

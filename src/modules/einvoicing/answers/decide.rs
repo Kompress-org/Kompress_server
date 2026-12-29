@@ -355,7 +355,7 @@ pub(in crate::modules::einvoicing) async fn tell(
                 if !untold(&invoice.journal) {
                     return Ok(Told::Done);
                 }
-                if state == State::NotFound {
+                if state == State::NotFound || invoice.content_deleted {
                     return Ok(Told::Refused(crate::i18n::text("server-checklist-gone")));
                 }
                 // The code is of no use for the person, but for support.

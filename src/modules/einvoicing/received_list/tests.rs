@@ -288,7 +288,7 @@ async fn every_view_holds_as_many_documents_as_it_counts(pool: PgPool) {
                  SELECT id, gen_random_uuid(), $1 FROM e_inbox WHERE provider_document_id = '3'",
     )
     .bind(json!({
-        "decision": {"approval": "pending"}, "pending_decision": null, "sandbox": true,
+        "decision": {"approval": "pending"}, "sandbox": true,
         "entries": [{
             "attempt": null, "actor": null, "created_at": "2026-12-01T11:00:00Z",
             "answer": {"status": "RE", "reason": "Wrong price"},

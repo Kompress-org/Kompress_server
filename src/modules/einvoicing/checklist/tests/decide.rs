@@ -151,7 +151,7 @@ async fn an_approval_stands_while_the_postman_is_gone_and_is_told_later(pool: Pg
     // What iPoštár lists from then on is this decision, not another one.
     let input = case.asked(id).document.unwrap();
     let view = IPOSTAR_TRANSPORT
-        .scope(has_it, answers::open(&case.db, &input, true, None))
+        .scope(has_it, answers::open(&case.db, &input, true))
         .await
         .unwrap();
     assert!(view.history.len() == 1 && view.history[0].decision_only);
@@ -665,7 +665,7 @@ async fn a_new_decision_replaces_the_message_a_round_already_holds(pool: PgPool)
         Some((api::AnswerStatus::Rejected, api::AnswerDelivery::Sent))
     );
     let view = IPOSTAR_TRANSPORT
-        .scope(silent, answers::open(&case.db, &document, true, None))
+        .scope(silent, answers::open(&case.db, &document, true))
         .await
         .unwrap();
     let messages = view
@@ -805,7 +805,7 @@ async fn telling_the_supplier_later_changes_nothing_about_the_approval(pool: PgP
         }
     }
     IPOSTAR_TRANSPORT
-        .scope(later, answers::open(&case.db, &document, true, None))
+        .scope(later, answers::open(&case.db, &document, true))
         .await
         .unwrap();
     assert_eq!(case.decided(id).await, before);
