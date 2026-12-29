@@ -45,15 +45,18 @@ pub(in crate::modules::einvoicing) async fn decide(
             .await
             .map_err(crate::error::database)?;
     }
-    // The same decision once more stands behind what is linked now. Only what
-    // the postman and the supplier do not know yet is told, and what waits stays.
+    // The same decision once more stands behind what is linked now, but whoever
+    // only tells the supplier looks at no links. Only what the postman and the
+    // supplier do not know yet is told, and what waits stays.
+    let looked = saved.new || request.tell_supplier.is_none();
     let links = items::links(&mut tx, &checked).await?;
     let links = links.iter().map(Linked::from).collect::<Vec<_>>();
     sqlx::query(
         "INSERT INTO einvoicing_received_decisions AS known (inbox_id, entry, links, message, tell_at)
          VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN CURRENT_TIMESTAMP END)
          ON CONFLICT (inbox_id) DO UPDATE
-         SET entry = EXCLUDED.entry, links = EXCLUDED.links, message = COALESCE(EXCLUDED.message, known.message),
+         SET entry = EXCLUDED.entry, links = CASE WHEN $6 THEN EXCLUDED.links ELSE known.links END,
+             message = COALESCE(EXCLUDED.message, known.message),
              tell_at = COALESCE(EXCLUDED.tell_at, known.tell_at), failures = 0, failure = ''",
     )
     .bind(asked.inbox)
@@ -61,6 +64,7 @@ pub(in crate::modules::einvoicing) async fn decide(
     .bind(Json(links))
     .bind(saved.message.map(Json))
     .bind(saved.tell)
+    .bind(looked)
     .execute(&mut *tx)
     .await
     .map_err(crate::error::database)?;

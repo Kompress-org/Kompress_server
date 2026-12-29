@@ -131,19 +131,65 @@ impl Journal {
             self.kept = None;
         }
         if !same(&self.decision, told.approval, told.approval_at) {
-            self.decision = listed;
+            self.confirm(listed);
         } else if self.decision.approval_at.is_none() {
             self.decision.approval_at = told.approval_at;
         }
     }
 
     /// The postman has the same decision now. Its time counts from then on, so
-    /// that its list never looks newer. Who decided here and why stays.
-    pub fn confirm(&mut self, told: Decision) {
-        if self.kept.take().is_some() && self.decision.approval == told.approval {
+    /// that its list never looks newer. Who decided here and why stays, also
+    /// when a later message carries the decision there once more.
+    fn confirm(&mut self, told: Decision) {
+        let ours = self.kept.take().is_some() || self.own().is_some_and(|entry| entry.decision_only);
+        if ours && self.decision.approval == told.approval {
             self.decision.approval_at = told.approval_at;
         } else {
             self.decision = told;
+        }
+    }
+
+    /// A decision made here is never older than one already known or just
+    /// being told, whatever the two clocks say. The list tells a time more
+    /// exactly than the answer to it, so there is a second between them.
+    fn outlast(&mut self, known: Option<Timestamp>) {
+        let after = known.and_then(|known| known.checked_add(SignedDuration::from_secs(1)).ok());
+        self.decision.approval_at = self.decision.approval_at.max(after);
+    }
+
+    /// The postman took the decision of this entry.
+    pub fn taken(&mut self, attempt: Uuid, told: &Decision) -> bool {
+        let Some(place) = self.entries.iter().position(|entry| entry.attempt == Some(attempt)) else {
+            return false;
+        };
+        self.settle(place, told);
+        true
+    }
+
+    /// When a person decided here anew while this one was on its way, the new
+    /// one counts and the postman still has to hear it.
+    fn settle(&mut self, place: usize, told: &Decision) {
+        if let Some(saved) = &mut self.entries[place].saved_decision && saved.approval == told.approval {
+            // Its list tells this time from now on, and that is no other decision.
+            saved.approval_at = told.approval_at.or(saved.approval_at);
+        }
+        let later = self.entries[place + 1..].iter().rev()
+            .find(|entry| entry.decision_only || entry.attempt.is_some() && entry.attempt == self.kept);
+        let Some(later) = later else {
+            if self.kept.is_some() || self.decision.approval_at <= told.approval_at || told.approval_at.is_none() {
+                self.confirm(told.clone());
+            }
+            return;
+        };
+        // A list read before the answer came told the earlier decision as a newer one. It is not.
+        if self.kept.is_none() && same(&self.decision, told.approval, told.approval_at)
+            && let Some(saved) = later.saved_decision.clone()
+        {
+            self.kept = later.attempt;
+            self.decision = saved;
+        }
+        if self.kept.is_some() {
+            self.outlast(told.approval_at);
         }
     }
 
@@ -176,11 +222,26 @@ impl Journal {
         }
         let attempt = self.reserve(actor, Answer { status, reason_code: None, reason: None });
         self.decide(attempt, name, note);
+        self.outlast(listed);
         if let Some(entry) = self.entries.last_mut() {
             entry.receipt = Receipt::new(AnswerDelivery::NotSent);
             entry.decision_only = true;
         }
         attempt
+    }
+
+    /// A message that waited here and never went out stands in the history, so
+    /// that a person hears of it. Not when the supplier got the same words already.
+    pub fn unsent(&mut self, actor: Uuid, answer: Answer, delivery: AnswerDelivery) {
+        let told = |entry: &Entry| entry.answer == answer
+            && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued);
+        if self.entries.iter().any(told) {
+            return;
+        }
+        self.reserve(actor, answer);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.receipt = Receipt::new(delivery);
+        }
     }
 
     /// The entry of the present decision when a person made it here.
@@ -201,11 +262,13 @@ impl Journal {
             AnswerStatus::Rejected => Approval::Rejected,
             _ => return,
         };
+        let known = self.decision.approval_at;
         self.decision = Decision {
             approval: Some(approval), approval_at: Some(entry.created_at), approval_by: Some(name), approval_note: note,
         };
         entry.saved_decision = Some(self.decision.clone());
         self.kept = Some(attempt);
+        self.outlast(known);
     }
 
     pub fn allows(&self, next: AnswerStatus) -> bool {
@@ -265,11 +328,11 @@ impl Journal {
         Ok(())
     }
 
-    /// A message of ours with this status went out, or nobody knows whether it did.
-    pub fn told(&self, status: AnswerStatus) -> bool {
+    /// Just this message of ours went out, or nobody knows whether it did.
+    pub fn told(&self, answer: &Answer) -> bool {
         use AnswerDelivery::{Queued, Sandbox, Sent, Unknown};
         self.entries.iter().any(|entry| {
-            entry.attempt.is_some() && entry.answer.status == status
+            entry.attempt.is_some() && entry.answer == *answer
                 && matches!(entry.receipt.delivery, Unknown | Queued | Sent | Sandbox)
         })
     }
@@ -301,10 +364,8 @@ impl Journal {
         let Some(index) = self.entries.iter().position(|e| e.attempt == Some(attempt)) else {
             return false;
         };
-        if let Some(decision) = &outcome.decision
-            && (self.kept.is_some() || self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none())
-        {
-            self.confirm(decision.clone());
+        if let Some(decision) = &outcome.decision {
+            self.settle(index, decision);
         }
         let entry = &mut self.entries[index];
         if outcome.decision.is_some() {

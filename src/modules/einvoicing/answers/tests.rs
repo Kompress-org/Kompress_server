@@ -1585,3 +1585,88 @@ async fn nothing_is_kept_while_the_postman_may_still_have_the_document(pool: PgP
         assert_eq!(counted(&db).await, (0, 0, api::ProviderApproval::Pending));
     }
 }
+
+/// iPoštár's answer to an approval, by its own clock.
+fn approved_at(at: Timestamp) -> Decision {
+    Decision { approval: Some(Approval::Approved), approval_at: Some(at), approval_by: Some("majiteľ (API)".into()), approval_note: None }
+}
+
+#[test]
+fn a_decision_made_while_an_earlier_one_is_told_stays() {
+    use digital_postman::answers::ListedDecision;
+    let person = Uuid::new_v4();
+    let minutes = jiff::SignedDuration::from_mins;
+    // With a message and without one, and the list can be read before the answer comes.
+    for (with_message, list_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut journal = Journal::default();
+        let first = journal.record(person, "anna".into(), Accepted, None, None);
+        let message = with_message.then(|| journal.reserve(person, draft(Accepted)));
+        let second = journal.record(person, "eva".into(), Rejected, None, None);
+        // The clock of iPoštár is minutes ahead of ours.
+        let at = Timestamp::now() + minutes(3);
+        let listed = ListedDecision {
+            approval: Some(Approval::Approved), approval_at: Some(at + jiff::SignedDuration::from_millis(300)), content_deleted: false,
+        };
+        if list_first {
+            journal.tell(listed);
+        }
+        match message {
+            Some(message) => assert!(journal.finish(message, Outcome { decision: Some(approved_at(at)), receipt: Receipt::new(AnswerDelivery::Sent) })),
+            None => assert!(journal.taken(first, &approved_at(at))),
+        }
+        let stands = |journal: &Journal| {
+            assert_eq!((journal.decision.approval, journal.kept), (Some(Approval::Rejected), Some(second)));
+            assert_eq!(journal.own().unwrap().attempt, Some(second));
+        };
+        stands(&journal);
+        // The list tells the first one again and again. It is no news and no other decision.
+        let entries = journal.entries.len();
+        journal.tell(listed);
+        stands(&journal);
+        assert_eq!(journal.entries.len(), entries);
+        // Whoever approves there after that is newer.
+        journal.tell(ListedDecision { approval_at: Some(at + minutes(5)), ..listed });
+        assert_eq!((journal.decision.approval, journal.kept), (Some(Approval::Approved), None));
+    }
+}
+
+#[test]
+fn a_change_of_mind_counts_although_the_clock_of_the_postman_is_ahead() {
+    use digital_postman::answers::ListedDecision;
+    let person = Uuid::new_v4();
+    let at = Timestamp::now() + jiff::SignedDuration::from_mins(3);
+    let mut journal = Journal::default();
+    let first = journal.record(person, "anna".into(), Accepted, None, None);
+    assert!(journal.taken(first, &approved_at(at)));
+    let second = journal.record(person, "anna".into(), Rejected, None, Some(at));
+    journal.tell(ListedDecision { approval: Some(Approval::Approved), approval_at: Some(at), content_deleted: false });
+    assert_eq!((journal.decision.approval, journal.kept), (Some(Approval::Rejected), Some(second)));
+    // A person reads when it was made, not what the clocks needed.
+    let shown = journal.local().unwrap().1.decided_at;
+    assert_eq!(shown, journal.entries.last().unwrap().created_at.to_string());
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_answer_to_an_earlier_decision_finds_the_later_one_in_the_list_too(pool: PgPool) {
+    use api::ProviderApproval::{Approved, Rejected};
+    let (db, actor, input) = fixture(&pool).await;
+    let save = async |decision: api::ProviderApproval| {
+        let request = api::DecideReceivedInvoiceRequest { decision: decision.into(), ..Default::default() };
+        let mut tx = db.begin().await.unwrap();
+        let saved = decide::save(&mut tx, input.id, actor, decide::Decision::read(&request).unwrap()).await.unwrap();
+        tx.commit().await.unwrap();
+        saved.entry.unwrap()
+    };
+    let first = save(Approved).await;
+    let mut invoice = Invoice::load(&db, &input).await.unwrap();
+    let second = save(Rejected).await;
+    // The list comes before the answer and tells the first decision as a newer one.
+    let list = async || look(&db, Some(Approval::Approved), Some("2099-01-01T10:00:00.3Z"), "2099-01-01T10:00:02Z").await;
+    list().await;
+    assert_eq!(counted(&db).await, (1, 0, Approved));
+    invoice.taken(&db, first, approved_at("2099-01-01T10:00:00Z".parse().unwrap())).await.unwrap();
+    assert_eq!(invoice.journal.kept, Some(second));
+    assert_eq!(counted(&db).await, (0, 1, Rejected));
+    list().await;
+    assert_eq!(counted(&db).await, (0, 1, Rejected));
+}

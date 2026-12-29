@@ -149,6 +149,14 @@ fn decision(value: &Decision) -> api::InvoiceDecision {
     }
 }
 
+/// A decision made here has the time it was made, not the one the postman took it.
+fn made_at(decision: api::InvoiceDecision, entry: Option<&Entry>) -> api::InvoiceDecision {
+    match entry.filter(|entry| entry.decision_only) {
+        Some(entry) => api::InvoiceDecision { decided_at: entry.created_at.to_string(), ..decision },
+        None => decision,
+    }
+}
+
 impl Entry {
     fn to_proto(&self) -> api::InvoiceAnswerEntry {
         api::InvoiceAnswerEntry {
@@ -161,7 +169,7 @@ impl Entry {
             delivery: delivery(self.receipt.delivery),
             provider_id: self.receipt.id.map(|id| id.to_string()).unwrap_or_default(),
             message_id: self.receipt.message_id.clone().unwrap_or_default(),
-            saved_decision: self.saved_decision.as_ref().map(decision),
+            saved_decision: self.saved_decision.as_ref().map(|saved| made_at(decision(saved), Some(self))),
             retry_after_seconds: self.receipt.retry_after,
             resolution: self.resolution.as_ref().map(|record| api::InvoiceAnswerResolution {
                 finding: match record.finding {
@@ -200,6 +208,7 @@ impl Journal {
             decided_by: by.unwrap_or_default(),
             note: note.unwrap_or_default(),
             postman_waiting: false,
+            postman_refused: String::new(),
         }))
     }
 
@@ -234,7 +243,7 @@ impl Journal {
             .collect();
         Ok(api::InvoiceAnswers {
             summary: Some(self.summary(received)?),
-            decision: Some(decision(&self.decision)),
+            decision: Some(made_at(decision(&self.decision), self.own())),
             history: self.entries.iter().map(Entry::to_proto).collect(),
             allowed,
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),

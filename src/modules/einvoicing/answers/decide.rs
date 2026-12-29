@@ -4,8 +4,8 @@
 
 use common::proto::kompress::einvoicing::{self as api, PostmanProblemKind as ProblemKind};
 use digital_postman::{
-    Approval, FailureKind,
-    answers::{Answer, AnswerStatus},
+    Approval, FailureKind, Provider,
+    answers::{Answer, AnswerDelivery, AnswerStatus},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row, types::Json};
@@ -31,6 +31,13 @@ pub(in crate::modules::einvoicing) struct Decision {
 pub(in crate::modules::einvoicing) struct Message {
     actor: Uuid,
     answer: Answer,
+}
+
+impl Message {
+    /// It never went out, and a person has to hear that.
+    pub(super) fn unsent(&self, journal: &mut Journal, delivery: AnswerDelivery) {
+        journal.unsent(self.actor, self.answer.clone(), delivery);
+    }
 }
 
 pub(in crate::modules::einvoicing) struct Saved {
@@ -97,8 +104,7 @@ pub(in crate::modules::einvoicing) async fn save(
 ) -> Result<Saved, Status> {
     let row = sqlx::query(
         "SELECT inbox.provider_approval, inbox.provider_updated_at, answers.journal, channel.protocol, channel.sandbox,
-                channel.activated, inbox.settled_at IS NOT NULL AND inbox.fetched AS finished,
-                decided.message IS NOT NULL AS waiting
+                channel.activated, inbox.settled_at IS NOT NULL AND inbox.fetched AS finished, decided.message
          FROM e_inbox inbox JOIN einvoicing_channels channel ON channel.id = inbox.channel_id
          LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
          LEFT JOIN einvoicing_received_decisions decided ON decided.inbox_id = inbox.id
@@ -128,9 +134,9 @@ pub(in crate::modules::einvoicing) async fn save(
     if journal.decided() == Some(approval)
         && (note.is_none() || note == journal.decision.approval_note)
     {
-        // Clicked twice or by two people. The first message is on its way.
-        let known = row.get::<bool, _>("waiting") || journal.told(status(approval));
-        let message = message.filter(|_| !known);
+        // Clicked twice or by two people. A message that still waits is
+        // corrected, and one that went out is never sent again.
+        let message = message.filter(|message| !journal.told(&message.answer));
         if message
             .as_ref()
             .is_some_and(|message| !journal.can_send(&message.answer))
@@ -145,6 +151,10 @@ pub(in crate::modules::einvoicing) async fn save(
         });
     }
 
+    // What waits belongs to the old decision, so it never goes out.
+    if let Some(Json(message)) = row.get::<Option<Json<Message>>, _>("message") {
+        message.unsent(&mut journal, AnswerDelivery::NotSent);
+    }
     let name = username(&mut *connection, actor).await?;
     let listed = row
         .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
@@ -191,7 +201,8 @@ pub(in crate::modules::einvoicing) enum Told {
 }
 
 /// Tells the postman the decision with this entry, and the supplier what
-/// waits beside it. A decision made there meanwhile counts when it is newer.
+/// waits beside it. A decision made there meanwhile counts when it is newer,
+/// and then the message that waited for ours does not go out.
 pub(in crate::modules::einvoicing) async fn tell(
     db: &DatabaseContext,
     document: &api::GetReceivedDocumentRequest,
@@ -213,18 +224,30 @@ pub(in crate::modules::einvoicing) async fn tell(
                 let Some(problem) = Problem::in_status(&error) else {
                     return Err(error);
                 };
+                let ended = matches!(
+                    problem.kind,
+                    ProblemKind::Activated | ProblemKind::Unspecified
+                );
+                if !ended {
+                    return Ok(Told::Later(Some(problem), problem.message()));
+                }
                 // The connection of an activated sandbox account can never be asked again.
-                return Ok(match problem.kind {
-                    ProblemKind::Activated | ProblemKind::Unspecified => {
-                        Told::Refused(problem.message())
-                    }
-                    _ => Told::Later(Some(problem), problem.message()),
-                });
+                if let Some(message) = &message {
+                    invoice
+                        .give_up(db, message, AnswerDelivery::NotSent)
+                        .await?;
+                }
+                return Ok(Told::Refused(problem.message()));
             }
         };
     match invoice.refresh(db, profile, provider, sandbox).await? {
         State::Current | State::LimitedHistory => {}
         State::NotFound => {
+            if let Some(message) = &message {
+                invoice
+                    .give_up(db, message, AnswerDelivery::NotFound)
+                    .await?;
+            }
             return Ok(Told::Refused(crate::i18n::text("server-checklist-gone")));
         }
         _ => {
@@ -233,30 +256,24 @@ pub(in crate::modules::einvoicing) async fn tell(
         }
     }
 
-    // A person can have answered meanwhile. Then this message comes too late.
-    if let Some(Message { actor, answer }) = message
-        && invoice.journal.can_send(&answer)
-    {
-        // Only an approval of the postman takes our note along.
-        let note = match (answer.status, invoice.told) {
-            (AnswerStatus::Accepted, Some(_)) => invoice.journal.decision.approval_note.clone(),
-            _ => None,
-        };
-        let mut next = invoice.journal.clone();
-        let attempt = next.reserve(actor, answer.clone());
-        let _sending = sending::Guard::start(attempt);
-        invoice.replace_message(db, profile, next).await?;
-        let outcome = provider
-            .answer_invoice(&invoice.remote, invoice.told, &answer, note.as_deref())
-            .await
-            .unwrap_or_else(unanswered);
-        invoice.finish(db, attempt, outcome).await?;
-        return Ok(match invoice.told {
-            // The message did not carry the decision. What the postman knows is
-            // read again before it is told without one.
-            Some(_) if untold(&invoice.journal) => Told::Later(None, String::new()),
-            _ => Told::Done,
-        });
+    if let Some(message) = &message {
+        let answer = &message.answer;
+        if invoice.journal.decided().map(status) == Some(answer.status)
+            && invoice.journal.can_send(answer)
+        {
+            send(db, profile, &mut invoice, provider, message).await?;
+            return Ok(match invoice.told {
+                // The message did not carry the decision. What the postman knows is
+                // read again before it is told without one.
+                Some(_) if untold(&invoice.journal) => Told::Later(None, String::new()),
+                _ => Told::Done,
+            });
+        }
+        // Another decision counts by now, or a person answered meanwhile. Then
+        // this message comes too late.
+        invoice
+            .give_up(db, message, AnswerDelivery::NotSent)
+            .await?;
     }
 
     let decision = invoice.journal.decision.clone();
@@ -268,15 +285,16 @@ pub(in crate::modules::einvoicing) async fn tell(
         }
         (_, Some(ours)) => ours,
     };
+    let Some(entry) = entry else {
+        return Ok(Told::Done);
+    };
     let note = decision.approval_note.as_deref();
     match provider
         .decide_invoice(&invoice.remote, status(approval), note)
         .await
     {
         Ok(told) => {
-            let mut next = invoice.journal.clone();
-            next.confirm(told);
-            invoice.replace(db, profile, next).await?;
+            invoice.taken(db, entry, told).await?;
             Ok(Told::Done)
         }
         Err(error) => match Problem::of(&error) {
@@ -292,8 +310,44 @@ pub(in crate::modules::einvoicing) async fn tell(
             None => {
                 // Somebody can have decided there at the same time.
                 invoice.refresh(db, profile, provider, sandbox).await?;
-                Ok(Told::Refused(error.message))
+                if !untold(&invoice.journal) {
+                    return Ok(Told::Done);
+                }
+                Ok(Told::Refused(crate::i18n::text_args(
+                    "server-checklist-refused",
+                    &[("reason", error.message)],
+                )))
             }
         },
     }
+}
+
+/// The only try of a message. How it ended stands in the history.
+async fn send(
+    db: &DatabaseContext,
+    profile: &str,
+    invoice: &mut Invoice,
+    provider: Provider<'_>,
+    message: &Message,
+) -> Result<(), Status> {
+    let answer = &message.answer;
+    // Only an approval of the postman takes our note along.
+    let note = match (answer.status, invoice.told) {
+        (AnswerStatus::Accepted, Some(_)) => invoice.journal.decision.approval_note.clone(),
+        _ => None,
+    };
+    let mut next = invoice.journal.clone();
+    let attempt = next.reserve(message.actor, answer.clone());
+    let _sending = sending::Guard::start(attempt);
+    invoice.replace_message(db, profile, next, message).await?;
+    let mut outcome = provider
+        .answer_invoice(&invoice.remote, invoice.told, answer, note.as_deref())
+        .await
+        .unwrap_or_else(unanswered);
+    // Such as a second approval, which the postman may not take. The decision
+    // stays as it is, but the supplier heard nothing.
+    if outcome.receipt.delivery == AnswerDelivery::Conflict {
+        outcome.receipt.delivery = AnswerDelivery::NotSent;
+    }
+    invoice.finish(db, attempt, outcome).await
 }
