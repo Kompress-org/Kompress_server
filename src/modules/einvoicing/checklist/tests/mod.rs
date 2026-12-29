@@ -27,18 +27,18 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::Request;
 
-const LATER: &str = "checklist_later";
+pub(in crate::modules::einvoicing) const LATER: &str = "checklist_later";
 
-struct Case {
-    db: DatabaseContext,
-    server: EinvoicingService,
+pub(in crate::modules::einvoicing) struct Case {
+    pub(in crate::modules::einvoicing) db: DatabaseContext,
+    pub(in crate::modules::einvoicing) server: EinvoicingService,
     /// May read and write every table, but is no administrator.
-    anna: Uuid,
-    root: Uuid,
+    pub(in crate::modules::einvoicing) anna: Uuid,
+    pub(in crate::modules::einvoicing) root: Uuid,
     _indexed: mpsc::Receiver<IndexCommand>,
 }
 
-fn request<T>(actor: Uuid, input: T) -> Request<T> {
+pub(in crate::modules::einvoicing) fn request<T>(actor: Uuid, input: T) -> Request<T> {
     let mut request = Request::new(input);
     request.extensions_mut().insert(Claims {
         sub: actor,
@@ -49,7 +49,7 @@ fn request<T>(actor: Uuid, input: T) -> Request<T> {
     request
 }
 
-async fn user(db: &DatabaseContext, name: &str, role: &str) -> Uuid {
+pub(in crate::modules::einvoicing) async fn user(db: &DatabaseContext, name: &str, role: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country) VALUES ($1, $2, 'SK') RETURNING id",
     )
@@ -61,7 +61,7 @@ async fn user(db: &DatabaseContext, name: &str, role: &str) -> Uuid {
 }
 
 /// A new role with these rights. Nobody else has them.
-async fn role(db: &DatabaseContext, name: &str, rights: &[(&str, &str)]) {
+pub(in crate::modules::einvoicing) async fn role(db: &DatabaseContext, name: &str, rights: &[(&str, &str)]) {
     sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ($1, 'data', FALSE) ON CONFLICT DO NOTHING")
         .bind(name)
         .execute(db.pool())
@@ -81,8 +81,23 @@ async fn role(db: &DatabaseContext, name: &str, rights: &[(&str, &str)]) {
     }
 }
 
+pub(in crate::modules::einvoicing) async fn enable_year(db: &DatabaseContext, year: &str) {
+    crate::capabilities::runtime::configuration::set_configuration(
+        db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName(year.into())),
+            }),
+            enabled_modules: vec!["connect_tables".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
 impl Case {
-    async fn new(pool: &PgPool) -> Self {
+    pub(in crate::modules::einvoicing) async fn new(pool: &PgPool) -> Self {
         let (db, _) = profile(pool).await;
         configure(&db, "0245:2020654321", "ipk_mock_only").await;
         sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
@@ -91,18 +106,7 @@ impl Case {
             .await
             .unwrap();
         for year in [YEAR, LATER] {
-            crate::capabilities::runtime::configuration::set_configuration(
-                &db,
-                td::SetModuleConfigurationRequest {
-                    scope: Some(td::ModuleScope {
-                        target: Some(td::module_scope::Target::ProfileName(year.into())),
-                    }),
-                    enabled_modules: vec!["connect_tables".into()],
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+            enable_year(&db, year).await;
         }
         let everything =
             ["read", "insert", "update", "delete", "import"].map(|action| ("data:*", action));
@@ -122,7 +126,7 @@ impl Case {
         }
     }
 
-    async fn table(&self, profile: &str, name: &str, columns: &[(&str, &str)]) {
+    pub(in crate::modules::einvoicing) async fn table(&self, profile: &str, name: &str, columns: &[(&str, &str)]) {
         self.called(profile, name, columns, &[columns[0].0]).await;
     }
 
@@ -155,7 +159,7 @@ impl Case {
     }
 
     /// No record of this table can be without this column any more.
-    async fn require(&self, table: &str, name: &str) {
+    pub(in crate::modules::einvoicing) async fn require(&self, table: &str, name: &str) {
         let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
             "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
              JOIN schemas owner ON owner.id = own.schema_id
@@ -180,7 +184,7 @@ impl Case {
     }
 
     /// The tables most tests use: whole documents, VAT rows and lines.
-    async fn tables(&self) {
+    pub(in crate::modules::einvoicing) async fn tables(&self) {
         self.table(
             YEAR,
             "Bills",
@@ -225,7 +229,7 @@ impl Case {
     }
 
     /// Fills Bills, Rates and Goods from documents of this type.
-    async fn connect(&self, code: &str) {
+    pub(in crate::modules::einvoicing) async fn connect(&self, code: &str) {
         let table = |name: &str| json!({"name": name, "global": true});
         let read = |from: &str, name: &str| json!({"kind": {"Source": {"table": table(from), "name": name}}});
         let pieces = json!({"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}});
@@ -276,7 +280,7 @@ impl Case {
 
     /// Saves a connection the way the desktop does. A link column that is there
     /// already is meant only by its ID, a name alone would make a new one.
-    async fn put(&self, mut connection: connected::Connection) {
+    pub(in crate::modules::einvoicing) async fn put(&self, mut connection: connected::Connection) {
         for group in &mut connection.groups {
             let main = group.targets.iter().find(|target| target.key == group.main);
             let table = main.unwrap().table.as_ref().unwrap();
@@ -310,7 +314,7 @@ impl Case {
     }
 
     /// Receives a document the way the program does and gives its line in the inbox.
-    async fn receive(&self, remote: &str, xml: &str) -> i64 {
+    pub(in crate::modules::einvoicing) async fn receive(&self, remote: &str, xml: &str) -> i64 {
         let mapping = if xml.contains("<CreditNote") {
             "Peppol credit note (received)"
         } else {
@@ -370,7 +374,7 @@ impl Case {
         }
     }
 
-    async fn read(&self, id: i64) -> api::InvoiceChecklist {
+    pub(in crate::modules::einvoicing) async fn read(&self, id: i64) -> api::InvoiceChecklist {
         self.read_as(self.anna, id).await.unwrap()
     }
 
@@ -382,7 +386,7 @@ impl Case {
         Ok(response.into_inner())
     }
 
-    async fn insert(&self, profile: &str, table: &str, cells: &[(&str, &str)]) -> i64 {
+    pub(in crate::modules::einvoicing) async fn insert(&self, profile: &str, table: &str, cells: &[(&str, &str)]) -> i64 {
         let id = crate::catalog::shared::table_resolution::resolve_visible_table(
             self.db.pool(),
             profile,
@@ -506,7 +510,7 @@ impl Case {
         batch.commit().await.unwrap();
     }
 
-    async fn count(&self, table: &str) -> i64 {
+    pub(in crate::modules::einvoicing) async fn count(&self, table: &str) -> i64 {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM \"{YEAR}\".\"{table}\" WHERE NOT deleted"
         )))
@@ -515,7 +519,7 @@ impl Case {
         .unwrap()
     }
 
-    async fn mark(
+    pub(in crate::modules::einvoicing) async fn mark(
         &self,
         actor: Uuid,
         id: i64,
@@ -535,7 +539,7 @@ impl Case {
         Ok(response.into_inner())
     }
 
-    async fn create(
+    pub(in crate::modules::einvoicing) async fn create(
         &self,
         actor: Uuid,
         id: i64,
@@ -568,7 +572,7 @@ impl Case {
     }
 }
 
-fn of(checklist: &api::InvoiceChecklist, kind: Kind) -> Vec<&api::ChecklistItem> {
+pub(in crate::modules::einvoicing) fn of(checklist: &api::InvoiceChecklist, kind: Kind) -> Vec<&api::ChecklistItem> {
     checklist
         .items
         .iter()
