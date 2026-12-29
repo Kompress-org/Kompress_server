@@ -48,7 +48,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// After a week without an answer nobody asks any more, like about sent
-/// invoices. The week of an older one starts when a person asked about it.
+/// invoices. An older one is asked about once more after a person did, as soon
+/// as the postman can be reached within a week.
 const DUE: &str = "warnings_due <= $1 AND settled_at IS NOT NULL AND GREATEST(settled_at, warnings_due) > $1 - INTERVAL '168 hours'";
 const WEEK: SignedDuration = SignedDuration::from_hours(168);
 
