@@ -113,11 +113,11 @@ impl Dates {
         .fetch_optional(&mut *tx)
         .await
         .ok()??;
-        let date = match self.written.get(&column) {
-            Some(Cell::Temporal(date)) => Some(date.parse::<jiff::civil::Date>().ok()?),
-            _ => None,
+        // Without a date to ask about, the row keeps its own reason.
+        let Some(Cell::Temporal(date)) = self.written.get(&column) else {
+            return None;
         };
-        let dates = BTreeSet::from([date]);
+        let dates = BTreeSet::from([Some(date.parse::<jiff::civil::Date>().ok()?)]);
         let modules = crate::capabilities::for_schema_on(&mut tx, schema).await.ok()?;
         let guard = modules.period_guard().ok()?;
         let refused = guard.ensure_dates_mutable(&mut tx, schema, &dates).await.err()?;

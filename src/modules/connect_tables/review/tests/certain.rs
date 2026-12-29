@@ -977,14 +977,13 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
         "{reason}"
     );
     assert!(created(&f, &rows).await.is_empty());
-    // With another number the old one is somebody else.
-    let changed = outgoing::edit(
-        &f,
-        "company_directory",
-        old,
-        &[("tax_id", text("900").to_proto().into())],
-    );
-    changed.await.unwrap();
+    // With another number the old one is somebody else. It is changed in place,
+    // because an edit makes a new version and the link keeps the one that was picked.
+    sqlx::query("UPDATE company_directory SET tax_id = '900' WHERE id = $1")
+        .bind(old)
+        .execute(db)
+        .await
+        .unwrap();
     assert_eq!(
         created(&f, &rows).await,
         ["review_partners", "review_papers"]
