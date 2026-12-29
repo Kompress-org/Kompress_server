@@ -44,11 +44,9 @@ impl Inputs<'_> {
     }
 
     fn key(&self, row: &Record) -> Result<Option<Key>> {
-        let Some(owner) = row.read(self.owner)?.link_id() else {
-            return Ok(None);
-        };
-        let item = row.read(self.item)?.link_id().ok_or_else(unmatched)?;
-        Ok(Some(Key { owner, item }))
+        let owner = row.read(self.owner)?.link_id();
+        let item = row.read(self.item)?.link_id();
+        Ok(owner.zip(item).map(|(owner, item)| Key { owner, item }))
     }
 
     // An indirect change includes only the previous values of changed inputs.
@@ -205,7 +203,12 @@ pub(super) async fn refresh(
     let before = old.as_ref().map(|r| inputs.key(r)).transpose()?.flatten();
     let current_key = inputs.key(&current)?;
     let after = current_key.filter(|_| deleting.is_none());
-    if !consuming && deleting.is_none() && scope.matches(&current) && after.is_none() {
+    // An incomplete previous row has no allocation to undo. Only validate
+    // the links that will remain after this write.
+    if deleting.is_none()
+        && after.is_none()
+        && (current.read(inputs.owner)?.link_id().is_some() || !consuming && scope.matches(&current))
+    {
         return Err(unmatched());
     }
     let mut keys = BTreeSet::new();
@@ -229,7 +232,14 @@ pub(super) async fn refresh(
         let mut active = Vec::new();
         for line in &lines {
             if scope.matches(line) {
-                active.push((line.id, positive(line.read(requested.amount)?)?));
+                match line.read(requested.amount)? {
+                    Cell::Decimal(n) if n > Decimal::ZERO => active.push((line.id, n)),
+                    // Credits and blank lines neither reserve stock nor absorb usage.
+                    Cell::Decimal(_) | Cell::Empty => {
+                        scope.remaining.insert(line.id, Decimal::ZERO);
+                    }
+                    _ => return Err(invalid()),
+                }
             }
         }
         if consuming && after == Some(key) {
