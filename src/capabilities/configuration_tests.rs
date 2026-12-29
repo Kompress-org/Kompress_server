@@ -584,6 +584,8 @@ async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: s
         let switch = Box::pin(set_configuration(&db, request("first", &["exchange_rates"])));
         let table = Box::pin(notes_table(&db, "more_notes", &[]));
         let reader = async {
+            // By now both of them wait.
+            tokio::time::sleep(Duration::from_millis(500)).await;
             let mut read = Box::pin(crate::catalog::shared::read_plan_cache::read(&db));
             assert!(futures::poll!(&mut read).is_pending());
             busy.rollback().await.unwrap();
