@@ -55,6 +55,12 @@ impl Details {
     }
 }
 
+/// What this is and the accounts it is paid to, of a document without details yet.
+pub(in crate::modules::einvoicing) fn accounts(xml: &str) -> (ReceivedKind, Vec<String>) {
+    let details = Details::read(xml);
+    (details.kind, details.ibans)
+}
+
 fn kind(document: &XmlElement) -> ReceivedKind {
     if received::self_billed(document) {
         return ReceivedKind::SelfBilling;
@@ -63,7 +69,10 @@ fn kind(document: &XmlElement) -> ReceivedKind {
         document.name.namespace.as_deref(),
         document.name.local.as_str(),
     ) {
-        (Some(INVOICE), "Invoice") => ReceivedKind::Invoice,
+        (Some(INVOICE), "Invoice") => match Node(document).value("InvoiceTypeCode") {
+            Ok("80" | "84" | "383") => ReceivedKind::DebitNote,
+            _ => ReceivedKind::Invoice,
+        },
         (Some(CREDIT_NOTE), "CreditNote") => ReceivedKind::CreditNote,
         _ => ReceivedKind::Unspecified,
     }

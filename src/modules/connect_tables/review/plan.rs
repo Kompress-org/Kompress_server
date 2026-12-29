@@ -11,6 +11,9 @@ use crate::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, atomic::AtomicUsize};
+
+pub(super) mod certain;
 
 pub(super) enum Purpose {
     Preview,
@@ -18,6 +21,7 @@ pub(super) enum Purpose {
     Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
 }
 
+#[derive(Clone)]
 pub(super) struct Edit {
     pub table: api::Table,
     pub sources: Vec<InputSource>,
@@ -41,6 +45,10 @@ pub(super) struct Plan {
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
+    /// Only link a row that was found, whatever the source says about it.
+    keep_found: bool,
+    /// How many edits are written, so that a refusal can be told to its row.
+    pub written: Arc<AtomicUsize>,
 }
 
 pub(super) fn change(
@@ -205,6 +213,13 @@ impl Plan {
                     }
                 }
             }
+            // How many pieces are in a package only a person knows.
+            let suggested = certain::suggested(group);
+            let packed = if plan.taken.is_none() && !suggested.is_empty() && let Some(first) = path.rows.first() {
+                store.packed(first.table, &path.rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?
+            } else {
+                BTreeSet::new()
+            };
             for source in path.rows {
                 let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
@@ -240,6 +255,7 @@ impl Plan {
                     questions: vec![],
                     missing_result: false,
                     allow_fixed: true,
+                    person_only: if packed.contains(&source.id) { suggested.clone() } else { BTreeSet::new() },
                 };
                 if plan.taken.is_some() {
                     plan.line(&mut eval, scope, group, &mut row, false).await?;
@@ -304,17 +320,8 @@ impl Plan {
         if !answers.is_empty() {
             return Err(invalid());
         }
-        for (memory, mut edit) in plan.memories.drain(..) {
-            if memory.retired {
-                continue;
-            }
-            if let Some(old) = memory.old {
-                edit.values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
-            }
-            if edit.row.is_none() || !edit.values.is_empty() {
-                plan.edits.push(edit);
-            }
-        }
+        let memories = plan.changed_memories();
+        plan.edits.extend(memories);
         if allowing {
             for edit in &plan.edits {
                 let action = if edit.row.is_some() {
@@ -437,6 +444,23 @@ impl Plan {
         Ok(())
     }
 
+    /// The remembered choices that are new or say something else than before.
+    fn changed_memories(&mut self) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        for (memory, mut edit) in self.memories.drain(..) {
+            if memory.retired {
+                continue;
+            }
+            if let Some(old) = memory.old {
+                edit.values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
+            }
+            if edit.row.is_none() || !edit.values.is_empty() {
+                edits.push(edit);
+            }
+        }
+        edits
+    }
+
     async fn remember(
         &mut self,
         eval: &mut Eval<'_, '_>,
@@ -465,10 +489,15 @@ impl Plan {
             if let Some(q) = eval.questions.iter().find(|q| q.key == input.ask) {
                 let column = relation.column(need(&input.column)?.id)?;
                 let value = fit(super::evaluate::input(need(&q.value)?, Some(column))?, column)?;
-                if !value.is_empty() && (eval.answer.inputs.contains_key(&input.ask)
-                    || eval.defaults.get(&input.ask).is_some_and(|v| !v.is_empty()))
-                {
+                let chosen = eval.answer.inputs.contains_key(&input.ask)
+                    || eval.defaults.get(&input.ask).is_some_and(|v| !v.is_empty());
+                if !value.is_empty() && chosen {
                     memory.inputs.insert(input.ask.clone(), value.clone());
+                }
+                // What the connection only suggests is no choice of a person, also
+                // when somebody allowed the review with it.
+                if !chosen {
+                    continue;
                 }
                 values.insert(column.id, value);
             }
@@ -532,9 +561,33 @@ impl Plan {
         let required = eval.store.required(table.id).await?;
         let mut values = Values::new();
         let mut sources = Vec::new();
+        // A row that its module lets nobody change, such as a company from a
+        // register, is linked as it is. Its values are only shown. Otherwise the
+        // review would offer what no save accepts.
+        let mut only_link = old.is_some() && target.remember.is_some();
+        if let Some(row) = old && !only_link && eval.store.unchangeable(table.id, row.id).await? {
+            only_link = true;
+            for pair in &target.pairs {
+                let column = need(&pair.column)?;
+                let value = row.read(column)?;
+                let shown = relation.column(column.id)?.preview_value(&value);
+                let mut cell = api::Cell {
+                    column: Some(column.clone()),
+                    state: api::CellState::Same.into(),
+                    before: Some(shown.clone()),
+                    after: Some(shown),
+                    ..Default::default()
+                };
+                if let (Some(link), Some(id)) = (links.get(&column.id), value.link_id()) {
+                    cell.before_display = eval.store.label(link.target, id).await?;
+                    cell.after_display.clone_from(&cell.before_display);
+                }
+                out.cells.push(cell);
+            }
+        }
         // A remembered choice supplies a link. Its fields describe a new
         // row only, never edits to a row picked from the catalogue.
-        let pairs = if target.remember.is_some() && old.is_some() {
+        let pairs = if only_link {
             &[][..]
         } else {
             target.pairs.as_slice()
@@ -632,6 +685,7 @@ impl Plan {
                     }
                 }
             }
+            let write = write && !(self.keep_found && old.is_some());
             if write && (old.is_some() || !after.is_empty()) {
                 values.insert(column.id, after);
             }

@@ -15,13 +15,17 @@ pub struct NormalizedIban {
     pub branch_identifier: Option<String>,
 }
 
-pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
-    let compact = value
+/// People and programs write the same account with other spaces and letters.
+pub(crate) fn plain_iban(value: &str) -> String {
+    value
         .chars()
         .filter(|character| !character.is_whitespace())
         .map(|character| character.to_ascii_uppercase())
-        .collect::<String>();
-    let iban = compact.parse::<Iban>().map_err(|error| {
+        .collect()
+}
+
+pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
+    let iban = plain_iban(value).parse::<Iban>().map_err(|error| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-a325201f891b",

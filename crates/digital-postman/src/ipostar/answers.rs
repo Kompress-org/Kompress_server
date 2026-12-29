@@ -144,7 +144,7 @@ impl Receipt {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Outcome {
     pub decision: Option<Decision>,
     pub receipt: Receipt,

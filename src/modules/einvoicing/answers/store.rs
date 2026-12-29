@@ -1,13 +1,13 @@
 //! Every external write is preceded by a committed, unresolved attempt.
 //! Never keep a database lock across a call to the postman.
-use super::{history::Journal, wire};
+use super::{decide::Message, history::Journal, wire};
 use crate::db::DatabaseContext;
 use crate::modules::einvoicing::{
     postman::{self, problem::Problem}, service,
     storage::{self, Channel},
 };
 use common::proto::kompress::einvoicing as api;
-use digital_postman::{Approval, answers::{Decision, Outcome}};
+use digital_postman::{Approval, answers::{AnswerDelivery, Decision, Outcome}};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Row, types::Json};
@@ -37,15 +37,42 @@ pub(super) struct Invoice {
     pub updated: Option<Timestamp>,
 }
 
-enum Save {
+enum Save<'a> {
     WithDecision,
     HistoryOnly,
+    /// The only try of this message, which waits beside a decision, is reserved now.
+    Message(&'a Message),
 }
+
+/// What became of something the person decided. It goes into the journal as
+/// that stands by then.
+enum End<'a> {
+    /// The answer to the message of this attempt.
+    Answered(Uuid, Outcome),
+    /// The postman has the decision of this entry.
+    Taken(Uuid, Decision),
+    /// The waiting message can never go out.
+    Unsent(&'a Message, AnswerDelivery),
+}
+
+/// Somebody can hold the invoice for long, and every wait for it ends after some
+/// seconds. What the postman did can not be asked for again, so it is not given up.
+const TRIES: usize = 20;
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Invoice {
     pub async fn load(
         db: &DatabaseContext,
         request: &api::GetReceivedDocumentRequest,
+    ) -> Result<Self, Status> {
+        Self::read(db, request, false).await
+    }
+
+    /// `unfinished`: also one that could not be fetched. It can be decided too.
+    pub async fn read(
+        db: &DatabaseContext,
+        request: &api::GetReceivedDocumentRequest,
+        unfinished: bool,
     ) -> Result<Self, Status> {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
@@ -56,8 +83,8 @@ impl Invoice {
              FROM e_inbox i
              JOIN einvoicing_channels c ON c.schema_id = i.schema_id AND c.id = i.channel_id
              LEFT JOIN einvoicing_invoice_answers a ON a.inbox_id = i.id
-             WHERE i.schema_id = $1 AND i.id = $2 AND i.settled_at IS NOT NULL AND i.fetched AND c.name = $3",
-        ).bind(schema).bind(request.id).bind(&request.channel)
+             WHERE i.schema_id = $1 AND i.id = $2 AND ($4 OR i.settled_at IS NOT NULL AND i.fetched) AND c.name = $3",
+        ).bind(schema).bind(request.id).bind(&request.channel).bind(unfinished)
          .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
          .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-5e2a9c7d1b84"))?;
         let channel = storage::load_channel(&mut connection, schema, row.get("name")).await?;
@@ -110,6 +137,16 @@ impl Invoice {
         self.write(db, profile, journal, Save::WithDecision).await
     }
 
+    pub async fn replace_message(
+        &mut self,
+        db: &DatabaseContext,
+        profile: &str,
+        journal: Journal,
+        message: &Message,
+    ) -> Result<(), Status> {
+        self.write(db, profile, journal, Save::Message(message)).await
+    }
+
     pub async fn replace_history(
         &mut self,
         db: &DatabaseContext,
@@ -124,7 +161,7 @@ impl Invoice {
         db: &DatabaseContext,
         profile: &str,
         journal: Journal,
-        save: Save,
+        save: Save<'_>,
     ) -> Result<(), Status> {
         let mut tx = db.begin().await.map_err(crate::error::internal)?;
         if service::require_enabled(&mut tx, profile).await? != self.schema {
@@ -142,15 +179,26 @@ impl Invoice {
         if version != self.revision || approval != self.approval || updated != self.updated {
             return Err(postman::changed());
         }
-        let decided = matches!(save, Save::WithDecision)
+        let decided = !matches!(save, Save::HistoryOnly)
             && approval != Some(wire::approval(journal.decision.approval) as i32);
         if version.is_none() || journal != self.journal || decided {
             match save {
-                Save::WithDecision => self.persist(&mut tx, journal).await?,
+                Save::WithDecision | Save::Message(_) => self.persist(&mut tx, journal).await?,
                 Save::HistoryOnly => self.save_history(&mut tx, journal).await?,
             }
         }
+        // A person can have decided anew or corrected the message meanwhile.
+        if let Save::Message(message) = save && !self.take_message(&mut tx, message).await? {
+            return Err(postman::changed());
+        }
         tx.commit().await.map_err(crate::error::database)
+    }
+
+    /// False: this message does not wait any more.
+    async fn take_message(&self, connection: &mut PgConnection, message: &Message) -> Result<bool, Status> {
+        let taken = sqlx::query("UPDATE einvoicing_received_decisions SET message = NULL WHERE inbox_id = $1 AND message = $2")
+            .bind(self.id).bind(Json(message)).execute(connection).await.map_err(crate::error::database)?;
+        Ok(taken.rows_affected() == 1)
     }
 
     // Finalize by attempt id even if the person left the page, the account
@@ -161,23 +209,73 @@ impl Invoice {
         attempt: Uuid,
         outcome: Outcome,
     ) -> Result<(), Status> {
+        self.end(db, End::Answered(attempt, outcome)).await
+    }
+
+    /// The postman took the decision of this entry.
+    pub async fn taken(&mut self, db: &DatabaseContext, entry: Uuid, told: Decision) -> Result<(), Status> {
+        self.end(db, End::Taken(entry, told)).await
+    }
+
+    /// Nobody will ever try this message again. It is told in the history
+    /// instead of going away, unless another one took its place.
+    pub async fn give_up(&mut self, db: &DatabaseContext, message: &Message, delivery: AnswerDelivery) -> Result<(), Status> {
+        self.end(db, End::Unsent(message, delivery)).await
+    }
+
+    async fn end(&mut self, db: &DatabaseContext, end: End<'_>) -> Result<(), Status> {
+        let read = (self.approval, self.updated);
+        for _ in 1..TRIES {
+            match self.save_end(db, &end, read).await {
+                Err(error) if error.code() == Code::DeadlineExceeded => tokio::time::sleep(PAUSE).await,
+                saved => return saved,
+            }
+        }
+        self.save_end(db, &end, read).await
+    }
+
+    /// `read` is the state of the row when the postman was asked.
+    async fn save_end(
+        &mut self,
+        db: &DatabaseContext,
+        end: &End<'_>,
+        read: (Option<i32>, Option<Timestamp>),
+    ) -> Result<(), Status> {
         let mut tx = db.begin().await.map_err(crate::error::internal)?;
         let (approval, updated) = self.lock(&mut tx).await?;
         let mut journal = sqlx::query_scalar::<_, Json<Journal>>(
             "SELECT journal FROM einvoicing_invoice_answers WHERE inbox_id = $1",
         )
         .bind(self.id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(crate::error::database)?
-        .0;
-        let decided = outcome.decision.as_ref().map(|decision| decision.approval_at);
-        if !journal.finish(attempt, outcome) {
+        .map(|journal| journal.0)
+        .unwrap_or_default();
+        let (known, decided) = match end {
+            End::Answered(attempt, outcome) => (
+                journal.finish(*attempt, outcome.clone()),
+                outcome.decision.as_ref().map(|decision| decision.approval_at),
+            ),
+            End::Taken(entry, told) => (journal.taken(*entry, told), Some(told.approval_at)),
+            End::Unsent(message, delivery) => {
+                if !self.take_message(&mut tx, message).await? {
+                    return Ok(());
+                }
+                message.unsent(&mut journal, *delivery);
+                (true, None)
+            }
+        };
+        if !known {
             return Err(postman::changed());
         }
-        // The list may have moved on during the POST. The newer decision stays.
-        let update_decision = (self.approval == approval && self.updated == updated)
-            || decided.is_some_and(|at| at.is_none() || at > updated);
+        // The list may have moved on during the POST. The newer decision stays, and
+        // so does one a person made here meanwhile.
+        let update_decision = match end {
+            End::Unsent(..) => false,
+            _ => read == (approval, updated)
+                || decided.is_some_and(|at| at.is_none() || at > updated || journal.kept.is_some()),
+        };
         self.approval = approval;
         self.updated = updated;
         if update_decision {

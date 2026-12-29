@@ -73,6 +73,15 @@ impl Capability for EinvoicingCapability {
         super::received::warnings(connection, role, table, ids).await
     }
 
+    async fn packed_rows(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, Status> {
+        super::checklist::packed(connection, table, ids).await
+    }
+
     async fn recheck_warnings(
         &self,
         db: &crate::db::DatabaseContext,

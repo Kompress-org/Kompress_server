@@ -203,7 +203,7 @@ impl Cell {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-cell-invalid-text",
-                &[("v0", column.to_string()), ("v1", detail)],
+                &[("v0", column.to_string()), ("detail", detail)],
             )
         })?;
         Self::from_request(value, column)

@@ -62,17 +62,6 @@ pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
     Ok(answer)
 }
 
-pub(super) fn private_decision(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
-    let status = read_status(value.status)?;
-    if !matches!(status, AnswerStatus::Accepted | AnswerStatus::Rejected) {
-        return Err(invalid());
-    }
-    if value.reason_code.is_some() || !value.reason.is_empty() {
-        return read(value);
-    }
-    Ok(Answer { status, reason_code: None, reason: None })
-}
-
 fn status(value: AnswerStatus) -> i32 {
     let code = match value {
         AnswerStatus::Received => api::AnswerStatus::Received,
@@ -149,6 +138,14 @@ fn decision(value: &Decision) -> api::InvoiceDecision {
     }
 }
 
+/// A decision made here has the time it was made, not the one the postman took it.
+fn made_at(decision: api::InvoiceDecision, entry: Option<&Entry>) -> api::InvoiceDecision {
+    match entry.filter(|entry| entry.decision_only) {
+        Some(entry) => api::InvoiceDecision { decided_at: entry.created_at.to_string(), ..decision },
+        None => decision,
+    }
+}
+
 impl Entry {
     fn to_proto(&self) -> api::InvoiceAnswerEntry {
         api::InvoiceAnswerEntry {
@@ -161,7 +158,7 @@ impl Entry {
             delivery: delivery(self.receipt.delivery),
             provider_id: self.receipt.id.map(|id| id.to_string()).unwrap_or_default(),
             message_id: self.receipt.message_id.clone().unwrap_or_default(),
-            saved_decision: self.saved_decision.as_ref().map(decision),
+            saved_decision: self.saved_decision.as_ref().map(|saved| made_at(decision(saved), Some(self))),
             retry_after_seconds: self.receipt.retry_after,
             resolution: self.resolution.as_ref().map(|record| api::InvoiceAnswerResolution {
                 finding: match record.finding {
@@ -172,11 +169,39 @@ impl Entry {
                 recorded_at: record.recorded_at.to_string(),
             }),
             from_postman: self.attempt.is_none(),
+            decision_only: self.decision_only,
         }
     }
 }
 
 impl Journal {
+    /// The decision that counts, for the checklist, with its entry when it was
+    /// made here. The person of a mere answer to the supplier is not known by name.
+    pub fn local(&self) -> Option<(Option<Uuid>, api::LocalDecision)> {
+        let decided = self.decided()?;
+        let own = self.own();
+        let (at, by, note) = if self.decision.approval == Some(decided) {
+            let at = own.map(|entry| entry.created_at).or(self.decision.approval_at);
+            (at, self.decision.approval_by.clone(), self.decision.approval_note.clone())
+        } else {
+            let answered = |entry: &&Entry| match entry.answer.status {
+                AnswerStatus::Rejected => decided == Approval::Rejected,
+                AnswerStatus::Accepted | AnswerStatus::Paid => decided == Approval::Approved,
+                _ => false,
+            };
+            (self.entries.iter().rev().find(answered).map(|entry| entry.created_at), None, None)
+        };
+        Some((own.and_then(|entry| entry.attempt), api::LocalDecision {
+            approval: approval(Some(decided)).into(),
+            decided_at: at.map(|at| at.to_string()).unwrap_or_default(),
+            decided_by: by.unwrap_or_default(),
+            note: note.unwrap_or_default(),
+            postman_waiting: false,
+            postman_refused: String::new(),
+            verified_ibans: self.verified_ibans().to_vec(),
+        }))
+    }
+
     pub fn summary(&self, received: Option<Timestamp>) -> Result<api::InvoiceAnswerSummary, Status> {
         Ok(api::InvoiceAnswerSummary {
             latest: self.latest().map(Entry::to_proto),
@@ -198,8 +223,6 @@ impl Journal {
         let fresh = matches!(
             state,
             api::AnswerViewState::Current | api::AnswerViewState::Changed | api::AnswerViewState::LimitedHistory
-                // While the present decision is not read, the pending one blocks.
-                | api::AnswerViewState::DecisionNotSaved | api::AnswerViewState::DecisionUncertain
         );
         let allowed = rules::ALL
             .into_iter()
@@ -208,7 +231,7 @@ impl Journal {
             .collect();
         Ok(api::InvoiceAnswers {
             summary: Some(self.summary(received)?),
-            decision: Some(decision(&self.decision)),
+            decision: Some(made_at(decision(&self.decision), self.own())),
             history: self.entries.iter().map(Entry::to_proto).collect(),
             allowed,
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),

@@ -11,8 +11,8 @@ use tokio::sync::Notify;
 use tonic::Status;
 
 use super::super::postman::{self, Backoff, problem::Problem};
-use super::super::storage::Channel;
-use super::super::{ID, RECEIVED_TABLE, received_list, service};
+use super::super::storage::{self, Channel};
+use super::super::{ID, received_list, service};
 use super::{File, KINDS, Refusal};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
@@ -206,7 +206,8 @@ async fn round(
     }
     if !round.copied.is_empty() {
         let _step = db.setup_pause.step().await;
-        show(db, schema).await?;
+        let mut connection = db.acquire().await.map_err(crate::error::database)?;
+        storage::announce_received(&mut connection, schema).await?;
     }
     Ok(round)
 }
@@ -252,17 +253,4 @@ async fn missing(
             ))
         })
         .collect()
-}
-
-/// An open list shows the new copies without Refresh.
-async fn show(db: &DatabaseContext, schema: i64) -> Result<(), Status> {
-    let table = crate::catalog::repo::tables::id_in_schema(db.pool(), schema, RECEIVED_TABLE)
-        .await
-        .map_err(crate::error::database)?;
-    sqlx::query("SELECT public.notify_record_change($1, 0) WHERE $1 IS NOT NULL")
-        .bind(table)
-        .execute(db.pool())
-        .await
-        .map_err(crate::error::database)?;
-    Ok(())
 }

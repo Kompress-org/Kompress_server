@@ -44,11 +44,14 @@ const CHECKING: SignedDuration = SignedDuration::from_secs(60);
 const ROUND: i64 = 50;
 const PAUSE: Duration = Duration::from_secs(1);
 
-/// A person waits for this before Allow.
+/// The longest a question of a person takes. Allow waits for it, approving does not.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// After a week without an answer nobody asks any more, like about sent invoices.
-const DUE: &str = "warnings_due <= $1 AND settled_at > $1 - INTERVAL '168 hours'";
+/// After a week without an answer nobody asks any more, like about sent
+/// invoices. An older one is asked about once more after a person did, as soon
+/// as the postman can be reached within a week.
+const DUE: &str = "warnings_due <= $1 AND settled_at IS NOT NULL AND GREATEST(settled_at, warnings_due) > $1 - INTERVAL '168 hours'";
+const WEEK: SignedDuration = SignedDuration::from_hours(168);
 
 fn next_look(settled: Timestamp, now: Timestamp) -> Option<Timestamp> {
     LOOKS
@@ -162,7 +165,7 @@ async fn round(db: &DatabaseContext, profile: &str, name: &str) -> Result<(), St
                 // The account answered a moment ago, so perhaps only this document
                 // fails. The next round starts with the others.
                 if Problem::of(&failure).is_some_and(|problem| problem.kind == PostmanProblemKind::NoAnswer) {
-                    save(db, channel.id, id, &remote, None, again()).await?;
+                    save(db, channel.id, id, &remote, None, again(settled.to_jiff())).await?;
                 }
                 return Err(provider_failed(failure));
             }
@@ -175,15 +178,18 @@ async fn round(db: &DatabaseContext, profile: &str, name: &str) -> Result<(), St
         }
         let due = match told {
             Some(_) => next_look(settled.to_jiff(), Timestamp::now()),
-            None => again(),
+            None => again(settled.to_jiff()),
         };
         save(db, channel.id, id, &remote, told.as_deref(), due).await?;
     }
     Ok(())
 }
 
-fn again() -> Option<Timestamp> {
-    Timestamp::now().checked_add(AGAIN).ok()
+fn again(settled: Timestamp) -> Option<Timestamp> {
+    let now = Timestamp::now();
+    (now.duration_since(settled) < WEEK)
+        .then(|| now.checked_add(AGAIN).ok())
+        .flatten()
 }
 
 async fn save(
@@ -206,6 +212,85 @@ async fn save(
     .await
 }
 
+/// Where to ask about one received document.
+#[derive(sqlx::FromRow)]
+struct Receipt {
+    id: i64,
+    schema_id: i64,
+    profile: String,
+    channel: String,
+    protocol: String,
+    provider_document_id: String,
+    metadata: serde_json::Value,
+    settled_at: Option<jiff_sqlx::Timestamp>,
+}
+
+const RECEIPT: &str = "SELECT inbox.id, inbox.schema_id, s.name AS profile, c.name AS channel, c.protocol,
+                              inbox.provider_document_id, inbox.metadata, inbox.settled_at
+     FROM e_inbox inbox JOIN einvoicing_channels c ON c.id = inbox.channel_id JOIN schemas s ON s.id = inbox.schema_id";
+
+impl Receipt {
+    /// Other postmen never have a warning.
+    fn warns(&self) -> Result<bool, Status> {
+        let protocol = Protocol::parse(&self.protocol)?;
+        Ok(protocol.postman().capabilities().invoice_warnings)
+    }
+
+    /// Saves what the postman tells now. False: it could not tell it in time.
+    /// No connection to the database is held while it is asked.
+    async fn recheck(&self, db: &DatabaseContext) -> Result<bool, Status> {
+        if !self.warns()? {
+            return Ok(true);
+        }
+        // Boxed, or the writers below are nested too deep for the review that waits here.
+        let answer: BoxFuture<'_, Result<bool, Status>> = Box::pin(self.ask(db));
+        let asked = tokio::time::timeout(PATIENCE, answer)
+            .await
+            .unwrap_or(Ok(false));
+        if matches!(asked, Ok(true)) {
+            return Ok(true);
+        }
+        let code = asked.err().map(|error| error.code());
+        tracing::warn!(
+            id = self.id,
+            ?code,
+            "Could not ask for the warnings of a received invoice for a person"
+        );
+        Ok(false)
+    }
+
+    /// False: the postman answered without telling the warnings, or has just got
+    /// the invoice and may still find some.
+    async fn ask(&self, db: &DatabaseContext) -> Result<bool, Status> {
+        let (schema, channel) = service::load_channel(db, &self.profile, &self.channel).await?;
+        let (provider, _) = authenticate(db, &self.profile, schema, &channel).await?;
+        let Some(told) = provider
+            .invoice_warnings(&self.provider_document_id)
+            .await
+            .map_err(provider_failed)?
+        else {
+            return Ok(false);
+        };
+        let checking = received::receipt_time(&self.metadata)
+            .is_some_and(|at| Timestamp::now().duration_since(at) < CHECKING);
+        if checking && told.is_empty() {
+            return Ok(false);
+        }
+        let settled = self.settled_at.map(|at| at.to_jiff());
+        let due = settled.and_then(|at| next_look(at, Timestamp::now()));
+        let remote = &self.provider_document_id;
+        save(db, channel.id, self.id, remote, Some(&told), due).await?;
+        Ok(true)
+    }
+}
+
+/// Nobody can say whether something is wrong with the account of the supplier.
+pub(in crate::modules::einvoicing) fn unchecked() -> RecordWarning {
+    RecordWarning {
+        kind: Some(record_warning::Kind::UncheckedWarnings(UncheckedWarnings {})),
+    }
+}
+
 /// Right before a person takes a received document into their own tables. A
 /// postman that does not answer in time holds nobody up, but is reported.
 pub(in crate::modules::einvoicing) async fn recheck(
@@ -216,85 +301,57 @@ pub(in crate::modules::einvoicing) async fn recheck(
 ) -> Result<Vec<RecordWarning>, Status> {
     let receipts = {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        let receipts = sqlx::query_as::<_, (i64, String, String, String, String, serde_json::Value)>(
-            "SELECT inbox.schema_id, s.name, c.name, c.protocol, inbox.provider_document_id, inbox.metadata
-             FROM xml_imports kept
-             JOIN e_inbox inbox ON inbox.schema_id = kept.schema_id AND inbox.import_id = kept.id
-             JOIN einvoicing_channels c ON c.id = inbox.channel_id
-             JOIN schemas s ON s.id = inbox.schema_id
+        let receipts = sqlx::query_as::<_, Receipt>(sqlx::AssertSqlSafe(format!(
+            "{RECEIPT} JOIN xml_imports kept ON kept.schema_id = inbox.schema_id AND kept.id = inbox.import_id
              WHERE kept.table_id = $1 AND kept.record_id = $2",
-        )
+        )))
         .bind(table)
         .bind(record)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::database)?;
-        let Some(&(schema, ..)) = receipts.first() else {
+        let Some(first) = receipts.first() else {
             return Ok(Vec::new());
         };
-        if !received::inbox_readable(&mut connection, role, schema).await? {
+        if !received::inbox_readable(&mut connection, role, first.schema_id).await? {
             return Ok(Vec::new());
         }
         receipts
     };
-    for (_, profile, name, protocol, remote, metadata) in receipts {
-        if !Protocol::parse(&protocol)?
-            .postman()
-            .capabilities()
-            .invoice_warnings
-        {
-            continue;
-        }
-        let checking = received::receipt_time(&metadata)
-            .is_some_and(|at| Timestamp::now().duration_since(at) < CHECKING);
-        // Boxed, or the writers below are nested too deep for the review that waits here.
-        let answer: BoxFuture<'_, Result<bool, Status>> =
-            Box::pin(ask(db, &profile, &name, &remote, checking));
-        let asked = tokio::time::timeout(PATIENCE, answer)
-            .await
-            .unwrap_or(Ok(false));
-        if !matches!(asked, Ok(true)) {
-            let code = asked.err().map(|error| error.code());
-            tracing::warn!(
-                record,
-                ?code,
-                "Could not ask for the warnings of an invoice before it is taken over"
-            );
-            let kind = record_warning::Kind::UncheckedWarnings(UncheckedWarnings {});
-            return Ok(vec![RecordWarning { kind: Some(kind) }]);
+    for receipt in receipts {
+        if !receipt.recheck(db).await? {
+            return Ok(vec![unchecked()]);
         }
     }
     Ok(Vec::new())
 }
 
-/// False: the postman answered without telling the warnings, or has just got
-/// the invoice and may still find some.
-async fn ask(
+/// The same for one document of the inbox, before a person approves it. It
+/// needs neither a record in the received tables nor a connection for it. When
+/// no answer comes in time, the background asks again soon, also after a
+/// restart. False: nobody could tell the warnings now.
+pub(in crate::modules::einvoicing) async fn recheck_document(
     db: &DatabaseContext,
-    profile: &str,
-    name: &str,
-    remote: &str,
-    checking: bool,
+    id: i64,
 ) -> Result<bool, Status> {
-    let (schema, channel) = service::load_channel(db, profile, name).await?;
-    let (provider, _) = authenticate(db, profile, schema, &channel).await?;
-    let Some(told) = provider
-        .invoice_warnings(remote)
-        .await
-        .map_err(provider_failed)?
-    else {
-        return Ok(false);
+    let receipt = sqlx::query_as::<_, Receipt>(sqlx::AssertSqlSafe(format!(
+        "{RECEIPT} WHERE inbox.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(db.pool())
+    .await
+    .map_err(crate::error::database)?;
+    let Some(receipt) = receipt else {
+        return Ok(true);
     };
-    if checking && told.is_empty() {
-        return Ok(false);
+    if receipt.warns()? {
+        sqlx::query("UPDATE e_inbox SET warnings_due = CURRENT_TIMESTAMP WHERE id = $1")
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .map_err(crate::error::database)?;
     }
-    write_transaction::retry(|| async {
-        let mut tx = write_transaction::begin(db).await?;
-        storage::add_warnings(&mut tx, channel.id, remote, &told).await?;
-        write_transaction::commit(tx, None).await
-    })
-    .await?;
-    Ok(true)
+    receipt.recheck(db).await
 }
 
 #[test]
