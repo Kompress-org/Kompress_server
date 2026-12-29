@@ -9,7 +9,7 @@ use crate::tables_data::operations::row_batch::RowBatch;
 use checklist::{Created, Known, OpenRows, Person, Refusals};
 use common::proto::kompress::table_definition as td;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Rows = BTreeMap<(i64, i64), Known>;
 
@@ -28,12 +28,13 @@ async fn open(f: &Fixture, source: i64, lines: &[i64]) -> OpenRows {
     let mut open = lines
         .iter()
         .map(|line| (each, *line))
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     open.insert((documents, source));
     OpenRows {
         source: (documents, source),
         open,
         doubts: BTreeMap::new(),
+        packed: BTreeSet::new(),
     }
 }
 
@@ -476,4 +477,308 @@ async fn nobody_guesses_between_two_connections_or_two_years(pool: PgPool) {
             .code(),
         Code::FailedPrecondition
     );
+}
+
+/// The id of a column by its name.
+async fn column_of(f: &Fixture, table: i64, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = $2",
+    )
+    .bind(table)
+    .bind(name)
+    .fetch_one(&f.api.db)
+    .await
+    .unwrap()
+}
+
+/// The values of the newest record.
+async fn newest(f: &Fixture, name: &str) -> (i64, std::collections::HashMap<String, String>) {
+    let row = f.records(id_of(f, name).await, 1).await[0].id;
+    let written = api::Written {
+        table: Some(api::Table {
+            name: name.into(),
+            ..Default::default()
+        }),
+        row,
+        ..Default::default()
+    };
+    (row, preset::stored_row(f, &written).await)
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_box_waits_until_a_person_told_what_is_in_it(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let each = table(&f, "review_lines").await;
+    let boxes = async |codes: &[&str], packed: usize| {
+        let (source, lines) = document(&f, codes).await;
+        let mut rows = open(&f, source, &lines).await;
+        rows.packed.insert((each, lines[packed]));
+        (rows, lines)
+    };
+    let waits = |known: &Rows, line: i64| {
+        assert!(
+            doubt(known, (each, line))
+                .unwrap()
+                .contains("nobody has told pieces")
+        );
+        // One piece is only a suggestion, so the count stays empty too.
+        let values = known[&(each, line)].values.values().next().unwrap();
+        assert!(!values.contains_key("Quantity") && values["Rate"] == "1.13");
+    };
+    let (rows, lines) = boxes(&["A", "B"], 0).await;
+    let known = look(&f, &rows).await.unwrap();
+    waits(&known, lines[0]);
+    assert_eq!(doubt(&known, (each, lines[1])), None);
+    assert!(
+        known[&(each, lines[1])]
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("New goods")
+    );
+    assert_eq!(
+        created(&f, &rows).await,
+        [
+            "review_firms",
+            "review_items",
+            "review_cards",
+            "review_receipts"
+        ]
+    );
+    // The program remembers the goods it made, but not what nobody chose.
+    let (_, memory) = newest(&f, "review_memory").await;
+    assert_eq!(memory["Code"], "B");
+    assert_eq!(
+        memory.get("Pieces").map(String::as_str).unwrap_or_default(),
+        ""
+    );
+    let (rows, lines) = boxes(&["B"], 0).await;
+    waits(&look(&f, &rows).await.unwrap(), lines[0]);
+    assert!(created(&f, &rows).await.is_empty());
+
+    // A person tells it once, in the review.
+    let mut review = f.invoice("380", "B").await;
+    review.answers[0].inputs = [("pieces".into(), Cell::Decimal(dec!(96)).to_proto())].into();
+    let shown = f.preview(&review).await.unwrap();
+    f.allow(&review, &shown).await.unwrap();
+    let (rows, lines) = boxes(&["B"], 0).await;
+    assert_eq!(
+        doubt(&look(&f, &rows).await.unwrap(), (each, lines[0])),
+        None
+    );
+    assert_eq!(
+        created(&f, &rows).await,
+        ["review_cards", "review_receipts"]
+    );
+    let (receipt, values) = newest(&f, "review_receipts").await;
+    assert_eq!(values["Quantity"], "480");
+
+    // The same is known when both are compared, and otherwise nothing is claimed.
+    let receipts = id_of(&f, "review_receipts").await;
+    let line = column_of(&f, receipts, "Line").await;
+    let measures = [(column_of(&f, each, "Quantity").await, Measure::Quantity)].into();
+    let preferences = load_user_table_preferences(&f.api.db, f.actor)
+        .await
+        .unwrap();
+    let person = Person {
+        role: "accountant",
+        actor: f.actor,
+        preferences: &preferences,
+    };
+    let compare = async |source: (i64, i64), row: i64, record: i64| {
+        let linked = LinkedRow {
+            row: (each, row),
+            links: vec![(line, receipts, record)],
+        };
+        let mut tx = f.api.db.begin().await.unwrap();
+        let packed = [(each, row)].into();
+        let found = held(&mut tx, &person, source, &measures, &packed, &[linked]).await;
+        found.unwrap().remove(&(each, row))
+    };
+    let same = compare(rows.source, lines[0], receipt).await.unwrap();
+    assert_eq!(
+        (
+            same[0].same,
+            same[0].on_source.as_str(),
+            same[0].in_records.as_str()
+        ),
+        (true, "5", "5")
+    );
+    // Its supplier is not known, so nobody can know what was told about the box.
+    let cells = [("Type", text("380")), ("Tax", text("999"))];
+    let stranger = f.insert("global", "review_documents", &cells).await;
+    let cells = [
+        ("Document", link(stranger)),
+        ("Code", text("B")),
+        ("Quantity", Cell::Decimal(dec!(1))),
+    ];
+    let row = f.insert("global", "review_lines", &cells).await;
+    let cells = [("Quantity", Cell::Decimal(dec!(96))), ("Line", link(row))];
+    let record = f.insert(YEAR, "review_receipts", &cells).await;
+    assert!(
+        compare((rows.source.0, stranger), row, record)
+            .await
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_date_outside_every_year_is_left_to_the_person(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    fixture::years(&f.api.db, &[(YEAR, "2026-01-01")]).await;
+    let cells = [
+        ("Type", text("380")),
+        ("Tax", text("123")),
+        ("Delivered", Cell::Temporal("2027-01-05".into())),
+    ];
+    let source = f.insert("global", "review_documents", &cells).await;
+    let mut lines = Vec::new();
+    for code in ["A", "B"] {
+        let cells = [
+            ("Document", link(source)),
+            ("Code", text(code)),
+            ("Quantity", Cell::Decimal(dec!(1))),
+        ];
+        lines.push(f.insert("global", "review_lines", &cells).await);
+    }
+    let rows = open(&f, source, &lines).await;
+    let known = look(&f, &rows).await.unwrap();
+    let each = table(&f, "review_lines").await;
+    for line in &lines {
+        let reason = doubt(&known, (each, *line)).unwrap();
+        assert!(
+            reason.contains("2027-01-05") && reason.contains("outside this year"),
+            "{reason}"
+        );
+        // By hand it can still be created, with everything that is known.
+        assert!(
+            !known[&(each, *line)]
+                .values
+                .values()
+                .next()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(created(&f, &rows).await.is_empty());
+
+    // As soon as a person links something here, the year is decided.
+    f.insert(YEAR, "review_receipts", &[("Line", link(lines[0]))])
+        .await;
+    let rows = open(&f, source, &lines[1..]).await;
+    assert_eq!(
+        doubt(&look(&f, &rows).await.unwrap(), (each, lines[1])),
+        None
+    );
+    assert_eq!(created(&f, &rows).await.len(), 4);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn goods_that_may_be_there_already_are_left_to_the_person(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let each = table(&f, "review_lines").await;
+    // Entered by hand, so nobody chose it for this supplier yet.
+    f.insert(YEAR, "review_items", &[("Label", text("A"))])
+        .await;
+    let (source, lines) = document(&f, &["A", "B"]).await;
+    let rows = open(&f, source, &lines).await;
+    let known = look(&f, &rows).await.unwrap();
+    assert!(
+        doubt(&known, (each, lines[0]))
+            .unwrap()
+            .contains("there already as A")
+    );
+    assert_eq!(doubt(&known, (each, lines[1])), None);
+    created(&f, &rows).await;
+
+    // The goods are remembered now. Somebody took them on a card without a supplier.
+    let (item, _) = newest(&f, "review_items").await;
+    let card = f
+        .insert(
+            YEAR,
+            "review_cards",
+            &[("Item", link(item)), ("Number", text("77"))],
+        )
+        .await;
+    let delivery = [("Card", link(card)), ("Quantity", Cell::Decimal(dec!(10)))];
+    f.insert(YEAR, "review_receipts", &delivery).await;
+    let (source, lines) = document(&f, &["B"]).await;
+    let rows = open(&f, source, &lines).await;
+    let known = look(&f, &rows).await.unwrap();
+    assert!(
+        doubt(&known, (each, lines[0]))
+            .unwrap()
+            .contains("review_receipts")
+    );
+    assert!(created(&f, &rows).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_supplier_without_a_number_is_new_only_when_nobody_has_the_name(pool: PgPool) {
+    let f = with_companies(pool).await;
+    let known = company(&f, "", "").await;
+    sqlx::query("UPDATE company_directory SET name = 'Elektro Šťastný, s.r.o.' WHERE id = $1")
+        .bind(known)
+        .execute(&f.api.db)
+        .await
+        .unwrap();
+    // The connection takes the name of the company from this column.
+    let open_bill = async |name: &str| {
+        let source = f
+            .insert("global", "review_documents", &[("Type", text(name))])
+            .await;
+        open(&f, source, &[]).await
+    };
+    // The same name is no proof, so nobody is linked and nobody is created.
+    let rows = open_bill("ELEKTRO STASTNY  spol. s r. o.").await;
+    let looked = look(&f, &rows).await.unwrap();
+    assert!(
+        doubt(&looked, rows.source)
+            .unwrap()
+            .starts_with("Elektro Šťastný, s.r.o. is already")
+    );
+    assert!(created(&f, &rows).await.is_empty());
+
+    // Nobody of that name is there. The next document finds the new company.
+    let rows = open_bill("Elektro Šťastná s.r.o.").await;
+    let looked = look(&f, &rows).await.unwrap();
+    let new = &looked[&rows.source];
+    assert_eq!(new.doubt, None);
+    assert!(new.notice.as_ref().unwrap().contains("no number"));
+    assert_eq!(
+        created(&f, &rows).await,
+        ["company_directory", "review_bills"]
+    );
+    let rows = open_bill("elektro šťastná").await;
+    assert!(doubt(&look(&f, &rows).await.unwrap(), rows.source).is_some());
+    assert!(created(&f, &rows).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_second_refusal_for_the_same_reason_is_enough(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    with_entries(&f).await;
+    keep_only(&f, "entries").await;
+    f.insert(YEAR, "review_entries", &[("Code", text("A"))])
+        .await;
+    let (source, lines) = document(&f, &["B", "A", "A", "A", "A"]).await;
+    let rows = open(&f, source, &lines).await;
+    let mut refusals = Refusals::default();
+    let mut refused = Vec::new();
+    let records = loop {
+        match create(&f, &rows, &refusals).await.unwrap() {
+            Created::Records(records) => break records,
+            Created::Refused(next) => refusals = next,
+        }
+        refused.push(refusals.rows.len());
+    };
+    // One, and then all the others. Each of them still says why.
+    assert_eq!(refused, [1, 4]);
+    assert_eq!(records.len(), 1);
+    assert!(refusals.rows.values().all(|reason| !reason.is_empty()));
 }

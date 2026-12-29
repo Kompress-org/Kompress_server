@@ -266,7 +266,7 @@ impl Eval<'_, '_> {
             Choice::Create
         };
         if !scope.definition.follow && group.link_back.is_some() {
-            let open = self.fitting(group).await?;
+            let open = self.fitting(group, false).await?;
             // The goods may already be in one of these. Only the person knows.
             if choice == Choice::Unspecified && effective == Choice::Create && !open.is_empty() {
                 main.needs_choice = true;
@@ -282,7 +282,8 @@ impl Eval<'_, '_> {
 
     // A mapped link is either a selected row (item, supplier) or the
     // result of the preceding link tests (cards for that item and supplier).
-    async fn fitting(&mut self, group: &api::Group) -> Result<Vec<i64>> {
+    // Loose: a card that names only one of them, and not another one, fits too.
+    pub(super) async fn fitting(&mut self, group: &api::Group, loose: bool) -> Result<Vec<i64>> {
         let mut choices: HashMap<String, Vec<Cell>> = self
             .rows
             .iter()
@@ -291,7 +292,7 @@ impl Eval<'_, '_> {
             .collect();
         for t in &group.targets {
             let main = t.key == group.main;
-            let mut filter = Filter::default();
+            let mut filter = Filter { loose, ..Filter::default() };
             for pair in &t.pairs {
                 if let Some(api::value::Kind::Row(key)) = &need(&pair.value)?.kind {
                     let Some(ids) = choices.get(key) else {

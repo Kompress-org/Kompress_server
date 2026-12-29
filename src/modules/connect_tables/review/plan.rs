@@ -481,10 +481,14 @@ impl Plan {
             if let Some(q) = eval.questions.iter().find(|q| q.key == input.ask) {
                 let column = relation.column(need(&input.column)?.id)?;
                 let value = fit(super::evaluate::input(need(&q.value)?, Some(column))?, column)?;
-                if !value.is_empty() && (eval.answer.inputs.contains_key(&input.ask)
-                    || eval.defaults.get(&input.ask).is_some_and(|v| !v.is_empty()))
-                {
+                let chosen = eval.answer.inputs.contains_key(&input.ask)
+                    || eval.defaults.get(&input.ask).is_some_and(|v| !v.is_empty());
+                if !value.is_empty() && chosen {
                     memory.inputs.insert(input.ask.clone(), value.clone());
+                }
+                // Nobody saw what the connection only suggests, so it is no choice of a person.
+                if self.keep_found && !chosen {
+                    continue;
                 }
                 values.insert(column.id, value);
             }

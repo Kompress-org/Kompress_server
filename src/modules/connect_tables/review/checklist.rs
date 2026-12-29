@@ -39,6 +39,9 @@ pub(crate) struct OpenRows {
     pub source: (i64, i64),
     pub open: BTreeSet<(i64, i64)>,
     pub doubts: BTreeMap<(i64, i64), String>,
+    /// Rows with a count that is not one of single pieces. What is in a package
+    /// only a person knows.
+    pub packed: BTreeSet<(i64, i64)>,
 }
 
 /// What is known about one open row.
@@ -57,6 +60,8 @@ pub(crate) struct Known {
 #[derive(Clone, Default)]
 pub(crate) struct Refusals {
     places: BTreeMap<String, BTreeMap<Place, String>>,
+    /// Connections whose remembered choices can not be saved now.
+    forget: BTreeSet<String>,
     /// The same reasons by table and row.
     pub rows: BTreeMap<(i64, i64), String>,
 }
@@ -149,7 +154,11 @@ async fn takers(
         let year = taker.doc.summary.other_year.as_ref();
         let whole = match (taker.doc.check_owner(), year) {
             (Err(error), _) => Some(doubtful(error)?),
-            (_, Some(year)) if !year.profile.is_empty() => Some(crate::i18n::text_args(
+            (_, Some(year)) if year.profile.is_empty() => Some(crate::i18n::text_args(
+                "server-checklist-no-year",
+                &[("date", year.date.clone())],
+            )),
+            (_, Some(year)) => Some(crate::i18n::text_args(
                 "server-checklist-other-year",
                 &[
                     ("date", year.date.clone()),
@@ -184,7 +193,9 @@ pub(crate) async fn look(
         let wanted = Wanted {
             open: &rows.open,
             doubts: &taker.doubts,
+            packed: &rows.packed,
             refused: &BTreeMap::new(),
+            forget: false,
         };
         let certain = Plan::certain(&mut store, &taker.scope, &root, &taker.doc, &wanted).await?;
         for verdict in certain.verdicts {
@@ -233,12 +244,14 @@ pub(crate) async fn create(
         let wanted = Wanted {
             open: &rows.open,
             doubts: &taker.doubts,
+            packed: &rows.packed,
             refused: refusals.places.get(name).unwrap_or(&nothing),
+            forget: refusals.forget.contains(name),
         };
         let mut store = person.store(batch.connection())?;
         let certain = Plan::certain(&mut store, &taker.scope, &root, &taker.doc, &wanted).await?;
         let mut relations = store.into_relations();
-        if certain.plan.edits.is_empty() && certain.plan.left_out.is_empty() {
+        if certain.plan.edits.is_empty() {
             continue;
         }
         let written = certain.plan.written.clone();
@@ -270,27 +283,39 @@ pub(crate) async fn create(
             }
             Err(error) => error,
         };
-        let place = certain
-            .places
-            .get(written.load(Ordering::Relaxed))
-            .cloned()
-            .flatten();
+        let written = written.load(Ordering::Relaxed);
+        let place = certain.places.get(written);
         let Some(place) = place.filter(|_| !is_retryable_transaction_failure(&error)) else {
             return Err(error);
         };
         let reason = doubtful(error)?;
+        let mut refusals = refusals.clone();
+        let Some(place) = place else {
+            // Only a help for the next time, so everything else is written without it.
+            refusals.forget.insert(name.clone());
+            return Ok(Created::Refused(refusals));
+        };
         let group = definition.groups.iter().find(|group| group.key == place.0);
         let table = match group.and_then(|group| group.each.as_ref()) {
             Some(each) => need(&each.table)?.id,
             None => rows.source.0,
         };
-        let mut refusals = refusals.clone();
-        refusals.rows.insert((table, place.1), reason.clone());
-        refusals
+        let known = refusals.places.entry(name.clone()).or_default();
+        // The table says the same about the second row, such as that the month is
+        // closed, so nobody has to wait until it said it about each of them.
+        let again = known
+            .iter()
+            .any(|(other, told)| other.0 == place.0 && *told == reason);
+        let rest = certain
             .places
-            .entry(name.clone())
-            .or_default()
-            .insert(place, reason);
+            .iter()
+            .skip(written)
+            .flatten()
+            .filter(|other| again && other.0 == place.0);
+        for place in rest.chain([place]) {
+            known.insert(place.clone(), reason.clone());
+            refusals.rows.insert((table, place.1), reason.clone());
+        }
         return Ok(Created::Refused(refusals));
     }
     Ok(Created::Records(records))

@@ -17,6 +17,9 @@ use sqlx::{Arguments, AssertSqlSafe, PgConnection, Row, postgres::PgArguments};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+/// The legal form at the end of a name, as `company_search_fold` writes it.
+const LEGAL_FORM: &str = " (spol s ?r ?o|s ?r ?o|a ?s|k ?s|v ?o ?s|j ?s ?a|s ?a|s ?e|o ?z|n ?o|gmbh( co kg)?|ag|kg|ohg|ug|kft|bt|zrt|nyrt|rt|sp z ?o ?o|d ?o ?o|ltd|llc|inc|plc|srl|spa|sarl|bv|nv)$";
+
 #[derive(Clone, Debug)]
 pub(super) struct Record {
     pub table: i64,
@@ -79,6 +82,8 @@ pub(super) struct Filter {
     pub empty: Option<i64>,
     pub include_retired: bool,
     pub page: Option<(i64, usize)>,
+    /// An empty column fits too, as long as another one of the tests fits.
+    pub loose: bool,
 }
 
 impl Filter {
@@ -114,6 +119,7 @@ impl Filter {
             args.add(self.ids).map_err(crate::error::internal)?;
             sql.push_str(&format!(" AND r.id = ANY(${})", args.len()));
         }
+        let mut filled = vec![];
         for (id, values) in self.tests {
             let column = relation.column(id)?;
             let bound = BoundColumn {
@@ -128,6 +134,10 @@ impl Filter {
             }
             if params.is_empty() {
                 sql.push_str(" AND FALSE");
+            } else if self.loose {
+                let name = quote(&column.physical_name);
+                sql.push_str(&format!(" AND (r.{name} IS NULL OR r.{name} IN ({}))", params.join(", ")));
+                filled.push(format!("r.{name} IS NOT NULL"));
             } else {
                 sql.push_str(&format!(
                     " AND r.{} IN ({})",
@@ -135,6 +145,9 @@ impl Filter {
                     params.join(", ")
                 ));
             }
+        }
+        if !filled.is_empty() {
+            sql.push_str(&format!(" AND ({})", filled.join(" OR ")));
         }
         for id in self.filled {
             let column = relation.column(id)?;
@@ -199,6 +212,7 @@ struct QueryKey {
     empty: Option<i64>,
     include_retired: bool,
     page: Option<(i64, usize)>,
+    loose: bool,
 }
 
 pub(super) struct Store<'a> {
@@ -452,6 +466,7 @@ impl<'a> Store<'a> {
             empty: filter.empty,
             include_retired: filter.include_retired,
             page: filter.page,
+            loose: filter.loose,
         });
         if let Some(key) = &cache_key
             && let Some(hit) = self.query_cache.get(key)
@@ -636,6 +651,31 @@ impl<'a> Store<'a> {
             };
             Ok(rows.iter().map(|row| (row.id, name(row))).collect())
         })
+    }
+
+    /// A record with the same name as a new one would get. The name is the first
+    /// display column with a text. Capital letters, accents, spaces, signs and
+    /// the legal form of a company make no difference.
+    pub async fn namesake(&mut self, table: i64, values: &BTreeMap<i64, Cell>) -> Result<Option<String>> {
+        let relation = self.relation(table).await?;
+        let named = relation.display.iter()
+            .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name))
+            .find_map(|column| match values.get(&column.id) {
+                Some(Cell::Text(text)) if !text.trim().is_empty() => Some((column, text)),
+                _ => None,
+            });
+        let Some((column, name)) = named else {
+            return Ok(None);
+        };
+        let plain = |text: &str| format!(
+            "replace(regexp_replace(company_search_fold({text}), '{LEGAL_FORM}', ''), ' ', '')"
+        );
+        let field = format!("r.{}::TEXT", quote(&column.physical_name));
+        let sql = format!(
+            "SELECT {field} FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> '' ORDER BY r.id LIMIT 1",
+            relation.source.read_sql(), plain(&field), plain("$1::TEXT"), plain("$1::TEXT"),
+        );
+        sqlx::query_scalar(AssertSqlSafe(sql)).bind(name).fetch_optional(&mut *self.db).await.map_err(database)
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

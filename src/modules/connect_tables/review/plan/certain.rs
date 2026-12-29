@@ -19,8 +19,12 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
     pub open: &'a BTreeSet<(i64, i64)>,
     /// Of these, the ones a person has to do, with the reason.
     pub doubts: &'a BTreeMap<(i64, i64), String>,
+    /// Rows with a count that is not one of single pieces.
+    pub packed: &'a BTreeSet<(i64, i64)>,
     /// What a table refused when it was written, with the reason.
     pub refused: &'a BTreeMap<Place, String>,
+    /// The table of the remembered choices refused one.
+    pub forget: bool,
 }
 
 /// What is known about one open row.
@@ -67,9 +71,8 @@ fn label(target: &api::Target) -> &str {
     }
 }
 
-/// The rows of other groups that the rows of this one are made with.
-fn needs(group: &api::Group) -> BTreeSet<&str> {
-    let mut keys = BTreeSet::new();
+/// Every value the rows of this group are made with.
+fn values(group: &api::Group) -> Vec<&api::Value> {
     let mut values = Vec::new();
     for target in &group.targets {
         let remembered = target.remember.iter().flat_map(|remember| &remember.keys);
@@ -77,23 +80,26 @@ fn needs(group: &api::Group) -> BTreeSet<&str> {
         let pairs = target.pairs.iter().chain(found).chain(remembered);
         values.extend(pairs.filter_map(|pair| pair.value.as_ref()));
     }
-    while let Some(value) = values.pop() {
+    nested(values)
+}
+
+/// These values and all those inside of them.
+fn nested(mut pending: Vec<&api::Value>) -> Vec<&api::Value> {
+    let mut found = Vec::new();
+    while let Some(value) = pending.pop() {
+        found.push(value);
         let tests = match &value.kind {
-            Some(Kind::Row(key)) => {
-                keys.insert(key.as_str());
-                continue;
-            }
             Some(Kind::Multiply(op) | Kind::Divide(op)) => {
-                values.extend(op.left.as_deref());
-                values.extend(op.right.as_deref());
+                pending.extend(op.left.as_deref());
+                pending.extend(op.right.as_deref());
                 continue;
             }
             Some(Kind::First(list)) => {
-                values.extend(&list.values);
+                pending.extend(&list.values);
                 continue;
             }
             Some(Kind::Ask(ask)) => {
-                values.extend(ask.initial.as_deref());
+                pending.extend(ask.initial.as_deref());
                 continue;
             }
             Some(Kind::Lookup(lookup)) => &lookup.find,
@@ -102,10 +108,62 @@ fn needs(group: &api::Group) -> BTreeSet<&str> {
             _ => continue,
         };
         let pairs = tests.iter().flat_map(|test| &test.pairs);
-        values.extend(pairs.filter_map(|pair| pair.value.as_ref()));
+        pending.extend(pairs.filter_map(|pair| pair.value.as_ref()));
     }
-    keys.retain(|key| !group.targets.iter().any(|target| target.key == *key));
-    keys
+    found
+}
+
+/// The rows of other groups that the rows of this one are made with.
+fn needs(group: &api::Group) -> BTreeSet<&str> {
+    let rows = values(group)
+        .into_iter()
+        .filter_map(|value| match &value.kind {
+            Some(Kind::Row(key)) => Some(key.as_str()),
+            _ => None,
+        });
+    rows.filter(|key| !group.targets.iter().any(|target| target.key == *key))
+        .collect()
+}
+
+/// The questions about a number something is counted with, such as the pieces
+/// in a package, for which the connection only suggests a fixed one.
+fn suggested(group: &api::Group) -> BTreeSet<&str> {
+    let operands = values(group)
+        .into_iter()
+        .filter_map(|value| match &value.kind {
+            Some(Kind::Multiply(op) | Kind::Divide(op)) => {
+                Some([op.left.as_deref(), op.right.as_deref()])
+            }
+            _ => None,
+        });
+    let asked = operands
+        .flatten()
+        .flatten()
+        .filter_map(|value| match &value.kind {
+            Some(Kind::Ask(ask)) => Some(&**ask),
+            _ => None,
+        });
+    let fixed = |ask: &&api::Ask| {
+        nested(ask.initial.as_deref().into_iter().collect())
+            .iter()
+            .any(|value| matches!(value.kind, Some(Kind::Fixed(_))))
+    };
+    asked
+        .filter(|ask| fixed(ask))
+        .map(|ask| ask.key.as_str())
+        .collect()
+}
+
+/// The document itself says it. A fixed value and the next number say nothing
+/// about whether two rows are the same.
+fn told(pair: &api::Pair) -> bool {
+    let told = |value: &&api::Value| {
+        matches!(
+            value.kind,
+            Some(Kind::Source(_) | Kind::Child(_) | Kind::Reduced(_) | Kind::Share(_))
+        )
+    };
+    nested(pair.value.iter().collect()).iter().any(told)
 }
 
 /// Numbers are written with spaces, dots and leading zeros or without them.
@@ -157,7 +215,6 @@ impl Mark {
 #[derive(Default)]
 struct Tried {
     rows: HashMap<String, Cell>,
-    left_out: bool,
     doubt: Option<String>,
     notice: Option<String>,
     values: BTreeMap<String, String>,
@@ -170,6 +227,8 @@ struct Look<'a> {
     source: &'a Record,
     /// What the earlier groups supply.
     earlier: &'a HashMap<String, Cell>,
+    /// Its count is not one of single pieces.
+    packed: bool,
 }
 
 impl Look<'_> {
@@ -236,8 +295,9 @@ impl Look<'_> {
             plan.line(&mut eval, self.scope, self.group, &mut out, false)
                 .await?;
             if out.choice() == api::Choice::LeaveOut {
+                // Perhaps the person has just taken this back.
                 return Ok(Tried {
-                    left_out: true,
+                    doubt: Some(crate::i18n::text("server-checklist-left-out")),
                     ..Default::default()
                 });
             }
@@ -248,13 +308,26 @@ impl Look<'_> {
                 mark.undo(plan, numbers);
                 continue;
             }
+            let open = self.unanswered(&eval);
+            let problem = self.problem(&out, &eval.questions);
             let mut tried = Tried {
-                doubt: self.problem(&out, &eval.questions),
-                values: self.known(&out),
+                doubt: problem.or_else(|| {
+                    let (_, name) = open.first_key_value()?;
+                    Some(named("server-checklist-pieces", name))
+                }),
+                values: self.known(&out, &open),
                 ..Default::default()
             };
             if tried.doubt.is_none() {
                 (tried.doubt, tried.notice) = self.recognise(&mut eval, &out).await?;
+            }
+            if tried.doubt.is_none() {
+                tried.doubt = self.already_there(plan, &mut eval, &out, &create).await?;
+            }
+            if let Some(key) = create.first() {
+                let target = self.group.targets.iter().find(|target| target.key == *key);
+                let new = named("server-checklist-new", target.map_or("", label));
+                tried.notice = join(tried.notice, Some(new));
             }
             tried.rows = eval.rows;
             return Ok(tried);
@@ -276,14 +349,94 @@ impl Look<'_> {
             .line(&mut eval, self.scope, self.group, &mut out, false)
             .await
         {
-            Ok(()) => Ok(self.known(&out)),
+            Ok(()) => Ok(self.known(&out, &self.unanswered(&eval))),
             Err(error) => doubtful(error).map(|_| BTreeMap::new()),
         }
     }
 
+    /// The questions with a suggested number that no person answered for these
+    /// goods, with their names. One piece in a package is only a suggestion.
+    fn unanswered(&self, eval: &Eval<'_, '_>) -> BTreeMap<String, String> {
+        if !self.packed {
+            return BTreeMap::new();
+        }
+        let suggested = suggested(self.group);
+        let open = eval.questions.iter().filter(|question| {
+            suggested.contains(question.key.as_str())
+                && eval.defaults.get(&question.key).is_none_or(Cell::is_empty)
+        });
+        open.map(|question| {
+            let name = match question.label.as_str() {
+                "" => &question.key,
+                _ => &question.label,
+            };
+            (question.key.clone(), name.clone())
+        })
+        .collect()
+    }
+
+    /// The goods are new, but only for this supplier: the catalogue has a row
+    /// with the same name, or a card and a delivery that name no supplier.
+    async fn already_there(
+        &self,
+        plan: &Plan,
+        eval: &mut Eval<'_, '_>,
+        out: &api::ReviewRow,
+        create: &[String],
+    ) -> Result<Option<String>> {
+        let new = self
+            .group
+            .targets
+            .iter()
+            .filter(|target| create.contains(&target.key));
+        for target in new {
+            let id = eval.rows.get(&target.key).and_then(Cell::link_id);
+            let Some(edit) = id
+                .filter(|id| *id < 0)
+                .and_then(|id| plan.edits.get((-1 - id) as usize))
+            else {
+                continue;
+            };
+            let columns = target
+                .pairs
+                .iter()
+                .filter(|pair| told(pair))
+                .filter_map(|pair| Some(pair.column.as_ref()?.id))
+                .collect::<BTreeSet<_>>();
+            let same = edit
+                .values
+                .iter()
+                .filter(|(column, value)| columns.contains(column) && !value.is_empty())
+                .map(|(column, value)| (*column, value.clone()))
+                .collect();
+            if !usable(&same) {
+                continue;
+            }
+            let table = need(&target.table)?.id;
+            if let Some(row) = eval.store.rows(table, Filter::equal(&same)).await?.first() {
+                let name = eval.store.label(table, row.id).await?;
+                return Ok(Some(named("server-checklist-known", &name)));
+            }
+        }
+        if self.group.link_back.is_none() || out.choice() != api::Choice::Create {
+            return Ok(None);
+        }
+        let main = self
+            .group
+            .targets
+            .iter()
+            .find(|target| target.key == self.group.main);
+        let open = eval.fitting(self.group, true).await?;
+        Ok((!open.is_empty()).then(|| named("server-checklist-choose", main.map_or("", label))))
+    }
+
     /// Only what the connection reads for certain. A suggested number is not,
     /// and neither is a row that does not exist yet.
-    fn known(&self, out: &api::ReviewRow) -> BTreeMap<String, String> {
+    fn known(
+        &self,
+        out: &api::ReviewRow,
+        open: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
         let main = self
             .group
             .targets
@@ -296,17 +449,21 @@ impl Look<'_> {
         let (Some(main), Some(shown)) = (main, shown) else {
             return BTreeMap::new();
         };
-        let numbered = |id: i64| {
-            main.pairs.iter().any(|pair| {
-                pair.column.as_ref().is_some_and(|column| column.id == id)
-                    && matches!(pair.value.as_ref().and_then(|value| value.kind.as_ref()),
-                        Some(Kind::Ask(ask)) if ask.suggest_next)
-            })
+        let guessed = |id: i64| {
+            let of_column = main
+                .pairs
+                .iter()
+                .filter(|pair| pair.column.as_ref().is_some_and(|column| column.id == id));
+            nested(of_column.filter_map(|pair| pair.value.as_ref()).collect())
+                .iter()
+                .any(|value| {
+                    matches!(&value.kind, Some(Kind::Ask(ask)) if ask.suggest_next || open.contains_key(&ask.key))
+                })
         };
         let known = |cell: &api::Cell| {
             let column = cell.column.as_ref()?;
             let value = Cell::from_request(cell.after.clone()?, &column.name).ok()?;
-            (!value.is_empty() && !numbered(column.id))
+            (!value.is_empty() && !guessed(column.id))
                 .then(|| (column.name.clone(), value.to_string()))
         };
         shown.cells.iter().filter_map(known).collect()
@@ -367,8 +524,9 @@ impl Look<'_> {
     }
 
     /// A found row has to fit everything the document says about it, not only
-    /// one of its numbers. Without any number nobody can tell whether a new row
-    /// is really new. That does not stop the program, but a person has to know.
+    /// one of its numbers. Without any number a name never links anything by
+    /// itself, but one that is there already is not new for certain. An unknown
+    /// name is new, and a person has to know that.
     async fn recognise(
         &self,
         eval: &mut Eval<'_, '_>,
@@ -414,6 +572,18 @@ impl Look<'_> {
                     if !eval.store.rows(table, any).await?.is_empty() {
                         return Ok((Some(named("server-checklist-retired", label(target))), None));
                     }
+                }
+            }
+            if found.is_none() && !asked {
+                let mut told = Values::new();
+                for cell in &shown.cells {
+                    if let (Some(column), Some(value)) = (&cell.column, &cell.after) {
+                        let value = Cell::from_request(value.clone(), &column.name)?;
+                        told.insert(column.id, value);
+                    }
+                }
+                if let Some(name) = eval.store.namesake(table, &told).await? {
+                    return Ok((Some(named("server-checklist-namesake", &name)), None));
                 }
             }
             if found.is_none() && !asked && notice.is_none() {
@@ -466,6 +636,14 @@ async fn forbidden(
         }
     }
     Ok(None)
+}
+
+/// Two sentences, each on a line of its own.
+fn join(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}\n{second}")),
+        (first, second) => first.or(second),
+    }
 }
 
 /// Why a row has to wait for one of another group.
@@ -524,6 +702,7 @@ async fn pass(
                 path: &path,
                 source,
                 earlier: &earlier,
+                packed: wanted.packed.contains(&row),
             };
             if state == api::RowState::Linked && group.each.is_none() {
                 let linked = match doc.linked_main(store, group).await? {
@@ -593,12 +772,12 @@ async fn pass(
                     notice = tried.notice.take();
                 } else {
                     // Told once, with the first row that brings the new supplier.
-                    if !needed.is_empty() && tried.notice.is_none() {
-                        tried.notice = notice.take();
+                    if !needed.is_empty() {
+                        tried.notice = join(notice.take(), tried.notice);
                     }
                     used.extend(&needed);
                 }
-                if group.each.is_none() && !tried.left_out {
+                if group.each.is_none() {
                     earlier = tried.rows;
                 }
             }
@@ -613,7 +792,8 @@ async fn pass(
             }
         }
     }
-    for edit in plan.changed_memories() {
+    let remembered = plan.changed_memories();
+    for edit in remembered.into_iter().filter(|_| !wanted.forget) {
         // Changing what was remembered is a help for the next time, not a part of this document.
         if edit.row.is_none() || permitted(store, &mut rights, edit.table.id, false).await? {
             plan.edits.push(edit);

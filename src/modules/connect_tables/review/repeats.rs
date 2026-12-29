@@ -17,7 +17,7 @@ use common::iso_money::money_text;
 use common::money::MoneyRounding;
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, types::Json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A number of a source row that a column of another table can repeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -203,12 +203,15 @@ impl Reader<'_> {
 
     /// What one of the source is in the table, such as 12 pieces for a box. A
     /// remembered number of pieces comes before the one the connection suggests.
+    /// None: nobody can know it, because the supplier it is remembered for is
+    /// not found, or because no person told what is in the package.
     async fn factor(
         &mut self,
         (index, definition): (usize, &api::Connection),
         group: &api::Group,
         repeat: &Repeat<'_>,
         row: (i64, i64),
+        packed: bool,
     ) -> Result<Option<Decimal>> {
         if repeat.factors.is_empty() {
             return Ok(Some(Decimal::ONE));
@@ -250,7 +253,14 @@ impl Reader<'_> {
             .iter()
             .filter_map(|target| target.remember.as_ref())
         {
-            eval.remember(remember).await?;
+            let memory = eval.remember(remember).await?;
+            if !remember.inputs.is_empty() && memory.keys.values().any(Cell::is_empty) {
+                return Ok(None);
+            }
+        }
+        let suggested = |value: &&api::Value| matches!(&value.kind, Some(Kind::Ask(ask)) if eval.defaults.get(&ask.key).is_none_or(Cell::is_empty));
+        if packed && repeat.factors.iter().any(suggested) {
+            return Ok(None);
         }
         let mut factor = Decimal::ONE;
         for value in &repeat.factors {
@@ -272,6 +282,7 @@ impl Reader<'_> {
         &mut self,
         measure: Measure,
         row: &LinkedRow,
+        packed: bool,
         fillings: &[(usize, &api::Connection, &api::Group, Vec<Repeat<'_>>)],
     ) -> Result<Option<Held>> {
         let Some(source) = self.store.get_by_id(row.row.0, row.row.1, true).await? else {
@@ -306,14 +317,16 @@ impl Reader<'_> {
             let Some((value, money)) = number(record.cells.get(&repeat.column)) else {
                 return Ok(None);
             };
-            if money
-                .is_some_and(|money| like.is_none_or(|like| like.currency().iso_alpha_code != money.currency().iso_alpha_code))
-                || money.is_none() && like.is_some() && !value.is_zero()
+            if money.is_some_and(|money| {
+                like.is_none_or(|like| {
+                    like.currency().iso_alpha_code != money.currency().iso_alpha_code
+                })
+            }) || money.is_none() && like.is_some() && !value.is_zero()
             {
                 return Ok(None);
             }
             let Some(factor) = self
-                .factor((*index, *definition), group, repeat, row.row)
+                .factor((*index, *definition), group, repeat, row.row, packed)
                 .await?
             else {
                 return Ok(None);
@@ -338,12 +351,14 @@ impl Reader<'_> {
 }
 
 /// For each row whose records can all be compared, what they hold together.
-/// `measures` says which columns of the source hold which number.
+/// `measures` says which columns of the source hold which number, and `packed`
+/// which rows are not counted in single pieces.
 pub(crate) async fn held(
     db: &mut PgConnection,
     person: &Person<'_>,
     source: (i64, i64),
     measures: &BTreeMap<i64, Measure>,
+    packed: &BTreeSet<(i64, i64)>,
     rows: &[LinkedRow],
 ) -> Result<BTreeMap<(i64, i64), Vec<Held>>> {
     let mut found = BTreeMap::new();
@@ -397,7 +412,8 @@ pub(crate) async fn held(
             continue;
         };
         for measure in [Measure::Quantity, Measure::Amount, Measure::Tax] {
-            match reader.compare(measure, row, &fillings).await {
+            let packed = packed.contains(&row.row);
+            match reader.compare(measure, row, packed, &fillings).await {
                 Ok(Some(held)) => found.entry(row.row).or_insert_with(Vec::new).push(held),
                 Ok(None) => {}
                 Err(error) => {
