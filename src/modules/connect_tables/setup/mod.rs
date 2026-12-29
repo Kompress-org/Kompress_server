@@ -1,4 +1,5 @@
 pub(super) mod blueprint;
+pub(super) mod button;
 mod catalog;
 mod provision;
 mod references;

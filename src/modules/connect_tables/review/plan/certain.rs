@@ -104,7 +104,7 @@ fn label(target: &api::Target) -> &str {
 }
 
 /// Every value the rows of this group are made with.
-pub(in crate::modules::connect_tables::review) fn values(group: &api::Group) -> Vec<&api::Value> {
+pub(in crate::modules::connect_tables) fn values(group: &api::Group) -> Vec<&api::Value> {
     let mut values = Vec::new();
     for target in &group.targets {
         let remembered = target.remember.iter().flat_map(|remember| &remember.keys);
