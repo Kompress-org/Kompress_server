@@ -22,13 +22,21 @@ When receiving stops because of the connection, a pause iPoštár asked for or a
 
 An invoice for another recipient stays in the inbox without being imported. An invoice sent by somebody else than its supplier is imported with a warning. If the mapping rejects the document, the reason appears in the inbox and XML import history. Receiving creates no journal entry.
 
+## Where invoice values go
+
+On **Received**, open the mapping editor. One mapping tells Kompress which columns to fill when you choose **Create** and which counts and amounts to compare. You can see examples from an invoice. If you manage tables, you can move a value to another column or leave it out.
+
+Saving applies the changes to every open year that has matching tables and columns. Kompress lists any years it skipped and tells you why. Existing records stay as they are.
+
+Some tables only fill in the form. You can open it even for a finished line. Counts and amounts appear as shown on the document, including on a credit note. You complete and save the record yourself.
+
 ## The checklist
 
 One line stands for the whole invoice, one for each VAT row and one for each line. A line is finished when a record links to it or when you marked it as **Not needed**.
 
 - A link counts because of what it points to: any link column of any table of a year whose target is `received_invoices`, `received_vat` or `received_lines`. Nobody has to use this page. A link you made by hand on the page of a record counts the same as one made here. A renamed column, a new column or a new table works at once. Shared tables do not count, and a kind of line that no table of the chosen year can link is not listed.
 - Links in every year count, and each says its year. A link in a table you may not read counts too, without saying where. A deleted record does not count, a retired one does.
-- The program never says that a record is in the wrong table. It tells a difference in count, amount or VAT only when a connection of the year fills the column from the invoice, and it compares without the sign. Several records of one line are added up.
+- The program never says that a record is in the wrong table. It tells a difference in count, amount or VAT only when a connection of the year fills the column from the invoice, and it compares without the sign. Several receipts for one line are added up. Kompress compares records from a table that only fills in forms when all links on the line use the same column in that table.
 - **Not needed** is remembered for everybody with the person and the time, and can be taken back. What was left out in the review of a connection counts the same.
 - Without a connection for a type of document everything still works by hand: linking, **Not needed**, **Approve** and **Reject**.
 
@@ -45,7 +53,7 @@ One line stands for the whole invoice, one for each VAT row and one for each lin
 - A rejected document creates nothing by itself, also when somebody rejects it while the page is still open elsewhere. Approve it first, or create the records by hand.
 - When the total less the advance and with the rounding is not the amount left to pay, nobody but you knows which one is right. Everything of the document stays with you, and the items name both amounts. Once you entered or linked the record of the document itself, the rest is created as usual.
 - A bank account the postman warned about is written nowhere before a person approved an invoice of this supplier and confirmed the account. The new supplier and everything else is created, only the account stays empty, and the checklist says so before you click. A table that can not be without the account waits, together with what needs it. iPoštár warns only once about a new account, so the warning and the confirmation count for every invoice of the same supplier. An account that stayed empty is not filled in later, enter it yourself after you verified it.
-- A document of a type no connection takes, such as a credit note, creates nothing by itself. The form of a single record is still filled in by the connections for other types. On a credit note the counts and amounts stay empty, because only you know their sign in your tables.
+- A document of a type no connection takes, such as a credit note, creates nothing by itself. The form of a single record is still filled in by the connections for other types. For these connections the counts and amounts on a credit note stay empty, because only you know their sign in your tables.
 - When a connection can not be read, only this shortcut is missing. Everything else on the page works.
 - Two people who click at the same time get every record once.
 
