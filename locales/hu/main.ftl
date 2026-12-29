@@ -3665,6 +3665,7 @@ server-checklist-open = Még nyitott: { $count }. Fejezze be, vagy erősítse me
 server-checklist-decision = Válassza ki, hogy jóváhagyja vagy elutasítja a bizonylatot.
 server-checklist-item = Ez a tétel már nincs a bizonylaton. Frissítse az oldalt, és próbálja újra.
 server-checklist-connection = Ennek az évnek egyetlen kapcsolata sem veszi át ezt a bizonylatot. Kapcsolja hozzá a rekordokat, vagy hozza létre őket egyenként.
+server-checklist-off = Mindent egyszerre létrehozni most nem lehet. Hozza létre a rekordokat egyenként.
 server-checklist-tell = Ez a postás nem tud üzenetet továbbítani a szállítónak. Döntsön a szállító értesítése nélkül.
 server-checklist-told = A szállító már kapott olyan választ, amelyet ez nem követhet, vagy ez még nem biztos. Döntsön a szállító értesítése nélkül.
 server-checklist-account = Ez a számla már nem szerepel a bizonylaton. Frissítse az oldalt, és ellenőrizze újra.

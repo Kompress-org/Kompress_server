@@ -38,6 +38,10 @@ use tables::Field;
 pub(super) use create::{create, named};
 pub(super) use decision::decide;
 
+/// The owner switched "Create everything missing" off until it was tried on real
+/// invoices. Its tests go on. `true` offers it again.
+pub(super) const CREATES_EVERYTHING: bool = cfg!(test);
+
 /// The document a request names, in its profile and connection.
 struct Asked<'a> {
     schema: i64,
@@ -147,7 +151,7 @@ pub(super) async fn read(
     Ok(api::InvoiceChecklist {
         document: Some(document),
         items: checked.items.iter().map(|item| shown.item(item)).collect(),
-        can_create_missing: known.as_ref().is_some_and(certain),
+        can_create_missing: CREATES_EVERYTHING && known.as_ref().is_some_and(certain),
         unavailable: checked.unavailable.clone(),
     })
 }
@@ -343,8 +347,10 @@ impl Shown<'_> {
         let doubt = self.refused.get(&item.row).filter(|_| !item.done());
         // Only beside the reason that names it.
         let may_be = known.filter(|_| doubt.is_none()).and_then(|known| self.may_be(known));
-        let doubt =
-            doubt.or(known.and_then(|known| known.doubt.as_ref().or(known.notice.as_ref())));
+        // A notice tells what creating everything would do.
+        let notice = known.and_then(|known| known.notice.as_ref());
+        let notice = notice.filter(|_| CREATES_EVERYTHING);
+        let doubt = doubt.or(known.and_then(|known| known.doubt.as_ref())).or(notice);
         api::ChecklistItem {
             kind: item.kind.into(),
             row: item.row.1,

@@ -648,6 +648,9 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<CreateMissingRecordsResponse>, Status> {
         let input = request.get_ref();
         let actor = self.authorize_checklist(&request, Some(input), action::IMPORT).await?;
+        if !checklist::CREATES_EVERYTHING {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-checklist-off"));
+        }
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let person = Person { role: &role, actor, preferences: &preferences };

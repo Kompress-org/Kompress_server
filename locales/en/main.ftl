@@ -3665,6 +3665,7 @@ server-checklist-open = Still open: { $count }. Finish them, or confirm that you
 server-checklist-decision = Choose whether to approve or reject the document.
 server-checklist-item = This item is no longer on the document. Refresh and try again.
 server-checklist-connection = No connection of this year takes this document. Link its records or create them one by one.
+server-checklist-off = Creating everything at once is switched off. Create the records one by one.
 server-checklist-tell = This postman can not pass a message on to the supplier. Decide without telling the supplier.
 server-checklist-told = The supplier already got an answer that this one can not follow, or it is not certain yet. Decide without telling the supplier.
 server-checklist-account = This account is not on the document any more. Refresh and check it again.

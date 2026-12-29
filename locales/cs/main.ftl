@@ -3665,6 +3665,7 @@ server-checklist-open = Ještě otevřené: { $count }. Dokončete je nebo potvr
 server-checklist-decision = Vyberte, zda doklad schvalujete nebo zamítáte.
 server-checklist-item = Tato položka už na dokladu není. Obnovte stránku a zkuste to znovu.
 server-checklist-connection = Žádné propojení tohoto roku tento doklad nepřebírá. Propojte záznamy nebo je vytvořte po jednom.
+server-checklist-off = Vytvoření všeho najednou je vypnuté. Vytvořte záznamy po jednom.
 server-checklist-tell = Tento pošťák neumí dodavateli předat zprávu. Rozhodněte bez zprávy pro dodavatele.
 server-checklist-told = Dodavatel už dostal odpověď, po které tato nemůže následovat, nebo to ještě není jisté. Rozhodněte bez zprávy pro dodavatele.
 server-checklist-account = Tento účet už na dokladu není. Obnovte stránku a zkontrolujte ho znovu.
