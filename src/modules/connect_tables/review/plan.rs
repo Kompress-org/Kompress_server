@@ -39,7 +39,7 @@ pub(super) struct Plan {
     pub taken: Option<Taken>,
     pub made: super::taken::Made,
     pub tracking_changed: bool,
-    /// Table, row and link columns of the rows that get another linked row.
+    /// Table, row and columns replaced by a link change.
     pub relinked: Vec<(i64, i64, BTreeSet<i64>)>,
     /// Table, row and column of what was decided anew in a row from before.
     pub settled: BTreeSet<(i64, i64, i64)>,

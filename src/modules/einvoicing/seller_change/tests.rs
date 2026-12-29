@@ -8,6 +8,7 @@ use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::table_resolution::resolve_visible_table;
 use crate::db::DatabaseContext;
+use crate::modules::einvoicing::tests::database::import_blueprint;
 use crate::modules::einvoicing::tests::database::ipostar::{PROFILE as SHARED, profile};
 use crate::search::IndexCommand;
 use crate::table_definition as definitions;
@@ -91,19 +92,11 @@ fn reversed() -> Value {
 impl Year {
     async fn new(pool: &PgPool, year: Value) -> Self {
         let (db, admin) = profile(pool).await;
-        let blueprint_json = year.to_string();
-        let plan = definitions::plan_profile_blueprint_import(&db, td::PlanProfileBlueprintImportRequest {
-            target_profile_name: YEAR.into(),
-            blueprint_json: blueprint_json.clone(),
-            ..Default::default()
-        }).await.unwrap();
-        assert!(plan.can_import, "{:?}", plan.actions);
-        definitions::import_profile_blueprint(&db, td::ImportProfileBlueprintRequest {
-            target_profile_name: YEAR.into(),
-            blueprint_json,
-            expected_plan_sha256: plan.plan_sha256,
-            ..Default::default()
-        }, admin).await.unwrap();
+        Self::import(pool, db, admin, year).await
+    }
+
+    async fn import(pool: &PgPool, db: DatabaseContext, admin: Uuid, year: Value) -> Self {
+        import_blueprint(&db, YEAR, &year.to_string(), admin).await;
 
         sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('accountant', 'data', FALSE) ON CONFLICT DO NOTHING")
             .execute(pool).await.unwrap();
@@ -239,6 +232,10 @@ impl Year {
     /// Picks our own firm. The program asks to confirm what this changes, as it asks a person.
     async fn choose(&self, order: Order, seller: Firm) -> Result<(), Status> {
         let request = self.change(YEAR, "Fakturacia", order.posting, &[("Dodavatel", link(seller.address).to_proto().into())]).await;
+        self.confirm(request).await
+    }
+
+    async fn confirm(&self, request: rows::PutTableDataRequest) -> Result<(), Status> {
         let mut review = rows::OwnerMoveReview::default();
         for apply in [false, true] {
             let (_, preview) = owner_move::run(
@@ -431,6 +428,37 @@ async fn values_typed_over_the_former_seller_do_not_stay(pool: PgPool) {
     assert_eq!(f.value(SHARED, "einvoice_accounts", draft.account, "IBAN").await, IBAN_B);
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_seller_name_copied_through_a_second_link_follows_the_switch(pool: PgPool) {
+    let mut preset: Value = serde_json::from_str(crate::modules::einvoicing::presets::SK_EFAKTURA).unwrap();
+    let invoice = preset["tables"].as_array_mut().unwrap().iter_mut().find(|table| table["name"] == "einvoices").unwrap();
+    let columns = invoice["columns"].as_array_mut().unwrap();
+    let index = columns.iter().position(|column| column["name"] == "Seller name").unwrap();
+    columns[index]["linked_value"] = serde_json::json!({
+        "link_column": "Seller company", "source_column": "name", "mode": "Copied", "overridable": true
+    });
+    columns.insert(index, serde_json::json!({
+        "name": "Seller company",
+        "linked_value": {"link_column": "Seller", "source_column": "Firma", "mode": "Copied"}
+    }));
+    let (db, writer) = crate::modules::xml::tests::database::setup(&pool, &[]).await;
+    import_blueprint(&db, SHARED, &preset.to_string(), writer.actor).await;
+    let f = Year::import(&pool, db, writer.actor, year()).await;
+    let customer = f.firm("Kupec", "Bratislava", "10000001").await;
+    let a = f.firm("Alfa", "Nitra", "10000002").await;
+    let b = f.firm("Beta", "Trnava", "10000003").await;
+    let order = f.order("1", customer).await;
+    f.choose(order, a).await.unwrap();
+    let draft = f.finish(order, "2700001").await;
+    f.edit(SHARED, "einvoices", draft.invoice, &[("Seller name", typed("Alfa v konkurze"))]).await.unwrap();
+    f.choose(order, b).await.unwrap();
+    assert_eq!(f.value(SHARED, "einvoices", draft.invoice, "Seller name").await, "Beta");
+    assert!(f.typed_over(draft.invoice).await.is_empty());
+    f.choose(order, a).await.unwrap();
+    assert_eq!(f.value(SHARED, "einvoices", draft.invoice, "Seller name").await, "Alfa");
+}
+
 /// Gives a column another name. The mapping of the invoice keeps pointing at it.
 async fn rename(f: &Year, table: &str, from: &str, to: &str) {
     let id = resolve_visible_table(f.db.pool(), SHARED, table).await.unwrap().table_definition_id;
@@ -464,6 +492,7 @@ async fn the_seller_stays_while_the_draft_would_still_pay_the_former_one(pool: P
     let refused = async |name: &str| {
         let error = f.choose(order, b).await.unwrap_err();
         assert_eq!(key(&error), "server-invoice-former-seller", "{error}");
+        assert!(error.message().contains("2700001"), "{error}");
         assert!(error.message().contains(name), "{error}");
         assert_eq!(f.draft(order).await, draft);
         assert_eq!(f.value(YEAR, "Fakturacia", order.posting, "Dodavatel").await, a.address.to_string());
@@ -492,6 +521,11 @@ async fn the_seller_stays_while_the_draft_would_still_pay_the_former_one(pool: P
 
     // Only a change of the seller asks for this. The draft can still be taken back.
     f.edit(SHARED, "einvoices", draft.invoice, &[("Komu zaplatiť", text("Beta").to_proto().into())]).await.unwrap();
+    let buyer = f.firm("Nový kupec", "Prešov", "10000004").await;
+    let request = f.change(YEAR, "Zakazka", order.id, &[("Odberatel", link(buyer.address).to_proto().into())]).await;
+    f.confirm(request).await.unwrap();
+    assert_eq!(f.value(SHARED, "einvoices", draft.invoice, "Buyer name").await, "Nový kupec");
+    assert_eq!(f.value(SHARED, "einvoices", draft.invoice, "Komu zaplatiť").await, "Beta");
     f.edit(YEAR, "Zakazka", order.id, &[("C.Faktury", text("2700002").to_proto().into())]).await.unwrap();
     f.edit(YEAR, "Zakazka", order.id, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(f.review(INVOICES, order).await.is_none());

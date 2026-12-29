@@ -5,7 +5,7 @@
 //! The XML mappings say which columns these are. Nothing depends on the names of
 //! the tables and columns, which a person can change.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sqlx::PgConnection;
 use tonic::{Code, Status};
@@ -33,19 +33,11 @@ struct Node {
     table_id: i64,
     physical: String,
     name: String,
-    /// The link this column is copied through.
-    copied: Option<i64>,
     /// The table this column links to.
     target: Option<i64>,
     /// The table of a list, whose rows link to the record above them.
     list: Option<i64>,
     through: bool,
-}
-
-impl Node {
-    fn follows(&self, links: &BTreeSet<i64>) -> bool {
-        links.contains(&self.column_id) || self.copied.is_some_and(|link| links.contains(&link))
-    }
 }
 
 /// The elements on the way. Which one of several equal ones it is makes no difference.
@@ -62,11 +54,10 @@ fn within(path: &str, place: &str) -> bool {
 pub(super) async fn check(connection: &mut PgConnection, change: &Relinked<'_>) -> Result<(), Status> {
     let nodes = sqlx::query_as::<_, Node>(
         "SELECT mapping.id AS mapping, node.path, col.id AS column_id, col.table_definition_id AS table_id,
-                col.physical_name AS physical, col.display_name AS name, copied.link_column_id AS copied,
+                col.physical_name AS physical, col.display_name AS name,
                 link.linked_table_id AS target, node.repeat_table_id AS list, node.via_column_id IS NOT NULL AS through
          FROM xml_mappings mapping JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
          JOIN table_definition_columns col ON col.id = COALESCE(node.via_column_id, node.column_id)
-         LEFT JOIN table_definition_link_projections copied ON copied.output_column_id = col.id
          LEFT JOIN table_definition_links link ON link.column_id = col.id
          WHERE mapping.table_id = $1 ORDER BY mapping.id, node.ordinal",
     )
@@ -74,14 +65,14 @@ pub(super) async fn check(connection: &mut PgConnection, change: &Relinked<'_>) 
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::database)?;
-    if !nodes.iter().any(|node| within(&node.path, SELLER) && node.follows(change.links)) {
+    let Some(seller) = nodes.iter().find(|node| within(&node.path, SELLER) && change.replaced.contains(&node.column_id)) else {
         return Ok(());
-    }
+    };
 
     // Every table once, with the link that leads its rows to the invoice.
     let mut places = BTreeMap::<(i64, Option<&str>), BTreeMap<i64, &Node>>::new();
     for node in &nodes {
-        if node.list.is_some() || node.follows(change.links) || !PAID.iter().any(|place| within(&node.path, place)) {
+        if node.list.is_some() || change.replaced.contains(&node.column_id) || !PAID.iter().any(|place| within(&node.path, place)) {
             continue;
         }
         let link = if node.table_id == change.table {
@@ -128,10 +119,22 @@ pub(super) async fn check(connection: &mut PgConnection, change: &Relinked<'_>) 
     if left.is_empty() {
         return Ok(());
     }
+    let mut number = None;
+    if let Some(id) = nodes.iter().find(|node| {
+        node.mapping == seller.mapping && node.table_id == change.table && !node.through && node.path == "cbc:ID"
+    }) {
+        let source = table_source::load(&mut *connection, change.table).await?;
+        let sql = format!(
+            "SELECT NULLIF(btrim({}::TEXT), '') FROM {} WHERE id = $1 AND NOT deleted",
+            quote(&id.physical), source.read_sql(),
+        );
+        number = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+            .bind(change.row).fetch_optional(&mut *connection).await.map_err(crate::error::database)?.flatten();
+    }
     Err(crate::i18n::status_args(
         Code::FailedPrecondition,
         "server-invoice-former-seller",
-        &[("fields", left.join(", "))],
+        &[("number", number.unwrap_or_else(|| format!("#{}", change.row))), ("fields", left.join(", "))],
     ))
 }
 

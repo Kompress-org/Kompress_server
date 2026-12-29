@@ -741,21 +741,24 @@ impl<'a> Store<'a> {
         })
     }
 
-    /// The columns copied through these links in which a person typed another value.
-    pub async fn typed_over(&mut self, row: &Record, links: &BTreeSet<i64>) -> Result<Vec<i64>> {
+    /// Every column following these links and whether a typed value needs releasing.
+    pub async fn copies(&mut self, row: &Record, links: &BTreeSet<i64>) -> Result<Vec<(i64, bool)>> {
         if links.is_empty() {
             return Ok(Vec::new());
         }
-        sqlx::query_scalar(
+        sqlx::query_as(
             "WITH RECURSIVE copied AS (
                  SELECT output_column_id AS id, overridable FROM table_definition_link_projections WHERE link_column_id = ANY($1)
                  UNION
                  SELECT p.output_column_id, p.overridable FROM table_definition_link_projections p JOIN copied ON copied.id = p.link_column_id
              )
-             SELECT col.id FROM copied
+             SELECT col.id, copied.overridable AND EXISTS (
+                 SELECT 1 FROM table_row_value_overrides typed
+                 WHERE typed.table_definition_id = $2 AND typed.row_id = $3 AND typed.target_column = col.physical_name
+             )
+             FROM copied
              JOIN table_definition_columns col ON col.id = copied.id
-             JOIN table_row_value_overrides typed ON typed.table_definition_id = col.table_definition_id AND typed.target_column = col.physical_name
-             WHERE copied.overridable AND typed.table_definition_id = $2 AND typed.row_id = $3 ORDER BY col.id",
+             WHERE col.table_definition_id = $2 ORDER BY col.id",
         )
         .bind(links.iter().copied().collect::<Vec<_>>()).bind(row.table).bind(row.id)
         .fetch_all(&mut *self.db).await.map_err(database)

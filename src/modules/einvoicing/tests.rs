@@ -251,7 +251,7 @@ pub(super) mod database {
         .blueprint_json
     }
 
-    async fn import_blueprint(db: &DatabaseContext, profile: &str, json: &str, actor: uuid::Uuid) {
+    pub(in crate::modules::einvoicing) async fn import_blueprint(db: &DatabaseContext, profile: &str, json: &str, actor: uuid::Uuid) {
         let plan = crate::table_definition::plan_profile_blueprint_import(
             db,
             td::PlanProfileBlueprintImportRequest {

@@ -158,8 +158,8 @@ pub(crate) struct MadeRow {
 pub(crate) struct Relinked<'a> {
     pub table: i64,
     pub row: i64,
-    /// The link columns that led to another row until now.
-    pub links: &'a BTreeSet<i64>,
+    /// Replaced links and all columns that follow them, including through other copies.
+    pub replaced: &'a BTreeSet<i64>,
     /// Table, row and column of everything the same save decides anew, here and in
     /// the other rows that follow the same record.
     pub settled: &'a BTreeSet<(i64, i64, i64)>,

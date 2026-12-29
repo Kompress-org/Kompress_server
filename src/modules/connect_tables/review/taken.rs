@@ -49,7 +49,7 @@ pub(super) struct Line {
 pub(super) struct Filled {
     pub values: Values,
     pub sources: Vec<InputSource>,
-    /// Link columns that led to another row until now.
+    /// Replaced links and all columns copied through them.
     pub replaced: BTreeSet<i64>,
     /// Columns decided anew for the row, also when the value stays as it was.
     pub settled: BTreeSet<i64>,
@@ -228,8 +228,9 @@ impl Line {
                 }
                 replaced.extend(changed.into_iter().filter(|id| row.cells.get(id).and_then(Cell::link_id).is_some()));
                 // What was typed over the copy of the former row says nothing about the new one.
-                for id in eval.store.typed_over(row, &replaced).await? {
-                    if !target.pairs.iter().any(|pair| pair.column.as_ref().is_some_and(|c| c.id == id)) {
+                for (id, typed_over) in eval.store.copies(row, &replaced).await? {
+                    replaced.insert(id);
+                    if typed_over && !target.pairs.iter().any(|pair| pair.column.as_ref().is_some_and(|c| c.id == id)) {
                         values.insert(id, Cell::Empty);
                     }
                 }
@@ -1185,8 +1186,8 @@ async fn sync(
         direct,
     };
     let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
-    for (table, row, links) in &plan.relinked {
-        store.check_relinked(&Relinked { table: *table, row: *row, links, settled: &plan.settled }).await?;
+    for (table, row, replaced) in &plan.relinked {
+        store.check_relinked(&Relinked { table: *table, row: *row, replaced, settled: &plan.settled }).await?;
     }
     let mut relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
