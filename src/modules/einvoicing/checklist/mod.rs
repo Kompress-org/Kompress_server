@@ -17,7 +17,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::decimal::format_decimal;
-use common::iso_money::optional_money_to_proto;
+use common::iso_money::{money_to_proto, optional_money_to_proto};
 use common::proto::kompress::einvoicing::{self as api, ChecklistField};
 use sqlx::PgConnection;
 use tonic::{Code, Status};
@@ -28,7 +28,7 @@ use super::{answers, service, storage};
 use crate::auth::rbac::guard::readable_table_definitions;
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::db::DatabaseContext;
-use crate::modules::connect_tables::{self, Held, Known, LinkedRow, Measure, Person};
+use crate::modules::connect_tables::{self, Held, Known, LinkedRow, Measure, Number, Person};
 use items::{Checked, Item};
 use tables::Field;
 
@@ -208,6 +208,33 @@ fn measures(checked: &Checked) -> BTreeMap<i64, Measure> {
         .collect()
 }
 
+/// A count as text. An amount is never told without its currency.
+fn count(number: Number) -> String {
+    match number {
+        Number::Count(count) => format_decimal(&count),
+        Number::Money(_) => String::new(),
+    }
+}
+
+fn difference(held: &Held, in_tables: Number) -> api::ChecklistDifference {
+    let amount = |number: Number| match number {
+        Number::Money(amount) => Some(money_to_proto(&amount)),
+        Number::Count(_) => None,
+    };
+    api::ChecklistDifference {
+        field: match held.measure {
+            Measure::Quantity => ChecklistField::Quantity,
+            Measure::Amount => ChecklistField::Amount,
+            Measure::Tax => ChecklistField::Vat,
+        }
+        .into(),
+        on_document: count(held.on_source),
+        in_tables: count(in_tables),
+        amount_on_document: amount(held.on_source),
+        amount_in_tables: amount(in_tables),
+    }
+}
+
 /// What is known besides the items themselves.
 struct Shown<'a> {
     checked: &'a Checked,
@@ -252,7 +279,7 @@ impl Shown<'_> {
                 display: self.labels.get(&record).cloned().unwrap_or_default(),
                 quantity: quantity
                     .and_then(|held| held.records.get(&record))
-                    .cloned()
+                    .map(|held| count(*held))
                     .unwrap_or_default(),
             });
         }
@@ -260,19 +287,10 @@ impl Shown<'_> {
             .known
             .filter(|_| !item.done())
             .and_then(|known| known.get(&item.row));
-        let differences =
-            held.iter()
-                .filter(|held| !held.same)
-                .map(|held| api::ChecklistDifference {
-                    field: match held.measure {
-                        Measure::Quantity => ChecklistField::Quantity,
-                        Measure::Amount => ChecklistField::Amount,
-                        Measure::Tax => ChecklistField::Vat,
-                    }
-                    .into(),
-                    on_document: held.on_source.clone(),
-                    in_tables: held.in_records.clone(),
-                });
+        let differences = held.iter().flat_map(|held| {
+            let different = held.different.iter();
+            different.map(|in_tables| difference(held, *in_tables))
+        });
         let doubt = self.refused.get(&item.row).filter(|_| !item.done());
         let doubt =
             doubt.or(known.and_then(|known| known.doubt.as_ref().or(known.notice.as_ref())));

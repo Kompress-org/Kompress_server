@@ -597,14 +597,8 @@ async fn a_box_waits_until_a_person_told_what_is_in_it(pool: PgPool) {
         found.unwrap().remove(&(each, row))
     };
     let same = compare(rows.source, lines[0], receipt).await.unwrap();
-    assert_eq!(
-        (
-            same[0].same,
-            same[0].on_source.as_str(),
-            same[0].in_records.as_str()
-        ),
-        (true, "5", "5")
-    );
+    assert!(same[0].different.is_empty());
+    assert!(matches!(same[0].on_source, Number::Count(count) if count == dec!(5)));
     // Its supplier is not known, so nobody can know what was told about the box.
     let cells = [("Type", text("380")), ("Tax", text("999"))];
     let stranger = f.insert("global", "review_documents", &cells).await;

@@ -12,8 +12,6 @@ use super::*;
 use crate::column_types::money::{self, IsoMoney};
 use crate::error::database;
 use api::value::Kind;
-use common::decimal::format_decimal;
-use common::iso_money::money_text;
 use common::money::MoneyRounding;
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, types::Json};
@@ -34,16 +32,23 @@ pub(crate) struct LinkedRow {
     pub links: Vec<(i64, i64, i64)>,
 }
 
-/// One number of a source row beside what its records hold together. All are
-/// decimal text without a sign, in the unit and the currency of the source.
-#[derive(Debug, PartialEq)]
+/// A count in the unit of the source, or an amount. Neither has a sign.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Number {
+    Count(Decimal),
+    Money(IsoMoney),
+}
+
+/// One number of a source row beside what its records hold together.
+#[derive(Debug)]
 pub(crate) struct Held {
     pub measure: Measure,
-    pub on_source: String,
-    pub in_records: String,
-    pub same: bool,
+    pub on_source: Number,
+    /// What the records hold instead, one for each currency. Empty when it is
+    /// the same.
+    pub different: Vec<Number>,
     /// By table and record.
-    pub records: BTreeMap<(i64, i64), String>,
+    pub records: BTreeMap<(i64, i64), Number>,
 }
 
 /// The source column a value repeats, and what it is multiplied with, such as
@@ -116,11 +121,15 @@ fn number(cell: Option<&Cell>) -> Option<(Decimal, Option<IsoMoney>)> {
     }
 }
 
-fn shown(value: Decimal, like: Option<IsoMoney>) -> String {
+fn size(value: Decimal, like: Option<IsoMoney>) -> Number {
     match like {
-        Some(like) => money_text(&rounded(value.abs(), like)),
-        None => format_decimal(&value.abs().round_dp(4).normalize()),
+        Some(like) => Number::Money(rounded(value.abs(), like)),
+        None => Number::Count(value.abs().round_dp(4).normalize()),
     }
+}
+
+fn currency(money: Option<IsoMoney>) -> Option<&'static str> {
+    money.map(|money| money.currency().iso_alpha_code)
 }
 
 fn rounded(value: Decimal, like: IsoMoney) -> IsoMoney {
@@ -288,8 +297,8 @@ impl Reader<'_> {
         let Some(source) = self.store.get_by_id(row.row.0, row.row.1, true).await? else {
             return Ok(None);
         };
-        let mut told = None;
-        let mut total = Decimal::ZERO;
+        let mut told: Option<(Decimal, Option<IsoMoney>)> = None;
+        let mut totals = Vec::<(Decimal, Option<IsoMoney>)>::new();
         let mut records = BTreeMap::new();
         for ((_, table, id), (index, definition, group, repeats)) in row.links.iter().zip(fillings)
         {
@@ -306,8 +315,13 @@ impl Reader<'_> {
             let Some((expected, like)) = number(Some(value)) else {
                 return Ok(None);
             };
+            if like.is_some() != (measure != Measure::Quantity) {
+                return Ok(None);
+            }
             // Two columns of the document can be meant, such as the total and what is left to pay.
-            if told.is_some_and(|(known, _)| known != expected) {
+            if told.is_some_and(|(known, other)| {
+                known != expected || currency(other) != currency(like)
+            }) {
                 return Ok(None);
             }
             told = Some((expected, like));
@@ -317,34 +331,49 @@ impl Reader<'_> {
             let Some((value, money)) = number(record.cells.get(&repeat.column)) else {
                 return Ok(None);
             };
-            if money.is_some_and(|money| {
-                like.is_none_or(|like| {
-                    like.currency().iso_alpha_code != money.currency().iso_alpha_code
-                })
-            }) || money.is_none() && like.is_some() && !value.is_zero()
-            {
-                return Ok(None);
-            }
+            let unit = match (like, money) {
+                (Some(_), Some(money)) => Some(money),
+                // An empty column holds nothing, in any currency.
+                (like, None) if like.is_none() || value.is_zero() => like,
+                _ => return Ok(None),
+            };
             let Some(factor) = self
                 .factor((*index, *definition), group, repeat, row.row, packed)
                 .await?
             else {
                 return Ok(None);
             };
+            let place = totals
+                .iter()
+                .position(|(_, known)| currency(*known) == currency(unit));
+            let total = place.map_or(Decimal::ZERO, |place| totals[place].0);
             let value = value.checked_div(factor);
             let Some((value, next)) =
                 value.and_then(|value| Some((value, total.checked_add(value)?)))
             else {
                 return Ok(None);
             };
-            total = next;
-            records.insert((*table, *id), shown(value, like));
+            match place {
+                Some(place) => totals[place].0 = next,
+                None => totals.push((next, unit)),
+            }
+            records.insert((*table, *id), size(value, unit));
         }
-        Ok(told.map(|(expected, like)| Held {
+        let Some((expected, like)) = told else {
+            return Ok(None);
+        };
+        // An empty column says nothing beside an amount in another currency.
+        if totals.iter().any(|(total, _)| !total.is_zero()) {
+            totals.retain(|(total, _)| !total.is_zero());
+        }
+        let different = totals.into_iter().filter(|(total, unit)| {
+            // Two currencies are never the same amount, whatever the numbers say.
+            currency(*unit) != currency(like) || !same(expected, *total, like)
+        });
+        Ok(Some(Held {
             measure,
-            on_source: shown(expected, like),
-            in_records: shown(total, like),
-            same: same(expected, total, like),
+            on_source: size(expected, like),
+            different: different.map(|(total, unit)| size(total, unit)).collect(),
             records,
         }))
     }
@@ -466,6 +495,9 @@ fn numbers_are_compared_without_the_sign_and_by_the_currency() {
     let euro = money::zero("EUR").ok();
     assert!(same(dec!(-10), dec!(10.0), None) && !same(dec!(10), dec!(9), None));
     assert!(same(dec!(24.601), dec!(-24.60), euro) && !same(dec!(24.61), dec!(24.60), euro));
-    assert_eq!(shown(dec!(-10.00), None), "10");
-    assert_eq!(shown(dec!(-24.6), euro), "24.60");
+    assert!(matches!(size(dec!(-10.00), None), Number::Count(count) if count == dec!(10)));
+    let Number::Money(amount) = size(dec!(-24.6), euro) else {
+        panic!()
+    };
+    assert_eq!(common::iso_money::money_text(&amount), "24.60");
 }

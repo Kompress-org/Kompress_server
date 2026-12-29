@@ -7,7 +7,7 @@ mod setup;
 pub(crate) use capability::ConnectTablesCapability;
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{
-    Created, Held, Known, LinkedRow, Measure, OpenRows, Person, Refusals, create, held, labels, look,
+    Created, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels, look,
 };
 pub(crate) use setup::SetupService;
 

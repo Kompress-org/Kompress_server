@@ -234,6 +234,7 @@ async fn counts_of_several_records_are_added_up_without_the_sign(pool: PgPool) {
             field: ChecklistField::Quantity.into(),
             on_document: "10".into(),
             in_tables: "6".into(),
+            ..Default::default()
         }]
     );
     let rest = link("Goods", "4").await;
@@ -332,18 +333,36 @@ async fn an_amount_and_a_tax_row_tell_only_what_a_connection_knows(pool: PgPool)
     )
     .await;
     let checklist = case.read(id).await;
-    let different = &of(&checklist, Kind::Document)[0].differences;
-    assert_eq!(different.len(), 1);
+    let money = |amount: &str, currency: &str| {
+        Some(common::proto::kompress::common::Money {
+            amount: amount.into(),
+            currency: currency.into(),
+        })
+    };
+    let different = |on_document, in_tables| api::ChecklistDifference {
+        field: ChecklistField::Amount.into(),
+        amount_on_document: on_document,
+        amount_in_tables: in_tables,
+        ..Default::default()
+    };
+    // An amount always has its currency, and the texts are only for a count.
     assert_eq!(
-        (
-            different[0].field(),
-            different[0].on_document.as_str(),
-            different[0].in_tables.as_str()
-        ),
-        (ChecklistField::Amount, "131.00", "130.00")
+        of(&checklist, Kind::Document)[0].differences,
+        [different(money("131.00", "EUR"), money("130.00", "EUR"))]
     );
     // No connection says which column holds the tax, and the base is the same.
     assert!(of(&checklist, Kind::Vat)[0].differences.is_empty());
+
+    // The same number in another currency is another amount.
+    let dollars = FULL_INVOICE.replace("EUR", "USD").replace("INV-7", "INV-8");
+    let id = case.receive("2", &dollars).await;
+    let row = text(of(&case.read(id).await, Kind::Document)[0].row);
+    let bill = [("Number", "INV-8"), ("Total", "131.00"), ("Document", &row)];
+    case.insert(YEAR, "Bills", &bill).await;
+    assert_eq!(
+        of(&case.read(id).await, Kind::Document)[0].differences,
+        [different(money("131.00", "USD"), money("131.00", "EUR"))]
+    );
 }
 
 #[sqlx::test(migrations = false)]
