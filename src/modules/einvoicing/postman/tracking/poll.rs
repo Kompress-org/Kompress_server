@@ -174,8 +174,9 @@ pub(in crate::modules::einvoicing) async fn poll(
     Ok(())
 }
 
-/// Follows sent invoices, brings in received ones and copies their files. A
-/// long catch-up of the inbox must not hold up the news about what was sent.
+/// Follows sent invoices, brings in received ones, copies their files and tells
+/// what was decided about them. A long catch-up of the inbox must not hold up
+/// the news about what was sent.
 pub(crate) fn spawn_tracking(
     db: DatabaseContext,
     indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
@@ -184,21 +185,29 @@ pub(crate) fn spawn_tracking(
         tokio::join!(
             follow(&db),
             super::super::inbox::background::run(&db, &indexer),
-            copy_files(&db),
+            alone(&db, "Copying the files of received documents", |db| async move {
+                einvoicing::received_files::background::run(&db).await
+            }),
+            alone(&db, "Telling the postmen what was decided", |db| async move {
+                einvoicing::checklist::telling::run(&db).await
+            }),
         );
     })
 }
 
-/// Copying is a task of its own, so an error in the program there can not end
-/// the other two. It starts again after a pause and ends together with them,
-/// because a dropped set stops its tasks.
-async fn copy_files(db: &DatabaseContext) {
+/// Work of its own, so an error in the program there can not end the others. It
+/// starts again after a pause and ends together with them, because a dropped
+/// set stops its tasks.
+async fn alone<Work, Running>(db: &DatabaseContext, name: &'static str, work: Work)
+where
+    Work: Fn(DatabaseContext) -> Running,
+    Running: Future<Output = ()> + Send + 'static,
+{
     loop {
         let mut task = tokio::task::JoinSet::new();
-        let db = db.clone();
-        task.spawn(async move { einvoicing::received_files::background::run(&db).await });
+        task.spawn(work(db.clone()));
         if let Some(Err(error)) = task.join_next().await {
-            tracing::error!(?error, "Copying the files of received documents has stopped");
+            tracing::error!(name, ?error, "A part of the work with the postmen has stopped");
         }
         sleep(Duration::from_secs(300)).await;
     }

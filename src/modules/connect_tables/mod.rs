@@ -5,8 +5,11 @@ mod review;
 mod setup;
 
 pub(crate) use capability::ConnectTablesCapability;
-pub(crate) use review::Waiting;
 pub(crate) use review::grpc::ReviewService;
+pub(crate) use review::{
+    Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,
+    look,
+};
 pub(crate) use setup::SetupService;
 
 pub(crate) const ID: &str = "connect_tables";

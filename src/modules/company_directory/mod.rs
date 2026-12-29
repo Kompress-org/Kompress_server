@@ -96,6 +96,22 @@ impl Capability for CompanyDirectoryCapability {
         &[DIRECTORY_TABLE]
     }
 
+    async fn unchangeable_rows(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, Status> {
+        let companies = sqlx::query_as::<_, (i64, i32)>(
+            "SELECT company.id, COALESCE(company.source, 2)
+             FROM company_directory company JOIN table_definitions directory ON directory.schema_id = company.schema_id
+             WHERE directory.id = $1 AND directory.canonical_table_name = $2 AND company.id = ANY($3)",
+        )
+        .bind(table).bind(DIRECTORY_TABLE).bind(ids)
+        .fetch_all(connection).await.map_err(crate::error::database)?;
+        Ok(companies.into_iter().filter(|(_, source)| from_register(*source)).map(|(id, _)| id).collect())
+    }
+
     async fn row_input(
         &self,
         _connection: &mut sqlx::PgConnection,
@@ -185,7 +201,7 @@ impl Capability for CompanyDirectoryCapability {
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-            if CompanySource::try_from(source).ok() != Some(CompanySource::Manual) {
+            if from_register(source) {
                 return Err(crate::i18n::status(
                     tonic::Code::PermissionDenied,
                     "server-company-directory-immutable",
@@ -194,6 +210,12 @@ impl Capability for CompanyDirectoryCapability {
         }
         Ok(None)
     }
+}
+
+/// A company from a register stays as the register told it. Only one that a
+/// person entered can be changed or deleted.
+fn from_register(source: i32) -> bool {
+    CompanySource::try_from(source).ok() != Some(CompanySource::Manual)
 }
 
 pub(crate) fn is_company_link(field_type: &FieldType) -> bool {

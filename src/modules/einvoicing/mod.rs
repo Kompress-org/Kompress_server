@@ -14,6 +14,7 @@ mod answers;
 pub(crate) mod archive;
 mod blueprint;
 mod capability;
+mod checklist;
 mod format;
 pub mod grpc;
 mod local_validation;

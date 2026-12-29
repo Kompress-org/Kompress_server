@@ -13,11 +13,10 @@ use tonic::{Code, Status};
 
 use super::postman::problem::Work;
 use super::protocol::Protocol;
-use super::received_files;
-use super::{service, storage};
+use super::{checklist, received_files, service, storage};
+use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::db::DatabaseContext;
-use crate::modules::connect_tables;
-use filter::{Filter, Imported};
+use filter::Filter;
 
 /// Documents in a page unless the request asks for fewer; never more than
 /// the maximum.
@@ -31,137 +30,75 @@ fn received_page_size(page_size: i32) -> i64 {
     }
 }
 
-/// Who reads the list.
-pub(super) struct Reader<'a> {
-    pub role: &'a str,
-    /// Of the person's profile. The days of receipt are its days.
-    pub timezone: &'a str,
-}
-
+/// A page of the list. The days of receipt are those of the time zone in the
+/// person's own profile.
 pub(super) async fn page(
     db: &DatabaseContext,
-    reader: &Reader<'_>,
+    timezone: &str,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let filter = Filter::read(request, reader.timezone)?;
+    let filter = Filter::read(request, timezone)?;
     let view = InboxView::try_from(request.view)
         .map_err(|_| crate::i18n::status(Code::InvalidArgument, "server-inbox-view"))?;
-    let review = request
-        .review
-        .as_ref()
-        .filter(|review| !review.connections.is_empty());
-    if view == InboxView::ToImport && review.is_none() {
+    let year = request.year.trim();
+    if year.is_empty() && matches!(view, InboxView::NotFinished | InboxView::ToApprove) {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
-            "server-inbox-review",
+            "server-inbox-year",
         ));
     }
-    let limit = received_page_size(request.page_size);
+    let limit = received_page_size(request.page_size) as usize;
     let before = (request.before_id > 0).then_some(request.before_id);
-    let review = review.filter(|_| before.is_none() || view == InboxView::ToImport);
 
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let schema_id = service::require_enabled(&mut tx, &request.profile_name).await?;
     let scope = service::history(&mut tx, schema_id, &request.channel).await?;
+    if !year.is_empty() {
+        require_data_scope(&mut *tx, year).await?;
+    }
     let problem = match before {
         None => Work::Receiving.standing(&mut tx, schema_id, &scope).await?,
         Some(_) => None,
     };
-    let imported = match review {
-        Some(_) => filter.imported(&mut tx, scope, before).await?,
-        None => Vec::new(),
-    };
+    let mut query = checklist::state::documents();
+    filter.select(&mut query, scope, before);
+    let states = checklist::state::load(&mut tx, schema_id, year, query).await?;
+    let shown = states
+        .iter()
+        .filter(|state| view == InboxView::Unspecified || state.view() == view)
+        .take(limit + 1)
+        .collect::<Vec<_>>();
+    let more = shown.len() > limit;
+    let ids = shown.iter().take(limit).map(|state| state.id).collect::<Vec<_>>();
+    let mut documents = storage::received_documents(&mut tx, &ids).await?;
     tx.rollback().await.map_err(crate::error::database)?;
-
-    let waiting = match review {
-        None => None,
-        // The first page counts them all, the next ones only need their own.
-        Some(review) => match waiting(
-            db,
-            reader,
-            review,
-            &imported,
-            before.map(|_| limit as usize + 1),
-        )
-        .await
-        {
-            Ok(waiting) => Some(waiting),
-            // The other views do not depend on the person's own tables.
-            Err(error) if view != InboxView::ToImport && refused(&error) => None,
-            Err(error) => return Err(error),
-        },
+    for document in &mut documents {
+        let state = shown.iter().find(|state| state.id == document.id);
+        if let (Some(summary), Some(state)) = (&mut document.checklist, state) {
+            (summary.done, summary.total) = state.progress();
+        }
+    }
+    let count = |view: InboxView| {
+        let documents = states.iter().filter(|state| state.view() == view).count();
+        u32::try_from(documents).unwrap_or(u32::MAX)
     };
-
-    let mut tx = db.begin().await.map_err(crate::error::database)?;
-    let mut ids = match &waiting {
-        Some(waiting) if view == InboxView::ToImport => waiting
-            .iter()
-            .copied()
-            .take(limit as usize + 1)
-            .collect::<Vec<_>>(),
-        _ => filter.page(&mut tx, scope, view, before, limit + 1).await?,
-    };
-    let counts = match before {
-        None => Some(api::InboxCounts {
-            to_import: waiting.map(|waiting| u32::try_from(waiting.len()).unwrap_or(u32::MAX)),
-            ..filter.count(&mut tx, scope).await?
-        }),
-        Some(_) => None,
-    };
-    let more = ids.len() as i64 > limit;
-    ids.truncate(limit as usize);
-    let documents = storage::received_documents(&mut tx, &ids).await?;
-    tx.rollback().await.map_err(crate::error::database)?;
+    let of_year = |view| (!year.is_empty()).then(|| count(view));
     Ok(api::ListReceivedDocumentsResponse {
-        next_before_id: if more {
-            ids.last().copied().unwrap_or_default()
-        } else {
-            0
+        next_before_id: match ids.last() {
+            Some(id) if more => *id,
+            _ => 0,
         },
         documents,
         problem,
-        counts,
+        counts: before.is_none().then(|| api::InboxCounts {
+            all: u32::try_from(states.len()).unwrap_or(u32::MAX),
+            not_finished: of_year(InboxView::NotFinished),
+            to_approve: of_year(InboxView::ToApprove),
+            approved: count(InboxView::Approved),
+            rejected: count(InboxView::Rejected),
+            problem: count(InboxView::Problem),
+        }),
     })
-}
-
-/// Connect tables says no: no right, no such connection or the module is off.
-fn refused(error: &Status) -> bool {
-    matches!(
-        error.code(),
-        Code::PermissionDenied | Code::NotFound | Code::FailedPrecondition | Code::InvalidArgument
-    )
-}
-
-/// The documents whose record still waits in at least one of the reviews, by
-/// the rule and with the rights of Connect tables. `enough` ends the search early.
-async fn waiting(
-    db: &DatabaseContext,
-    reader: &Reader<'_>,
-    review: &api::ReviewScope,
-    imported: &[Imported],
-    enough: Option<usize>,
-) -> Result<Vec<i64>, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::database)?;
-    let mut open =
-        connect_tables::Waiting::open(&mut tx, reader.role, &review.profile, &review.connections)
-            .await?;
-    let mut waiting = Vec::new();
-    // Whoever needs only one page stops early. A count needs them all at once.
-    let batch = enough.map_or(imported.len().max(1), |_| 500);
-    for batch in imported.chunks(batch) {
-        let records = batch.iter().map(Imported::record).collect::<Vec<_>>();
-        let records = open.of(&records).await?;
-        waiting.extend(
-            batch
-                .iter()
-                .filter(|document| records.contains(&document.record()))
-                .map(|document| document.id),
-        );
-        if enough.is_some_and(|enough| waiting.len() >= enough) {
-            break;
-        }
-    }
-    Ok(waiting)
 }
 
 /// Adds what is kept beside the inbox rows.
@@ -192,7 +129,7 @@ pub(super) async fn complete(
          WHERE inbox.id = ANY($1)",
     )
     .bind(&ids)
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::database)?;
     let text =
@@ -214,5 +151,5 @@ pub(super) async fn complete(
             document.copies = copies.of(id, Protocol::parse(&protocol)?, !activated);
         }
     }
-    Ok(())
+    checklist::state::complete(connection, documents).await
 }

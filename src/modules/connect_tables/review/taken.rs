@@ -455,7 +455,7 @@ pub(in crate::modules::connect_tables) async fn lock_inputs(
                 rows: line.targets.iter().map(|(key, &id)| (key.clone(), link(id))).collect(),
                 answer: &api::Answer::default(), numbers: &mut Default::default(),
                 parts: vec![], defaults: Default::default(), questions: vec![],
-                missing_result: false, allow_fixed: true,
+                missing_result: false, allow_fixed: true, person_only: Default::default(),
             };
             for pair in &target.pairs {
                 let column = need(&pair.column)?;
@@ -910,7 +910,7 @@ async fn prepare_or_seal(
                                 store: &mut store, path, source, rows,
                                 answer: &api::Answer::default(), numbers: &mut Default::default(),
                                 parts: vec![], defaults: Default::default(), questions: vec![],
-                                missing_result: false, allow_fixed: true,
+                                missing_result: false, allow_fixed: true, person_only: Default::default(),
                             };
                             let found = eval.find(table.id, &target.find, None, &[]).await?;
                             let id = found.agreed().ok_or_else(missing)?.id;

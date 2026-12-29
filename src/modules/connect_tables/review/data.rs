@@ -12,9 +12,13 @@ use crate::{
     tables_data::operations::cell_binding::{BoundColumn, bind_cell},
 };
 use common::field_type::FieldType;
+use futures::future::BoxFuture;
 use sqlx::{Arguments, AssertSqlSafe, PgConnection, Row, postgres::PgArguments};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+
+/// The legal form at the end of a name, as `company_search_fold` writes it.
+const LEGAL_FORM: &str = " (spol s ?r ?o|s ?r ?o|a ?s|k ?s|v ?o ?s|j ?s ?a|s ?a|s ?e|o ?z|n ?o|gmbh( co kg)?|ag|kg|ohg|ug|kft|bt|zrt|nyrt|rt|sp z ?o ?o|d ?o ?o|ltd|llc|inc|plc|srl|spa|sarl|bv|nv)$";
 
 #[derive(Clone, Debug)]
 pub(super) struct Record {
@@ -40,6 +44,7 @@ pub(super) struct Relation {
     fields: HashSet<String>,
     select: String,
     active: String,
+    modules: crate::capabilities::CapabilityRegistry,
 }
 
 impl Relation {
@@ -77,8 +82,8 @@ pub(super) struct Filter {
     pub empty: Option<i64>,
     pub include_retired: bool,
     pub page: Option<(i64, usize)>,
-    /// Read only these columns.
-    pub only: Option<Vec<i64>>,
+    /// An empty column fits too, as long as another one of the tests fits.
+    pub loose: bool,
 }
 
 impl Filter {
@@ -114,15 +119,9 @@ impl Filter {
             args.add(self.ids).map_err(crate::error::internal)?;
             sql.push_str(&format!(" AND r.id = ANY(${})", args.len()));
         }
+        let mut filled = vec![];
         for (id, values) in self.tests {
             let column = relation.column(id)?;
-            // One value for any number of linked rows.
-            let links = values.iter().map(Cell::link_id).collect::<Option<Vec<_>>>().unwrap_or_default();
-            if !links.is_empty() && matches!(column.field_type, FieldType::Link(_)) {
-                args.add(links).map_err(crate::error::internal)?;
-                sql.push_str(&format!(" AND r.{} = ANY(${})", quote(&column.physical_name), args.len()));
-                continue;
-            }
             let bound = BoundColumn {
                 label: &column.display_name,
                 storage: Storage::of(&column.field_type).ok_or_else(invalid)?,
@@ -135,6 +134,10 @@ impl Filter {
             }
             if params.is_empty() {
                 sql.push_str(" AND FALSE");
+            } else if self.loose {
+                let name = quote(&column.physical_name);
+                sql.push_str(&format!(" AND (r.{name} IS NULL OR r.{name} IN ({}))", params.join(", ")));
+                filled.push(format!("r.{name} IS NOT NULL"));
             } else {
                 sql.push_str(&format!(
                     " AND r.{} IN ({})",
@@ -142,6 +145,9 @@ impl Filter {
                     params.join(", ")
                 ));
             }
+        }
+        if !filled.is_empty() {
+            sql.push_str(&format!(" AND ({})", filled.join(" OR ")));
         }
         for id in self.filled {
             let column = relation.column(id)?;
@@ -206,6 +212,7 @@ struct QueryKey {
     empty: Option<i64>,
     include_retired: bool,
     page: Option<(i64, usize)>,
+    loose: bool,
 }
 
 pub(super) struct Store<'a> {
@@ -214,7 +221,6 @@ pub(super) struct Store<'a> {
     pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
     links: HashMap<i64, Arc<HashMap<i64, RowLink>>>,
-    linked_sources: HashMap<i64, Arc<str>>,
     required: HashMap<i64, Arc<HashSet<i64>>>,
     by_id: HashMap<(i64, bool, i64), Option<Record>>,
     query_cache: HashMap<QueryKey, Vec<Record>>,
@@ -239,7 +245,6 @@ impl<'a> Store<'a> {
             today: jiff::Zoned::now().date(),
             relations,
             links: HashMap::new(),
-            linked_sources: HashMap::new(),
             required: HashMap::new(),
             by_id: HashMap::new(),
             query_cache: HashMap::new(),
@@ -267,16 +272,6 @@ impl<'a> Store<'a> {
         }
         let links = Arc::new(link_paths::row_links(self.db, table).await?);
         self.links.insert(table, links.clone());
-        Ok(links)
-    }
-
-    /// The same links are read for every record of a list.
-    pub async fn linked_sources(&mut self, column: i64) -> Result<Arc<str>> {
-        if let Some(links) = self.linked_sources.get(&column) {
-            return Ok(links.clone());
-        }
-        let links: Arc<str> = super::super::linked_sources(self.db, column).await?.into();
-        self.linked_sources.insert(column, links.clone());
         Ok(links)
     }
 
@@ -368,9 +363,22 @@ impl<'a> Store<'a> {
             fields,
             select,
             active,
+            modules,
         });
         self.relations.insert(table, r.clone());
         Ok(r)
+    }
+
+    /// Which of these rows are counted in packages, as their module knows it.
+    pub async fn packed(&mut self, table: i64, ids: &[i64]) -> Result<BTreeSet<i64>> {
+        let relation = self.relation(table).await?;
+        relation.modules.packed_rows(self.db, table, ids).await
+    }
+
+    /// A module refuses every change of this record, so it can only be linked.
+    pub async fn unchangeable(&mut self, table: i64, id: i64) -> Result<bool> {
+        let relation = self.relation(table).await?;
+        Ok(relation.modules.unchangeable_rows(self.db, table, &[id]).await?.contains(&id))
     }
 
     pub async fn prefetch_ids(
@@ -445,7 +453,6 @@ impl<'a> Store<'a> {
                 && filter.filled.is_empty()
                 && filter.empty.is_none()
                 && filter.page.is_none()
-                && filter.only.is_none()
         });
         if self.cache_reads
             && let Some(id) = pure_id
@@ -453,7 +460,7 @@ impl<'a> Store<'a> {
         {
             return Ok(hit.clone().into_iter().collect());
         }
-        let cache_key = (self.cache_reads && filter.ids.is_empty() && filter.only.is_none()).then(|| QueryKey {
+        let cache_key = (self.cache_reads && filter.ids.is_empty()).then(|| QueryKey {
             table,
             id: filter.id,
             tests: filter
@@ -465,6 +472,7 @@ impl<'a> Store<'a> {
             empty: filter.empty,
             include_retired: filter.include_retired,
             page: filter.page,
+            loose: filter.loose,
         });
         if let Some(key) = &cache_key
             && let Some(hit) = self.query_cache.get(key)
@@ -473,24 +481,11 @@ impl<'a> Store<'a> {
         }
         let include_retired = filter.include_retired;
         let r = self.relation(table).await?;
-        let narrow = match &filter.only {
-            Some(only) => {
-                let columns = only.iter().map(|&id| r.column(id).cloned()).collect::<Result<Vec<_>>>()?;
-                let fields = columns.iter().map(|c| c.physical_name.clone()).collect::<HashSet<_>>();
-                let select = stored_row_select(self.db, table, &fields, &r.types, &columns, "r.").await?;
-                Some((columns, fields, select))
-            }
-            None => None,
-        };
-        let (columns, fields, select) = match &narrow {
-            Some((columns, fields, select)) => (columns, fields, select),
-            None => (&r.columns, &r.fields, &r.select),
-        };
         let (predicate, args) = filter.sql(&r)?;
         let mut sql = "SELECT r.id".to_string();
-        if !select.is_empty() {
+        if !r.select.is_empty() {
             sql.push_str(", ");
-            sql.push_str(select);
+            sql.push_str(&r.select);
         }
         sql.push_str(&format!(
             " FROM {} r WHERE {predicate}",
@@ -502,11 +497,12 @@ impl<'a> Store<'a> {
             .map_err(database)?
             .into_iter()
             .map(|row| {
-                let values = read_stored_row(&row, fields, &r.types, columns)?;
+                let values = read_stored_row(&row, &r.fields, &r.types, &r.columns)?;
                 Ok(Record {
                     table,
                     id: row.try_get("id").map_err(database)?,
-                    cells: columns
+                    cells: r
+                        .columns
                         .iter()
                         .filter_map(|c| values.get(&c.physical_name).map(|v| (c.id, v.clone())))
                         .collect(),
@@ -596,6 +592,152 @@ impl<'a> Store<'a> {
         };
         self.labels.insert((table, id), label.clone());
         Ok(label)
+    }
+
+    /// What to call records where there is no place for a whole label: the first
+    /// display column with a value that is no time and no yes or no. A link
+    /// gives the name of its record. Only dates give the first of them, and a
+    /// record without anything has no name.
+    pub fn names<'s>(
+        &'s mut self,
+        table: i64,
+        ids: &'s BTreeSet<i64>,
+        depth: usize,
+    ) -> BoxFuture<'s, Result<HashMap<i64, String>>> {
+        Box::pin(async move {
+            let relation = match self.relation(table).await {
+                Ok(relation) => relation,
+                Err(error) if error.code() == Code::PermissionDenied => return Ok(HashMap::new()),
+                Err(error) => return Err(error),
+            };
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            let filter = Filter {
+                ids: ids.iter().copied().collect(),
+                include_retired: true,
+                ..Filter::default()
+            };
+            let rows = self.rows(table, filter).await?;
+            let links = self.links(table).await?;
+            let display = relation.display.iter()
+                .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name))
+                .collect::<Vec<_>>();
+            let linked = |row: &Record| display.iter()
+                .filter_map(|column| Some((links.get(&column.id)?.target, row.cells.get(&column.id)?.link_id()?)))
+                .collect::<Vec<_>>();
+            let mut wanted = BTreeMap::<i64, BTreeSet<i64>>::new();
+            for (target, id) in rows.iter().filter(|_| depth > 0).flat_map(&linked) {
+                wanted.entry(target).or_default().insert(id);
+            }
+            let mut named = HashMap::new();
+            for (target, ids) in &wanted {
+                let names = self.names(*target, ids, depth - 1).await?;
+                named.extend(names.into_iter().map(|(id, name)| ((*target, id), name)));
+            }
+            let name = |row: &Record| {
+                let mut time = None;
+                for column in &display {
+                    let Some(cell) = row.cells.get(&column.id) else { continue };
+                    let text = match cell {
+                        Cell::Empty | Cell::Boolean(_) => continue,
+                        Cell::Temporal(at) => {
+                            time = time.or(Some(at.clone()));
+                            continue;
+                        }
+                        Cell::Link { id, .. } => links.get(&column.id)
+                            .and_then(|link| named.get(&(link.target, *id))).cloned().unwrap_or_default(),
+                        cell => cell.to_string(),
+                    };
+                    if !text.trim().is_empty() {
+                        return text;
+                    }
+                }
+                time.unwrap_or_default()
+            };
+            Ok(rows.iter().map(|row| (row.id, name(row))).collect())
+        })
+    }
+
+    /// The records with the same name as a new one would get, each with its name.
+    /// Capital letters, accents, spaces, signs and the legal form of a company
+    /// make no difference. The name is the first display column with one: a text
+    /// of its own, a value shown through a link such as the name of the company,
+    /// or the link itself.
+    pub fn namesakes<'s>(
+        &'s mut self,
+        table: i64,
+        values: &'s BTreeMap<i64, Cell>,
+        depth: usize,
+    ) -> BoxFuture<'s, Result<Vec<(String, Record)>>> {
+        Box::pin(async move {
+            let relation = self.relation(table).await?;
+            let links = self.links(table).await?;
+            let shown: HashMap<i64, (i64, i64)> = sqlx::query_as::<_, (i64, i64, i64)>(
+                "SELECT shown.output_column_id, shown.link_column_id, shown.source_column_id
+                 FROM table_definition_link_projections shown
+                 JOIN table_definition_columns col ON col.id = shown.output_column_id WHERE col.table_definition_id = $1",
+            )
+            .bind(table).fetch_all(&mut *self.db).await.map_err(database)?
+            .into_iter().map(|(output, via, source)| (output, (via, source))).collect();
+            let name = |cell: Option<&Cell>| match cell {
+                Some(Cell::Text(text)) if !text.trim().is_empty() => Some(text.clone()),
+                _ => None,
+            };
+            let linked = |column: i64| {
+                let id = values.get(&column).and_then(Cell::link_id).filter(|id| *id > 0)?;
+                Some((links.get(&column)?.target, id))
+            };
+            let display = relation.display.iter()
+                .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name));
+            for column in display {
+                let mut text = name(values.get(&column.id));
+                if text.is_none()
+                    && let Some((via, source)) = shown.get(&column.id)
+                    && let Some((target, id)) = linked(*via)
+                    && let Some(row) = self.get_by_id(target, id, true).await?
+                {
+                    text = name(row.cells.get(source));
+                }
+                if let Some(text) = text {
+                    let plain = |text: &str| format!(
+                        "replace(regexp_replace(company_search_fold({text}), '{LEGAL_FORM}', ''), ' ', '')"
+                    );
+                    let field = format!("r.{}::TEXT", quote(&column.physical_name));
+                    let sql = format!(
+                        "SELECT r.id FROM {} r WHERE NOT r.deleted AND {} = {} AND {} <> ''",
+                        relation.source.read_sql(), plain(&field), plain("$1::TEXT"), plain("$1::TEXT"),
+                    );
+                    let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
+                        .bind(text).fetch_all(&mut *self.db).await.map_err(database)?;
+                    if ids.is_empty() {
+                        return Ok(vec![]);
+                    }
+                    let rows = self.rows(table, Filter { ids, include_retired: true, ..Filter::default() }).await?;
+                    return Ok(rows.into_iter()
+                        .map(|row| (name(row.cells.get(&column.id)).unwrap_or_default(), row)).collect());
+                }
+                if depth > 0
+                    && let Some((target, id)) = linked(column.id)
+                    && let Some(row) = self.get_by_id(target, id, true).await?
+                {
+                    let same = self.namesakes(target, &row.cells, depth - 1).await?;
+                    let names = same.into_iter().map(|(name, row)| (row.id, name)).collect::<HashMap<_, _>>();
+                    let ids = names.keys().copied().chain([id]).collect::<BTreeSet<_>>();
+                    let filter = Filter {
+                        tests: vec![(column.id, ids.into_iter().map(link).collect())],
+                        include_retired: true,
+                        ..Filter::default()
+                    };
+                    let rows = self.rows(table, filter).await?;
+                    return Ok(rows.into_iter().map(|row| {
+                        let named = row.cells.get(&column.id).and_then(Cell::link_id).and_then(|id| names.get(&id));
+                        (named.cloned().unwrap_or_default(), row)
+                    }).collect());
+                }
+            }
+            Ok(vec![])
+        })
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

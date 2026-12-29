@@ -4,9 +4,10 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{answers, archive, local_validation, postman, presets, printed, providers, received, received_list, service, storage};
+use super::{answers, archive, checklist, local_validation, postman, presets, printed, providers, received, received_list, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
+use crate::modules::connect_tables::Person;
 use crate::search::IndexCommand;
 use crate::tables_data::grpc::{authorize_table_action, load_user_table_preferences};
 
@@ -128,6 +129,40 @@ impl EinvoicingService {
             action,
         )
         .await
+    }
+
+    /// Marking, creating and deciding need the right to import, like answering.
+    /// Nothing else is changed by it, so a superadmin can do them too.
+    async fn authorize_checklist<T>(
+        &self,
+        request: &Request<T>,
+        input: Option<&ChecklistRequest>,
+        action: &str,
+    ) -> Result<Uuid, Status> {
+        let document = input.and_then(|input| input.document.as_ref()).ok_or_else(postman::changed)?;
+        let actor = self.authorize_inbox(request, &document.profile_name, action::READ).await?;
+        if action != action::READ {
+            self.authorize_inbox(request, &document.profile_name, action).await?;
+        }
+        Ok(actor)
+    }
+
+    /// The checklist as the person sees it now. `refused` says what tables did
+    /// not take just before.
+    async fn checklist<T>(
+        &self,
+        request: &Request<T>,
+        input: Option<&ChecklistRequest>,
+        refused: &std::collections::BTreeMap<(i64, i64), String>,
+    ) -> Result<InvoiceChecklist, Status> {
+        let input = input.ok_or_else(postman::changed)?;
+        let role = rbac::role_of(&self.db_pool, request).await?;
+        let actor = rbac::claims(request)?.sub;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let person = Person { role: &role, actor, preferences: &preferences };
+        let mut checklist = checklist::read(&self.db_pool, &person, input, refused).await?;
+        storage::report_links(&self.db_pool, &role, checklist.document.as_mut_slice()).await?;
+        Ok(checklist)
     }
 }
 
@@ -535,19 +570,7 @@ impl Einvoicing for EinvoicingService {
             Err(status) if status.code() == tonic::Code::PermissionDenied => false,
             Err(status) => return Err(status),
         };
-        Ok(Response::new(answers::open(&self.db_pool, input, may_answer, None).await?))
-    }
-
-    async fn send_invoice_answer(
-        &self,
-        request: Request<SendInvoiceAnswerRequest>,
-    ) -> Result<Response<InvoiceAnswers>, Status> {
-        let input = request.get_ref();
-        let document = input.document.as_ref().ok_or_else(answers::invalid)?;
-        self.authorize_inbox(&request, &document.profile_name, action::READ).await?;
-        let actor = self.authorize_inbox(&request, &document.profile_name, action::IMPORT).await?;
-        let confirmed = answers::Confirmation::read(input, actor)?;
-        Ok(Response::new(answers::open(&self.db_pool, document, true, Some(confirmed)).await?))
+        Ok(Response::new(answers::open(&self.db_pool, input, may_answer).await?))
     }
 
     async fn resolve_invoice_answer(
@@ -582,8 +605,7 @@ impl Einvoicing for EinvoicingService {
             .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let timezone = load_user_table_preferences(&self.db_pool, actor).await?.timezone;
-        let reader = received_list::Reader { role: &role, timezone: &timezone };
-        let mut page = received_list::page(&self.db_pool, &reader, input).await?;
+        let mut page = received_list::page(&self.db_pool, &timezone, input).await?;
         storage::report_links(&self.db_pool, &role, &mut page.documents).await?;
         Ok(Response::new(page))
     }
@@ -599,6 +621,66 @@ impl Einvoicing for EinvoicingService {
         let mut result = service::get_received(&self.db_pool, input).await?;
         storage::report_links(&self.db_pool, &role, result.document.as_mut_slice()).await?;
         Ok(Response::new(result))
+    }
+
+    async fn get_invoice_checklist(
+        &self,
+        request: Request<ChecklistRequest>,
+    ) -> Result<Response<InvoiceChecklist>, Status> {
+        let input = Some(request.get_ref());
+        self.authorize_checklist(&request, input, action::READ).await?;
+        Ok(Response::new(self.checklist(&request, input, &Default::default()).await?))
+    }
+
+    async fn set_checklist_item_needed(
+        &self,
+        request: Request<SetChecklistItemNeededRequest>,
+    ) -> Result<Response<InvoiceChecklist>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_checklist(&request, input.checklist.as_ref(), action::IMPORT).await?;
+        checklist::set_needed(&self.db_pool, actor, input).await?;
+        Ok(Response::new(self.checklist(&request, input.checklist.as_ref(), &Default::default()).await?))
+    }
+
+    async fn create_missing_records(
+        &self,
+        request: Request<ChecklistRequest>,
+    ) -> Result<Response<CreateMissingRecordsResponse>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_checklist(&request, Some(input), action::IMPORT).await?;
+        if !checklist::CREATES_EVERYTHING {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-checklist-off"));
+        }
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let person = Person { role: &role, actor, preferences: &preferences };
+        let (created, refused) = checklist::create(&self.db_pool, &self.indexer_tx, &person, input).await?;
+        Ok(Response::new(CreateMissingRecordsResponse {
+            checklist: Some(self.checklist(&request, Some(input), &refused).await?),
+            created: checklist::named(&self.db_pool, &role, &input.year, created).await?,
+        }))
+    }
+
+    async fn decide_received_invoice(
+        &self,
+        request: Request<DecideReceivedInvoiceRequest>,
+    ) -> Result<Response<InvoiceChecklist>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_checklist(&request, input.checklist.as_ref(), action::IMPORT).await?;
+        checklist::decide(&self.db_pool, actor, input).await?;
+        Ok(Response::new(self.checklist(&request, input.checklist.as_ref(), &Default::default()).await?))
+    }
+
+    async fn recheck_received_invoice(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut document = checklist::recheck(&self.db_pool, input).await?;
+        storage::report_links(&self.db_pool, &role, std::slice::from_mut(&mut document)).await?;
+        Ok(Response::new(document))
     }
 
     async fn list_providers(

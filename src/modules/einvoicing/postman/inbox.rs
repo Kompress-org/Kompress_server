@@ -349,12 +349,15 @@ async fn checkpoint_attempt<'a>(
             extra["downloadState"] = serde_json::json!(item.download_state);
         }
         let state = sqlx::query_as::<_, (i64, Option<i32>, jiff_sqlx::Timestamp, serde_json::Value)>(
-            // Beside a decision kept here alone only a newer one counts, by the same rule as in `Journal::tell`.
+            // Beside a decision of ours only a newer one counts and never that the document waits there, by the
+            // same rule as in `Journal::tell`.
             "UPDATE e_inbox
              SET provider_approval = CASE WHEN provider_updated_at > $5 OR EXISTS (
                      SELECT 1 FROM einvoicing_invoice_answers answers
-                     WHERE answers.inbox_id = e_inbox.id AND answers.journal ? 'kept' AND NOT $7::BOOLEAN
-                       AND ($8::TIMESTAMPTZ > (answers.journal #>> '{decision,approvalAt}')::TIMESTAMPTZ) IS NOT TRUE)
+                     WHERE answers.inbox_id = e_inbox.id AND (answers.journal ? 'kept' AND ($7::BOOLEAN
+                         OR ($8::TIMESTAMPTZ > (answers.journal #>> '{decision,approvalAt}')::TIMESTAMPTZ) IS NOT TRUE)
+                       OR COALESCE($4, 0) NOT IN (2, 3) AND answers.journal #>> '{decision,approvalBy}' IS NOT NULL
+                         AND jsonb_path_exists(answers.journal, '$.entries[*] ? (@.decision_only == true)')))
                      THEN provider_approval ELSE COALESCE($4, provider_approval) END,
                  provider_updated_at = GREATEST(provider_updated_at, $5),
                  metadata = CASE WHEN provider_updated_at > $5 THEN metadata ELSE metadata || $6::jsonb END

@@ -303,8 +303,9 @@ pub(super) async fn warnings(
                AND EXISTS (SELECT 1 FROM matches)
                AND record_id IN (SELECT record_id FROM matches)
          ), receipts AS MATERIALIZED (
-             SELECT kept.record_id, inbox.received_at
+             SELECT kept.record_id, COALESCE(details.received_at, inbox.received_at) AS received_at
              FROM imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id
+             LEFT JOIN einvoicing_received_details details ON details.inbox_id = inbox.id
              WHERE inbox.schema_id = $4 AND EXISTS (SELECT 1 FROM imports)
          )
          SELECT doc.source_id, doc.record_id, doc.number, doc.amount, doc.currency, receipt.received_at

@@ -142,6 +142,7 @@ impl Plan {
                 row,
                 created: edit.row.is_none(),
             });
+            self.written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if edit.row.is_none() && let Some(taken) = &self.taken {
                 let new = -(allowed.rows.len() as i64);
                 let keys = taken.rows.iter().flat_map(|line| &line.targets).filter(|(_, id)| **id == new);
