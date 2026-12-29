@@ -474,3 +474,81 @@ async fn not_needed_is_remembered_with_its_person_and_can_be_taken_back(pool: Pg
     let error = case.mark(case.anna, other, &line, false).await.unwrap_err();
     assert_eq!(key(&error), "server-checklist-item");
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_record_is_called_by_one_value(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.called(
+        YEAR,
+        "Firms",
+        &[("Since", "date"), ("Name", "text"), ("Town", "text")],
+        &["Since", "Name", "Town"],
+    )
+    .await;
+    let columns = [
+        ("Day", "date"),
+        ("Paid", "boolean"),
+        ("Firm", "link(Firms)"),
+        ("Number", "text"),
+        ("Total", "money"),
+        ("Document", "link(received_invoices)"),
+    ];
+    case.called(
+        YEAR,
+        "Bills",
+        &columns,
+        &["Day", "Paid", "Firm", "Number", "Total"],
+    )
+    .await;
+    let id = case.receive("1", FULL_INVOICE).await;
+    let row = text(case.read(id).await.items[0].row);
+    let firm = case
+        .insert(
+            YEAR,
+            "Firms",
+            &[
+                ("Since", "2020-01-01"),
+                ("Name", "Elektro Šťastný"),
+                ("Town", "Nitra"),
+            ],
+        )
+        .await;
+    let nameless = case.insert(YEAR, "Firms", &[("Name", "")]).await;
+    let day = ("Day", "2026-12-28");
+    let (firm, nameless) = (text(firm), text(nameless));
+    for (cells, name) in [
+        // Neither a date nor yes or no is a name, and a link gives one name too.
+        (
+            vec![
+                day,
+                ("Paid", "true"),
+                ("Firm", firm.as_str()),
+                ("Number", "E-554"),
+                ("Total", "365.56"),
+            ],
+            "Elektro Šťastný",
+        ),
+        (vec![day, ("Number", "E-554"), ("Total", "365.56")], "E-554"),
+        (
+            vec![("Firm", nameless.as_str()), ("Total", "365.56")],
+            "365.56",
+        ),
+        // Better a date than nothing, and better nothing than the number of a row.
+        (vec![day, ("Paid", "true")], "2026-12-28"),
+        (vec![("Paid", "true")], ""),
+    ] {
+        let cells = cells
+            .into_iter()
+            .chain([("Document", row.as_str())])
+            .collect::<Vec<_>>();
+        let bill = case.insert(YEAR, "Bills", &cells).await;
+        let checklist = case.read(id).await;
+        let link = checklist.items[0]
+            .links
+            .iter()
+            .find(|link| link.record == bill)
+            .unwrap();
+        assert_eq!(link.display, name);
+    }
+}

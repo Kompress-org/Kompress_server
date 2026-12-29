@@ -12,8 +12,9 @@ use crate::{
     tables_data::operations::cell_binding::{BoundColumn, bind_cell},
 };
 use common::field_type::FieldType;
+use futures::future::BoxFuture;
 use sqlx::{Arguments, AssertSqlSafe, PgConnection, Row, postgres::PgArguments};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -526,15 +527,8 @@ impl<'a> Store<'a> {
     }
 
     pub async fn label(&mut self, table: i64, id: i64) -> Result<String> {
-        self.load_labels(table, &[id]).await?;
-        self.labels.get(&(table, id)).cloned().ok_or_else(missing)
-    }
-
-    /// Reads the names of several records of one table at once.
-    pub async fn load_labels(&mut self, table: i64, ids: &[i64]) -> Result<()> {
-        let wanted: Vec<_> = ids.iter().filter(|id| !self.labels.contains_key(&(table, **id))).map(|id| (*id, 0)).collect();
-        if wanted.is_empty() {
-            return Ok(());
+        if let Some(label) = self.labels.get(&(table, id)) {
+            return Ok(label.clone());
         }
         if !self.checked_labels.contains(&table) {
             let mut pending = vec![table];
@@ -563,22 +557,85 @@ impl<'a> Store<'a> {
         let mut labels = link_paths::label_rows(
             self.db,
             table,
-            &wanted,
+            &[(id, 0)],
             Some(&relation.display),
             link_paths::MAX_DEPTH,
             InstantText::Canonical,
         )
         .await?;
-        for (id, _) in wanted {
-            let label = link_paths::joined(&labels.remove(&(id, 0)).unwrap_or_default());
-            let label = if label.is_empty() {
-                format!("#{id}")
-            } else {
-                label
+        let label = link_paths::joined(&labels.remove(&(id, 0)).unwrap_or_default());
+        let label = if label.is_empty() {
+            format!("#{id}")
+        } else {
+            label
+        };
+        self.labels.insert((table, id), label.clone());
+        Ok(label)
+    }
+
+    /// What to call records where there is no place for a whole label: the first
+    /// display column with a value that is no time and no yes or no. A link
+    /// gives the name of its record. Only dates give the first of them, and a
+    /// record without anything has no name.
+    pub fn names<'s>(
+        &'s mut self,
+        table: i64,
+        ids: &'s BTreeSet<i64>,
+        depth: usize,
+    ) -> BoxFuture<'s, Result<HashMap<i64, String>>> {
+        Box::pin(async move {
+            let relation = match self.relation(table).await {
+                Ok(relation) => relation,
+                Err(error) if error.code() == Code::PermissionDenied => return Ok(HashMap::new()),
+                Err(error) => return Err(error),
             };
-            self.labels.insert((table, id), label);
-        }
-        Ok(())
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            let filter = Filter {
+                ids: ids.iter().copied().collect(),
+                include_retired: true,
+                ..Filter::default()
+            };
+            let rows = self.rows(table, filter).await?;
+            let links = self.links(table).await?;
+            let display = relation.display.iter()
+                .filter_map(|name| relation.columns.iter().find(|column| column.display_name == *name))
+                .collect::<Vec<_>>();
+            let linked = |row: &Record| display.iter()
+                .filter_map(|column| Some((links.get(&column.id)?.target, row.cells.get(&column.id)?.link_id()?)))
+                .collect::<Vec<_>>();
+            let mut wanted = BTreeMap::<i64, BTreeSet<i64>>::new();
+            for (target, id) in rows.iter().filter(|_| depth > 0).flat_map(&linked) {
+                wanted.entry(target).or_default().insert(id);
+            }
+            let mut named = HashMap::new();
+            for (target, ids) in &wanted {
+                let names = self.names(*target, ids, depth - 1).await?;
+                named.extend(names.into_iter().map(|(id, name)| ((*target, id), name)));
+            }
+            let name = |row: &Record| {
+                let mut time = None;
+                for column in &display {
+                    let Some(cell) = row.cells.get(&column.id) else { continue };
+                    let text = match cell {
+                        Cell::Empty | Cell::Boolean(_) => continue,
+                        Cell::Temporal(at) => {
+                            time = time.or(Some(at.clone()));
+                            continue;
+                        }
+                        Cell::Link { id, .. } => links.get(&column.id)
+                            .and_then(|link| named.get(&(link.target, *id))).cloned().unwrap_or_default(),
+                        cell => cell.to_string(),
+                    };
+                    if !text.trim().is_empty() {
+                        return text;
+                    }
+                }
+                time.unwrap_or_default()
+            };
+            Ok(rows.iter().map(|row| (row.id, name(row))).collect())
+        })
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

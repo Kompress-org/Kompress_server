@@ -123,6 +123,11 @@ impl Case {
     }
 
     async fn table(&self, profile: &str, name: &str, columns: &[(&str, &str)]) {
+        self.called(profile, name, columns, &[columns[0].0]).await;
+    }
+
+    /// A table whose records are called by these columns.
+    async fn called(&self, profile: &str, name: &str, columns: &[(&str, &str)], display: &[&str]) {
         let columns = columns.iter().map(|(name, kind)| td::ColumnDefinition {
             name: name.to_string(),
             field_type: kind.to_string(),
@@ -140,7 +145,7 @@ impl Case {
                 profile_name: profile.into(),
                 global: profile == SHARED,
                 table_name: name.into(),
-                row_display_columns: vec![columns[0].name.clone()],
+                row_display_columns: display.iter().map(|name| name.to_string()).collect(),
                 columns,
                 ..Default::default()
             },

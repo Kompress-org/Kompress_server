@@ -7,6 +7,7 @@ use super::plan::Plan;
 use super::plan::certain::{Place, Wanted, doubtful};
 use super::sources::{Document, Scope};
 use super::*;
+use crate::catalog::shared::link_paths;
 use crate::error::database;
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::row_batch::RowBatch;
@@ -295,8 +296,8 @@ pub(crate) async fn create(
     Ok(Created::Records(records))
 }
 
-/// How these records are called in their tables, by table and row. The person
-/// may read the tables themselves, but not always what a name is made of.
+/// What to call these records in one word, by table and row. A record without
+/// a name, or in a table the person may not read, is not in it.
 pub(crate) async fn labels(
     db: &mut PgConnection,
     role: &str,
@@ -305,20 +306,8 @@ pub(crate) async fn labels(
     let mut store = Store::new(db, role);
     let mut labels = BTreeMap::new();
     for (&table, ids) in records {
-        let all = ids.iter().copied().collect::<Vec<_>>();
-        let named = match store.load_labels(table, &all).await {
-            Ok(()) => true,
-            Err(error) if error.code() == Code::PermissionDenied => false,
-            Err(error) => return Err(error),
-        };
-        for &id in ids {
-            let label = if named {
-                store.label(table, id).await?
-            } else {
-                format!("#{id}")
-            };
-            labels.insert((table, id), label);
-        }
+        let names = store.names(table, ids, link_paths::MAX_DEPTH).await?;
+        labels.extend(names.into_iter().map(|(id, name)| ((table, id), name)));
     }
     Ok(labels)
 }
