@@ -1140,12 +1140,23 @@ async fn look(db: &DatabaseContext, approval: Option<Approval>, approval_at: Opt
     postman::inbox::checkpoint(db, schema, &channel, cursor.as_deref(), &page, None, &mut Default::default()).await.unwrap();
 }
 
-/// How many documents stand under To approve and Rejected, and the decision the list shows.
+/// How many documents stand under Approved and Rejected, and the decision the list shows.
 async fn counted(db: &DatabaseContext) -> (u32, u32, api::ProviderApproval) {
     let request = api::ListReceivedDocumentsRequest { profile_name: PROFILE.into(), ..Default::default() };
     let page = service::list_received(db, &request).await.unwrap();
     let counts = page.counts.unwrap();
-    (counts.to_approve, counts.rejected, page.documents[0].provider_approval())
+    (counts.approved, counts.rejected, page.documents[0].provider_approval())
+}
+
+/// As if nobody had ever decided or answered.
+async fn start_over(pool: &PgPool) {
+    for sql in [
+        "DELETE FROM einvoicing_received_decisions",
+        "DELETE FROM einvoicing_invoice_answers",
+        "UPDATE e_inbox SET provider_approval = NULL, provider_updated_at = NULL",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
 }
 
 /// iPoštár no longer has the invoice. Nothing may be sent to it then.
@@ -1163,9 +1174,9 @@ fn gone<const HTTP: u16>(path: &str, body: Option<&str>) -> (StatusCode, String)
 async fn a_decision_about_a_lost_document_is_kept_here(pool: PgPool) {
     use api::ProviderApproval::{Approved, Pending, Rejected};
     let (db, actor, input) = fixture(&pool).await;
-    for (round, transport) in [gone::<404> as fn(&str, Option<&str>) -> (StatusCode, String), gone::<410>].into_iter().enumerate() {
+    for transport in [gone::<404> as fn(&str, Option<&str>) -> (StatusCode, String), gone::<410>] {
         let before = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
-        assert_eq!(counted(&db).await, (1, 0, Pending));
+        assert_eq!(counted(&db).await, (0, 0, Pending));
         IPOSTAR_TRANSPORT.scope(transport, async {
             assert!(!open(&db, &input, false, None).await.unwrap().can_decide);
             let view = open(&db, &input, true, None).await.unwrap();
@@ -1176,7 +1187,7 @@ async fn a_decision_about_a_lost_document_is_kept_here(pool: PgPool) {
             let unsent = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
             assert_eq!((unsent.state(), &unsent.revision), (State::NotFound, &view.revision));
             assert_eq!(unsent.history, before.history);
-            assert_eq!(counted(&db).await, (1, 0, Pending));
+            assert_eq!(counted(&db).await, (0, 0, Pending));
 
             let reject = api::SendInvoiceAnswerRequest {
                 document: Some(input.clone()),
@@ -1207,13 +1218,15 @@ async fn a_decision_about_a_lost_document_is_kept_here(pool: PgPool) {
             let changed = Confirmation { notify_supplier: false, ..accept(&open(&db, &input, true, None).await.unwrap(), actor) };
             let changed = open(&db, &input, true, Some(changed)).await.unwrap();
             assert_eq!(changed.decision.unwrap().approval(), Approved);
-            assert_eq!(counted(&db).await, (0, 0, Approved));
+            assert_eq!(counted(&db).await, (1, 0, Approved));
         }).await;
-        // The document is back and waits there. Ours stays in the history.
+        // The document is back and waits there. Ours is a decision and that is none.
+        look(&db, Some(Approval::Pending), None, "2099-01-01T10:00:00Z").await;
         let back = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
-        assert_eq!((back.state(), back.decision.unwrap().approval()), (State::Current, Pending));
-        assert_eq!(back.history.len(), 2 * (round + 1));
-        assert_eq!(counted(&db).await, (1, 0, Pending));
+        assert_eq!((back.state(), back.decision.unwrap().approval()), (State::Current, Approved));
+        assert_eq!(back.history.len(), 2);
+        assert_eq!(counted(&db).await, (1, 0, Approved));
+        start_over(&pool).await;
     }
 }
 
@@ -1232,7 +1245,7 @@ async fn what_the_postman_tells_later_replaces_a_decision_kept_here(pool: PgPool
     look(&db, None, None, "2026-12-01T10:00:00Z").await;
     assert_eq!(counted(&db).await, (0, 1, Rejected));
     look(&db, Some(Approval::Approved), Some("2099-01-01T10:00:00Z"), "2099-01-01T10:00:00Z").await;
-    assert_eq!(counted(&db).await, (0, 0, Approved));
+    assert_eq!(counted(&db).await, (1, 0, Approved));
     let journal = Invoice::load(&db, &input).await.unwrap().journal;
     assert_eq!((journal.decision.approval, journal.decision.approval_by, journal.entries.len()), (Some(Approval::Approved), None, 1));
 }
@@ -1250,8 +1263,8 @@ fn of_two_decisions_the_newer_one_counts() {
         (Some(Approval::Approved), None, false, false),
         (Some(Approval::Approved), Some(after), true, true),
         (Some(Approval::Rejected), Some(after), false, true),
-        // The document is back and waits, or only its row is left.
-        (Some(Approval::Pending), None, false, true),
+        // The document waits there, with its content or without it.
+        (Some(Approval::Pending), None, false, false),
         (Some(Approval::Pending), None, true, false),
         (None, None, false, false),
     ] {
@@ -1291,7 +1304,7 @@ async fn an_older_decision_of_the_postman_never_replaces_one_kept_here(pool: PgP
     }
     let (db, actor, input) = fixture(&pool).await;
     look(&db, Some(Approval::Approved), Some(OLD), OLD).await;
-    assert_eq!(counted(&db).await, (0, 0, Approved));
+    assert_eq!(counted(&db).await, (1, 0, Approved));
     let kept = IPOSTAR_TRANSPORT.scope(emptied, async {
         let view = open(&db, &input, true, None).await.unwrap();
         assert_eq!((view.state(), view.decision.as_ref().unwrap().approval()), (State::Current, Approved));
@@ -1322,7 +1335,7 @@ async fn an_older_decision_of_the_postman_never_replaces_one_kept_here(pool: PgP
     assert!(!later.allowed.is_empty());
     let decision = later.decision.unwrap();
     assert_eq!((decision.approval(), decision.decided_at.as_str()), (Approved, "2099-01-01T10:00:00Z"));
-    assert_eq!(counted(&db).await, (0, 0, Approved));
+    assert_eq!(counted(&db).await, (1, 0, Approved));
 }
 
 #[sqlx::test(migrations = false)]
@@ -1382,7 +1395,8 @@ async fn a_document_lost_while_deciding_is_decided_here(pool: PgPool) {
         if SENT.load(Ordering::SeqCst) { gone::<404>(path, body) } else { reply(path, body) }
     }
     let (db, actor, input) = fixture(&pool).await;
-    for (count, transport) in [deleted as fn(&str, Option<&str>) -> (StatusCode, String), missing, emptied].into_iter().enumerate() {
+    for transport in [deleted as fn(&str, Option<&str>) -> (StatusCode, String), missing, emptied] {
+        start_over(&pool).await;
         IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
         let kept = IPOSTAR_TRANSPORT.scope(transport, async {
             let view = open(&db, &input, true, None).await.unwrap();
@@ -1390,7 +1404,7 @@ async fn a_document_lost_while_deciding_is_decided_here(pool: PgPool) {
             let reject = Confirmation { answer: draft(Rejected), notify_supplier: false, ..accept(&view, actor) };
             open(&db, &input, true, Some(reject)).await.unwrap()
         }).await;
-        assert_eq!((kept.state(), kept.can_decide, kept.history.len()), (State::NotFound, true, count + 1));
+        assert_eq!((kept.state(), kept.can_decide, kept.history.len()), (State::NotFound, true, 1));
         assert_eq!(counted(&db).await, (0, 1, api::ProviderApproval::Rejected));
     }
     // The row that is left still says pending. Nobody can decide there, so ours holds.
@@ -1405,7 +1419,7 @@ async fn a_document_lost_while_deciding_is_decided_here(pool: PgPool) {
     assert_eq!((told.state(), told.can_decide), (State::NotFound, true));
     let unsent = told.history.last().unwrap();
     assert_eq!((unsent.delivery(), unsent.saved_decision.as_ref()), (api::AnswerDelivery::NotFound, None));
-    assert_eq!(counted(&db).await, (1, 0, api::ProviderApproval::Pending));
+    assert_eq!(counted(&db).await, (0, 1, api::ProviderApproval::Rejected));
 }
 
 #[sqlx::test(migrations = false)]
@@ -1431,7 +1445,7 @@ async fn a_deleted_invoice_outside_the_approvals_is_decided_here(pool: PgPool) {
         let unsent = open(&db, &input, true, Some(accept(&view, actor))).await.unwrap();
         assert_eq!((unsent.state(), unsent.history.len()), (State::NotFound, 0));
 
-        for (status, expected) in [(AnswerStatus::Rejected, (0, 1, Rejected)), (AnswerStatus::Accepted, (0, 0, Approved))] {
+        for (status, expected) in [(AnswerStatus::Rejected, (0, 1, Rejected)), (AnswerStatus::Accepted, (1, 0, Approved))] {
             let view = open(&db, &input, true, None).await.unwrap();
             let decide = Confirmation { answer: draft(status), notify_supplier: false, ..accept(&view, actor) };
             let kept = open(&db, &input, true, Some(decide)).await.unwrap();
@@ -1496,7 +1510,7 @@ async fn a_decision_kept_here_can_be_changed_and_told_outside_the_approvals(pool
             (decision.approval(), decision.note, entry.delivery())
         };
         assert_eq!(ended(&view), (Approved, "Anna called them".into(), api::AnswerDelivery::NotFound));
-        assert_eq!(counted(&db).await, (0, 0, Approved));
+        assert_eq!(counted(&db).await, (1, 0, Approved));
         let told = Confirmation { approval_note: Some("Price checked".into()), ..accept(&view, actor) };
         let view = open(&db, &input, true, Some(told)).await.unwrap();
         assert_eq!(ended(&view), (Approved, "Price checked".into(), api::AnswerDelivery::NotSupported));
@@ -1568,6 +1582,6 @@ async fn nothing_is_kept_while_the_postman_may_still_have_the_document(pool: PgP
         assert_eq!(result.state(), expected);
         assert!(result.history.is_empty());
         assert_eq!(result.decision.unwrap().approval(), api::ProviderApproval::Pending);
-        assert_eq!(counted(&db).await, (1, 0, api::ProviderApproval::Pending));
+        assert_eq!(counted(&db).await, (0, 0, api::ProviderApproval::Pending));
     }
 }

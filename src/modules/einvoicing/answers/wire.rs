@@ -172,11 +172,37 @@ impl Entry {
                 recorded_at: record.recorded_at.to_string(),
             }),
             from_postman: self.attempt.is_none(),
+            decision_only: self.decision_only,
         }
     }
 }
 
 impl Journal {
+    /// The decision that counts, for the checklist, with its entry when it was
+    /// made here. The person of a mere answer to the supplier is not known by name.
+    pub fn local(&self) -> Option<(Option<Uuid>, api::LocalDecision)> {
+        let decided = self.decided()?;
+        let own = self.own();
+        let (at, by, note) = if self.decision.approval == Some(decided) {
+            let at = own.map(|entry| entry.created_at).or(self.decision.approval_at);
+            (at, self.decision.approval_by.clone(), self.decision.approval_note.clone())
+        } else {
+            let answered = |entry: &&Entry| match entry.answer.status {
+                AnswerStatus::Rejected => decided == Approval::Rejected,
+                AnswerStatus::Accepted | AnswerStatus::Paid => decided == Approval::Approved,
+                _ => false,
+            };
+            (self.entries.iter().rev().find(answered).map(|entry| entry.created_at), None, None)
+        };
+        Some((own.and_then(|entry| entry.attempt), api::LocalDecision {
+            approval: approval(Some(decided)).into(),
+            decided_at: at.map(|at| at.to_string()).unwrap_or_default(),
+            decided_by: by.unwrap_or_default(),
+            note: note.unwrap_or_default(),
+            postman_waiting: false,
+        }))
+    }
+
     pub fn summary(&self, received: Option<Timestamp>) -> Result<api::InvoiceAnswerSummary, Status> {
         Ok(api::InvoiceAnswerSummary {
             latest: self.latest().map(Entry::to_proto),

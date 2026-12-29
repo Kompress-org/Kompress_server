@@ -1,6 +1,6 @@
-//! The decision and the refusal of many documents at once. One document is
-//! read by `store::journal` and `Journal::rejected`, a list can not load the
-//! journals of the whole inbox. Both say the same.
+//! The decision about many documents at once. One document is read by
+//! `store::journal` and `Journal::decided`, a list can not load the journals of
+//! the whole inbox. Both say the same.
 //!
 //! The conditions read `e_inbox inbox` and its `einvoicing_invoice_answers answers`.
 
@@ -10,7 +10,7 @@ use common::proto::kompress::einvoicing::ProviderApproval;
 /// came with the postman's list counts unless the journal has a newer one. A
 /// decision kept here alone was written to the row too, and only a newer one
 /// of the postman gets there after it, so the row is right.
-pub(in crate::modules::einvoicing) const DECISION: &str = "COALESCE(CASE
+const DECISION: &str = "COALESCE(CASE
     WHEN answers.journal ? 'kept' AND inbox.provider_approval > 0 THEN inbox.provider_approval
     WHEN NOT COALESCE(answers.journal ? 'kept', FALSE) AND inbox.provider_approval IS NOT NULL AND (answers.journal #>> '{decision,approvalAt}' IS NULL
          OR (answers.journal #>> '{decision,approvalAt}')::TIMESTAMPTZ <= inbox.provider_updated_at)
@@ -19,17 +19,32 @@ pub(in crate::modules::einvoicing) const DECISION: &str = "COALESCE(CASE
          WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 WHEN 'rejected' THEN 3 END
     END, 0)";
 
+/// The status of the newest answer that can stand for a decision.
+const NEWEST: &str = r#"(jsonb_path_query_array(answers.journal, '$.entries[*] ?
+    (@.receipt.delivery == "SENT" || @.receipt.delivery == "SANDBOX" || @.receipt.delivery == "QUEUED"
+        || @.receipt.delivery == "NOT_SUPPORTED" || @.receipt.delivery == "NOT_PEPPOL")')
+    -> -1 #>> '{answer,status}')"#;
+
+/// The decision that counts as a `ProviderApproval`, 0 without one: approved or
+/// rejected, whoever decided and wherever.
+pub(in crate::modules::einvoicing) fn decided() -> String {
+    format!(
+        "(CASE WHEN {DECISION} IN ({approved}, {rejected}) THEN {DECISION} WHEN {} THEN {rejected}
+            WHEN {DECISION} = 0 AND COALESCE({NEWEST} IN ('AP', 'PD'), FALSE) THEN {approved} ELSE 0 END)",
+        self::rejected(),
+        approved = ProviderApproval::Approved as i32,
+        rejected = ProviderApproval::Rejected as i32,
+    )
+}
+
 /// Rejected by the decision, or by an answer that went out or waits to. Without
 /// an approval at the postman also by the newest answer nobody could deliver.
-pub(in crate::modules::einvoicing) fn rejected() -> String {
+fn rejected() -> String {
     format!(
         r#"({DECISION} = {} OR COALESCE(jsonb_path_exists(answers.journal, '$.entries[*] ?
             (@.answer.status == "RE" && (@.receipt.delivery == "SENT" || @.receipt.delivery == "SANDBOX"
                 || @.receipt.delivery == "QUEUED"))'), FALSE)
-            OR ({DECISION} = 0 AND COALESCE(jsonb_path_query_array(answers.journal, '$.entries[*] ?
-                (@.receipt.delivery == "SENT" || @.receipt.delivery == "SANDBOX" || @.receipt.delivery == "QUEUED"
-                    || @.receipt.delivery == "NOT_SUPPORTED" || @.receipt.delivery == "NOT_PEPPOL")')
-                -> -1 #>> '{{answer,status}}' = 'RE', FALSE)))"#,
+            OR ({DECISION} = 0 AND COALESCE({NEWEST} = 'RE', FALSE)))"#,
         ProviderApproval::Rejected as i32,
     )
 }
@@ -60,6 +75,7 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         receipt: Receipt::new(delivery),
         saved_decision: None,
         resolution: None,
+        decision_only: false,
     };
     let decisions = [
         None,
@@ -73,6 +89,15 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         let answer = entry(status, AnswerDelivery::NotFound).answer;
         journal.keep(uuid::Uuid::new_v4(), "anna".into(), answer, None);
         journals.push(Some(journal));
+        // Decided here beside a message that says the opposite.
+        for told in [AnswerStatus::Accepted, AnswerStatus::Rejected] {
+            let mut journal = Journal {
+                entries: vec![entry(told, AnswerDelivery::Sent)],
+                ..Default::default()
+            };
+            journal.record(uuid::Uuid::new_v4(), "anna".into(), status, None, None);
+            journals.push(Some(journal));
+        }
     }
     for approval in decisions {
         for approval_at in [None, Some(early), Some(late)] {
@@ -97,7 +122,7 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         AnswerDelivery::NotPeppol,
         AnswerDelivery::NotSent,
     ] {
-        for status in [AnswerStatus::Rejected, AnswerStatus::Accepted] {
+        for status in [AnswerStatus::Rejected, AnswerStatus::Accepted, AnswerStatus::Paid] {
             let first = entry(AnswerStatus::Received, AnswerDelivery::Sent);
             let undelivered = entry(AnswerStatus::Rejected, AnswerDelivery::NotSupported);
             for entries in [
@@ -113,10 +138,11 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         }
     }
     let sql = format!(
-        "SELECT inbox.*, answers.*, {DECISION} AS decision, {} AS rejected
+        "SELECT inbox.*, answers.*, {DECISION} AS decision, {} AS rejected, {} AS decided
          FROM (SELECT $1::INTEGER AS provider_approval, $2::TIMESTAMPTZ AS provider_updated_at) inbox,
               (SELECT $3::JSONB AS journal) answers",
         rejected(),
+        decided(),
     );
     for listed in [None, Some(0), Some(1), Some(2), Some(3)] {
         for updated in [None, Some(early), Some(late)] {
@@ -136,6 +162,17 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
                     "{case}"
                 );
                 assert_eq!(row.get::<bool, _>("rejected"), known.rejected(), "{case}");
+                assert_eq!(
+                    row.get::<i32, _>("decided"),
+                    wire::approval(known.decided()) as i32,
+                    "{case}"
+                );
+                // The checklist names exactly the decision that counts.
+                assert_eq!(
+                    known.local().map(|(_, local)| local.approval()),
+                    known.decided().map(|decided| wire::approval(Some(decided))),
+                    "{case}"
+                );
             }
         }
     }

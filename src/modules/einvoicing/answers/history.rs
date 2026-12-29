@@ -8,8 +8,8 @@ use uuid::Uuid;
 pub(super) struct Journal {
     pub decision: Decision,
     pub pending_decision: Option<Uuid>,
-    /// The entry with the present decision when it was kept here alone,
-    /// because the postman could not take it.
+    /// The entry with the present decision while only we know it. The postman
+    /// was not told yet, or could not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Uuid>,
     pub sandbox: Option<bool>,
@@ -33,6 +33,9 @@ pub(super) struct Entry {
     pub receipt: Receipt,
     pub saved_decision: Option<Decision>,
     pub resolution: Option<Resolution>,
+    /// No message to the supplier belongs to it, only the saved decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decision_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -73,6 +76,7 @@ impl Journal {
             }
             self.insert(Entry {
                 attempt: None, actor: None, created_at, answer, receipt, saved_decision: None, resolution: None,
+                decision_only: false,
             });
         }
     }
@@ -103,6 +107,7 @@ impl Journal {
             receipt: Receipt::new(AnswerDelivery::NotSent),
             saved_decision: Some(decision),
             resolution: None,
+            decision_only: false,
         });
     }
 
@@ -111,12 +116,12 @@ impl Journal {
         let listed = Decision { approval: told.approval, approval_at: told.approval_at, ..Default::default() };
         if self.kept.is_some() {
             // Of two decisions the newer one counts. `checkpoint` keeps the same rule for the row in the list.
-            let newer = match told.approval {
-                // The row of a document without its content waits for ever.
-                Some(Approval::Pending) => !told.content_deleted,
-                Some(Approval::Approved | Approval::Rejected) => told.approval_at > self.decision.approval_at,
-                None => false,
-            };
+            // Waiting there is no decision, it only means that the postman does not know ours yet.
+            let newer = matches!(told.approval, Some(Approval::Approved | Approval::Rejected))
+                && told.approval_at > self.decision.approval_at;
+            if newer && told.approval == self.decision.approval {
+                return self.confirm(listed);
+            }
             if !newer {
                 if let Some(at) = told.approval_at {
                     self.remember(listed, at);
@@ -129,6 +134,16 @@ impl Journal {
             self.decision = listed;
         } else if self.decision.approval_at.is_none() {
             self.decision.approval_at = told.approval_at;
+        }
+    }
+
+    /// The postman has the same decision now. Its time counts from then on, so
+    /// that its list never looks newer. Who decided here and why stays.
+    pub fn confirm(&mut self, told: Decision) {
+        if self.kept.take().is_some() && self.decision.approval == told.approval {
+            self.decision.approval_at = told.approval_at;
+        } else {
+            self.decision = told;
         }
     }
 
@@ -147,6 +162,34 @@ impl Journal {
         if let Some(entry) = self.entries.last_mut() {
             entry.receipt = Receipt::new(AnswerDelivery::NotFound);
         }
+    }
+
+    /// A decision that counts here at once, whatever the postman knows or
+    /// thinks. An older one of the postman stays in the history.
+    pub fn record(&mut self, actor: Uuid, name: String, status: AnswerStatus, note: Option<String>, listed: Option<Timestamp>) -> Uuid {
+        // The answer to a private decision that is still on its way comes too late.
+        self.pending_decision = None;
+        if self.own().is_none() {
+            let earlier = self.decision.clone();
+            let at = earlier.approval_at.or(listed).unwrap_or_else(Timestamp::now);
+            self.remember(earlier, at);
+        }
+        let attempt = self.reserve(actor, Answer { status, reason_code: None, reason: None });
+        self.decide(attempt, name, note);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.receipt = Receipt::new(AnswerDelivery::NotSent);
+            entry.decision_only = true;
+        }
+        attempt
+    }
+
+    /// The entry of the present decision when a person made it here.
+    pub fn own(&self) -> Option<&Entry> {
+        self.decision.approval_by.as_ref()?;
+        self.entries.iter().rev().find(|entry| entry.attempt.is_some() && entry.saved_decision.as_ref().is_some_and(|saved| {
+            saved.approval == self.decision.approval && saved.approval_by == self.decision.approval_by
+                && saved.approval_note == self.decision.approval_note
+        }))
     }
 
     /// Accepting or rejecting is a decision too, and here it counts alone,
@@ -203,7 +246,7 @@ impl Journal {
     pub fn latest(&self) -> Option<&Entry> {
         // The outstanding send is the one the person needs to check, even
         // when a portal answer sorts later on the provider's clock.
-        self.open_attempt().or_else(|| self.entries.last())
+        self.open_attempt().or_else(|| self.entries.iter().rev().find(|entry| !entry.decision_only))
     }
 
     pub fn resolve(&mut self, resolution: Resolution) -> Result<(), tonic::Status> {
@@ -220,6 +263,15 @@ impl Journal {
         };
         entry.resolution = Some(resolution);
         Ok(())
+    }
+
+    /// A message of ours with this status went out, or nobody knows whether it did.
+    pub fn told(&self, status: AnswerStatus) -> bool {
+        use AnswerDelivery::{Queued, Sandbox, Sent, Unknown};
+        self.entries.iter().any(|entry| {
+            entry.attempt.is_some() && entry.answer.status == status
+                && matches!(entry.receipt.delivery, Unknown | Queued | Sent | Sandbox)
+        })
     }
 
     pub fn can_send(&self, answer: &Answer) -> bool {
@@ -240,19 +292,23 @@ impl Journal {
             receipt: Receipt::new(AnswerDelivery::Unknown),
             saved_decision: None,
             resolution: None,
+            decision_only: false,
         });
         attempt
     }
 
     pub fn finish(&mut self, attempt: Uuid, outcome: Outcome) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.attempt == Some(attempt)) else {
+        let Some(index) = self.entries.iter().position(|e| e.attempt == Some(attempt)) else {
             return false;
         };
-        if let Some(decision) = outcome.decision {
-            if self.kept.take().is_some() || self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
-                self.decision = decision.clone();
-            }
-            entry.saved_decision = Some(decision);
+        if let Some(decision) = &outcome.decision
+            && (self.kept.is_some() || self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none())
+        {
+            self.confirm(decision.clone());
+        }
+        let entry = &mut self.entries[index];
+        if outcome.decision.is_some() {
+            entry.saved_decision = outcome.decision;
         }
         if entry.receipt.delivery == AnswerDelivery::Unknown {
             entry.receipt = normalize(outcome.receipt, self.sandbox);
@@ -267,6 +323,19 @@ impl Journal {
                     && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued)
             })
             || self.decided_here().is_some_and(|entry| entry.answer.status == AnswerStatus::Rejected)
+    }
+
+    /// The decision that counts, whoever made it and wherever. Without one of the
+    /// approvals the newest answer to the supplier stands for it. `DECIDED` tells
+    /// the same for many documents.
+    pub fn decided(&self) -> Option<Approval> {
+        match self.decision.approval {
+            Some(approval @ (Approval::Approved | Approval::Rejected)) => Some(approval),
+            _ if self.rejected() => Some(Approval::Rejected),
+            _ => self.decided_here()
+                .filter(|entry| matches!(entry.answer.status, AnswerStatus::Accepted | AnswerStatus::Paid))
+                .map(|_| Approval::Approved),
+        }
     }
 
     /// An account without approvals has no other record of a decision than the

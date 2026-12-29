@@ -40,12 +40,23 @@ pub(super) struct Invoice {
 enum Save {
     WithDecision,
     HistoryOnly,
+    /// The only try of the message that waits beside a decision is reserved now.
+    Message,
 }
 
 impl Invoice {
     pub async fn load(
         db: &DatabaseContext,
         request: &api::GetReceivedDocumentRequest,
+    ) -> Result<Self, Status> {
+        Self::read(db, request, false).await
+    }
+
+    /// `unfinished`: also one that could not be fetched. It can be decided too.
+    pub async fn read(
+        db: &DatabaseContext,
+        request: &api::GetReceivedDocumentRequest,
+        unfinished: bool,
     ) -> Result<Self, Status> {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut connection, &request.profile_name).await?;
@@ -56,8 +67,8 @@ impl Invoice {
              FROM e_inbox i
              JOIN einvoicing_channels c ON c.schema_id = i.schema_id AND c.id = i.channel_id
              LEFT JOIN einvoicing_invoice_answers a ON a.inbox_id = i.id
-             WHERE i.schema_id = $1 AND i.id = $2 AND i.settled_at IS NOT NULL AND i.fetched AND c.name = $3",
-        ).bind(schema).bind(request.id).bind(&request.channel)
+             WHERE i.schema_id = $1 AND i.id = $2 AND ($4 OR i.settled_at IS NOT NULL AND i.fetched) AND c.name = $3",
+        ).bind(schema).bind(request.id).bind(&request.channel).bind(unfinished)
          .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
          .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-5e2a9c7d1b84"))?;
         let channel = storage::load_channel(&mut connection, schema, row.get("name")).await?;
@@ -110,6 +121,15 @@ impl Invoice {
         self.write(db, profile, journal, Save::WithDecision).await
     }
 
+    pub async fn replace_message(
+        &mut self,
+        db: &DatabaseContext,
+        profile: &str,
+        journal: Journal,
+    ) -> Result<(), Status> {
+        self.write(db, profile, journal, Save::Message).await
+    }
+
     pub async fn replace_history(
         &mut self,
         db: &DatabaseContext,
@@ -142,12 +162,19 @@ impl Invoice {
         if version != self.revision || approval != self.approval || updated != self.updated {
             return Err(postman::changed());
         }
-        let decided = matches!(save, Save::WithDecision)
+        let decided = !matches!(save, Save::HistoryOnly)
             && approval != Some(wire::approval(journal.decision.approval) as i32);
         if version.is_none() || journal != self.journal || decided {
             match save {
-                Save::WithDecision => self.persist(&mut tx, journal).await?,
+                Save::WithDecision | Save::Message => self.persist(&mut tx, journal).await?,
                 Save::HistoryOnly => self.save_history(&mut tx, journal).await?,
+            }
+        }
+        if matches!(save, Save::Message) {
+            let reserved = sqlx::query("UPDATE einvoicing_received_decisions SET message = NULL WHERE inbox_id = $1 AND message IS NOT NULL")
+                .bind(self.id).execute(&mut *tx).await.map_err(crate::error::database)?;
+            if reserved.rows_affected() != 1 {
+                return Err(postman::changed());
             }
         }
         tx.commit().await.map_err(crate::error::database)

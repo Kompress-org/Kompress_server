@@ -1,4 +1,5 @@
 //! A buyer's answer belongs to one settled invoice and its original account.
+pub(super) mod decide;
 mod history;
 mod rules;
 mod states;
@@ -21,7 +22,7 @@ use api::InvoiceHistoryRead as HistoryRead;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-pub(super) use states::{DECISION, rejected as rejected_sql};
+pub(super) use states::decided as decided_sql;
 
 pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-invoice-answer-invalid")
@@ -33,7 +34,12 @@ pub(super) fn approval(row: &sqlx::postgres::PgRow) -> Result<api::ProviderAppro
 }
 
 pub(super) fn rejected(row: &sqlx::postgres::PgRow) -> Result<bool, Status> {
-    Ok(store::journal(row)?.rejected())
+    Ok(store::journal(row)?.decided() == Some(Approval::Rejected))
+}
+
+/// The decision that counts, with its entry in the journal when it was made here.
+pub(super) fn decision(row: &sqlx::postgres::PgRow) -> Result<Option<(Option<Uuid>, api::LocalDecision)>, Status> {
+    Ok(store::journal(row)?.local())
 }
 
 pub(super) fn summary(
@@ -171,19 +177,33 @@ impl Invoice {
         if !next.can_keep() {
             return Err(invalid());
         }
-        let name = username(db, confirmation.actor).await?;
-        let earlier = next.decision.clone();
-        let at = earlier.approval_at.or(self.updated).unwrap_or_else(Timestamp::now);
-        next.remember(earlier, at);
+        let name = username(db.pool(), confirmation.actor).await?;
+        if next.own().is_none() {
+            let earlier = next.decision.clone();
+            let at = earlier.approval_at.or(self.updated).unwrap_or_else(Timestamp::now);
+            next.remember(earlier, at);
+        }
         next.keep(confirmation.actor, name, confirmation.answer, confirmation.approval_note);
         self.replace(db, profile, next).await?;
         self.view(state, true)
     }
 }
 
-async fn username(db: &DatabaseContext, id: Uuid) -> Result<String, Status> {
+pub(super) async fn username(executor: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<String, Status> {
     sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
-        .bind(id).fetch_one(db.pool()).await.map_err(crate::error::database)
+        .bind(id).fetch_one(executor).await.map_err(crate::error::database)
+}
+
+/// A message whose end nobody knows, unless it never left.
+fn unanswered(error: Failure) -> Outcome {
+    Outcome {
+        decision: None,
+        receipt: Receipt::new(if error.kind == FailureKind::Configuration {
+            AnswerDelivery::BadRequest
+        } else {
+            AnswerDelivery::Unknown
+        }),
+    }
 }
 
 pub(super) struct Confirmation {
@@ -337,7 +357,7 @@ pub(super) async fn open(
         return Err(invalid());
     }
 
-    let name = if ours { Some(username(db, confirmation.actor).await?) } else { None };
+    let name = if ours { Some(username(db.pool(), confirmation.actor).await?) } else { None };
     let attempt = next.reserve(confirmation.actor, confirmation.answer.clone());
     if let Some(name) = name {
         next.decide(attempt, name, confirmation.approval_note.clone());
@@ -354,14 +374,7 @@ pub(super) async fn open(
             confirmation.approval_note.as_deref().filter(|_| !ours),
         )
         .await
-        .unwrap_or_else(|error| Outcome {
-            decision: None,
-            receipt: Receipt::new(if error.kind == FailureKind::Configuration {
-                AnswerDelivery::BadRequest
-            } else {
-                AnswerDelivery::Unknown
-            }),
-        });
+        .unwrap_or_else(unanswered);
     let conflict = outcome.receipt.delivery == AnswerDelivery::Conflict;
     let reread = conflict || outcome.receipt.delivery == AnswerDelivery::NotFound || (outcome.decision.is_none()
         && outcome.receipt.delivery == AnswerDelivery::NotSupported);
@@ -406,7 +419,7 @@ pub(super) async fn resolve(
     if invoice.revision != Some(revision) {
         return Err(postman::changed());
     }
-    let name = username(db, actor).await?;
+    let name = username(db.pool(), actor).await?;
     let mut next = invoice.journal.clone();
     next.resolve(history::Resolution { actor, name, recorded_at: Timestamp::now(), finding })?;
     invoice.replace_history(db, &document.profile_name, next).await?;
