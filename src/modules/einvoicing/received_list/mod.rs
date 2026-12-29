@@ -60,10 +60,9 @@ pub(super) async fn page(
         None => Work::Receiving.standing(&mut tx, schema_id, &scope).await?,
         Some(_) => None,
     };
-    let states = checklist::state::load(&mut tx, schema_id, year, |query| {
-        filter.select(query, scope, before)
-    })
-    .await?;
+    let mut query = checklist::state::documents();
+    filter.select(&mut query, scope, before);
+    let states = checklist::state::load(&mut tx, schema_id, year, query).await?;
     let shown = states
         .iter()
         .filter(|state| view == InboxView::Unspecified || state.view() == view)

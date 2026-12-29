@@ -43,14 +43,19 @@ impl State {
     }
 }
 
-/// `documents` selects the wanted rows of the inbox with the columns `id`,
-/// `decision`, `problem`, `table_id` and `record_id`. Without a year nothing
-/// is counted, only the decisions and problems are told.
+/// Begins the statement of [`load`]. A SELECT of the wanted rows of the inbox
+/// follows, with the columns `id`, `decision`, `problem`, `table_id` and `record_id`.
+pub(in crate::modules::einvoicing) fn documents() -> QueryBuilder<Postgres> {
+    QueryBuilder::new("WITH documents AS MATERIALIZED (")
+}
+
+/// `query` is [`documents`] with its SELECT. Without a year nothing is counted,
+/// only the decisions and problems are told.
 pub(in crate::modules::einvoicing) async fn load(
     connection: &mut PgConnection,
     schema: i64,
     year: &str,
-    documents: impl FnOnce(&mut QueryBuilder<Postgres>),
+    mut query: QueryBuilder<Postgres>,
 ) -> Result<Vec<State>, Status> {
     // The tables of the documents, looked up once and not for each of them.
     let tables = sqlx::query_scalar::<_, i64>(
@@ -64,8 +69,6 @@ pub(in crate::modules::einvoicing) async fn load(
     let received = tables::load(connection, &tables).await?;
     let columns = links::columns(connection, &received).await?;
 
-    let mut query = QueryBuilder::<Postgres>::new("WITH documents AS MATERIALIZED (");
-    documents(&mut query);
     query.push("), alive (table_id, record_id) AS (SELECT NULL::BIGINT, NULL::BIGINT WHERE FALSE");
     let parts = received.iter().flat_map(|received| {
         received
