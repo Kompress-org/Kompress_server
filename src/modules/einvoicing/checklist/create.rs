@@ -44,14 +44,33 @@ pub(super) async fn twice(
     source: (i64, i64),
     timezone: &str,
 ) -> Result<Option<String>, Status> {
-    let warnings = received::warnings(connection, SUPERADMIN, source.0, &[source.1]).await?;
-    let other = warnings
+    let table = source.0;
+    let warnings = received::warnings(&mut *connection, SUPERADMIN, table, &[source.1]).await?;
+    let others = warnings
         .into_iter()
-        .find_map(|(_, warning)| match warning.kind? {
+        .filter_map(|(_, warning)| match warning.kind? {
             Kind::SimilarDocument(other) => Some(other),
             _ => None,
         });
-    let Some(other) = other else {
+    let others = others.collect::<Vec<_>>();
+    if others.is_empty() {
+        return Ok(None);
+    }
+    // A person already said about a rejected one that it is not right.
+    let ids = others
+        .iter()
+        .map(|other| other.record_id)
+        .collect::<Vec<_>>();
+    let warnings = received::warnings(connection, SUPERADMIN, table, &ids).await?;
+    let rejected = warnings
+        .into_iter()
+        .filter(|(_, warning)| matches!(warning.kind, Some(Kind::RejectedDocument(_))))
+        .map(|(id, _)| id)
+        .collect::<BTreeSet<_>>();
+    let Some(other) = others
+        .into_iter()
+        .find(|other| !rejected.contains(&other.record_id))
+    else {
         return Ok(None);
     };
     let at = other

@@ -305,3 +305,43 @@ async fn a_failing_connection_takes_only_the_shortcut_away(pool: PgPool) {
         .unwrap();
     assert!(summary(&decided).decision.is_some());
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_rejected_double_does_not_hold_up_the_right_one(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    let wrong = case.receive("1", FULL_INVOICE).await;
+    let right = case.receive("2", FULL_INVOICE).await;
+    assert!(
+        case.create(case.anna, right)
+            .await
+            .unwrap()
+            .created
+            .is_empty()
+    );
+    case.decide(case.decision(wrong, Approval::Rejected))
+        .await
+        .unwrap();
+    let checklist = case.read(right).await;
+    assert!(
+        checklist
+            .items
+            .iter()
+            .all(|item| item.not_certain.is_empty())
+    );
+    let created = case.create(case.anna, right).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Bills", "Rates", "Rates", "Goods", "Goods"]
+    );
+    // The rejected one still waits for a person, because the other one is right.
+    assert!(
+        case.create(case.anna, wrong)
+            .await
+            .unwrap()
+            .created
+            .is_empty()
+    );
+}
