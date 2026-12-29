@@ -24,6 +24,14 @@ pub(in crate::modules::einvoicing) struct Decision {
     approval: Approval,
     note: Option<String>,
     message: Option<Answer>,
+    /// The bank accounts the person confirmed.
+    verified: Vec<String>,
+}
+
+/// People and programs write the same account with other spaces and letters.
+fn plain(iban: &str) -> String {
+    let signs = iban.chars().filter(|sign| !sign.is_whitespace());
+    signs.flat_map(char::to_uppercase).collect()
 }
 
 /// A message to the supplier that nobody tried to send yet.
@@ -78,13 +86,22 @@ impl Decision {
         let fits = message
             .as_ref()
             .is_none_or(|answer| answer.status == status(approval));
-        if note.contains('\0') || !fits {
+        let mut verified = input
+            .verified_ibans
+            .iter()
+            .map(|iban| plain(iban))
+            .collect::<Vec<_>>();
+        verified.sort_unstable();
+        verified.dedup();
+        // Whoever rejects confirms no account.
+        if note.contains('\0') || !fits || approval != Approval::Approved && !verified.is_empty() {
             return Err(invalid());
         }
         Ok(Self {
             approval,
             note: (!note.is_empty()).then(|| note.to_owned()),
             message,
+            verified,
         })
     }
 
@@ -104,10 +121,11 @@ pub(in crate::modules::einvoicing) async fn save(
 ) -> Result<Saved, Status> {
     let row = sqlx::query(
         "SELECT inbox.provider_approval, inbox.provider_updated_at, answers.journal, channel.protocol, channel.sandbox,
-                channel.activated, inbox.settled_at IS NOT NULL AND inbox.fetched AS finished, decided.message
+                channel.activated, inbox.settled_at IS NOT NULL AND inbox.fetched AS finished, decided.message, details.ibans
          FROM e_inbox inbox JOIN einvoicing_channels channel ON channel.id = inbox.channel_id
          LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
          LEFT JOIN einvoicing_received_decisions decided ON decided.inbox_id = inbox.id
+         LEFT JOIN einvoicing_received_details details ON details.inbox_id = inbox.id
          WHERE inbox.id = $1 FOR UPDATE OF inbox",
     )
     .bind(inbox)
@@ -126,13 +144,24 @@ pub(in crate::modules::einvoicing) async fn save(
     }
     let Decision {
         approval,
-        note,
+        mut note,
         message,
+        mut verified,
     } = decision;
-    let message = message.map(|answer| Message { actor, answer });
+    let ibans = row
+        .get::<Option<Vec<String>>, _>("ibans")
+        .unwrap_or_default();
+    let ibans = ibans.iter().map(|iban| plain(iban)).collect::<Vec<_>>();
+    if verified.iter().any(|iban| !ibans.contains(iban)) {
+        return Err(refused("server-checklist-account"));
+    }
+    let mut message = message.map(|answer| Message { actor, answer });
 
-    if journal.decided() == Some(approval)
+    let again = journal.decided() == Some(approval);
+    let known = journal.verified_ibans();
+    if again
         && (note.is_none() || note == journal.decision.approval_note)
+        && verified.iter().all(|iban| known.contains(iban))
     {
         // Clicked twice or by two people. A message that still waits is
         // corrected, and one that went out is never sent again.
@@ -151,18 +180,31 @@ pub(in crate::modules::einvoicing) async fn save(
         });
     }
 
-    // What waits belongs to the old decision, so it never goes out.
-    if let Some(Json(message)) = row.get::<Option<Json<Message>>, _>("message") {
-        message.unsent(&mut journal, AnswerDelivery::NotSent);
+    // What already waited is asked again when it goes out.
+    let sendable = message.is_some();
+    let waiting = row
+        .get::<Option<Json<Message>>, _>("message")
+        .map(|Json(message)| message);
+    if again {
+        // The same approval, with another note or one more account.
+        note = note.or_else(|| journal.decision.approval_note.clone());
+        verified.extend(known.iter().filter(|iban| ibans.contains(*iban)).cloned());
+        verified.sort_unstable();
+        verified.dedup();
+        message = message.or(waiting);
+    } else if let Some(waiting) = waiting {
+        // It belongs to the old decision, so it never goes out.
+        waiting.unsent(&mut journal, AnswerDelivery::NotSent);
     }
     let name = username(&mut *connection, actor).await?;
     let listed = row
         .get::<Option<jiff_sqlx::Timestamp>, _>("provider_updated_at")
         .map(|at| at.to_jiff());
     let entry = journal.record(actor, name, status(approval), note, listed);
+    journal.verify(entry, verified);
     if message
         .as_ref()
-        .is_some_and(|message| !journal.can_send(&message.answer))
+        .is_some_and(|message| sendable && !journal.can_send(&message.answer))
     {
         return Err(refused("server-checklist-told"));
     }

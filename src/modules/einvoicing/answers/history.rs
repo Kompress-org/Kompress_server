@@ -36,6 +36,10 @@ pub(super) struct Entry {
     /// No message to the supplier belongs to it, only the saved decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decision_only: bool,
+    /// The bank accounts of the document a person confirmed with this approval,
+    /// without spaces and in capitals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_ibans: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -76,7 +80,7 @@ impl Journal {
             }
             self.insert(Entry {
                 attempt: None, actor: None, created_at, answer, receipt, saved_decision: None, resolution: None,
-                decision_only: false,
+                decision_only: false, verified_ibans: Vec::new(),
             });
         }
     }
@@ -108,6 +112,7 @@ impl Journal {
             saved_decision: Some(decision),
             resolution: None,
             decision_only: false,
+            verified_ibans: Vec::new(),
         });
     }
 
@@ -228,6 +233,19 @@ impl Journal {
             entry.decision_only = true;
         }
         attempt
+    }
+
+    /// The accounts confirmed with the present decision. One made elsewhere has
+    /// none, because nobody could confirm them there.
+    pub fn verified_ibans(&self) -> &[String] {
+        self.own().map_or(&[], |entry| &entry.verified_ibans)
+    }
+
+    /// The person of this entry confirmed these accounts.
+    pub fn verify(&mut self, attempt: Uuid, ibans: Vec<String>) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt)) {
+            entry.verified_ibans = ibans;
+        }
     }
 
     /// A message that waited here and never went out stands in the history, so
@@ -356,6 +374,7 @@ impl Journal {
             saved_decision: None,
             resolution: None,
             decision_only: false,
+            verified_ibans: Vec::new(),
         });
         attempt
     }

@@ -863,3 +863,88 @@ async fn a_look_at_the_account_nobody_answered_is_made_up_for_later(pool: PgPool
     );
     collect(nobody).await;
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_accounts_a_person_confirmed_stay_with_the_approval(pool: PgPool) {
+    const ACCOUNT: &str = "SK3112000000198742637541";
+    fn approved_there(path: &str, body: Option<&str>) -> (StatusCode, String) {
+        if path == "/api/v1/inbox" {
+            listed("approved", Some("2099-01-01T10:00:00Z"))
+        } else {
+            waits(path, body)
+        }
+    }
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    let id = case.receive("73", FULL_INVOICE).await;
+    let with = |approval: Approval, ibans: &[&str]| api::DecideReceivedInvoiceRequest {
+        verified_ibans: ibans.iter().map(|iban| iban.to_string()).collect(),
+        ..case.decision(id, approval)
+    };
+    // Only an account of this document can be confirmed, and only by approving.
+    let error = case
+        .decide(with(
+            Approval::Approved,
+            &[ACCOUNT, "SK0000000000000000000001"],
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.code(), key(&error)),
+        (Code::FailedPrecondition, "server-checklist-account")
+    );
+    assert_eq!(
+        case.decide(with(Approval::Rejected, &[ACCOUNT]))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    assert!(summary(&case.read(id).await).decision.is_none());
+
+    let first = api::DecideReceivedInvoiceRequest {
+        note: "Checked".into(),
+        ..with(Approval::Approved, &[])
+    };
+    case.decide(first).await.unwrap();
+    let without = case.decided(id).await;
+    assert!(without.verified_ibans.is_empty());
+    // Confirming it later is a new decision, and any spelling will do.
+    case.decide(with(Approval::Approved, &["sk31 1200 0000 1987 4263 7541"]))
+        .await
+        .unwrap();
+    let confirmed = case.decided(id).await;
+    assert_eq!(confirmed.verified_ibans, [ACCOUNT]);
+    assert_eq!(confirmed.note, "Checked");
+    assert_ne!(confirmed.decided_at, without.decided_at);
+    // The answer of iPoštár names neither the person nor the accounts, and one
+    // more click without them takes nothing away.
+    case.tell(takes).await;
+    case.decide(with(Approval::Approved, &[])).await.unwrap();
+    let told = api::LocalDecision {
+        postman_waiting: false,
+        ..confirmed
+    };
+    assert_eq!(case.decided(id).await, told);
+    let input = api::ListReceivedDocumentsRequest {
+        profile_name: SHARED.into(),
+        ..Default::default()
+    };
+    let page = case
+        .server
+        .list_received_documents(request(case.anna, input))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        page.documents[0].checklist.as_ref().unwrap().decision,
+        Some(told)
+    );
+
+    // An approval made there has none, because nobody could confirm them.
+    case.decide(with(Approval::Rejected, &[])).await.unwrap();
+    case.tell(approved_there).await;
+    let theirs = case.decided(id).await;
+    assert!(theirs.approval() == Approval::Approved && theirs.verified_ibans.is_empty());
+}

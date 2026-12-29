@@ -76,6 +76,7 @@ async fn a_list_and_one_document_know_the_same_decision(pool: sqlx::PgPool) {
         saved_decision: None,
         resolution: None,
         decision_only: false,
+        verified_ibans: Vec::new(),
     };
     let decisions = [
         None,

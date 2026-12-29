@@ -209,6 +209,7 @@ impl Journal {
             note: note.unwrap_or_default(),
             postman_waiting: false,
             postman_refused: String::new(),
+            verified_ibans: self.verified_ibans().to_vec(),
         }))
     }
 

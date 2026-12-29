@@ -3665,6 +3665,7 @@ server-checklist-item = Táto položka už na doklade nie je. Obnovte stránku a
 server-checklist-connection = Žiadne prepojenie tohto roka tento doklad nepreberá. Prepojte záznamy alebo ich vytvorte po jednom.
 server-checklist-tell = Tento poštár nevie dodávateľovi odovzdať správu. Rozhodnite bez správy pre dodávateľa.
 server-checklist-told = Dodávateľ už dostal odpoveď, po ktorej táto nemôže nasledovať, alebo to ešte nie je isté. Rozhodnite bez správy pre dodávateľa.
+server-checklist-account = Tento účet už na doklade nie je. Obnovte stránku a skontrolujte ho znova.
 server-checklist-gone = Poštár taký doklad nemá, alebo ho tento kľúč nesmie vidieť. Rozhodnutie u vás platí aj tak. Po uložení iného kľúča sa oznámi znova.
 server-checklist-refused = Poštár toto rozhodnutie neprijal ({ $reason }). U vás platí aj tak. Skontrolujte doklad na stránke poštára.
 server-checklist-choose = Vyberte { $name } sami. Hodí sa viac záznamov alebo žiadny nie je istý.

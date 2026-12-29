@@ -3665,6 +3665,7 @@ server-checklist-item = This item is no longer on the document. Refresh and try 
 server-checklist-connection = No connection of this year takes this document. Link its records or create them one by one.
 server-checklist-tell = This postman can not pass a message on to the supplier. Decide without telling the supplier.
 server-checklist-told = The supplier already got an answer that this one can not follow, or it is not certain yet. Decide without telling the supplier.
+server-checklist-account = This account is not on the document any more. Refresh and check it again.
 server-checklist-gone = The postman has no such document, or this key may not see it. The decision counts here all the same. After you save another key it is told again.
 server-checklist-refused = The postman does not take this decision ({ $reason }). It counts here all the same. Check the document on the website of the postman.
 server-checklist-choose = Choose { $name } yourself. Several records fit, or none is certain.
