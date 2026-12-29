@@ -542,6 +542,77 @@ async fn a_firm_entered_twice_stops_the_change_and_gets_no_third_row(pool: PgPoo
     }
 }
 
+async fn leave_retired_seller(pool: &PgPool, shared: bool) {
+    let f = Year::new(pool, year()).await;
+    let customer = f.firm("Kupec", "Bratislava", "10000001").await;
+    f.party(customer, &[]).await;
+    let a = f.firm("Alfa", "Nitra", "10000002").await;
+    let b = f.firm("Beta", "Trnava", "10000003").await;
+    let seller_b = f.party(b, &[("Ucet", text(IBAN_B))]).await;
+    let table = resolve_visible_table(f.db.pool(), SHARED, "einvoice_adresar").await.unwrap().table_definition_id;
+
+    // Each time only retired rows for Alfa remain, the connection creates a fresh one.
+    let prepare = async |number: i64| {
+        let order = f.empty_order(&number.to_string(), customer).await;
+        f.choose(order, a).await.unwrap();
+        let draft = f.finish(order, &format!("270000{number}")).await;
+        let other = if shared {
+            let second = f.empty_order(&(number + 3).to_string(), customer).await;
+            f.choose(second, a).await.unwrap();
+            let same = f.finish(second, &format!("270000{}", number + 3)).await;
+            assert_eq!(same.seller, draft.seller);
+            Some((second, same))
+        } else {
+            None
+        };
+        let revision = f.value(SHARED, "einvoice_adresar", draft.seller, "row_revision").await.parse().unwrap();
+        tables_data::retire_row(&f.db, SHARED, "einvoice_adresar", draft.seller, revision, Some(f.actor), "", &f.indexer).await.unwrap();
+        (order, draft, other)
+    };
+    let retained = async |seller: i64, other: Option<(Order, Draft)>| {
+        assert!(f.rows(SHARED, "einvoice_adresar").await.0.contains(&seller));
+        let locks: Vec<String> = sqlx::query_scalar("SELECT lock_level FROM table_row_locks WHERE table_definition_id = $1 AND row_id = $2")
+            .bind(table).bind(seller).fetch_all(pool).await.unwrap();
+        assert_eq!(locks, ["frozen"]);
+        if let Some((order, draft)) = other {
+            assert_eq!(f.draft(order).await, draft);
+            let taken = f.review(INVOICES, order).await.unwrap();
+            assert!(!taken["created"].as_array().unwrap().contains(&serde_json::json!(["seller", seller])));
+        }
+    };
+
+    let (order, draft, other) = prepare(1).await;
+    f.edit(YEAR, "Fakturacia", order.posting, &[("Stav", typed("s"))]).await.unwrap();
+    assert!(f.review(INVOICES, order).await.is_none());
+    retained(draft.seller, other).await;
+
+    let (order, draft, other) = prepare(2).await;
+    f.delete(YEAR, "Zakazka", order.id).await.unwrap();
+    assert!(f.review(INVOICES, order).await.is_none());
+    retained(draft.seller, other).await;
+
+    let (order, draft, other) = prepare(3).await;
+    let replacement = f.party(a, &[("Ucet", text(IBAN_A))]).await;
+    f.choose(order, b).await.unwrap();
+    assert_eq!(f.draft(order).await, Draft { seller: seller_b, ..draft });
+    f.choose(order, a).await.unwrap();
+    assert_eq!(f.draft(order).await, Draft { seller: replacement, ..draft });
+    assert_eq!(f.value(SHARED, "einvoice_accounts", draft.account, "IBAN").await, IBAN_A);
+    retained(draft.seller, other).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_retired_seller_survives_switch_cancel_and_delete(pool: PgPool) {
+    leave_retired_seller(&pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_retired_seller_is_not_transferred_to_another_draft(pool: PgPool) {
+    leave_retired_seller(&pool, true).await;
+}
+
 /// The program can read a deleted row until its delete is through. Nothing made from it comes back.
 async fn delete_a_line(pool: &PgPool, year: Value) {
     let f = Year::new(pool, year).await;

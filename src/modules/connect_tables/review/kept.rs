@@ -9,9 +9,40 @@ use crate::error::database;
 use crate::table_definition::lifecycle_policy::{
     declared_ledger_projection_columns_in_tx, load_table_lifecycle_policy,
 };
-use crate::tables_data::row_locks::lock_owned_children;
+use crate::tables_data::row_locks::{lock_owned_children, owner_link};
 use common::row_currency::{FillRule, RowCurrency};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Retiring an address takes it out of circulation. Leave its retirement lock in
+/// place and never transfer responsibility for deleting it to another draft.
+pub(super) async fn detach_retired(db: &mut sqlx::PgConnection, plan: &mut Plan) -> Result<()> {
+    let mut candidates = BTreeMap::<i64, Vec<i64>>::new();
+    for &(table, row) in plan.shared.keys() {
+        candidates.entry(table).or_default().push(row);
+    }
+    let mut retired = BTreeSet::new();
+    for (table, rows) in candidates {
+        if owner_link(db, table).await?.is_some() {
+            continue;
+        }
+        let source = crate::catalog::shared::table_source::load(&mut *db, table).await?;
+        if !source.has_retirement_columns() {
+            continue;
+        }
+        let sql = format!(
+            "SELECT id FROM {} WHERE {} AND id = ANY($1) AND retired_at IS NOT NULL AND NOT deleted ORDER BY id FOR UPDATE",
+            source.physical_relation(), source.scope_predicate(),
+        );
+        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(rows).fetch_all(&mut *db).await.map_err(database)?;
+        for id in ids {
+            retired.insert((table, id));
+            plan.shared.remove(&(table, id));
+        }
+    }
+    plan.removals.retain(|(table, row)| !retired.contains(&(table.id, *row)));
+    Ok(())
+}
 
 /// The rows the plan would remove although a person entered something in them. A row
 /// that belongs to another one, such as a rate of an invoice, always goes with its use.

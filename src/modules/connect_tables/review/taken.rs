@@ -2,7 +2,7 @@ use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
-    kept::filled_by_hand,
+    kept::{detach_retired, filled_by_hand},
     sources::{Document, Scope, ancestor},
     *,
 };
@@ -1202,6 +1202,7 @@ async fn sync(
     }
     path.deleting = deleting;
     unlock(tx, connection, source).await?;
+    detach_retired(tx, &mut plan).await?;
     for (&(table, row), (key, locks)) in &plan.shared {
         let next: Option<Json<Taken>> = sqlx::query_scalar(
             "SELECT taken FROM table_connection_reviews
