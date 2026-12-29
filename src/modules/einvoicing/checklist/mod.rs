@@ -4,6 +4,7 @@
 //! document the program knows nothing about can be linked, marked and decided
 //! all the same.
 
+mod accounts;
 mod create;
 mod decision;
 mod items;
@@ -178,7 +179,8 @@ async fn look(
     asked: &Asked<'_>,
 ) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
     let against = create::against(connection, person, checked, source, asked.year).await?;
-    let open = create::open_rows(checked, source, against.as_ref());
+    let unconfirmed = accounts::unconfirmed(connection, asked.inbox).await?;
+    let open = create::open_rows(checked, source, against.as_ref(), unconfirmed);
     connect_tables::look(connection, person, asked.year, &open).await
 }
 

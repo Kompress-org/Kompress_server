@@ -3695,6 +3695,8 @@ server-checklist-same = { $name } v { $table } nemá prepojenie a môže ísť o
 server-checklist-same-nameless = Záznam v { $table } nemá prepojenie a môže ísť o to isté. Prepojte ho, alebo vytvorte nový záznam.
 server-checklist-rejected = Doklad je zamietnutý, preto sa z neho nič nevytvorí samo. Najprv ho schváľte, alebo vytvorte záznamy po jednom.
 server-checklist-amounts = Celková suma je { $total }, ale na úhradu ostáva { $payable } a nevysvetľuje to ani záloha, ani zaokrúhlenie. Skontrolujte, ktorá suma platí, a záznam dokladu vytvorte sami.
+server-checklist-account-left = Účet { $account } sa nezapíše do { $table }, lebo poštár naň upozornil a nikto ho nepotvrdil. Najprv doklad schváľte s potvrdeným účtom, alebo ho neskôr doplňte sami.
+server-checklist-account-needed = { $table } potrebuje účet, ale poštár upozornil na { $account } a nikto ho nepotvrdil. Najprv doklad schváľte s potvrdeným účtom, potom vytvorte záznamy.
 server-checklist-unsettled = Tento doklad ešte neprišiel celý.
 server-checklist-deleted = Tento doklad už nie je v prijatých tabuľkách. Ak chcete prepojiť záznamy, importujte ho znova.
 

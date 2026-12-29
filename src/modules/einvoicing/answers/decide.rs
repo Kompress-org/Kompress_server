@@ -17,6 +17,7 @@ use super::super::{protocol::Protocol, sending};
 use super::history::Journal;
 use super::store::{self, Invoice};
 use super::{State, invalid, unanswered, username, wire};
+use crate::column_types::iban::plain_iban;
 use crate::db::DatabaseContext;
 
 /// What a person decided about a document.
@@ -26,12 +27,6 @@ pub(in crate::modules::einvoicing) struct Decision {
     message: Option<Answer>,
     /// The bank accounts the person confirmed.
     verified: Vec<String>,
-}
-
-/// People and programs write the same account with other spaces and letters.
-fn plain(iban: &str) -> String {
-    let signs = iban.chars().filter(|sign| !sign.is_whitespace());
-    signs.flat_map(char::to_uppercase).collect()
 }
 
 /// A message to the supplier that nobody tried to send yet.
@@ -89,7 +84,7 @@ impl Decision {
         let mut verified = input
             .verified_ibans
             .iter()
-            .map(|iban| plain(iban))
+            .map(|iban| plain_iban(iban))
             .collect::<Vec<_>>();
         verified.sort_unstable();
         verified.dedup();
@@ -151,7 +146,7 @@ pub(in crate::modules::einvoicing) async fn save(
     let ibans = row
         .get::<Option<Vec<String>>, _>("ibans")
         .unwrap_or_default();
-    let ibans = ibans.iter().map(|iban| plain(iban)).collect::<Vec<_>>();
+    let ibans = ibans.iter().map(|iban| plain_iban(iban)).collect::<Vec<_>>();
     if verified.iter().any(|iban| !ibans.contains(iban)) {
         return Err(refused("server-checklist-account"));
     }

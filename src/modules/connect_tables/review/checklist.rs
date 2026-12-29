@@ -46,6 +46,9 @@ pub(crate) struct OpenRows {
     pub measures: BTreeMap<i64, Measure>,
     /// The column with the number of the document itself.
     pub number: Option<i64>,
+    /// Bank accounts nobody confirmed, without spaces and in capitals. They stay
+    /// out of every new record.
+    pub unconfirmed: BTreeSet<String>,
 }
 
 /// What is known about one open row.
@@ -245,6 +248,7 @@ pub(crate) async fn look(
             packed: &rows.packed,
             measures: &rows.measures,
             number: rows.number,
+            unconfirmed: &rows.unconfirmed,
             refused: &BTreeMap::new(),
             forget: false,
         };
@@ -298,6 +302,7 @@ pub(crate) async fn create(
             packed: &rows.packed,
             measures: &rows.measures,
             number: rows.number,
+            unconfirmed: &rows.unconfirmed,
             refused: refusals.places.get(name).unwrap_or(&nothing),
             forget: refusals.forget.contains(name),
         };

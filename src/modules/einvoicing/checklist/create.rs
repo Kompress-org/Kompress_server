@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 
 use super::super::{received, storage};
+use super::accounts;
 use super::items::{self, Checked, Item};
 use super::links::Link;
 use super::tables::Field;
@@ -268,6 +269,7 @@ pub(super) fn open_rows(
     checked: &Checked,
     source: (i64, i64),
     against: Option<&String>,
+    unconfirmed: BTreeSet<String>,
 ) -> OpenRows {
     OpenRows {
         source,
@@ -279,6 +281,7 @@ pub(super) fn open_rows(
         packed: packed_rows(checked),
         measures: super::measures(checked),
         number: number(checked),
+        unconfirmed,
     }
 }
 
@@ -292,13 +295,20 @@ pub(in crate::modules::einvoicing) async fn create(
     person: &Person<'_>,
     request: &api::ChecklistRequest,
 ) -> Result<Written, Status> {
+    // Read before anything is locked, because it looks at every invoice of the
+    // supplier and nobody else has to wait or start again for that.
+    let unconfirmed = {
+        let mut connection = db.acquire().await.map_err(crate::error::database)?;
+        let asked = super::asked(&mut connection, Some(request)).await?;
+        accounts::unconfirmed(&mut connection, asked.inbox).await?
+    };
     let mut refusals = Refusals::default();
     loop {
         // Every refusal takes one more row out, so this ends.
         let created = write_transaction::retry(|| {
             // Boxed, or the writers below are nested too deep for the compiler.
             let running: BoxFuture<'_, Result<Created, Status>> =
-                Box::pin(attempt(db, indexer, person, request, &refusals));
+                Box::pin(attempt(db, indexer, person, request, &unconfirmed, &refusals));
             running
         })
         .await?;
@@ -316,6 +326,7 @@ async fn attempt(
     indexer: &mpsc::Sender<IndexCommand>,
     person: &Person<'_>,
     request: &api::ChecklistRequest,
+    unconfirmed: &BTreeSet<String>,
     refusals: &Refusals,
 ) -> Result<Created, Status> {
     let options = RowOptions::new(Default::default(), vec![]);
@@ -332,7 +343,7 @@ async fn attempt(
         return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
     };
     let against = against(connection, person, &checked, source, asked.year).await?;
-    let rows = open_rows(&checked, source, against.as_ref());
+    let rows = open_rows(&checked, source, against.as_ref(), unconfirmed.clone());
     if rows.open.is_empty() {
         return Ok(Created::Records(Vec::new()));
     }

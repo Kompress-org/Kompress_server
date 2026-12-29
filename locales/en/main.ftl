@@ -3695,6 +3695,8 @@ server-checklist-same = { $name } in { $table } has no link and may be the same.
 server-checklist-same-nameless = A record in { $table } has no link and may be the same. Link it, or create a new one.
 server-checklist-rejected = This document is rejected, so nothing of it is created by itself. Approve it first, or create the records one by one.
 server-checklist-amounts = The total is { $total }, but { $payable } is left to pay, and no advance or rounding explains it. Check which amount is right and create the record of the document yourself.
+server-checklist-account-left = The account { $account } is not written to { $table }, because the postman warned about it and nobody has confirmed it. Approve the document with the confirmed account first, or fill it in yourself later.
+server-checklist-account-needed = { $table } needs an account, but the postman warned about { $account } and nobody has confirmed it. Approve the document with the confirmed account first, then create the records.
 server-checklist-unsettled = This document has not arrived completely yet.
 server-checklist-deleted = This document is no longer in the received tables. Import it again to link its records.
 

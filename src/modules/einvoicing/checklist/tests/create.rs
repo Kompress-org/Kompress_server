@@ -792,3 +792,139 @@ async fn amounts_that_contradict_each_other_wait_for_the_person(pool: PgPool) {
         ["Bills", "Rates", "Rates", "Goods", "Goods"]
     );
 }
+
+const ACCOUNT: &str = "SK3112000000198742637541";
+
+/// Suppliers with their account, and bills that name it too.
+async fn with_accounts(case: &Case) {
+    let table = |name: &str| json!({"name": name, "global": true});
+    let pair = |column: &str, name: &str| {
+        json!({"column": {"name": column}, "value": {"kind": {"Source": {"table": table("received_invoices"), "name": name}}}})
+    };
+    let account = |column: &str| {
+        json!({"column": {"name": column}, "value": {"kind": {"Child": {
+            "via": {"table": table("received_accounts"), "name": "Invoice"}, "column": {"name": "IBAN"}
+        }}}})
+    };
+    let tax = pair("Tax", "Seller electronic address");
+    let partner = json!({"column": {"name": "Partner"}, "value": {"kind": {"Row": "partner"}}});
+    let definition = json!({
+        "profile": YEAR, "name": "accounts", "source": table("received_invoices"),
+        "groups": [{
+            "key": "document", "main": "paper", "link_back": {"name": "Document"},
+            "targets": [
+                {
+                    "key": "partner", "table": {"name": "Partners"}, "can_create": true,
+                    "find": [{"pairs": [tax]}], "pairs": [tax, account("Account")]
+                },
+                {
+                    "key": "paper", "table": {"name": "Papers"}, "can_create": true,
+                    "pairs": [pair("Number", "Number"), partner, account("Pay to")]
+                }
+            ]
+        }]
+    });
+    case.put(serde_json::from_value(definition).unwrap()).await;
+}
+
+async fn account_tables(case: &Case) {
+    case.table(YEAR, "Partners", &[("Tax", "text"), ("Account", "text")])
+        .await;
+    let papers = [
+        ("Number", "text"),
+        ("Partner", "link(Partners)"),
+        ("Pay to", "text"),
+        ("Document", "link(received_invoices)"),
+    ];
+    case.table(YEAR, "Papers", &papers).await;
+}
+
+/// iPoštár says that the account of this document is not the one from before.
+async fn warned(case: &Case, id: i64) {
+    let warnings = json!({"invoiceWarnings": [{"code": "iban_changed", "message": "Another account"}]});
+    sqlx::query("UPDATE e_inbox SET metadata = metadata || $2 WHERE id = $1")
+        .bind(id)
+        .bind(warnings)
+        .execute(case.db.pool())
+        .await
+        .unwrap();
+}
+
+/// A person approves the document and confirms its account.
+async fn confirmed(case: &Case, id: i64) {
+    let input = api::DecideReceivedInvoiceRequest {
+        verified_ibans: vec!["sk31 1200 0000 1987 4263 7541".into()],
+        ..case.decision(id, Approval::Approved)
+    };
+    case.decide(input).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_account_nobody_confirmed_is_left_out_of_every_new_record(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    account_tables(&case).await;
+    with_accounts(&case).await;
+    let first = case.receive("1", FULL_INVOICE).await;
+    let second = case
+        .receive("2", &FULL_INVOICE.replace("INV-7", "INV-8"))
+        .await;
+    sqlx::query("UPDATE e_inbox SET metadata = metadata || $1")
+        .bind(json!({"senderParticipantId": "0245:2020123456"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    // It warns only about the first invoice with the new account.
+    warned(&case, first).await;
+    for id in [first, second] {
+        let checklist = case.read(id).await;
+        let item = of(&checklist, Kind::Document)[0];
+        for table in ["Partners", "Papers"] {
+            let left = format!("{ACCOUNT} is not written to {table}");
+            assert!(item.not_certain.contains(&left), "{}", item.not_certain);
+        }
+        // The page of a new record does not fill it in either.
+        assert_eq!(item.targets[0].values["Number"], ["INV-7", "INV-8"][usize::from(id == second)]);
+        assert!(!item.targets[0].values.contains_key("Pay to"));
+    }
+    let created = case.create(case.anna, second).await.unwrap().created;
+    assert_eq!(tables(&created), ["Partners", "Papers"]);
+    assert_eq!(case.texts("Partners", "Tax").await, ["2020123456"]);
+    assert_eq!(case.texts("Partners", "Account").await, [""]);
+    assert_eq!(case.texts("Papers", "Pay to").await, [""]);
+    case.delete("Papers", created[1].record).await;
+    case.delete("Partners", created[0].record).await;
+
+    // Confirmed with one invoice, it counts for all of the supplier.
+    confirmed(&case, first).await;
+    let checklist = case.read(second).await;
+    let item = of(&checklist, Kind::Document)[0];
+    assert!(item.not_certain.is_empty(), "{}", item.not_certain);
+    assert_eq!(item.targets[0].values["Pay to"], ACCOUNT);
+    let created = case.create(case.anna, second).await.unwrap().created;
+    assert_eq!(tables(&created), ["Partners", "Papers"]);
+    assert_eq!(case.texts("Partners", "Account").await, [ACCOUNT]);
+    assert_eq!(case.texts("Papers", "Pay to").await, [ACCOUNT]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_record_that_needs_an_unconfirmed_account_waits(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    account_tables(&case).await;
+    case.require("Partners", "Account").await;
+    with_accounts(&case).await;
+    let id = case.receive("1", FULL_INVOICE).await;
+    warned(&case, id).await;
+    let checklist = case.read(id).await;
+    let reason = &of(&checklist, Kind::Document)[0].not_certain;
+    assert!(reason.contains("Partners needs an account"), "{reason}");
+    assert!(reason.contains(ACCOUNT), "{reason}");
+    let created = case.create(case.anna, id).await.unwrap().created;
+    assert!(created.is_empty());
+
+    confirmed(&case, id).await;
+    let created = case.create(case.anna, id).await.unwrap().created;
+    assert_eq!(tables(&created), ["Partners", "Papers"]);
+    assert_eq!(case.texts("Partners", "Account").await, [ACCOUNT]);
+}

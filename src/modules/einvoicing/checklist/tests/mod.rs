@@ -154,6 +154,31 @@ impl Case {
         .unwrap();
     }
 
+    /// No record of this table can be without this column any more.
+    async fn require(&self, table: &str, name: &str) {
+        let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
+            "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
+             JOIN schemas owner ON owner.id = own.schema_id
+             WHERE owner.name = $1 AND own.table_name = $2 AND col.display_name = $3",
+        )
+        .bind(YEAR)
+        .bind(table)
+        .bind(name)
+        .fetch_one(self.db.pool())
+        .await
+        .unwrap();
+        let input = td::SetColumnRequiredRequest {
+            profile_name: YEAR.into(),
+            table_name: table.into(),
+            column_id,
+            required: true,
+            expected_row_version,
+        };
+        crate::table_definition::set_column_required(&self.db, input)
+            .await
+            .unwrap();
+    }
+
     /// The tables most tests use: whole documents, VAT rows and lines.
     async fn tables(&self) {
         self.table(
@@ -399,6 +424,15 @@ impl Case {
 
     /// The numbers in a column of the year, in the order of the records.
     async fn numbers(&self, table: &str, name: &str) -> Vec<String> {
+        self.stored(table, name, "trim_scale").await
+    }
+
+    /// The same for texts.
+    async fn texts(&self, table: &str, name: &str) -> Vec<String> {
+        self.stored(table, name, "btrim").await
+    }
+
+    async fn stored(&self, table: &str, name: &str, read: &str) -> Vec<String> {
         use crate::catalog::shared::{column_mapping, table_resolution};
         let id = table_resolution::resolve_visible_table(self.db.pool(), YEAR, table)
             .await
@@ -412,7 +446,7 @@ impl Case {
             .find(|column| column.display_name == name)
             .unwrap();
         let sql = format!(
-            "SELECT COALESCE(trim_scale(\"{}\")::TEXT, '') FROM \"{YEAR}\".\"{table}\" ORDER BY id",
+            "SELECT COALESCE({read}(\"{}\")::TEXT, '') FROM \"{YEAR}\".\"{table}\" WHERE NOT deleted ORDER BY id",
             column.physical_name
         );
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql))

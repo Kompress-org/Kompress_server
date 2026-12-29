@@ -3695,6 +3695,8 @@ server-checklist-same = { $name } itt: { $table } nincs összekapcsolva, és leh
 server-checklist-same-nameless = Egy rekord itt: { $table } nincs összekapcsolva, és lehet, hogy ugyanaz. Kapcsolja össze, vagy hozzon létre új rekordot.
 server-checklist-rejected = A bizonylatot elutasították, ezért semmi sem jön létre belőle magától. Előbb hagyja jóvá, vagy hozza létre a rekordokat egyenként.
 server-checklist-amounts = A végösszeg { $total }, de { $payable } a fizetendő, és ezt sem előleg, sem kerekítés nem magyarázza. Ellenőrizze, melyik összeg a helyes, és a bizonylat rekordját hozza létre saját maga.
+server-checklist-account-left = A(z) { $account } számla nem kerül ide: { $table }, mert a postás figyelmeztetett rá, és senki sem erősítette meg. Előbb hagyja jóvá a bizonylatot a megerősített számlával, vagy később töltse ki saját maga.
+server-checklist-account-needed = Ide kell számla: { $table }, de a postás figyelmeztetett erre: { $account }, és senki sem erősítette meg. Előbb hagyja jóvá a bizonylatot a megerősített számlával, utána hozza létre a rekordokat.
 server-checklist-unsettled = Ez a bizonylat még nem érkezett meg teljesen.
 server-checklist-deleted = Ez a bizonylat már nincs a fogadott táblákban. A rekordok hozzákapcsolásához importálja újra.
 

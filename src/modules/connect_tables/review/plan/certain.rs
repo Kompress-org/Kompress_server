@@ -8,6 +8,7 @@ use super::super::repeats::{Measure, number, origin};
 use super::super::sources::{Document, SourcePath};
 use super::*;
 use crate::catalog::shared::link_paths::MAX_DEPTH;
+use crate::column_types::iban::plain_iban;
 use api::value::Kind;
 use std::collections::BTreeMap;
 
@@ -27,6 +28,8 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
     /// number of the document.
     pub measures: &'a BTreeMap<i64, Measure>,
     pub number: Option<i64>,
+    /// Bank accounts nobody confirmed, without spaces and in capitals.
+    pub unconfirmed: &'a BTreeSet<String>,
     /// What a table refused when it was written, with the reason.
     pub refused: &'a BTreeMap<Place, String>,
     /// The table of the remembered choices refused one.
@@ -274,6 +277,7 @@ struct Look<'a> {
     packed: bool,
     measures: &'a BTreeMap<i64, Measure>,
     number: Option<i64>,
+    unconfirmed: &'a BTreeSet<String>,
 }
 
 impl Look<'_> {
@@ -377,6 +381,11 @@ impl Look<'_> {
             if tried.doubt.is_none() {
                 tried.doubt = self.already_there(plan, &mut eval, &out, &create).await?;
             }
+            if tried.doubt.is_none() {
+                let (doubt, notice) = self.withhold(plan, &mark, eval.store).await?;
+                tried.doubt = doubt;
+                tried.notice = join(tried.notice, notice);
+            }
             if let Some(key) = create.first() {
                 let mut targets = self.group.targets.iter();
                 let target = targets.find(|target| target.key == *key).ok_or_else(invalid)?;
@@ -386,6 +395,51 @@ impl Look<'_> {
             tried.rows = eval.rows;
             return Ok(tried);
         }
+    }
+
+    /// This value is a bank account nobody confirmed.
+    fn account<'c>(&self, value: &'c Cell) -> Option<&'c str> {
+        match value {
+            Cell::Text(text) if self.unconfirmed.contains(&plain_iban(text)) => Some(text.trim()),
+            _ => None,
+        }
+    }
+
+    /// An account nobody confirmed stays out of the new records of this row, and
+    /// the person reads it before. A record that can not be without it waits.
+    async fn withhold(
+        &self,
+        plan: &mut Plan,
+        mark: &Mark,
+        store: &mut Store<'_>,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let told = |key: &str, account: &str, table: &api::Table| {
+            let args = [("account", account.to_owned()), ("table", table.name.clone())];
+            Some(crate::i18n::text_args(key, &args))
+        };
+        let mut notice = None;
+        for edit in &mut plan.edits[mark.edits..] {
+            for (column, value) in &mut edit.values {
+                let Some(account) = self.account(value).map(str::to_owned) else {
+                    continue;
+                };
+                if store.required(edit.table.id).await?.contains(column) {
+                    let needed = told("server-checklist-account-needed", &account, &edit.table);
+                    return Ok((needed, None));
+                }
+                let left = told("server-checklist-account-left", &account, &edit.table);
+                notice = join(notice, left);
+                *value = Cell::Empty;
+            }
+        }
+        // What is remembered for the next time is nothing without its values.
+        for (_, edit) in &plan.memories[mark.memories..] {
+            if let Some(account) = edit.values.values().find_map(|value| self.account(value)) {
+                let needed = told("server-checklist-account-needed", account, &edit.table);
+                return Ok((needed, None));
+            }
+        }
+        Ok((None, notice))
     }
 
     /// What a new record would get when a person creates it, however uncertain
@@ -583,7 +637,7 @@ impl Look<'_> {
     }
 
     /// Only what the connection reads for certain. A suggested number is not,
-    /// and neither is a row that does not exist yet.
+    /// and neither is a row that does not exist yet or an account nobody confirmed.
     fn known(&self, out: &api::ReviewRow) -> BTreeMap<String, String> {
         let main = self
             .group
@@ -607,7 +661,7 @@ impl Look<'_> {
         let known = |cell: &api::Cell| {
             let column = cell.column.as_ref()?;
             let value = Cell::from_request(cell.after.clone()?, &column.name).ok()?;
-            (!value.is_empty() && !numbered(column.id))
+            (!value.is_empty() && !numbered(column.id) && self.account(&value).is_none())
                 .then(|| (column.name.clone(), value.to_string()))
         };
         shown.cells.iter().filter_map(known).collect()
@@ -872,6 +926,7 @@ async fn pass(
                 packed: wanted.packed.contains(&row),
                 measures: wanted.measures,
                 number: wanted.number,
+                unconfirmed: wanted.unconfirmed,
             };
             if state == api::RowState::Linked && group.each.is_none() {
                 let linked = match doc.linked_main(store, group).await? {
