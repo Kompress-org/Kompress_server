@@ -1,6 +1,6 @@
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
-    ProfileCopyPhase, TableGroup,
+    ProfileCopyPhase, RowContext, RowMutation, RowPhase, TableGroup,
 };
 use crate::error::internal;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
@@ -80,7 +80,8 @@ impl Capability for ConnectTablesCapability {
         ).bind(schema).fetch_all(connection).await.map_err(internal)?;
         let mut reserved = Vec::new();
         for Json(def) in definitions {
-            for pair in def.groups.iter().flat_map(|g| &g.targets).flat_map(|t| t.on_seal.iter().chain(&t.on_issue)) {
+            let sealed = def.groups.iter().flat_map(|g| &g.targets).flat_map(|t| t.on_seal.iter().chain(&t.on_issue));
+            for pair in sealed.chain(def.button.iter().flat_map(|button| &button.on_success)) {
                 if let Some(column) = &pair.column
                     && let Some(value::Kind::Fixed(cell)) = pair.value.as_ref().and_then(|v| v.kind.as_ref())
                     && let Some(cell_value::Kind::Text(text)) = &cell.kind
@@ -90,6 +91,18 @@ impl Capability for ConnectTablesCapability {
             }
         }
         Ok(reserved)
+    }
+
+    async fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_, ()>,
+    ) -> Result<Option<()>, Status> {
+        if phase == RowPhase::AfterWrite && context.mutation != RowMutation::Delete {
+            super::review::guard_success(tx, context).await?;
+        }
+        Ok(None)
     }
 
     async fn column_lock_source(

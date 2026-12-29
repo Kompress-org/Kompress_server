@@ -6,6 +6,7 @@ use common::proto::kompress::connect_tables::{self as api, value::Kind};
 use tonic::Status;
 
 use super::{
+    button,
     catalog::Catalog,
     invalid, key_error, problem,
     provision::Changes,
@@ -38,6 +39,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         each_of: false,
     };
     scope.conditions(&def.conditions)?;
+    if let Some(rule) = &def.button {
+        button::check(def, rule, &mut scope)?;
+    }
     for date in &def.year_dates {
         if catalog.column(date, source.id)?.field_type != FieldType::Date {
             return Err(problem("server-connect-type", &date.name));
@@ -318,7 +322,7 @@ fn points_into(value: &api::Value, document: &HashSet<&str>) -> bool {
     }
 }
 
-fn writable(catalog: &Catalog, column: i64) -> Result<(), Status> {
+pub(super) fn writable(catalog: &Catalog, column: i64) -> Result<(), Status> {
     if catalog.read_only.contains(&column) {
         return Err(problem(
             "server-connect-reference",

@@ -12,7 +12,7 @@ use crate::error::internal;
 use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
 
 use super::references::{self, Reference, Role};
-use super::{invalid, problem};
+use super::{button, invalid, problem};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
@@ -27,6 +27,7 @@ pub(super) struct Catalog {
     pub read_only: HashSet<i64>,
     pub owner_links: HashSet<i64>,
     pub unique: HashMap<i64, Vec<HashSet<i64>>>,
+    pub postings: Vec<button::Posting>,
     tables: HashMap<i64, api::Table>,
     names: HashMap<i64, ColumnNames>,
 }
@@ -108,6 +109,11 @@ impl Catalog {
             if let Some(table) = target.remember.as_ref().and_then(|r| r.table.as_ref()) {
                 targets.insert(table.id);
             }
+        }
+        if let Some(rule) = &def.button {
+            let written = rule.on_success.as_ref().and_then(|pair| pair.column.as_ref()?.table.as_ref());
+            targets.extend(written.map(|table| table.id));
+            catalog.postings = button::postings(connection, rule).await?;
         }
         catalog
             .read_targets(connection, &Vec::from_iter(targets))

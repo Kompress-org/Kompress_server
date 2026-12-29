@@ -1,4 +1,4 @@
-use super::{api, data::Store, need, plan::{Plan, Purpose}, sources::Scope};
+use super::{api, button, data::Store, need, plan::{Plan, Purpose}, sources::Scope};
 use crate::{
     auth::rbac,
     capabilities::RowOptions,
@@ -8,7 +8,7 @@ use crate::{
         grpc::load_user_table_preferences, operations::row_batch::RowBatch, write_transaction,
     },
 };
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 
 #[derive(Debug)]
 pub(crate) struct ReviewService {
@@ -116,6 +116,41 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             scope.reopen(&mut store, &input).await?;
             tx.commit().await.map_err(crate::error::database)?;
             Ok(Response::new(api::ReopenRowResponse {}))
+        })
+        .await
+    }
+
+    async fn get_button(
+        &self,
+        request: Request<api::ButtonRequest>,
+    ) -> Result<Response<api::ButtonStatus>, Status> {
+        let role = rbac::role_of(&self.db, &request).await?;
+        let input = request.into_inner();
+        let mut tx = write_transaction::begin(&self.db).await?;
+        let state = match button::state(&mut Store::new(&mut tx, &role), &input).await {
+            Err(error) if error.code() == Code::PermissionDenied => api::ButtonState::Blocked,
+            state => state?,
+        };
+        Ok(Response::new(api::ButtonStatus { state: state.into() }))
+    }
+
+    async fn press_button(
+        &self,
+        request: Request<api::ButtonRequest>,
+    ) -> Result<Response<api::ButtonResult>, Status> {
+        let role = rbac::role_of(&self.db, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let preferences = load_user_table_preferences(&self.db, actor).await?;
+        let input = request.into_inner();
+        write_transaction::retry(|| async {
+            let options = RowOptions::new(Default::default(), vec![]);
+            let mut batch = RowBatch::begin(&self.db, &self.indexer, options).await?;
+            let result = button::press(&mut batch, &role, actor, &preferences, &input).await?;
+            // Anything else drops the batch and with it every lock.
+            if result.outcome() == api::ButtonOutcome::Completed {
+                batch.commit().await?;
+            }
+            Ok(Response::new(result))
         })
         .await
     }
