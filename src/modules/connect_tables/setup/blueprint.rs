@@ -25,7 +25,7 @@ use crate::error::internal;
 const FIELD: &str = "table_connections";
 
 // Clear identities before comparing, copying or exporting a definition.
-fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
+pub(super) fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
     def.profile.clear();
     def.revision = 0;
     references::visit(&mut def, &mut |mut reference, _| {
@@ -38,7 +38,7 @@ fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
     Ok(def)
 }
 
-fn omit_defaults(value: &mut Value) {
+pub(super) fn omit_defaults(value: &mut Value) {
     match value {
         Value::Array(values) => values.iter_mut().for_each(omit_defaults),
         Value::Object(object) => {

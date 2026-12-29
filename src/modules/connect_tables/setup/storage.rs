@@ -47,7 +47,7 @@ fn same_path(a: &api::Group, b: &api::Group) -> bool {
         && super::super::row_path(a).map(|c| c.id).eq(super::super::row_path(b).map(|c| c.id))
 }
 
-fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
+pub(super) fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
     fn created(group: &api::Group) -> BTreeSet<(&str, Option<i64>, Option<i64>)> {
         group.targets.iter().filter(|t| t.can_create)
             .map(|t| (t.key.as_str(), t.table.as_ref().map(|t| t.id), t.reached_by.as_ref().map(|c| c.id)))
@@ -86,6 +86,14 @@ pub(super) async fn protect_links(
             .bind(id).execute(conn).await.map_err(database)?;
         return Ok(());
     }
+    check_back_links(conn, saved, replacement).await
+}
+
+pub(super) async fn check_back_links(
+    conn: &mut PgConnection,
+    saved: &api::Connection,
+    replacement: Option<&api::Connection>,
+) -> Result<(), Status> {
     for group in &saved.groups {
         let Some(back) = &group.link_back else { continue };
         if let Some(next) = replacement
