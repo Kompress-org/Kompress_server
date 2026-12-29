@@ -473,6 +473,126 @@ async fn a_record_without_a_link_waits_only_when_it_could_be_the_same(pool: PgPo
     assert_eq!(tables(&created.created), ["Papers", "Stock"]);
 }
 
+/// VAT rows and deliveries that hang on their bill. The bill of the document is
+/// linked already, everything else is still open.
+async fn with_a_linked_bill(case: &Case) -> (i64, String) {
+    let bill = [("Number", "text"), ("Document", "link(received_invoices)")];
+    case.table(YEAR, "Bills", &bill).await;
+    let taxes = [
+        ("Rate", "numeric"),
+        ("Base", "money"),
+        ("Tax", "money"),
+        ("Bill", "link(Bills)"),
+        ("Row", "link(received_vat)"),
+    ];
+    case.table(YEAR, "Taxes", &taxes).await;
+    let stock = [
+        ("Count", "numeric"),
+        ("Bill", "link(Bills)"),
+        ("Line", "link(received_lines)"),
+    ];
+    case.table(YEAR, "Stock", &stock).await;
+    let table = |name: &str| json!({"name": name, "global": true});
+    let pair = |column: &str, from: &str, name: &str| {
+        json!({"column": {"name": column}, "value": {"kind": {"Source": {"table": table(from), "name": name}}}})
+    };
+    let bill = json!({"column": {"name": "Bill"}, "value": {"kind": {"Row": "bill"}}});
+    let definition = json!({
+        "profile": YEAR, "name": "bills", "source": table("received_invoices"),
+        "groups": [
+            {
+                "key": "document", "main": "bill", "link_back": {"name": "Document"},
+                "targets": [{
+                    "key": "bill", "table": {"name": "Bills"}, "can_create": true,
+                    "pairs": [pair("Number", "received_invoices", "Number")]
+                }]
+            },
+            {
+                "key": "taxes", "main": "tax", "link_back": {"name": "Row"},
+                "each": {"table": table("received_vat"), "name": "VAT total"},
+                "through": [{"table": table("received_vat_totals"), "name": "Invoice"}],
+                "targets": [{
+                    "key": "tax", "table": {"name": "Taxes"}, "can_create": true,
+                    "pairs": [
+                        bill,
+                        pair("Rate", "received_vat", "VAT rate"),
+                        pair("Base", "received_vat", "Taxable amount"),
+                        pair("Tax", "received_vat", "Tax amount")
+                    ]
+                }]
+            },
+            {
+                "key": "goods", "main": "delivery", "link_back": {"name": "Line"},
+                "each": {"table": table("received_lines"), "name": "Invoice"},
+                "targets": [{
+                    "key": "delivery", "table": {"name": "Stock"}, "can_create": true,
+                    "pairs": [bill, pair("Count", "received_lines", "Quantity")]
+                }]
+            }
+        ]
+    });
+    case.put(serde_json::from_value(definition).unwrap()).await;
+    let amount = |tag: &str, amount: &str| format!("<cbc:{tag} currencyID=\"EUR\">{amount}</cbc:{tag}>");
+    let xml = FULL_INVOICE
+        .replace(&amount("TaxableAmount", "110.00"), &amount("TaxableAmount", "151.48"))
+        .replace(&amount("TaxAmount", "25.30"), &amount("TaxAmount", "34.84"));
+    let id = case.receive("1", &xml).await;
+    let document = text(case.read(id).await.document.unwrap().record_id.unwrap());
+    let cells = [("Number", "INV-7"), ("Document", document.as_str())];
+    let bill = case.insert(YEAR, "Bills", &cells).await;
+    (id, text(bill))
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn another_amount_on_the_linked_bill_is_still_the_same_tax(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    let (id, bill) = with_a_linked_bill(&case).await;
+    // Entered by hand and rounded another way. Only the bill got its link.
+    let tax = [("Rate", "23"), ("Base", "151.50"), ("Tax", "34.85"), ("Bill", bill.as_str())];
+    case.insert(YEAR, "Taxes", &tax).await;
+    case.insert(YEAR, "Stock", &[("Count", "5"), ("Bill", &bill)])
+        .await;
+    let checklist = case.read(id).await;
+    let taxes = of(&checklist, Kind::Vat);
+    assert_eq!(taxes.len(), 2);
+    assert!(
+        taxes[0]
+            .not_certain
+            .contains("23 in Taxes has no link and may be the same")
+    );
+    // The other rate of the document is nowhere yet.
+    assert!(taxes[1].not_certain.is_empty());
+    for line in of(&checklist, Kind::Line) {
+        assert!(line.not_certain.contains("5 in Stock has no link"));
+    }
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(tables(&created.created), ["Taxes"]);
+    assert_eq!(case.numbers("Taxes", "Tax").await, ["34.85", "0"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn another_rate_on_the_linked_bill_is_another_tax(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    let (id, bill) = with_a_linked_bill(&case).await;
+    // The very same amounts, but the rate says that it is something else.
+    let tax = [("Rate", "19"), ("Base", "151.48"), ("Tax", "34.84"), ("Bill", bill.as_str())];
+    case.insert(YEAR, "Taxes", &tax).await;
+    let checklist = case.read(id).await;
+    assert!(
+        of(&checklist, Kind::Vat)
+            .iter()
+            .all(|tax| tax.not_certain.is_empty())
+    );
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Taxes", "Taxes", "Stock", "Stock"]
+    );
+    assert_eq!(case.numbers("Taxes", "Rate").await, ["19", "23", "0"]);
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_number(pool: PgPool) {

@@ -268,6 +268,8 @@ struct Look<'a> {
     source: &'a Record,
     /// What the earlier groups supply.
     earlier: &'a HashMap<String, Cell>,
+    /// Of these, the records that are linked to the document already.
+    parents: &'a BTreeSet<&'a str>,
     /// Its count is not one of single pieces.
     packed: bool,
     measures: &'a BTreeMap<i64, Measure>,
@@ -427,13 +429,17 @@ impl Look<'_> {
     /// Whether a record without a link could be the one this row would create.
     /// The number of the document decides. Without one nothing the document says
     /// about amounts and dates may contradict. Goods have no number of their own,
-    /// so the count decides.
+    /// so the count decides. A record that hangs on one of this document already
+    /// is about the same document, however somebody rounded or counted there. Only
+    /// what names it, such as another rate or another link, tells it apart.
     fn could_be(&self, main: &api::Target, new: &Values, record: &Record) -> bool {
         let differ = |column: i64| differs(record.cells.get(&column), new.get(&column));
         let pairs = || {
             let filled = main.pairs.iter();
             filled.filter_map(|pair| Some((pair.column.as_ref()?.id, pair.value.as_ref()?, pair)))
         };
+        // Of the same document for certain, so its size says nothing any more.
+        let mut together = pairs().any(|(column, value, _)| self.is_parent(value, record.cells.get(&column)));
         let numbered = pairs().find(|(_, value, _)| {
             nested(vec![*value]).iter().any(|value| {
                 matches!(&value.kind, Some(Kind::Source(column)) if Some(column.id) == self.number)
@@ -442,24 +448,48 @@ impl Look<'_> {
         if let Some((column, ..)) = numbered
             && let Some(known) = record.cells.get(&column).filter(|known| !known.is_empty())
         {
-            return !contradicts(Some(known), new.get(&column).unwrap_or(&Cell::Empty));
+            let other = contradicts(Some(known), new.get(&column).unwrap_or(&Cell::Empty));
+            if other || self.group.each.is_none() {
+                return !other;
+            }
+            together = true;
         }
         let counted = pairs().filter(|(_, value, _)| {
             origin(value, self.measures)
                 .is_some_and(|(source, _)| self.measures.get(&source) == Some(&Measure::Quantity))
         });
         let counted = counted.map(|(column, ..)| column).collect::<Vec<_>>();
-        if self.group.each.is_some() && !counted.is_empty() {
+        if self.group.each.is_some() && !counted.is_empty() && !together {
             return !counted.into_iter().any(differ);
         }
-        let mut told = pairs().filter(|(column, _, pair)| {
+        let mut told = pairs().filter(|(column, value, pair)| {
             let compared = match new.get(column) {
-                Some(Cell::Temporal(_)) => self.group.each.is_none(),
-                cell => number(cell).is_some(),
+                Some(Cell::Temporal(_)) => self.group.each.is_none() && !together,
+                Some(Cell::Link { .. }) => together,
+                cell => number(cell).is_some() && !(together && self.is_size(value, cell)),
             };
             compared && told(pair)
         });
         !told.any(|(column, ..)| differ(column))
+    }
+
+    /// This link of the record leads to one that is linked to the document.
+    fn is_parent(&self, value: &api::Value, known: Option<&Cell>) -> bool {
+        let Some(known) = known.and_then(Cell::link_id) else {
+            return false;
+        };
+        nested(vec![value]).iter().any(|value| {
+            matches!(&value.kind, Some(Kind::Row(key)) if self.parents.contains(key.as_str())
+                && self.earlier.get(key).and_then(Cell::link_id) == Some(known))
+        })
+    }
+
+    /// An amount or a count, or something calculated from one. A rate is none.
+    fn is_size(&self, value: &api::Value, cell: Option<&Cell>) -> bool {
+        matches!(cell, Some(Cell::Money(_)))
+            || nested(vec![value]).iter().any(|value| {
+                matches!(&value.kind, Some(Kind::Source(column)) if self.measures.contains_key(&column.id))
+            })
     }
 
     /// The goods are new, but only for this supplier: the catalogue has a row
@@ -808,6 +838,7 @@ async fn pass(
     let (mut verdicts, mut places) = (Vec::new(), Vec::new());
     let (mut numbers, mut rights) = (Numbers::new(), Rights::new());
     let mut earlier = HashMap::new();
+    let mut parents = BTreeSet::<&str>::new();
     // Why a helping group supplies nothing. No item of its own can say it.
     let mut failed = BTreeMap::<&str, String>::new();
     let mut helpers = Vec::new();
@@ -836,6 +867,7 @@ async fn pass(
                 path: &path,
                 source,
                 earlier: &earlier,
+                parents: &parents,
                 packed: wanted.packed.contains(&row),
                 measures: wanted.measures,
                 number: wanted.number,
@@ -847,6 +879,7 @@ async fn pass(
                 };
                 if let Some(rows) = linked {
                     earlier = rows;
+                    parents.insert(&group.main);
                 }
                 continue;
             }
