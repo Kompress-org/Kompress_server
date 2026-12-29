@@ -549,8 +549,8 @@ fn loses_unverified_tax_id(old: &CompanyDetails, new: &CompanyDetails, (tax, vat
 }
 
 impl CompaniesService {
-    pub(crate) fn start_reconciliation(&self) -> tokio::task::JoinHandle<()> {
-        let service = self.clone();
+    pub(crate) fn start_reconciliation(&self, background: PgPool) -> tokio::task::JoinHandle<()> {
+        let service = Self { pool: self.pool.on(background), ..self.clone() };
         tokio::spawn(async move {
             // A slow registry must never delay local reviews or their notifications.
             tokio::join!(service.run_directory_sync(), service.run_notifications());

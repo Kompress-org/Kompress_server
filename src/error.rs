@@ -14,6 +14,9 @@ struct InternalErrorDetail(String);
 /// Records the full internal failure and returns its detail and reference to the client.
 pub fn internal(detail: impl Display) -> Status {
     let detail = detail.to_string();
+    if let Some(key) = gave_up_waiting(&detail) {
+        return waited_too_long(key, detail);
+    }
     if is_retryable_transaction_detail(&detail) {
         recorded_status(
             Code::Aborted,
@@ -39,6 +42,30 @@ pub(crate) fn database(error: sqlx::Error) -> Status {
 
 pub(crate) fn database_with(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
     move |error| ledger_violation(&error).unwrap_or_else(|| internal(format!("{context}: {error}")))
+}
+
+/// The server works, only the wait for a connection or for somebody else's
+/// change was too long. The person can simply try again.
+fn gave_up_waiting(detail: &str) -> Option<&'static str> {
+    if database_message_starts_with(detail, "pool timed out while waiting for an open connection") {
+        Some("server-error-connections-busy")
+    } else if database_message_starts_with(detail, "canceling statement due to lock timeout") {
+        Some("server-error-change-running")
+    } else {
+        None
+    }
+}
+
+/// For a wait that ended here and not in the database.
+pub(crate) fn change_running(detail: &str) -> Status {
+    waited_too_long("server-error-change-running", detail.to_string())
+}
+
+fn waited_too_long(key: &'static str, detail: String) -> Status {
+    tracing::warn!(error = %detail, "request gave up waiting");
+    let mut status = crate::i18n::status(Code::DeadlineExceeded, key);
+    status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
+    status
 }
 
 pub fn data_loss(detail: impl Display) -> Status {
@@ -148,6 +175,29 @@ fn database_message_starts_with(detail: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_wait_is_explained_and_is_no_internal_error() {
+        for (detail, message) in [
+            ("pool timed out while waiting for an open connection", "The server is busy with other requests."),
+            ("Failed to fetch tables: pool timed out while waiting for an open connection", "The server is busy with other requests."),
+            (
+                "Failed to lock module selection: error returned from database: canceling statement due to lock timeout",
+                "Another change of the tables or of the same data is still running.",
+            ),
+        ] {
+            let status = super::internal(detail);
+            assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{detail}");
+            assert!(status.message().starts_with(message), "{}", status.message());
+            assert!(!status.message().contains("timed out") && !status.message().contains("reference"));
+            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), detail);
+            // It keeps its words on the way through the layers and is not tried again on its own.
+            assert_eq!(super::from_error(&status).message(), status.message());
+            assert!(!crate::tables_data::retry::is_retryable_transaction_failure(&status));
+        }
+        let structured = super::from_error(&sqlx::Error::PoolTimedOut);
+        assert_eq!(structured.code(), tonic::Code::DeadlineExceeded);
+    }
+
     #[test]
     fn wrapped_status_keeps_its_reference_and_original_cause() {
         let original = super::internal("database connection refused");

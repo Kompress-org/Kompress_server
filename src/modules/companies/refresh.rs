@@ -15,7 +15,7 @@ use crate::tables_data::{
         owner_move,
         row_batch::RowBatch,
     },
-    retry::is_retryable_transaction_failure,
+    retry::is_passing_failure,
     write_transaction,
 };
 use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
@@ -409,7 +409,7 @@ fn save_failure(error: &Status) -> CompanyApplyOutcome {
     use common::grpc_error::{ERROR_REASON_METADATA_KEY, ROW_STALE_REASON};
     if error.metadata().get(ERROR_REASON_METADATA_KEY).is_some_and(|reason| reason == ROW_STALE_REASON) {
         CompanyApplyOutcome::Stale
-    } else if is_retryable_transaction_failure(error) {
+    } else if is_passing_failure(error) {
         CompanyApplyOutcome::Unavailable
     } else {
         CompanyApplyOutcome::Rejected

@@ -11,7 +11,7 @@ use crate::catalog::repo::{profile_modules, profiles};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 
-use super::selection::{SELECTION_LOCK, for_profile_on};
+use super::selection::{SELECTION_LOCK, for_profile_on, hold_selection};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ModuleScope {
@@ -385,11 +385,7 @@ pub(crate) async fn activate_module(
 pub(crate) async fn defaults_on(
     connection: &mut sqlx::PgConnection,
 ) -> Result<super::CapabilityRegistry, Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK)
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
+    hold_selection(connection).await?;
     let ids =
         sqlx::query_scalar!("SELECT module_id FROM module_defaults ORDER BY module_id")
             .fetch_all(&mut *connection)

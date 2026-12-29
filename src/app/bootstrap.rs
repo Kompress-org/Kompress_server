@@ -71,6 +71,7 @@ pub async fn run_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
     let database = crate::db::DatabaseContext::new(db_pool.clone());
+    let background = crate::db::background_pool(db_config);
     let data_pool = crate::data_db::connect(db_config)?;
     // Unreachable or broken data must not stop the server; its readers report it.
     if let Err(error) = crate::data_db::prepare(&db_pool, &data_pool).await {
@@ -87,7 +88,7 @@ pub async fn run_server(
     // Build the authorization policy from the Rust base plus the stored data
     // grants (see auth::rbac for the two-plane model).
     crate::auth::rbac::init_rbac(&db_pool).await?;
-    crate::diagnostics::init_internal_error_recorder(db_pool.clone());
+    crate::diagnostics::init_internal_error_recorder(background.clone());
 
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());
@@ -98,12 +99,12 @@ pub async fn run_server(
     let search_ready = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "tantivy")]
     let (search_backend, indexer_worker) =
-        start_search_indexer(&db_pool, indexer_rx, search_ready.clone());
+        start_search_indexer(&db_pool, background.clone(), indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
     let _session_cleanup =
-        crate::connection_management::maintenance::start_cleanup(db_pool.clone());
-    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
+        crate::connection_management::maintenance::start_cleanup(background.clone());
+    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
@@ -178,19 +179,19 @@ pub async fn run_server(
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
-        Some(spawn_ecb_importer(db_pool.clone())?)
+        Some(spawn_ecb_importer(background.clone())?)
     };
-    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.clone(), indexer_tx.clone());
-    let company_updates = companies_service.start_reconciliation();
+    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.on(background.clone()), indexer_tx.clone());
+    let company_updates = companies_service.start_reconciliation(background.clone());
     let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
         None
     } else {
-        Some(crate::modules::companies_cz::sync::spawn(db_pool.clone(), data_pool.clone(), companies_service.wake.clone()))
+        Some(crate::modules::companies_cz::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
     };
     let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
         None
     } else {
-        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone(), data_pool.clone(), companies_service.wake.clone()))
+        Some(crate::modules::companies_sk::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
     };
 
     let server = Server::builder()
@@ -272,7 +273,7 @@ pub async fn run_server(
                     db_pool: database.clone(),
                     indexer_tx: indexer_tx.clone(),
                     worker: crate::modules::eshop::worker::SyncWorker::start(
-                        database.clone(),
+                        database.on(background),
                         indexer_tx.clone(),
                     ),
                 },
@@ -308,18 +309,18 @@ pub async fn run_server(
 #[cfg(feature = "tantivy")]
 fn start_search_indexer(
     db_pool: &sqlx::PgPool,
+    background: sqlx::PgPool,
     indexer_rx: mpsc::Receiver<IndexCommand>,
     search_ready: Arc<AtomicBool>,
 ) -> (Arc<SearcherService>, tokio::task::JoinHandle<()>) {
     let search_backend = Arc::new(SearcherService::new(db_pool.clone()));
     let worker_search_backend = search_backend.clone();
-    let initialization_pool = db_pool.clone();
     let worker = tokio::spawn(async move {
         loop {
             if indexer_rx.is_closed() {
                 break;
             }
-            if let Err(error) = initialize_search_indexes(&initialization_pool).await {
+            if let Err(error) = initialize_search_indexes(&background).await {
                 tracing::error!(
                     %error,
                     retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
@@ -329,7 +330,7 @@ fn start_search_indexer(
                 continue;
             }
 
-            if let Err(error) = synchronize_search_index(&initialization_pool).await {
+            if let Err(error) = synchronize_search_index(&background).await {
                 tracing::error!(
                     %error,
                     retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
@@ -344,7 +345,7 @@ fn start_search_indexer(
             }
             search_ready.store(true, Ordering::Release);
             indexer_task(
-                initialization_pool,
+                background,
                 indexer_rx,
                 search_ready,
                 worker_search_backend,

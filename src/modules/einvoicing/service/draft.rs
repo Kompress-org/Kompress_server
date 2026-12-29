@@ -133,7 +133,7 @@ pub(in crate::modules::einvoicing) async fn create(
         .operation_id
         .parse::<Uuid>()
         .map_err(|_| Status::invalid_argument("Invalid operation id."))?;
-    let _plans = crate::catalog::shared::read_plan_cache::read(db).await;
+    let _plans = crate::catalog::shared::read_plan_cache::read_before_save(db).await;
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let profile = &request.profile_name;

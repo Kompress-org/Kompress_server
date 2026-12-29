@@ -848,7 +848,7 @@ async fn duplicate_attempt(
     if request.id < 1 || request.expected_revision < 1 || operation.is_some() == request.preview_token.is_empty() {
         return Err(stale());
     }
-    let _plans = crate::catalog::shared::read_plan_cache::read(db).await;
+    let _plans = crate::catalog::shared::read_plan_cache::read_before_save(db).await;
     let mut tx = write_transaction::begin(db).await?;
     let writer = Writer { db, request: &request, role, actor, preferences, indexer };
     let mode = operation.map_or(CopyMode::Preview, CopyMode::Confirm);

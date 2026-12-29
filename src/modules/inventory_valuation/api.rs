@@ -15,7 +15,7 @@ use crate::catalog::shared::typed_column::{self, ResolvedTable, RowVisibility};
 use crate::column_types::money::{format_decimal, money_text};
 use crate::ledgers::numeric::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
-use crate::tables_data::retry::is_retryable_transaction_failure;
+use crate::tables_data::retry::is_passing_failure;
 use crate::tables_data::write_transaction;
 
 async fn readable(
@@ -944,8 +944,8 @@ async fn refresh_attempt(pool: &PgPool, context: &OperationContext<'_>) -> Resul
             attempt.commit().await.map_err(crate::error::internal)?;
             sqlx::query!("UPDATE stock_settings SET refresh_snapshot = $1, refresh_reason = NULL, refresh_records = '[]', refreshed_at = CURRENT_TIMESTAMP WHERE schema_id = $2 AND deleted = FALSE", snapshot, schema).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
-        // A conflict says nothing about the documents, so it is not saved as a warning.
-        Err(error) if is_retryable_transaction_failure(&error.status) => return Err(error.status),
+        // It says nothing about the documents, so it is not saved as a warning.
+        Err(error) if is_passing_failure(&error.status) => return Err(error.status),
         Err(error) => {
             attempt.rollback().await.map_err(crate::error::internal)?;
             sqlx::query!("UPDATE stock_settings SET refresh_reason = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE", error.reason as _, schema, serde_json::to_value(&error.targets).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
