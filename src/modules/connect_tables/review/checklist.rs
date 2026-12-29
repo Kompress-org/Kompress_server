@@ -77,43 +77,48 @@ pub(crate) enum Created {
     Refused(Refusals),
 }
 
-/// The table of an edit and the dates it writes there.
+/// The table of an edit and the dates it writes there, by column.
 #[derive(PartialEq)]
 struct Dates {
     table: i64,
-    written: Vec<Cell>,
+    written: BTreeMap<i64, Cell>,
 }
 
 impl Dates {
     fn of(edit: &Edit) -> Self {
-        let written = edit.values.values();
+        let written = edit.values.iter();
         Self {
             table: edit.table.id,
             written: written
-                .filter(|value| matches!(value, Cell::Temporal(_)))
-                .cloned()
+                .filter(|(_, value)| matches!(value, Cell::Temporal(_)))
+                .map(|(column, value)| (*column, value.clone()))
                 .collect(),
         }
     }
-}
 
-/// What surely holds for more than the row that was refused.
-#[derive(Clone, Copy)]
-enum Closed {
-    /// Nothing in the table can change any more, whatever its date.
-    Year,
-    /// The same for every row with the same dates.
-    Period,
-}
-
-impl Closed {
-    fn of(error: &Status) -> Option<Self> {
-        let key = error.metadata().get("kompress-message-key")?;
-        match key.to_str().ok()? {
-            "server-period-row-year-closed" => Some(Self::Year),
-            "server-period-row-closed" => Some(Self::Period),
+    /// Why the table takes no row with this date: its period is closed. The
+    /// refusal of a row does not say it, so the module that closes them is asked.
+    async fn closed(&self, db: &mut PgConnection, schema: i64) -> Option<String> {
+        // After a failed statement nothing can be asked, and then it was no period.
+        let mut tx = sqlx::Acquire::begin(db).await.ok()?;
+        let column = sqlx::query_scalar::<_, i64>(
+            "SELECT col.id FROM table_definitions own JOIN table_definition_columns col ON col.table_definition_id = own.id
+             WHERE own.id = $1 AND own.schema_id = $2 AND col.physical_name = own.lifecycle_policy ->> 'closed_period_date_column'",
+        )
+        .bind(self.table)
+        .bind(schema)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()??;
+        let date = match self.written.get(&column) {
+            Some(Cell::Temporal(date)) => Some(date.parse::<jiff::civil::Date>().ok()?),
             _ => None,
-        }
+        };
+        let dates = BTreeSet::from([date]);
+        let modules = crate::capabilities::for_schema_on(&mut tx, schema).await.ok()?;
+        let guard = modules.period_guard().ok()?;
+        let refused = guard.ensure_dates_mutable(&mut tx, schema, &dates).await.err()?;
+        (refused.code() == Code::FailedPrecondition).then(|| refused.message().to_owned())
     }
 }
 
@@ -337,7 +342,6 @@ pub(crate) async fn create(
         let Some(place) = place.filter(|_| !is_retryable_transaction_failure(&error)) else {
             return Err(error);
         };
-        let closed = Closed::of(&error);
         let reason = doubtful(error)?;
         let mut refusals = refusals.clone();
         let Some(place) = place else {
@@ -350,20 +354,27 @@ pub(crate) async fn create(
             Some(each) => need(&each.table)?.id,
             None => rows.source.0,
         };
-        let known = refusals.places.entry(name.clone()).or_default();
+        let (schema, own) = (taker.scope.schema, &dates[written]);
+        let closed = Box::pin(own.closed(batch.connection(), schema)).await;
+        let mut refused = vec![(place, closed.clone().unwrap_or(reason))];
         // Nobody has to wait until the table said about each row that the period is
         // closed. Every other reason can be about the values of this row alone.
-        let rest = certain.places.iter().zip(&dates).skip(written + 1);
-        let rest = rest.filter_map(|(other, theirs)| {
-            let same = match closed? {
-                Closed::Year => theirs.table == dates[written].table,
-                Closed::Period => *theirs == dates[written],
-            };
-            other.as_ref().filter(|other| same && other.0 == place.0)
-        });
-        for place in rest.chain([place]) {
+        if let Some(closed) = closed {
+            for (other, theirs) in certain.places.iter().zip(&dates).skip(written + 1) {
+                let Some(other) = other.as_ref().filter(|other| other.0 == place.0) else {
+                    continue;
+                };
+                let reason = match theirs == own {
+                    true => Some(closed.clone()),
+                    false => Box::pin(theirs.closed(batch.connection(), schema)).await,
+                };
+                refused.extend(reason.map(|reason| (other, reason)));
+            }
+        }
+        let known = refusals.places.entry(name.clone()).or_default();
+        for (place, reason) in refused {
             known.insert(place.clone(), reason.clone());
-            refusals.rows.insert((table, place.1), reason.clone());
+            refusals.rows.insert((table, place.1), reason);
         }
         return Ok(Created::Refused(refusals));
     }
