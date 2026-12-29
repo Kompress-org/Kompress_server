@@ -249,7 +249,28 @@ impl Case {
         self.put(connection).await;
     }
 
-    async fn put(&self, connection: connected::Connection) {
+    /// Saves a connection the way the desktop does. A link column that is there
+    /// already is meant only by its ID, a name alone would make a new one.
+    async fn put(&self, mut connection: connected::Connection) {
+        for group in &mut connection.groups {
+            let main = group.targets.iter().find(|target| target.key == group.main);
+            let table = main.unwrap().table.as_ref().unwrap();
+            let Some(back) = &mut group.link_back else {
+                continue;
+            };
+            let known = sqlx::query_scalar::<_, i64>(
+                "SELECT col.id FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
+                 JOIN schemas owner ON owner.id = own.schema_id
+                 WHERE owner.name = $1 AND own.table_name = $2 AND col.display_name = $3",
+            )
+            .bind(&connection.profile)
+            .bind(&table.name)
+            .bind(&back.name)
+            .fetch_optional(self.db.pool())
+            .await
+            .unwrap();
+            back.id = known.unwrap_or_default();
+        }
         let input = connected::PutConnectionRequest {
             connection: Some(connection),
             ..Default::default()
