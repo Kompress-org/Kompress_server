@@ -954,15 +954,14 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
     tx.commit().await.unwrap();
     keep_only(&f, "papers").await;
 
+    // The address book shows them, so they are written the way a person does it.
     let named = async |name: &str, tax: &str| {
-        let id = company(&f, tax, "").await;
-        sqlx::query("UPDATE company_directory SET name = $1 WHERE id = $2")
-            .bind(name)
-            .bind(id)
-            .execute(db)
-            .await
-            .unwrap();
-        id
+        let cells = [
+            ("name", text(name)),
+            ("country_code", text("SK")),
+            ("tax_id", text(tax)),
+        ];
+        f.insert(YEAR, "company_directory", &cells).await
     };
     // The directory knows both. Only the one without a number has an address.
     let old = named("Elektro Šťastný, s.r.o.", "").await;
@@ -978,11 +977,13 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
     );
     assert!(created(&f, &rows).await.is_empty());
     // With another number the old one is somebody else.
-    sqlx::query("UPDATE company_directory SET tax_id = '900' WHERE id = $1")
-        .bind(old)
-        .execute(db)
-        .await
-        .unwrap();
+    let changed = outgoing::edit(
+        &f,
+        "company_directory",
+        old,
+        &[("tax_id", text("900").to_proto().into())],
+    );
+    changed.await.unwrap();
     assert_eq!(
         created(&f, &rows).await,
         ["review_partners", "review_papers"]
