@@ -22,17 +22,25 @@ pub(super) enum Field {
     Amount,
     /// What is left to pay of the whole document.
     Payable,
+    /// What was paid before, and what rounding adds to what is left to pay.
+    Advance,
+    Rounding,
     Tax,
 }
 
 /// Places below the document, a VAT row and a line.
-const DOCUMENT: [(&str, Field); 3] = [
+const DOCUMENT: [(&str, Field); 5] = [
     ("cbc:ID", Field::Title),
     (
         "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
         Field::Amount,
     ),
     ("cac:LegalMonetaryTotal/cbc:PayableAmount", Field::Payable),
+    ("cac:LegalMonetaryTotal/cbc:PrepaidAmount", Field::Advance),
+    (
+        "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount",
+        Field::Rounding,
+    ),
 ];
 const VAT: [(&str, Field); 4] = [
     ("cac:TaxCategory/cbc:Percent", Field::Title),
@@ -61,6 +69,19 @@ pub(super) struct Column {
     /// The currency of an amount: the same for the column or in another one.
     currency: Option<String>,
     currency_column: Option<String>,
+}
+
+impl Column {
+    /// The currency of an amount, in SQL.
+    fn currency_sql(&self) -> String {
+        match &self.currency_column {
+            Some(other) => format!("part.{}::TEXT", quote(other)),
+            None => {
+                let currency = self.currency.as_deref().unwrap_or_default();
+                format!("'{}'::TEXT", currency.replace('\'', ""))
+            }
+        }
+    }
 }
 
 /// One table with rows to tick.
@@ -284,6 +305,24 @@ impl Part {
         ))
     }
 
+    /// The total of a document, what is left to pay, the currency of both, the
+    /// advance and the rounding. None when the mapping does not read all of them.
+    pub fn payment_sql(&self) -> Option<String> {
+        let read = |field: Field| {
+            let column = quote(&self.fields.get(&field)?.physical);
+            Some(format!("part.{column}::NUMERIC"))
+        };
+        Some(format!(
+            "SELECT {}, {}, {}, COALESCE({}, 0), COALESCE({}, 0) FROM {} part WHERE part.id = $1",
+            read(Field::Amount)?,
+            read(Field::Payable)?,
+            self.fields.get(&Field::Payable)?.currency_sql(),
+            read(Field::Advance)?,
+            read(Field::Rounding)?,
+            self.relation,
+        ))
+    }
+
     /// Its fields of the rows of one document, in the order of the document.
     pub fn fields_sql(&self) -> String {
         let read = |field: Field, sql_type: &str| match self.fields.get(&field) {
@@ -291,20 +330,7 @@ impl Part {
             None => format!("NULL::{sql_type}"),
         };
         let money = |field: Field| {
-            let currency = self
-                .fields
-                .get(&field)
-                .map(|column| match &column.currency_column {
-                    Some(other) => format!("part.{}::TEXT", quote(other)),
-                    None => format!(
-                        "'{}'::TEXT",
-                        column
-                            .currency
-                            .as_deref()
-                            .unwrap_or_default()
-                            .replace('\'', "")
-                    ),
-                });
+            let currency = self.fields.get(&field).map(Column::currency_sql);
             let currency = currency.unwrap_or_else(|| "NULL::TEXT".to_owned());
             format!("{}, {currency}", read(field, "NUMERIC"))
         };

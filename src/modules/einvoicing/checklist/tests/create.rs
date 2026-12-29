@@ -712,3 +712,83 @@ async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_numb
     // The next box is known, and nobody chose one piece for the other goods.
     assert_eq!(case.numbers("Choices", "Pieces").await, ["12", ""]);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_rejected_document_creates_nothing_until_it_is_approved(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    let id = case.receive("1", FULL_INVOICE).await;
+    case.decide(case.decision(id, Approval::Rejected))
+        .await
+        .unwrap();
+    // Somebody still has the page open and clicks.
+    let created = case.create(case.anna, id).await.unwrap();
+    assert!(created.created.is_empty());
+    let checklist = created.checklist.unwrap();
+    assert_eq!(progress(&checklist), (0, 5));
+    assert!(
+        checklist
+            .items
+            .iter()
+            .all(|item| item.not_certain.contains("is rejected"))
+    );
+    // By hand everything stays possible.
+    let row = text(of(&checklist, Kind::Document)[0].row);
+    let bill = [("Number", "INV-7"), ("Document", row.as_str())];
+    case.insert(YEAR, "Bills", &bill).await;
+    assert_eq!(progress(&case.read(id).await), (1, 5));
+
+    case.decide(case.decision(id, Approval::Approved))
+        .await
+        .unwrap();
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Rates", "Rates", "Goods", "Goods"]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn amounts_that_contradict_each_other_wait_for_the_person(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    // 135.30 with an advance of 5.00 and 0.70 for rounding leaves 131.00.
+    let wrong = FULL_INVOICE.replace(
+        ">131.00</cbc:PayableAmount>",
+        ">999.99</cbc:PayableAmount>",
+    );
+    let id = case.receive("1", &wrong).await;
+    let checklist = case.read(id).await;
+    assert_eq!(progress(&checklist), (0, 5));
+    for item in &checklist.items {
+        for amount in ["135.30 EUR", "999.99 EUR"] {
+            assert!(item.not_certain.contains(amount), "{}", item.not_certain);
+        }
+    }
+    let created = case.create(case.anna, id).await.unwrap();
+    assert!(created.created.is_empty());
+
+    // The person says which amount is right, and the rest follows.
+    let row = text(of(&checklist, Kind::Document)[0].row);
+    let bill = [("Total", "131.00"), ("Document", row.as_str())];
+    case.insert(YEAR, "Bills", &bill).await;
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Rates", "Rates", "Goods", "Goods"]
+    );
+
+    // With the right amount nothing waits.
+    let right = case
+        .receive("2", &FULL_INVOICE.replace("INV-7", "INV-8"))
+        .await;
+    let created = case.create(case.anna, right).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Bills", "Rates", "Rates", "Goods", "Goods"]
+    );
+}

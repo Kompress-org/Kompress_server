@@ -3693,6 +3693,8 @@ server-checklist-twice-rejected = Jiný doklad tohoto dodavatele s číslem { $n
 server-checklist-twice-rejected-here = Jiný doklad tohoto dodavatele s číslem { $number } je zamítnutý, ale jeho záznamy tu stále jsou. Nejprve je odstraňte, jinak tu bude všechno dvakrát.
 server-checklist-same = { $name } v { $table } nemá propojení a může jít o totéž. Propojte ho, nebo vytvořte nový záznam.
 server-checklist-same-nameless = Záznam v { $table } nemá propojení a může jít o totéž. Propojte ho, nebo vytvořte nový záznam.
+server-checklist-rejected = Doklad je zamítnutý, proto se z něj nic nevytvoří samo. Nejprve ho schvalte, nebo vytvořte záznamy po jednom.
+server-checklist-amounts = Celková částka je { $total }, ale k úhradě zbývá { $payable } a nevysvětluje to ani záloha, ani zaokrouhlení. Zkontrolujte, která částka platí, a záznam dokladu vytvořte sami.
 server-checklist-unsettled = Tento doklad ještě nepřišel celý.
 server-checklist-deleted = Tento doklad už není v přijatých tabulkách. Chcete-li propojit záznamy, importujte ho znovu.
 

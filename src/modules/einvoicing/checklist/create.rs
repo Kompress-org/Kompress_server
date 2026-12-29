@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::kompress::common::record_warning::Kind;
+use common::iso_money::{money_from_decimal, money_text};
+use common::proto::kompress::common::{SimilarDocument, record_warning::Kind};
 use common::proto::kompress::einvoicing::ChecklistItemKind as ItemKind;
 use common::proto::kompress::{connect_tables as connected, einvoicing as api};
 use futures::future::BoxFuture;
+use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -41,24 +43,94 @@ fn is_one_of(unit: &str, units: &[&str]) -> bool {
     units.iter().any(|known| known.eq_ignore_ascii_case(unit))
 }
 
-/// Another document of the same supplier with the same number. Only a person
-/// knows whether both are right, so nothing is created by itself for either.
-pub(super) async fn twice(
+/// Why nothing of this document is created by itself. A person can still create
+/// every record of it.
+pub(super) async fn against(
     connection: &mut PgConnection,
     person: &Person<'_>,
     checked: &Checked,
     source: (i64, i64),
     year: &str,
 ) -> Result<Option<String>, Status> {
-    let table = source.0;
-    let warnings = received::warnings(&mut *connection, SUPERADMIN, table, &[source.1]).await?;
-    let others = warnings
-        .into_iter()
-        .filter_map(|(_, warning)| match warning.kind? {
-            Kind::SimilarDocument(other) => Some(other),
-            _ => None,
-        });
-    let others = others.collect::<Vec<_>>();
+    let warnings = received::warnings(&mut *connection, SUPERADMIN, source.0, &[source.1]).await?;
+    let mut others = Vec::new();
+    for (_, warning) in warnings {
+        match warning.kind {
+            Some(Kind::RejectedDocument(_)) => {
+                return Ok(Some(crate::i18n::text("server-checklist-rejected")));
+            }
+            Some(Kind::SimilarDocument(other)) => others.push(other),
+            _ => {}
+        }
+    }
+    let twice = twice(&mut *connection, person, checked, others, source.0, year).await?;
+    if twice.is_some() {
+        return Ok(twice);
+    }
+    contradiction(connection, checked, source.1).await
+}
+
+/// The total less the advance and with the rounding is not what is left to pay.
+/// Nobody but a person knows which amount is right. Once they entered or linked
+/// the record of the document it is settled, and the rest can follow.
+async fn contradiction(
+    connection: &mut PgConnection,
+    checked: &Checked,
+    record: i64,
+) -> Result<Option<String>, Status> {
+    let mut items = checked.items.iter();
+    if items.any(|item| item.kind == ItemKind::Document && item.done()) {
+        return Ok(None);
+    }
+    let mut parts = checked.received.iter().flat_map(|received| &received.parts);
+    let document = parts.find(|part| part.kind == ItemKind::Document);
+    let Some(sql) = document.and_then(|part| part.payment_sql()) else {
+        return Ok(None);
+    };
+    type Payment = (
+        Option<Decimal>,
+        Option<Decimal>,
+        Option<String>,
+        Decimal,
+        Decimal,
+    );
+    let (total, payable, currency, advance, rounding) =
+        sqlx::query_as::<_, Payment>(sqlx::AssertSqlSafe(sql))
+            .bind(record)
+            .fetch_one(connection)
+            .await
+            .map_err(crate::error::database)?;
+    let (Some(total), Some(payable), Some(currency)) = (total, payable, currency) else {
+        return Ok(None);
+    };
+    let left = total
+        .checked_sub(advance)
+        .and_then(|left| left.checked_add(rounding));
+    if left == Some(payable) {
+        return Ok(None);
+    }
+    let text = |amount: Decimal| {
+        let amount = money_from_decimal(amount, &currency).ok()?;
+        Some(format!("{} {currency}", money_text(&amount)))
+    };
+    Ok(text(total).zip(text(payable)).map(|(total, payable)| {
+        crate::i18n::text_args(
+            "server-checklist-amounts",
+            &[("total", total), ("payable", payable)],
+        )
+    }))
+}
+
+/// Another document of the same supplier with the same number. Only a person
+/// knows whether both are right, so nothing is created by itself for either.
+async fn twice(
+    connection: &mut PgConnection,
+    person: &Person<'_>,
+    checked: &Checked,
+    others: Vec<SimilarDocument>,
+    table: i64,
+    year: &str,
+) -> Result<Option<String>, Status> {
     if others.is_empty() {
         return Ok(None);
     }
@@ -192,13 +264,17 @@ pub(super) fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
     items.map(|item| item.row).collect()
 }
 
-pub(super) fn open_rows(checked: &Checked, source: (i64, i64), twice: Option<&String>) -> OpenRows {
+pub(super) fn open_rows(
+    checked: &Checked,
+    source: (i64, i64),
+    against: Option<&String>,
+) -> OpenRows {
     OpenRows {
         source,
         open: checked.open().map(|item| item.row).collect(),
         doubts: checked
             .open()
-            .filter_map(|item| Some((item.row, twice.cloned().or_else(|| doubt(item))?)))
+            .filter_map(|item| Some((item.row, against.cloned().or_else(|| doubt(item))?)))
             .collect(),
         packed: packed_rows(checked),
         measures: super::measures(checked),
@@ -255,8 +331,8 @@ async fn attempt(
     let Some(source) = checked.source else {
         return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
     };
-    let twice = twice(connection, person, &checked, source, asked.year).await?;
-    let rows = open_rows(&checked, source, twice.as_ref());
+    let against = against(connection, person, &checked, source, asked.year).await?;
+    let rows = open_rows(&checked, source, against.as_ref());
     if rows.open.is_empty() {
         return Ok(Created::Records(Vec::new()));
     }

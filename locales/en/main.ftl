@@ -3693,6 +3693,8 @@ server-checklist-twice-rejected = Another document of this supplier with the num
 server-checklist-twice-rejected-here = Another document of this supplier with the number { $number } was rejected, but its records are still here. Delete them first, or everything is here twice.
 server-checklist-same = { $name } in { $table } has no link and may be the same. Link it, or create a new one.
 server-checklist-same-nameless = A record in { $table } has no link and may be the same. Link it, or create a new one.
+server-checklist-rejected = This document is rejected, so nothing of it is created by itself. Approve it first, or create the records one by one.
+server-checklist-amounts = The total is { $total }, but { $payable } is left to pay, and no advance or rounding explains it. Check which amount is right and create the record of the document yourself.
 server-checklist-unsettled = This document has not arrived completely yet.
 server-checklist-deleted = This document is no longer in the received tables. Import it again to link its records.
 

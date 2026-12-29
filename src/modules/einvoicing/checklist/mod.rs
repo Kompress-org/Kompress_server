@@ -115,7 +115,7 @@ pub(super) async fn read(
         held = or_nothing(found.await);
         if checked.open().next().is_some() && !asked.year.is_empty() {
             // Boxed, because the connections are nested deep already.
-            let look = Box::pin(look(&mut tx, person, &checked, source, asked.year));
+            let look = Box::pin(look(&mut tx, person, &checked, source, &asked));
             known = or_nothing(look.await);
         }
     }
@@ -175,11 +175,11 @@ async fn look(
     person: &Person<'_>,
     checked: &Checked,
     source: (i64, i64),
-    year: &str,
+    asked: &Asked<'_>,
 ) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
-    let twice = create::twice(connection, person, checked, source, year).await?;
-    let open = create::open_rows(checked, source, twice.as_ref());
-    connect_tables::look(connection, person, year, &open).await
+    let against = create::against(connection, person, checked, source, asked.year).await?;
+    let open = create::open_rows(checked, source, against.as_ref());
+    connect_tables::look(connection, person, asked.year, &open).await
 }
 
 /// A connection only helps. One that fails may take the shortcut away, but never
@@ -229,7 +229,7 @@ fn measures(checked: &Checked) -> BTreeMap<i64, Measure> {
                 Field::Quantity => Measure::Quantity,
                 Field::Amount | Field::Payable => Measure::Amount,
                 Field::Tax => Measure::Tax,
-                Field::Title | Field::Category | Field::Unit => return None,
+                Field::Title | Field::Category | Field::Unit | Field::Advance | Field::Rounding => return None,
             };
             Some((column.id, measure))
         })
