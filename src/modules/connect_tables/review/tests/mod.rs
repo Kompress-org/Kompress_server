@@ -6,6 +6,7 @@ mod nested;
 mod outgoing;
 mod preset;
 mod received;
+mod register;
 mod shared;
 mod split;
 mod year;

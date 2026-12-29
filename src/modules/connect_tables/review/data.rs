@@ -40,6 +40,7 @@ pub(super) struct Relation {
     fields: HashSet<String>,
     select: String,
     active: String,
+    modules: crate::capabilities::CapabilityRegistry,
 }
 
 impl Relation {
@@ -368,9 +369,16 @@ impl<'a> Store<'a> {
             fields,
             select,
             active,
+            modules,
         });
         self.relations.insert(table, r.clone());
         Ok(r)
+    }
+
+    /// A module refuses every change of this record, so it can only be linked.
+    pub async fn unchangeable(&mut self, table: i64, id: i64) -> Result<bool> {
+        let relation = self.relation(table).await?;
+        Ok(relation.modules.unchangeable_rows(self.db, table, &[id]).await?.contains(&id))
     }
 
     pub async fn prefetch_ids(

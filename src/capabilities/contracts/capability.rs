@@ -427,6 +427,17 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
+    /// Which of these records the module lets nobody change, by its own rule for
+    /// saves. A record can still be linked.
+    async fn unchangeable_rows(
+        &self,
+        _connection: &mut PgConnection,
+        _table: i64,
+        _ids: &[i64],
+    ) -> Result<Vec<i64>, Status> {
+        Ok(Vec::new())
+    }
+
     /// Advisory information for readable records, keyed by their source row.
     async fn record_warnings(
         &self,

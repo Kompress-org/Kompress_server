@@ -533,8 +533,14 @@ impl Plan {
         let mut values = Values::new();
         let mut sources = Vec::new();
         // A remembered choice supplies a link. Its fields describe a new
-        // row only, never edits to a row picked from the catalogue.
-        let pairs = if target.remember.is_some() && old.is_some() {
+        // row only, never edits to a row picked from the catalogue. A row that
+        // its module lets nobody change, such as a company from a register, is
+        // linked as it is. Otherwise the review would offer what no save accepts.
+        let only_link = match old {
+            Some(row) => target.remember.is_some() || eval.store.unchangeable(table.id, row.id).await?,
+            None => false,
+        };
+        let pairs = if only_link {
             &[][..]
         } else {
             target.pairs.as_slice()

@@ -2838,6 +2838,36 @@ impl Module {
         }
     }
 
+    pub(crate) async fn unchangeable_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, Status> {
+        match self {
+            Self::Accounting(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::ExchangeRates(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::DocumentsTypst(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::DocumentsText(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::FinancialReports(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::PostingTemplates(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::CarryManual(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::CarryAccounts(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::LegalArchive(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::ConnectTables(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Xml(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Einvoicing(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Eshop(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::BankReconciliation(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::SingleEntryAccounting(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Sales(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Companies(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::CompanyDirectory(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::InventoryValuation(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Pricing(module) => module.unchangeable_rows(connection, table, ids).await,
+        }
+    }
+
     pub(crate) async fn record_warnings(
         &self,
         connection: &mut PgConnection,
