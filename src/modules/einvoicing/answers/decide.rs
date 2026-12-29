@@ -355,10 +355,13 @@ pub(in crate::modules::einvoicing) async fn tell(
                 if !untold(&invoice.journal) {
                     return Ok(Told::Done);
                 }
-                Ok(Told::Refused(crate::i18n::text_args(
-                    "server-checklist-refused",
-                    &[("reason", error.message)],
-                )))
+                // The code is of no use for the person, but for support.
+                tracing::warn!(
+                    id = document.id,
+                    code = error.message,
+                    "The postman refused a decision"
+                );
+                Ok(Told::Refused(crate::i18n::text("server-checklist-refused")))
             }
         },
     }

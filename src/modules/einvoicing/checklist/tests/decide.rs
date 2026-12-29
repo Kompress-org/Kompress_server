@@ -201,7 +201,9 @@ async fn a_refusal_of_the_postman_never_takes_a_decision_back(pool: PgPool) {
             ),
             (approval, "anna", false)
         );
-        assert!(!case.failure().await.1.is_empty());
+        // A sentence for a person, without the code of the answer.
+        let refused = decision.postman_refused;
+        assert!(refused.ends_with('.') && !refused.contains("HTTP") && !refused.contains("40"));
         // It will never take it, so it is not asked for ever.
         case.later().await;
         case.tell(nobody).await;
