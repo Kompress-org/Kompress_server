@@ -13,7 +13,7 @@ use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, create_profile,
     delete_profile, delete_table, export_profile_blueprint, get_alias_change_history,
-    get_profile_details, get_profile_tree, get_table_catalog, import_profile_blueprint,
+    get_profile_details, get_profile_tree, get_table_catalog,
     list_column_types, plan_profile_blueprint_import, post_table_definition, put_table_definition,
     reset_my_carry_rules, set_carry_rules, set_column_form_visibility,
     set_column_ledger_postings,
@@ -63,6 +63,18 @@ pub struct TableDefinitionService {
 impl TableDefinitionService {
     pub fn new(db_pool: DatabaseContext) -> Self {
         Self { db_pool }
+    }
+
+    async fn started_by<T>(&self, request: &Request<T>) -> Result<crate::setup_pause::StartedBy, Status> {
+        let administrator = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+            .bind(rbac::claims(request)?.sub)
+            .fetch_optional(self.db_pool.pool())
+            .await
+            .map_err(crate::error::database)?;
+        Ok(crate::setup_pause::StartedBy {
+            administrator,
+            session: request.extensions().get::<crate::connection_management::SessionId>().map(|id| id.0),
+        })
     }
 }
 
@@ -222,7 +234,8 @@ impl TableDefinition for TableDefinitionService {
         request: Request<CopyProfileRequest>,
     ) -> Result<Response<CopyProfileResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = copy_profile(&self.db_pool, request.into_inner()).await?;
+        let by = self.started_by(&request).await?;
+        let response = copy_profile::copy_profile_by(&self.db_pool, request.into_inner(), by).await?;
         Ok(Response::new(response))
     }
 
@@ -253,7 +266,8 @@ impl TableDefinition for TableDefinitionService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         rbac::authorize_area(&self.db_pool, &request, rbac::area::ANALYTICS).await?;
         let actor = rbac::claims(&request)?.sub;
-        let response = import_profile_blueprint(&self.db_pool, request.into_inner(), actor).await?;
+        let by = self.started_by(&request).await?;
+        let response = copy_profile::import_profile_blueprint_by(&self.db_pool, request.into_inner(), actor, by).await?;
         Ok(Response::new(response))
     }
 

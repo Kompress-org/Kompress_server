@@ -2,6 +2,7 @@ use common::field_type::FieldType;
 use crate::tables_data::write_transaction;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
+use crate::setup_pause::{StartedBy, Working};
 use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::models::ColumnDeclaration;
@@ -20,6 +21,8 @@ use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 mod portable;
+
+pub(crate) use portable::import_profile_blueprint_by;
 
 pub use portable::{
     export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
@@ -86,13 +89,13 @@ pub async fn copy_profile(
     db_pool: &DatabaseContext,
     request: CopyProfileRequest,
 ) -> Result<CopyProfileResponse, Status> {
-    write_transaction::retry(|| copy_profile_attempt(db_pool, request.clone())).await
-        .map_err(crate::error::setup_gave_up)
+    copy_profile_by(db_pool, request, StartedBy::default()).await
 }
 
-async fn copy_profile_attempt(
+pub(crate) async fn copy_profile_by(
     db_pool: &DatabaseContext,
     request: CopyProfileRequest,
+    by: StartedBy,
 ) -> Result<CopyProfileResponse, Status> {
     let source_profile_name =
         validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
@@ -114,43 +117,52 @@ async fn copy_profile_attempt(
         ));
     }
 
-    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db_pool).await;
-    let mut tx = setup.transaction().await?;
-
-    match execute_copy_profile(
-        &mut tx,
-        &source_profile_name,
-        &target_profile_name,
-        &selected_table_names,
-    )
-    .await
-    {
-        Ok(stats) => {
-            write_transaction::commit_setup(tx, None, setup).await?;
-            Ok(CopyProfileResponse {
-                success: true,
-                message: success_message(
-                    &source_profile_name,
-                    &target_profile_name,
-                    &stats.warnings,
-                ),
-                tables_copied: stats.tables_copied,
-                scripts_copied: stats.scripts_copied,
-            })
-        }
-        Err(e) => {
-            let _ = tx.rollback().await;
-            Err(e)
-        }
-    }
+    let working = db_pool.setup_pause.begin(by).await?;
+    write_transaction::retry(|| copy_profile_attempt(
+        db_pool, &source_profile_name, &target_profile_name, &selected_table_names, &working,
+    )).await
 }
 
-async fn execute_copy_profile(
+async fn copy_profile_attempt(
+    db_pool: &DatabaseContext,
+    source_profile_name: &str,
+    target_profile_name: &str,
+    selected_table_names: &[String],
+    working: &Working,
+) -> Result<CopyProfileResponse, Status> {
+    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db_pool, working).await;
+    let mut tx = setup.transaction().await?;
+    let copy = prepare_copy(&mut tx, source_profile_name, target_profile_name, selected_table_names).await?;
+    write_transaction::wait_long_for_locks(&mut tx).await?;
+    let stats = make_tables(&mut tx, target_profile_name, copy).await
+        .map_err(crate::error::setup_gave_up)?;
+    write_transaction::commit_setup(tx, None, setup).await
+        .map_err(crate::error::setup_gave_up)?;
+    Ok(CopyProfileResponse {
+        success: true,
+        message: success_message(source_profile_name, target_profile_name, &stats.warnings),
+        tables_copied: stats.tables_copied,
+        scripts_copied: stats.scripts_copied,
+    })
+}
+
+struct PreparedCopy {
+    source_schema_id: i64,
+    target_schema_id: i64,
+    source_tables: Vec<SourceTable>,
+    source_table_ids: Vec<i64>,
+    table_id_map: HashMap<i64, i64>,
+    target_existing_tables: HashMap<String, i64>,
+    links: Vec<Link>,
+    warnings: Vec<String>,
+}
+
+async fn prepare_copy(
     tx: &mut Transaction<'_, Postgres>,
     source_profile_name: &str,
     target_profile_name: &str,
     selected_table_names: &[String],
-) -> Result<CopyStats, Status> {
+) -> Result<PreparedCopy, Status> {
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let source_schema_id = get_schema_id(tx, source_profile_name)
         .await?
@@ -263,7 +275,21 @@ async fn execute_copy_profile(
         &mut warnings,
     )?;
 
-    write_transaction::wait_long_for_locks(tx).await?;
+    Ok(PreparedCopy {
+        source_schema_id, target_schema_id, source_tables, source_table_ids,
+        table_id_map, target_existing_tables, links, warnings,
+    })
+}
+
+async fn make_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    target_profile_name: &str,
+    copy: PreparedCopy,
+) -> Result<CopyStats, Status> {
+    let PreparedCopy {
+        source_schema_id, target_schema_id, source_tables, source_table_ids,
+        table_id_map, target_existing_tables, links, warnings,
+    } = copy;
     for table in &source_tables {
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;

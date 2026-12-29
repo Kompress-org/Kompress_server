@@ -569,22 +569,6 @@ async fn setup_works(pool: &sqlx::PgPool) {
     }
 }
 
-#[sqlx::test(migrations = false)]
-async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
-    setup(&pool).await;
-    let db = DatabaseContext::new(pool.clone());
-    let request = notes_blueprint(&db, &[]).await;
-    let reading = crate::catalog::shared::read_plan_cache::read(&db).await;
-    let importing = tokio::spawn({
-        let db = db.clone();
-        async move { crate::table_definition::import_profile_blueprint(&db, request, uuid::Uuid::nil()).await }
-    });
-    tokio::time::timeout(Duration::from_secs(20), setup_works(&pool)).await.expect("the setup waits for whoever reads rows");
-    assert!(!importing.is_finished());
-    drop(reading);
-    assert!(importing.await.unwrap().unwrap().success);
-}
-
 /// Neither has a limit for locks here, so a circle would never end.
 #[sqlx::test(migrations = false)]
 async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: sqlx::PgPool) {
@@ -600,12 +584,10 @@ async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: s
         let switch = Box::pin(set_configuration(&db, request("first", &["exchange_rates"])));
         let table = Box::pin(notes_table(&db, "more_notes", &[]));
         let reader = async {
-            // By now both of them wait.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            tokio::time::timeout(Duration::from_secs(5), crate::catalog::shared::read_plan_cache::read(&db))
-                .await
-                .expect("waiting for a setup stops the readers");
+            let mut read = Box::pin(crate::catalog::shared::read_plan_cache::read(&db));
+            assert!(futures::poll!(&mut read).is_pending());
             busy.rollback().await.unwrap();
+            drop(read.await);
         };
         let (switched, (), ()) = tokio::join!(switch, table, reader);
         assert_eq!(switched.unwrap().selected_modules, ["exchange_rates"]);
@@ -662,8 +644,11 @@ async fn a_cancelled_setup_does_not_keep_others_from_saving(pool: sqlx::PgPool) 
     });
     tokio::time::timeout(Duration::from_secs(20), setup_works(&pool)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut pause = db.setup_pause.subscribe();
+    assert!(pause.borrow().is_some());
     importing.abort();
     let free = async {
+        pause.wait_for(Option::is_none).await.unwrap();
         while !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock_shared($1)")
             .bind(SELECTION_LOCK).fetch_one(&pool).await.unwrap()
         {

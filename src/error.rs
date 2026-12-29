@@ -56,11 +56,6 @@ fn gave_up_waiting(detail: &str) -> Option<&'static str> {
     }
 }
 
-/// For a wait that ended here and not in the database.
-pub(crate) fn change_running(detail: &str) -> Status {
-    waited_too_long("server-error-change-running", detail.to_string())
-}
-
 pub(crate) fn setup_not_started() -> Status {
     waited_too_long("server-error-setup-not-started", "Still waiting for work to finish".into())
 }

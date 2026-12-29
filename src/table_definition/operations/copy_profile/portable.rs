@@ -225,13 +225,28 @@ pub async fn import_profile_blueprint(
     request: ImportProfileBlueprintRequest,
     actor: uuid::Uuid,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
+    import_profile_blueprint_by(db, request, actor, StartedBy::default()).await
+}
+
+pub(crate) async fn import_profile_blueprint_by(
+    db: &DatabaseContext,
+    request: ImportProfileBlueprintRequest,
+    actor: uuid::Uuid,
+    by: StartedBy,
+) -> Result<ImportProfileBlueprintResponse, Status> {
     let blueprint = parse_blueprint(&request.blueprint_json)?;
     let target = import_target(&request.target_profile_name, &blueprint)?;
+    if request.expected_plan_sha256.is_empty() {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-extra-cddd5dd58d2d",
+        ));
+    }
+    let working = db.setup_pause.begin(by).await?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint)).await
-        .map_err(crate::error::setup_gave_up)
+    write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint, &working)).await
 }
 
 async fn import_attempt(
@@ -240,8 +255,9 @@ async fn import_attempt(
     actor: uuid::Uuid,
     target: &str,
     blueprint: &Blueprint,
+    working: &Working,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db).await;
+    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db, working).await;
     let mut tx = setup.transaction().await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -277,15 +293,17 @@ async fn import_attempt(
             "server-extra-b3b1ed9d7874",
         ));
     }
-    if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
+    if request.expected_plan_sha256 != plan.hash {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-extra-cddd5dd58d2d",
         ));
     }
-    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
+    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await
+        .map_err(crate::error::setup_gave_up)?;
     verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
-    write_transaction::commit_setup(tx, Some(actor), setup).await?;
+    write_transaction::commit_setup(tx, Some(actor), setup).await
+        .map_err(crate::error::setup_gave_up)?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(

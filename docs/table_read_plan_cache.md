@@ -46,20 +46,29 @@ Every transaction that changes plan metadata must:
 2. Perform the transaction's metadata and physical schema changes.
 3. Commit with `schema_change.commit(tx)` instead of `tx.commit()`.
 
-A setup of many tables, such as a blueprint import or a profile copy, can take
-minutes, so rows stay readable while it works:
+## Blueprint imports and profile copies
 
-1. `begin_setup(&pool)`, then `setup.transaction()` for its SQL transaction. If the
-   request ends early, the transaction is cancelled also in PostgreSQL.
-2. `write_transaction::wait_long_for_locks` before the first table is made. Until
-   then a setup gives up after the ordinary 5 seconds, because it has nothing to lose.
-3. `write_transaction::commit_setup` excludes the readers for the commit. It tries
-   for 15 seconds, lets everybody read for 15 seconds and tries again, for up to 15
-   minutes. One long reader can not undo the whole work.
+After authorization and input validation, a setup takes its turn and announces
+the pause to open windows. The server queues new requests before authentication,
+so they hold no connections. Sign-in, session management, health, reflection and
+notification streams remain available. Running requests finish first so they can
+still use background workers. Then background workers finish their current step.
+If draining both takes more than two minutes, the setup ends before changing data.
+Time spent waiting for a previous setup does not count towards this limit.
 
-Reads that also save rows call `read_before_save(&pool)` instead of
-`read(&pool)`. They wait for a running setup before they take the schema gate or
-a database connection.
+The pause covers module migrations and all transaction attempts. Each attempt
+takes the plan gate in `begin_setup(db, &working)` before `setup.transaction()`.
+Ordinary saves and reads use the same `read(db)` guard. The usual five-second
+lock limit applies until `wait_long_for_locks` allows up to fifteen minutes per
+lock for a backup or another server. `commit_setup` settles live results and
+commits under the gate already held.
+
+If the setup is abandoned, the server asks PostgreSQL to cancel its transaction
+every second until it disappears or the pool closes. Cancellation can keep the
+server paused for at most a minute. Once commit starts, the commit task keeps
+the pause until it finishes, even if the request goes away.
+
+## Invalidation
 
 The write guard excludes plan readers. Commit clears all entries, including
 plans referencing renamed or otherwise changed target tables. Since old reads

@@ -1,4 +1,5 @@
 use crate::db::DatabaseContext;
+use crate::setup_pause::Working;
 use crate::tables_data::operations::get_table_data::TableReadPlan;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
@@ -110,11 +111,6 @@ impl<T> PlanCache<T> {
 }
 
 pub(crate) struct DatabaseReadPlans {
-    /// A setup of many tables has this alone for all of its work. Whoever else
-    /// changes tables, or waits for the module selection with the gate in hand,
-    /// shares it and takes it before the gate. So they wait for a setup without
-    /// stopping the readers, and never hold what the setup needs at its end.
-    setups: Arc<RwLock<()>>,
     gate: Arc<RwLock<()>>,
     plans: PlanCache<TableReadPlan>,
     enabled: AtomicBool,
@@ -123,7 +119,6 @@ pub(crate) struct DatabaseReadPlans {
 impl DatabaseReadPlans {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
-            setups: Arc::new(RwLock::new(())),
             gate: Arc::new(RwLock::new(())),
             plans: PlanCache::new(READ_PLAN_CAPACITY),
             enabled: AtomicBool::new(enabled),
@@ -134,7 +129,6 @@ impl DatabaseReadPlans {
 pub(crate) struct ReadPlans {
     cache: Arc<DatabaseReadPlans>,
     _guard: OwnedRwLockReadGuard<()>,
-    _setups: Option<OwnedRwLockReadGuard<()>>,
 }
 
 pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
@@ -143,17 +137,6 @@ pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
     ReadPlans {
         cache,
         _guard: guard,
-        _setups: None,
-    }
-}
-
-/// [`read`] for work that also saves rows, or runs in the same transaction as a
-/// save. That one waits for the module selection, so it lets a setup finish first.
-pub(crate) async fn read_before_save(database: &DatabaseContext) -> ReadPlans {
-    let setups = database.read_plans.setups.clone().read_owned().await;
-    ReadPlans {
-        _setups: Some(setups),
-        ..read(database).await
     }
 }
 
@@ -174,46 +157,37 @@ impl ReadPlans {
 pub(crate) struct SchemaChange {
     cache: Arc<DatabaseReadPlans>,
     _guard: OwnedRwLockWriteGuard<()>,
-    _setups: OwnedRwLockReadGuard<()>,
     uncertain_commit: bool,
 }
 
 /// Acquire before beginning the SQL transaction, never while holding a database
 /// connection or a row-read guard. The gate covers resolution, plan construction
 /// and row queries, so an old in-flight builder cannot republish after a change.
-/// It waits for a running [`Setup`] before it stops the readers.
 pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaChange {
     let cache = database.read_plans.clone();
-    let setups = cache.setups.clone().read_owned().await;
     let guard = cache.gate.clone().write_owned().await;
     SchemaChange {
         cache,
         _guard: guard,
-        _setups: setups,
         uncertain_commit: false,
     }
 }
 
-/// The end of a setup keeps new readers out for so long and waits for the running
-/// ones. A reader can itself wait for a connection and then for a table the setup
-/// has changed, see `db::CONNECTION_WAIT` and `db::LOCK_WAIT`, so it fits in.
-const READERS_ROUND: Duration = Duration::from_secs(15);
-/// Then everybody reads freely before the next round.
-const READERS_PAUSE: Duration = Duration::from_secs(15);
-
-/// Work that creates many tables and can take minutes. Rows stay readable until
-/// [`Setup::finish`]. Acquire before anything of the database, like
-/// [`begin_schema_change`].
+/// Take the plan gate before starting SQL, while requests and background work are paused.
 pub(crate) struct Setup {
-    cache: Arc<DatabaseReadPlans>,
-    alone: OwnedRwLockWriteGuard<()>,
+    change: SchemaChange,
     running: Running,
 }
 
-pub(crate) async fn begin_setup(database: &DatabaseContext) -> Setup {
-    let cache = database.read_plans.clone();
-    let alone = cache.setups.clone().write_owned().await;
-    Setup { cache, alone, running: Running { pool: database.pool().clone(), transaction: None } }
+pub(crate) async fn begin_setup(database: &DatabaseContext, working: &Working) -> Setup {
+    Setup {
+        change: begin_schema_change(database).await,
+        running: Running {
+            pool: database.pool().clone(),
+            transaction: None,
+            working: working.clone(),
+        },
+    }
 }
 
 impl Setup {
@@ -224,56 +198,88 @@ impl Setup {
             .await
             .map_err(crate::error::database)?;
         self.running.transaction = Some(id);
+        // Let PostgreSQL notice a lost server during a long statement where supported.
+        sqlx::query(
+            "SELECT set_config(name, '5s', true) FROM pg_settings
+             WHERE name = 'client_connection_check_interval' AND version() !~* 'windows|mingw|visual c'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::database)?;
         Ok(tx)
     }
 
-    /// Stops the readers for the commit. One of them can go on for minutes. The work
-    /// is not lost for that, and nobody else stands longer than a round.
-    pub(crate) async fn finish(mut self) -> Result<SchemaChange, Status> {
-        let began = tokio::time::Instant::now();
-        let guard = loop {
-            match tokio::time::timeout(READERS_ROUND, self.cache.gate.clone().write_owned()).await {
-                Ok(guard) => break guard,
-                Err(_) if began.elapsed() >= crate::db::SETUP_WAIT => {
-                    return Err(crate::error::change_running("a setup waited too long for readers"));
-                }
-                Err(_) => tokio::time::sleep(READERS_PAUSE).await,
-            }
-        };
-        // From here on the commit finishes, whatever happens to the request.
+    pub(crate) async fn commit(self, tx: Transaction<'static, Postgres>) -> Result<(), sqlx::Error> {
+        self.finish_commit(tx.commit()).await
+    }
+
+    async fn finish_commit<F>(mut self, commit: F) -> Result<(), sqlx::Error>
+    where
+        F: Future<Output = Result<(), sqlx::Error>> + Send + 'static,
+    {
+        // Once COMMIT starts, the commit task owns the pause and must finish.
         self.running.transaction = None;
-        Ok(SchemaChange {
-            cache: self.cache,
-            _guard: guard,
-            _setups: self.alone.downgrade(),
-            uncertain_commit: false,
-        })
+        self.change.finish_commit(async move {
+            let _running = self.running;
+            commit.await
+        }).await
     }
 }
 
-/// The transaction of a setup. When the request ends before it, because the person
-/// closed the application, PostgreSQL does not notice. The statement would go on, or
-/// wait for a lock until `db::SETUP_WAIT`, and nobody could save meanwhile.
+/// PostgreSQL does not notice when the person closes the application.
 struct Running {
     pool: PgPool,
     transaction: Option<String>,
+    working: Working,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let Some(transaction) = self.transaction.take() else { return };
         let pool = self.pool.clone();
+        let working = self.working.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         tokio::spawn(async move {
-            // After an ordinary refusal the rollback is done by now and nothing is found.
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let cancelled = sqlx::query("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE backend_xid::text = $1")
-                .bind(transaction)
-                .execute(&pool)
-                .await;
-            if let Err(error) = cancelled {
-                tracing::warn!(%error, "Could not cancel an abandoned setup of tables");
+            let cancel = cancel_abandoned(&pool, &transaction);
+            tokio::pin!(cancel);
+            tokio::select! {
+                _ = pool.close_event() => return,
+                _ = &mut cancel => return,
+                _ = tokio::time::sleep_until(deadline) => drop(working),
+            }
+            // A database problem must not keep the whole server paused.
+            tokio::select! {
+                _ = pool.close_event() => (),
+                _ = cancel => (),
             }
         });
+    }
+}
+
+async fn cancel_abandoned(pool: &PgPool, transaction: &str) {
+    // The abandoned statement can still occupy the only connection.
+    let control = if pool.options().get_max_connections() == 1 {
+        sqlx::postgres::PgPoolOptions::new().max_connections(1)
+            .connect_lazy_with((*pool.connect_options()).clone())
+    } else {
+        pool.clone()
+    };
+    let mut warned = false;
+    loop {
+        // Give an ordinary rollback time to finish.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let cancelled = sqlx::query("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE backend_xid::text = $1")
+            .bind(transaction)
+            .fetch_optional(&control)
+            .await;
+        match cancelled {
+            Ok(None) => return,
+            Err(error) if !warned => {
+                tracing::warn!(%error, "Could not cancel an abandoned setup of tables");
+                warned = true;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -425,71 +431,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_plan_cache_readers_pass_a_setup_and_whoever_waits_for_it() {
-        let pool = DatabaseContext::new(
+    async fn a_setup_holds_the_plan_gate_from_the_start() {
+        let db = DatabaseContext::new(
             sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
         );
-        let setup = begin_setup(&pool).await;
-        let mut change = Box::pin(begin_schema_change(&pool));
-        let mut save = Box::pin(read_before_save(&pool));
-        let mut second = Box::pin(begin_setup(&pool));
-        assert!(matches!(futures::poll!(&mut change), Poll::Pending));
-        assert!(matches!(futures::poll!(&mut save), Poll::Pending));
-        assert!(matches!(futures::poll!(&mut second), Poll::Pending));
-        let mut reader = Box::pin(read(&pool));
-        assert!(matches!(futures::poll!(&mut reader), Poll::Ready(_)));
-        drop(reader);
-
-        let commit = setup.finish().await.unwrap();
-        assert!(pool.read_plans.gate.try_read().is_err());
-        drop(commit);
-        drop(change.await);
-        drop(save.await);
-        drop(second.await);
-        assert!(pool.read_plans.gate.try_write().is_ok());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn read_plan_cache_a_setup_gives_up_when_a_reader_never_ends() {
-        let pool = DatabaseContext::new(
-            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
-        );
-        let _reader = read(&pool).await;
-        let began = tokio::time::Instant::now();
-        let refused = begin_setup(&pool).await.finish().await.err().unwrap();
-        assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
-        assert!(began.elapsed() >= crate::db::SETUP_WAIT);
-        assert!(pool.read_plans.setups.try_write().is_ok());
-    }
-
-    /// One person reads for four minutes. The setup keeps its work and the others can read.
-    #[tokio::test(start_paused = true)]
-    async fn read_plan_cache_the_end_of_a_setup_lets_readers_pass_between_its_rounds() {
-        use tokio::time::{Instant, sleep};
-        let pool = DatabaseContext::new(
-            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
-        );
-        let long = read(&pool).await;
-        let setup = begin_setup(&pool).await;
-        let began = Instant::now();
-        let others = async {
-            // In the middle of a round a page waits for its end, not for the long reader.
-            sleep(READERS_ROUND / 2).await;
-            let asked = Instant::now();
-            drop(read(&pool).await);
-            assert!(asked.elapsed() <= READERS_ROUND, "{:?}", asked.elapsed());
-            // The next requests of the same page do not wait at all.
-            let asked = Instant::now();
-            drop(read(&pool).await);
-            sleep(READERS_PAUSE / 2).await;
-            drop(read(&pool).await);
-            assert!(asked.elapsed() <= READERS_PAUSE, "{:?}", asked.elapsed());
-            sleep(Duration::from_secs(240)).await;
-            drop(long);
-        };
-        let (change, ()) = tokio::join!(setup.finish(), others);
-        assert!(change.is_ok());
-        assert!(began.elapsed() >= Duration::from_secs(240) && began.elapsed() < Duration::from_secs(300));
+        let working = db.setup_pause.begin(Default::default()).await.unwrap();
+        let setup = begin_setup(&db, &working).await;
+        let mut reader = Box::pin(read(&db));
+        assert!(futures::poll!(&mut reader).is_pending());
+        drop(setup);
+        assert!(futures::poll!(&mut reader).is_ready());
     }
 
     #[tokio::test]
@@ -530,6 +481,27 @@ mod tests {
             .await
             .unwrap();
         assert!(cache.enabled.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_keeps_the_pause_until_setup_commit_finishes() {
+        let db = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
+        let working = db.setup_pause.begin(Default::default()).await.unwrap();
+        let setup = begin_setup(&db, &working).await;
+        let mut pause = db.setup_pause.subscribe();
+        let (finish, done) = tokio::sync::oneshot::channel();
+        let mut commit = Box::pin(setup.finish_commit(async move {
+            done.await.unwrap();
+            Ok(())
+        }));
+        assert!(futures::poll!(&mut commit).is_pending());
+        drop(commit);
+        drop(working);
+        assert!(pause.borrow().is_some());
+        finish.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), pause.wait_for(Option::is_none)).await.unwrap().unwrap();
     }
 
     #[tokio::test]
