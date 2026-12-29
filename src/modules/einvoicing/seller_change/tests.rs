@@ -391,6 +391,45 @@ async fn the_same_draft_follows_the_seller_there_and_back(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn exported_invoice_routes_from_the_current_seller_to_the_same_buyer(pool: PgPool) {
+    use crate::modules::einvoicing::{postman::routing::Metadata, received::CAC, ubl::Node};
+    use crate::modules::xml;
+
+    let f = Year::new(&pool, year()).await;
+    let customer = f.firm("Kupec", "Bratislava", "10000001").await;
+    let a = f.firm("Alfa", "Nitra", "10000002").await;
+    let b = f.firm("Beta", "Trnava", "10000003").await;
+    f.party(a, &[("Ucet", text(IBAN_A))]).await;
+    f.party(b, &[("Ucet", text(IBAN_B))]).await;
+    let order = f.order("1", customer).await;
+    f.choose(order, a).await.unwrap();
+    let draft = f.finish(order, "2700001").await;
+    let mapping = xml::service::template(&f.db, SHARED, "Peppol invoice").await.unwrap();
+    let exported = async |seller: &str, former: &str, iban: &str| {
+        let body = xml::service::export(&f.db, SHARED, &mapping, draft.invoice).await.unwrap();
+        let document = xml::parse(&body).unwrap();
+        let now = jiff::Timestamp::now();
+        let route = Metadata::for_sender(&document, now, &format!("0245:{seller}")).unwrap();
+        assert_eq!(route.document_id, "2700001");
+        assert_eq!(route.sender_participant_id, format!("0245:{seller}"));
+        assert_eq!(route.receiver_participant_id, "0245:2010000001");
+        assert!(Metadata::for_sender(&document, now, &format!("0245:{former}")).is_err());
+        let root = Node(&document);
+        let supplier = root.one(CAC, "AccountingSupplierParty").unwrap().one(CAC, "Party").unwrap();
+        assert_eq!(supplier.one(CAC, "PartyTaxScheme").unwrap().value("CompanyID").unwrap(), format!("SK{seller}"));
+        let payment = root.one(CAC, "PaymentMeans").unwrap();
+        assert_eq!(payment.one(CAC, "PayeeFinancialAccount").unwrap().value("ID").unwrap(), iban);
+        assert_eq!(root.children(CAC, "PayeeParty").count(), 0);
+    };
+    exported("2010000002", "2010000003", IBAN_A).await;
+    f.choose(order, b).await.unwrap();
+    exported("2010000003", "2010000002", IBAN_B).await;
+    f.choose(order, a).await.unwrap();
+    exported("2010000002", "2010000003", IBAN_A).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn values_typed_over_the_former_seller_do_not_stay(pool: PgPool) {
     let f = Year::new(&pool, year()).await;
     let customer = f.firm("Kupec", "Bratislava", "10000001").await;
