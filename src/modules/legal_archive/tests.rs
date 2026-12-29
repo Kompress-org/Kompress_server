@@ -1143,7 +1143,7 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         }
         Err(error) => panic!("{error}"),
     }
-    let service = super::grpc::LegalArchiveService { db_pool: db.clone() };
+    let service = super::grpc::LegalArchiveService::new(db.clone());
     let actor = writer.actor;
     let sourced = || api::StoreFileRequest {
         source: Some(api::SourceRecord {
@@ -1215,12 +1215,19 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         .unwrap()
         .into_inner();
     assert_eq!(exported.kind, api::EntryKind::Xml as i32);
+    // Two ongoing full scans must leave individual reads available.
+    let scans = service.verifications.try_acquire_many(2).unwrap();
+    let busy = service.verify_chain(as_user(actor, api::VerifyChainRequest {
+        profile_name: PROFILE.into(),
+    })).await.unwrap_err();
+    assert_eq!(busy.code(), tonic::Code::ResourceExhausted);
     let got = service
         .get_entry(as_user(actor, get(note.id)))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(got, note);
+    drop(scans);
     let listed = service
         .list_entries(as_user(actor, list()))
         .await

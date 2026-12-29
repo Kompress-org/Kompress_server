@@ -11,19 +11,40 @@ use uuid::Uuid;
 use super::chain::ChainRow;
 use crate::db::DatabaseContext;
 
+#[derive(sqlx::FromRow)]
+struct QueueStatus {
+    identity_id: Uuid,
+    pending: i64,
+    oldest: Option<jiff_sqlx::Timestamp>,
+    now: jiff_sqlx::Timestamp,
+    error: Option<String>,
+}
+
 pub(crate) async fn transfer_status(
     work: &PgPool,
+    archive: &PgPool,
     database_name: String,
 ) -> sqlx::Result<ArchiveTransferStatus> {
-    let (pending, oldest, now, error): (i64, Option<jiff_sqlx::Timestamp>, jiff_sqlx::Timestamp, Option<String>) =
-        sqlx::query_as(
-            "SELECT count(*), min(a.archived_at), CURRENT_TIMESTAMP,
-                    (SELECT detail FROM legal_archive_transfer_error ORDER BY failed_at DESC LIMIT 1)
-             FROM legal_archive_pending p JOIN legal_archive a ON a.id = p.id",
-        )
-        .fetch_one(work).await?;
+    let QueueStatus { identity_id, pending, oldest, now, error } = sqlx::query_as(
+        "SELECT (SELECT identity_id FROM legal_archive_pair) AS identity_id,
+                count(*) AS pending, min(a.archived_at) AS oldest, CURRENT_TIMESTAMP AS now,
+                (SELECT detail FROM legal_archive_transfer_error ORDER BY failed_at DESC LIMIT 1) AS error
+         FROM legal_archive_pending p JOIN legal_archive a ON a.id = p.id",
+    )
+    .fetch_one(work).await?;
+    // The queue can be empty throughout an outage. Keep its diagnostics
+    // available even if acquiring an archive connection stalls.
+    let probe = sqlx::query_scalar::<_, bool>(
+        "SELECT identity_id = $1 AND has_table_privilege('legal_archive', 'SELECT')
+                AND has_table_privilege('legal_archive', 'INSERT')
+         FROM legal_archive_pair",
+    )
+    .bind(identity_id)
+    .fetch_one(archive);
+    let healthy = matches!(tokio::time::timeout(Duration::from_secs(2), probe).await, Ok(Ok(true)));
     Ok(ArchiveTransferStatus {
         database_name,
+        healthy,
         pending,
         oldest_age_seconds: oldest.map_or(0, |time| {
             now.to_jiff()
@@ -219,6 +240,33 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn archive_outage_is_visible_with_an_empty_queue_and_reads_are_retryable(pool: PgPool) {
+        let (db, archive, _) = fixture(&pool).await;
+        let original = store(&db, "Stored").await;
+        assert!(transfer(&pool, &archive).await.unwrap());
+        let status = transfer_status(&pool, &archive, "archive_store".into()).await.unwrap();
+        assert!(status.healthy);
+        assert_eq!(status.pending, 0);
+
+        archive.close().await;
+        let status = transfer_status(&pool, &archive, "archive_store".into()).await.unwrap();
+        assert!(!status.healthy);
+        assert_eq!(status.pending, 0);
+        let read = service::get_entry(&db, PROFILE, original.id).await.unwrap_err();
+        assert_eq!(read.code(), tonic::Code::Unavailable);
+        let verify = service::verify_chain(&db, PROFILE).await.unwrap_err();
+        assert_eq!(verify.code(), tonic::Code::Unavailable);
+
+        let queued = store(&db, "Queued").await;
+        assert!(transfer(&pool, &archive).await.unwrap());
+        let status = transfer_status(&pool, &archive, "archive_store".into()).await.unwrap();
+        assert!(!status.healthy);
+        assert_eq!(status.pending, 1);
+        assert!(!status.last_error.is_empty());
+        assert_eq!(service::get_entry(&db, PROFILE, queued.id).await.unwrap(), queued);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn archive_transfer_resumes_after_remote_commit(pool: PgPool) {
         let (db, archive, pair) = fixture(&pool).await;
         let first = store(&db, "First").await;
@@ -309,7 +357,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(copied, [ready]);
-        let status = transfer_status(&pool, "archive_store".into())
+        let status = transfer_status(&pool, &archive, "archive_store".into())
             .await
             .unwrap();
         assert_eq!(status.pending, 2);
@@ -342,7 +390,7 @@ mod tests {
         ).bind(first.id).bind(&[1_u8][..]).execute(&archive).await.unwrap();
         assert!(transfer(&pool, &archive).await.unwrap());
         assert!(!transfer(&pool, &archive).await.unwrap());
-        let status = transfer_status(&pool, "archive_store".into())
+        let status = transfer_status(&pool, &archive, "archive_store".into())
             .await
             .unwrap();
         assert_eq!(status.pending, 1);

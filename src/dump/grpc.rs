@@ -30,6 +30,7 @@ pub struct BackupServiceImpl {
     db_pool: PgPool,
     /// Read only for the company sync status; never dumped or restored.
     data_pool: PgPool,
+    archive_pool: PgPool,
     database_mode: DatabaseMode,
 }
 
@@ -80,6 +81,7 @@ impl BackupServiceImpl {
     pub fn new(
         db_pool: PgPool,
         data_pool: PgPool,
+        archive_pool: PgPool,
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
         database_mode: DatabaseMode,
@@ -87,6 +89,7 @@ impl BackupServiceImpl {
         Ok(Self {
             db_pool,
             data_pool,
+            archive_pool,
             database_mode,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
@@ -368,7 +371,7 @@ impl BackupService for BackupServiceImpl {
         };
         let archive_transfers = if can_manage_backup {
             let name = crate::db::archive_name(&self.state.database).map_err(crate::error::internal)?;
-            match crate::modules::legal_archive::transfer_status(&self.db_pool, name).await {
+            match crate::modules::legal_archive::transfer_status(&self.db_pool, &self.archive_pool, name).await {
                 Ok(status) => Some(status),
                 Err(error) => {
                     tracing::error!(%error, "Failed to read the legal archive queue");

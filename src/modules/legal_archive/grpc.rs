@@ -11,10 +11,15 @@ use crate::tables_data::grpc::authorize_table_action;
 /// `legal_archive` table; storing also needs read access to what is stored.
 #[derive(Debug)]
 pub struct LegalArchiveService {
-    pub db_pool: DatabaseContext,
+    db_pool: DatabaseContext,
+    pub(super) verifications: tokio::sync::Semaphore,
 }
 
 impl LegalArchiveService {
+    pub fn new(db_pool: DatabaseContext) -> Self {
+        Self { db_pool, verifications: tokio::sync::Semaphore::new(2) }
+    }
+
     async fn authorize<T>(
         &self,
         request: &Request<T>,
@@ -149,6 +154,9 @@ impl LegalArchive for LegalArchiveService {
         let input = request.get_ref();
         self.authorize(&request, &input.profile_name, action::READ)
             .await?;
+        let _slot = self.verifications.try_acquire().map_err(|_| {
+            crate::i18n::status(tonic::Code::ResourceExhausted, "server-error-connections-busy")
+        })?;
         Ok(Response::new(
             service::verify_chain(&self.db_pool, &input.profile_name).await?,
         ))

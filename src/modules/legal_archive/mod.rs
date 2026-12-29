@@ -71,6 +71,22 @@ impl EntryKind {
     }
 }
 
+fn archive_read_error(error: sqlx::Error) -> Status {
+    let unavailable = match &error {
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::PoolClosed
+        | sqlx::Error::PoolTimedOut | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(db) => db.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "3D000")
+        }),
+        _ => false,
+    };
+    if unavailable {
+        crate::error::unavailable(error)
+    } else {
+        crate::error::internal(error)
+    }
+}
+
 fn invalid_entry(detail: impl Into<String>) -> Status {
     crate::i18n::status_args(
         tonic::Code::InvalidArgument,

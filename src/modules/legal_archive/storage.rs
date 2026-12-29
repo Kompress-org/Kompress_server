@@ -247,7 +247,7 @@ impl IndexedEntry {
                 .bind(&row.content_sha256)
                 .fetch_optional(pool)
                 .await
-                .map_err(crate::error::internal)?
+                .map_err(super::archive_read_error)?
                 .ok_or_else(|| crate::error::data_loss("Archived record missing or inconsistent with the index"))?
             }
         };

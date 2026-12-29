@@ -1,13 +1,15 @@
 //! Provision and validate the legal archive paired with an accounting database.
 
 use super::{
-    BACKGROUND_CONNECTIONS, DatabaseConfig, MAX_DATABASE_NAME, RESERVED_DATABASES, create_pool,
+    DatabaseConfig, MAX_DATABASE_NAME, RESERVED_DATABASES, create_pool,
     is_valid_database_identifier, migrate,
 };
 use sqlx::postgres::{PgConnection, PgPool};
 use std::collections::HashMap;
 use tracing::info;
 
+// At most two full-chain scans run at once. Keep capacity for reads and health probes.
+const ARCHIVE_CONNECTIONS: u32 = 4;
 const ARCHIVE_SUFFIX: &str = "_archive";
 static ARCHIVE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/archive");
 
@@ -75,7 +77,7 @@ async fn connect_archive(
         }
     }
     let mut archive = config.for_database(name);
-    archive.max_connections = BACKGROUND_CONNECTIONS;
+    archive.max_connections = ARCHIVE_CONNECTIONS;
     let pool = create_pool(&archive).await?;
     let owned: bool = sqlx::query_scalar(
         "SELECT datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)

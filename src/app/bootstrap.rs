@@ -71,7 +71,7 @@ pub async fn run_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let archive = crate::db::migrate_with_archive(&db_pool, db_config).await?;
     super::install_exchange_rate_sources()?;
-    let database = crate::db::DatabaseContext::new(db_pool.clone()).with_archive(archive);
+    let database = crate::db::DatabaseContext::new(db_pool.clone()).with_archive(archive.clone());
     let background = crate::db::background_pool(db_config);
     let data_pool = crate::data_db::connect(db_config)?;
     // Unreachable or broken data must not stop the server; its readers report it.
@@ -137,6 +137,7 @@ pub async fn run_server(
     let backup_service = BackupServiceImpl::new(
         db_pool.clone(),
         data_pool.clone(),
+        archive,
         db_config,
         postgres_binary_dir,
         database_mode,
@@ -262,7 +263,7 @@ pub async fn run_server(
             crate::modules::einvoicing::grpc::EinvoicingService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(6 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::legal_archive::legal_archive_server::LegalArchiveServer::new(
-            crate::modules::legal_archive::grpc::LegalArchiveService { db_pool: database.clone() })
+            crate::modules::legal_archive::grpc::LegalArchiveService::new(database.clone()))
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::sales::sales_server::SalesServer::new(
             crate::modules::sales::grpc::SalesService { db_pool: database.clone() })

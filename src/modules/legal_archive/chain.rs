@@ -200,7 +200,7 @@ pub async fn inspect_chain_on(
     let mut previous: Option<String> = None;
     let mut count = 0;
     while let Some(mut entry) = entries.try_next().await.map_err(crate::error::internal)? {
-        if let Some(mut copy) = copies.try_next().await.map_err(crate::error::internal)? {
+        if let Some(mut copy) = copies.try_next().await.map_err(super::archive_read_error)? {
             if copy.id != entry.id {
                 return Ok(ChainReport::broken(
                     count,
@@ -222,7 +222,7 @@ pub async fn inspect_chain_on(
         count += 1;
     }
     drop(entries);
-    if let Some(first) = copies.try_next().await.map_err(crate::error::internal)? {
+    if let Some(first) = copies.try_next().await.map_err(super::archive_read_error)? {
         // Check every late copy against a fresh snapshot. Only the original
         // index snapshot contributes to the verified count.
         let mut appended = sqlx::query_as::<_, (i64, String)>(
@@ -238,7 +238,7 @@ pub async fn inspect_chain_on(
             if indexed != Some((extra.id, extra.chain_sha256)) {
                 return Ok(ChainReport::broken(count, extra.id, "archive record missing from index"));
             }
-            next = copies.try_next().await.map_err(crate::error::internal)?;
+            next = copies.try_next().await.map_err(super::archive_read_error)?;
         }
     }
     Ok(ChainReport {
