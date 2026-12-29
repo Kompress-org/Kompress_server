@@ -34,10 +34,13 @@ One line stands for the whole invoice, one for each VAT row and one for each lin
 
 **Create everything missing** is there when a connection of the year takes the document. It writes in one step what is certain:
 
-- A record found by its numbers is linked and never changed. A remembered choice comes first, goods nobody remembers are new.
+- A record found by its numbers is linked and never changed. A remembered choice comes first. Goods nobody remembers are new, and the line says so before you click. When the catalogue already has them under the same name, or a delivery of them waits on a card without a supplier, the line stays with you.
 - A line stays open with its reason when a value is missing, when several records fit, when the numbers of a found record contradict the document, when two connections could take it, when you may not write to its table, or when the table refuses it. It does not stop the others. A line that needs a record which can not be written waits with it.
-- Lines in a unit of time, lines with a minus and documents of another year are left to you.
-- A supplier without any number is created as a new company. The checklist says so before you click, because you may already have the company.
+- Lines in a unit of time and lines with a minus are left to you. So are documents with a date in another year or outside every year, until something of them is linked here.
+- A line counted in boxes, kilograms or anything else than single pieces stays with you until a person has told how many pieces that is. The program never takes the suggested one piece for an answer and never remembers it. Without that number it also claims no difference in the count.
+- When another document of the same supplier has the same number, everything of both stays with you, and the items name the other document.
+- A supplier without any number is created as a new company, and the checklist says so before you click. When a company of the same name is already in the address book, the supplier and what needs it stay with you. Capital letters, accents, spaces and the legal form make no difference there. A name alone never links anything.
+- When a connection can not be read, only this shortcut is missing. Everything else on the page works.
 - Two people who click at the same time get every record once.
 
 ### Approve and Reject
