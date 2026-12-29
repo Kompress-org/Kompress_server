@@ -79,14 +79,18 @@ fn value<'r>(record: &'r Record, column: &str) -> &'r str {
 async fn tax_number(
     tx: &mut PgConnection,
     table: i64,
-    address: &str,
-) -> Result<Option<(String, i64, String)>, Status> {
-    sqlx::query_as(
-        "SELECT link.physical_name, linked.linked_table_id, number.physical_name
+    party: &Party<'_>,
+) -> Result<Option<(String, i64, String, super::AddressBook)>, Status> {
+    let row = sqlx::query_as(
+        "SELECT link.physical_name, linked.linked_table_id, number.physical_name,
+                book.table_name, origin.overridable, address.display_name, scheme.display_name
          FROM table_definition_columns address
+         JOIN table_definition_columns scheme ON scheme.table_definition_id = address.table_definition_id
+              AND scheme.physical_name = $4
          JOIN table_definition_link_projections copied ON copied.output_column_id = address.id
          JOIN table_definition_columns link ON link.id = copied.link_column_id
          JOIN table_definition_links linked ON linked.column_id = link.id
+         JOIN table_definitions book ON book.id = linked.linked_table_id
          JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
          JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
          JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
@@ -95,30 +99,36 @@ async fn tax_number(
          WHERE address.table_definition_id = $1 AND address.physical_name = $2
          ORDER BY number.id LIMIT 1",
     )
-    .bind(table).bind(address).bind(common::company_registry::DIRECTORY_TABLE)
-    .fetch_optional(tx).await.map_err(crate::error::internal)
+    .bind(table).bind(party.address).bind(common::company_registry::DIRECTORY_TABLE).bind(party.scheme)
+    .fetch_optional(tx).await.map_err(crate::error::internal)?;
+    Ok(row.map(|(link, id, column, name, tax_id_overridable, draft_address, draft_scheme)| {
+        (link, id, column, super::AddressBook { name, tax_id_overridable, draft_address, draft_scheme })
+    }))
 }
 
 /// Without the right to read the linked records the addresses stay as they are.
+/// Keep the actual source names for any addresses the user still needs to fill in.
 pub(super) async fn complete(
     tx: &mut PgConnection,
     template: &Template,
     role: Option<&str>,
     mut records: Vec<&mut Record>,
-) -> Result<(), Status> {
-    for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-        let Some(party) = Party::of(&template.root, party) else { continue };
+) -> Result<super::AddressBooks, Status> {
+    let mut books = super::AddressBooks::new();
+    for role_name in ["AccountingSupplierParty", "AccountingCustomerParty"] {
+        let Some(party) = Party::of(&template.root, role_name) else { continue };
         records.sort_by_key(|record| !party.incomplete(record));
         let open = records.partition_point(|record| party.incomplete(record));
         if open == 0 {
             continue;
         }
-        let Some((link, table, column)) = tax_number(tx, template.scopes[0].table_id, party.address).await? else {
+        let Some((link, table, column, book)) = tax_number(tx, template.scopes[0].table_id, &party).await? else {
             continue;
         };
         if let Some(role) = role && rbac::authorize_catalogue_read_on(tx, role, table).await.is_err() {
             continue;
         }
+        books.insert(role_name, book);
         let linked = |record: &Record| value(record, &link).parse::<i64>().ok();
         let ids: Vec<_> = records[..open].iter().filter_map(|record| linked(record)).collect();
         let source = table_source::load(&mut *tx, table).await?;
@@ -132,7 +142,7 @@ pub(super) async fn complete(
             }
         }
     }
-    Ok(())
+    Ok(books)
 }
 
 #[test]

@@ -107,6 +107,14 @@ pub(super) async fn read(
 }
 
 type Headers = BTreeMap<i64, xml::service::Record>;
+pub(super) type AddressBooks = BTreeMap<&'static str, AddressBook>;
+
+pub(super) struct AddressBook {
+    pub name: String,
+    pub tax_id_overridable: bool,
+    pub draft_address: String,
+    pub draft_scheme: String,
+}
 
 async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Template, ids: &[i64]) -> Result<Headers, Status> {
     for (_, target) in &template.scopes[0].linked {
@@ -177,9 +185,15 @@ fn summary(record_id: i64, document: &xml::XmlElement) -> api::PreparedInvoice {
 
 /// The invoice as it goes out. The list, Check and Send all complete the addresses alike.
 pub(super) async fn export(tx: &mut PgConnection, schema: i64, template: &xml::service::Template, id: i64, role: Option<&str>) -> Result<xml::service::ExportedRecord, Status> {
+    Ok(export_for_review(tx, schema, template, id, role).await?.0)
+}
+
+pub(super) async fn export_for_review(
+    tx: &mut PgConnection, schema: i64, template: &xml::service::Template, id: i64, role: Option<&str>,
+) -> Result<(xml::service::ExportedRecord, AddressBooks), Status> {
     let mut loaded = xml::service::load_template_on(tx, schema, template, id).await?;
-    addresses::complete(tx, template, role, vec![&mut loaded.record]).await?;
-    xml::service::exported(template, loaded)
+    let books = addresses::complete(tx, template, role, vec![&mut loaded.record]).await?;
+    Ok((xml::service::exported(template, loaded)?, books))
 }
 
 #[test]

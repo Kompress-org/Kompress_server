@@ -23,6 +23,26 @@ pub(super) struct Fixture {
     pub(super) actor: Uuid,
 }
 
+/// Import both complete blueprints so the global table declarations must agree.
+pub(super) async fn warehouse(pool: &PgPool) -> Fixture {
+    use common::proto::kompress::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
+    use crate::modules::{einvoicing, xml};
+
+    let (db, writer) = xml::tests::database::setup(pool, &[]).await;
+    setup::tests::import(&db, "global", einvoicing::warehouse_preset().into(), writer.actor).await;
+    let path = std::env::var("CONNECT_ERP2").unwrap();
+    setup::tests::import(&db, YEAR, std::fs::read_to_string(path).unwrap(), writer.actor).await;
+    crate::modules::accounting::configure_accounting_period(pool, ConfigureAccountingPeriodRequest {
+        profile_name: YEAR.into(),
+        period_start: "2027-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let actor = reviewer(&db).await;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(128);
+    Fixture { api: ReviewService { db, indexer }, actor }
+}
+
 pub(super) async fn table(db: &DatabaseContext, profile: &str, name: &str, fields: &[(&str, &str)]) {
     crate::table_definition::post_table_definition(
         db,

@@ -856,6 +856,82 @@ async fn exercise(pool: PgPool) {
     assert!(detached);
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_account(pool: PgPool) {
+    let f = fixture::warehouse(&pool).await;
+    let company = async |name: &str| {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO company_directory (schema_id, name, country_code)
+             SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap()
+    };
+    let contact = async |firm, name: &str, iban: &str| {
+        f.insert("global", "adresar", &[("Firma", link(firm)), ("Kontakt", text(name)), ("Ucet", text(iban))]).await
+    };
+    let customer = company("Buyer").await;
+    let first = contact(customer, "First", "").await;
+    let buyer = contact(customer, "Second", "").await;
+    let iban = "SK3112000000198742637541";
+    let seller = contact(company("A").await, "Office", iban).await;
+    let other = contact(company("B").await, "Branch", "").await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let order = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")), ("Obj", text("PO-1")),
+        ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
+        ("Datum_vystavenia", day), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
+    ]).await;
+    let draft = async || {
+        sqlx::query_scalar::<_, sqlx::types::Json<taken::Taken>>(
+            "SELECT r.taken FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
+             WHERE c.name = 'Faktúra zo Zákazky' AND r.source_id = $1",
+        ).bind(order).fetch_optional(&pool).await.unwrap().map(|row| row.0)
+    };
+    let original = draft().await.unwrap();
+    let targets = &original.rows[0].targets;
+    assert!(!targets.contains_key("buyer") && !targets.contains_key("seller"));
+    let (invoice, account, posting) = (targets["invoice"], targets["account"], targets["posting"]);
+    let expect = async |issuer: i64, buyer: i64, name: &str, bank: &str| {
+        let header = get(&f, "einvoices", invoice).await.data;
+        assert_eq!(header["Seller"], issuer.to_string());
+        assert_eq!(header["Buyer"], buyer.to_string());
+        assert_eq!(header["Seller name"], name);
+        assert_eq!(header["Order reference"], "PO-1");
+        assert_eq!(header["Currency code"], "EUR");
+        assert_eq!(header["Due date"], "2027-01-20");
+        assert_eq!(get(&f, "Fakturacia", posting).await.data["Dodavatel"], issuer.to_string());
+        assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
+    };
+    expect(seller, buyer, "A", iban).await;
+    let choose = async |column: &str, contact: i64| {
+        let request = rows::PutTableDataRequest {
+            profile_name: YEAR.into(), table_name: "Zakazka".into(), id: order,
+            expected_revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+            data: HashMap::from([(column.into(), link(contact).to_proto().into())]),
+        };
+        let mut review = rows::OwnerMoveReview::default();
+        for apply in [false, true] {
+            let (_, preview) = tables_data::operations::owner_move::run(
+                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, false, &[], None, review, apply,
+            ).await.unwrap();
+            review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
+        }
+    };
+    choose("Dodavatel", other).await;
+    expect(other, buyer, "B", "").await;
+    choose("Odberatel", first).await;
+    choose("Dodavatel", seller).await;
+    expect(seller, first, "A", iban).await;
+    edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
+    assert!(draft().await.is_none());
+    for id in [seller, other, first, buyer] {
+        assert!(!get(&f, "adresar", id).await.data["Kontakt"].is_empty());
+    }
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, "global", "adresar").await.unwrap();
+    assert_eq!(f.records(table.table_definition_id, 10).await.len(), 4);
+}
+
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
     use common::proto::kompress::document_data::IssueClosure;
     use serde_json::json;
