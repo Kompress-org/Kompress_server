@@ -1,7 +1,6 @@
 {
   "address": "adresar", "company": "Firma", "account": "Ucet", "buyer": "Odberatel",
-  "seller": "Dodavatel", "seller_account": "Ucet_dodavatela", "delivery": "Datum_dodania",
-  "issued": "Datum_vystavenia", "due": "Datum_splatnosti", "driver": "Sofer",
+  "driver": "Sofer",
   "order": "Zakazka", "order_number": "C.Zakazky", "date": "Datum", "number": "C.Faktury",
   "item_table": "Sk_Osnova", "item": "Tovar", "item_link": "C.Tovaru",
   "card": "Skladova_karta", "card_link": "C.Karty", "price": "PC",

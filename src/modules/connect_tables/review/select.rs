@@ -10,7 +10,6 @@ pub(super) struct Selection {
     pub candidates: BTreeSet<i64>,
     pub needs_choice: bool,
     pub memory: Option<Memory>,
-    pub supplier: supplier::Action,
 }
 
 #[derive(Clone)]
@@ -159,9 +158,6 @@ impl Eval<'_, '_> {
         }
         self.follow(group, &mut picks, false).await?;
         let mut leave_out = choice == Choice::LeaveOut;
-        if !scope.definition.follow && !leave_out && group.each.is_none() {
-            supplier::prepare(self, group, &mut picks).await?;
-        }
         for t in &group.targets {
             let table = need(&t.table)?.id;
             let main = t.key == group.main;
@@ -209,7 +205,7 @@ impl Eval<'_, '_> {
             if leave_out {
                 continue;
             }
-            if !create && pick.row.is_none() && !pick.needs_choice && !matches!(pick.supplier, supplier::Action::Register(_)) {
+            if !create && pick.row.is_none() && !pick.needs_choice {
                 let mut found = self.find(table, &t.find, None, if scope.definition.follow && !main { planned } else { &[] }).await?;
                 if t.suggest_last
                     && let Some(row) = taken::Taken::last_pick(self.store, scope, t).await?

@@ -10,7 +10,6 @@ mod remaining;
 mod register;
 mod shared;
 mod split;
-mod supplier;
 mod year;
 
 use super::api::connect_tables_review_server::ConnectTablesReview;

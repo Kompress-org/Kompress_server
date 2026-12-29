@@ -1024,7 +1024,6 @@ async fn prepare_or_seal(
                             }
                         }
                         plan.edits.push(plan::Edit {
-                            registered: None,
                             table: table.clone(),
                             sources: Vec::new(),
                             row: Some(id),

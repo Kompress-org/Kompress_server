@@ -316,7 +316,20 @@ pub(super) mod database {
         let standalone = common::blueprint::parse(&options[0].blueprint_json).unwrap();
         let warehouse = common::blueprint::parse(&options[1].blueprint_json).unwrap();
         assert_eq!(warehouse.profile.settings["einvoicing"], standalone.profile.settings["einvoicing"]);
+        assert_eq!(warehouse.modules, standalone.modules);
         assert!(!options[1].blueprint_json.contains("einvoice_adresar"));
+        let book = warehouse.tables.iter().find(|t| t.name == "adresar").unwrap();
+        assert_eq!(book.scripts.len(), 3);
+        assert!(!book.columns.iter().any(|c| c.name == "Legal information"));
+        let outgoing = warehouse.tables.iter().find(|t| t.name == "einvoices").unwrap();
+        let original = standalone.tables.iter().find(|t| t.name == "einvoices").unwrap();
+        let mut expected = original.clone();
+        for column in &mut expected.columns {
+            if matches!(column.name.as_str(), "Seller" | "Buyer") {
+                column.field_type = Some(common::field_type::FieldType::Link("adresar".into()));
+            }
+        }
+        assert_eq!(outgoing, &expected);
         let received = warehouse.tables.iter().find(|t| t.name == RECEIVED).unwrap();
         assert!(!received.columns.iter().any(|c| matches!(c.name.as_str(), "Seller" | "Buyer")));
         let mappings = |preset: &common::blueprint::Blueprint| preset.profile.settings["xml_mappings"].as_array().unwrap().clone();
@@ -330,7 +343,7 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn warehouse_pins_printed_fields_and_shares_numbering_across_contacts(pool: sqlx::PgPool) {
+    async fn warehouse_uses_the_selected_contacts_and_the_original_invoice_fields(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
         let (db, writer) = setup(&pool, &[]).await;
         import_blueprint(&db, "global", presets::warehouse_preset(), writer.actor).await;
@@ -354,40 +367,41 @@ pub(super) mod database {
         };
         let seller = company("Warehouse", "SK", "01234567", "2020123456").await;
         let buyer = company("Customer", "CZ", "00088888", "123456789").await;
-        let a = insert(&db, "global", "adresar", &[
-            ("Firma", &seller), ("Register entry", "OR 123/B"), ("Banka", "Bank A"),
+        let issuer = insert(&db, "global", "adresar", &[
+            ("Firma", &seller), ("Register entry", "OR 123/B"),
             ("Email", "a@example.org"), ("Currency code", "EUR"),
         ]).await;
-        let b = insert(&db, "global", "adresar", &[("Firma", &seller), ("Kontakt", "Peter")]).await;
-        let customer = insert(&db, "global", "adresar", &[("Firma", &buyer)]).await;
+        let customer = insert(&db, "global", "adresar", &[("Firma", &buyer), ("Kontakt", "Peter")]).await;
         assert_eq!(values(&db, "global", "adresar", customer, &[
             "Electronic address", "Electronic address scheme", "Registration ID scheme",
         ]).await, ["", "", ""]);
-        let draft = async |seller: i64, number: &str| {
+        let draft = async |number: &str| {
             insert(&db, "global", "einvoices", &[
-                ("Number", number), ("Seller", &seller.to_string()), ("Buyer", &customer.to_string()),
+                ("Number", number), ("Seller", &issuer.to_string()), ("Buyer", &customer.to_string()),
                 ("Currency code", "EUR"), ("Issue date", "2027-01-03"),
             ]).await
         };
-        let invoice = draft(a, "100").await;
-        let other = draft(b, "101").await;
-        assert_eq!(values(&db, "global", "einvoices", invoice, &["Seller company ID"]).await, [seller]);
+        let invoice = draft("100").await;
+        let other = draft("101").await;
         assert!(try_type_over(&db, "global", "einvoices", other, &[("Number", "100")]).await.is_err());
-        try_type_over(&db, "global", "einvoices", other, &[("Number", "102")]).await.unwrap();
-        try_type_over(&db, "global", "adresar", a, &[("Banka", "Bank B"), ("Email", "b@example.org")]).await.unwrap();
-        let saved = crate::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
-            profile_name: "global".into(), table_name: "einvoices".into(), id: invoice,
-        }).await.unwrap();
-        let linked = &saved.resolved_links["Seller"].saved.as_ref().unwrap().data;
-        assert_eq!(linked["DIC"], "2020123456");
-        assert_eq!(linked["Banka"], "Bank A");
-        assert_eq!(saved.resolved_links["Buyer"].saved.as_ref().unwrap().data["DIC"], "123456789");
+        try_type_over(&db, "global", "adresar", issuer, &[("Email", "b@example.org")]).await.unwrap();
         let template = xml::template(&db, "global", MAPPING).await.unwrap();
         let document = xml::export(&db, "global", &template, invoice).await.unwrap();
         assert!(document.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
         assert!(document.contains(r#"schemeID="0158">01234567</cbc:CompanyID>"#));
-        assert!(document.contains("s.r.o., OR 123/B</cbc:CompanyLegalForm>"));
+        assert!(document.contains(">OR 123/B</cbc:CompanyLegalForm>"));
+        assert!(document.contains(">Peter</cbc:Name>"));
         assert!(document.contains("a@example.org"));
+
+        try_type_over(&db, "global", "einvoices", invoice, &[("Seller electronic address", "")]).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let schema = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'global'")
+            .fetch_one(&mut *tx).await.unwrap();
+        let (review, books) = crate::modules::einvoicing::prepared::export_for_review(
+            &mut tx, schema, &template, invoice, None,
+        ).await.unwrap();
+        assert_eq!(books["AccountingSupplierParty"], "adresar");
+        assert!(review.xml.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
     }
 
     #[sqlx::test(migrations = false)]

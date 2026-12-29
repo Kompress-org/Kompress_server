@@ -5,7 +5,6 @@
 //! all the same.
 
 mod accounts;
-pub(super) use accounts::unconfirmed;
 mod create;
 mod decision;
 mod items;

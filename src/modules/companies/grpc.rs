@@ -679,30 +679,6 @@ impl CompaniesService {
     }
 }
 
-/// A reviewed register selection may insert a company in the caller's row
-/// transaction. A concurrent selection never replaces the existing facts.
-pub(crate) async fn insert_registered(
-    connection: &mut sqlx::PgConnection,
-    schema_id: i64,
-    key: &CompanyKey,
-    company: &CompanyDetails,
-) -> Result<Option<i64>, Status> {
-    let source = validate_key(key).map_err(Status::invalid_argument)?;
-    let status = CompanyStatus::try_from(company.status)
-        .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
-    let established_on = date_param(&company.established_on)?;
-    let terminated_on = date_param(&company.terminated_on)?;
-    sqlx::query_scalar(
-        "INSERT INTO company_directory (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
-            city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-         ON CONFLICT (schema_id, source, source_id) WHERE source <> 2 DO NOTHING RETURNING id",
-    ).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
-        .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
-        .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(&established_on).bind(&terminated_on)
-        .bind(&company.headquarters_address).bind(&company.registration_authority).fetch_optional(connection).await.map_err(db)
-}
-
 async fn store_company(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &str,
@@ -715,10 +691,23 @@ async fn store_company(
     use crate::tables_data::{operations::row_versioning, row_locks};
 
     let source = validate_key(key).map_err(Status::invalid_argument)?;
-    if observed_revision.is_none()
-        && let Some(id) = insert_registered(tx, schema_id, key, company).await?
-    {
-        return Ok((id, 1));
+    let status = CompanyStatus::try_from(company.status)
+        .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
+    let established_on = date_param(&company.established_on)?;
+    let terminated_on = date_param(&company.terminated_on)?;
+    if observed_revision.is_none() {
+        let inserted: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
+                city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             ON CONFLICT (schema_id, source, source_id) WHERE source <> 2 DO NOTHING RETURNING id",
+        ).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
+            .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
+            .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(&established_on).bind(&terminated_on)
+            .bind(&company.headquarters_address).bind(&company.registration_authority).fetch_optional(&mut **tx).await.map_err(db)?;
+        if let Some(id) = inserted {
+            return Ok((id, 1));
+        }
     }
     let row = sqlx::query(
         "SELECT * FROM company_directory
@@ -739,10 +728,6 @@ async fn store_company(
             .bind(schema_id).bind(id).execute(&mut **tx).await.map_err(db)?;
         return Ok((id, version));
     }
-    let status = CompanyStatus::try_from(company.status)
-        .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
-    let established_on = date_param(&company.established_on)?;
-    let terminated_on = date_param(&company.terminated_on)?;
     let target = resolve_visible_table(&mut **tx, profile, DIRECTORY_TABLE).await?;
     if target.schema_id != schema_id {
         return Err(crate::modules::stale_change(Status::aborted("The company directory changed")));

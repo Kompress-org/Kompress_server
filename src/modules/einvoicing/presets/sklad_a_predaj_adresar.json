@@ -131,10 +131,6 @@
     {
       "name": "Currency code",
       "field_type": "currency"
-    },
-    {
-      "name": "Legal information",
-      "field_type": "text"
     }
   ],
   "row_display_columns": [
@@ -158,11 +154,6 @@
       "enforcement": "overridable",
       "script": "(if (and (equal? (steel_get_column \"Stat\") \"SK\") (has-var? \"ICO\")) \"0158\" void)",
       "description": "Schéma slovenského IČO je 0158."
-    },
-    {
-      "column": "Legal information",
-      "script": "(if (has-var? \"Pravna forma\") (if (and (has-var? \"Register entry\") (not (equal? (steel_get_column \"Pravna forma\") (steel_get_column \"Register entry\")))) (string-append (steel_get_column \"Pravna forma\") \", \" (steel_get_column \"Register entry\")) (steel_get_column \"Pravna forma\")) (steel_get_column \"Register entry\"))",
-      "description": "Právna forma a zápis v registri na faktúre dodávateľa."
     }
   ]
 }

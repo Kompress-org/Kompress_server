@@ -211,7 +211,7 @@ pub(super) async fn imported_headers(
     Ok(headers)
 }
 
-pub(crate) async fn mapped_fields(
+async fn mapped_fields(
     connection: &mut PgConnection,
     table: i64,
     paths: &[&str],
@@ -224,32 +224,6 @@ pub(crate) async fn mapped_fields(
     )
     .bind(table).bind(INVOICE_MAPPING).bind(paths)
     .fetch_all(connection).await.map_err(crate::error::database)
-}
-
-/// Check the inbox independently of the reviewer's access to provider details.
-/// An account may be flagged on an earlier document from this supplier.
-pub(crate) async fn supplier_account_allowed(
-    connection: &mut PgConnection,
-    table: i64,
-    record: i64,
-    iban: &str,
-) -> Result<bool, Status> {
-    let rows = sqlx::query(
-        "SELECT inbox.id, inbox.metadata, inbox.provider_approval, inbox.provider_updated_at, answers.journal
-         FROM xml_imports kept JOIN e_inbox inbox ON inbox.import_id = kept.id AND inbox.schema_id = kept.schema_id
-         LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
-         WHERE kept.table_id = $1 AND kept.record_id = $2",
-    )
-    .bind(table).bind(record)
-    .fetch_all(&mut *connection).await.map_err(crate::error::database)?;
-    for row in rows {
-        if !provider_warnings(&row.get("metadata")).is_empty() || super::answers::rejected(&row)?
-            || super::checklist::unconfirmed(connection, row.get("id")).await?.contains(iban)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 /// Both received mappings write to the same header table. Use the mapping's

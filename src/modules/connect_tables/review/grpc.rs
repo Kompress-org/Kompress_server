@@ -55,7 +55,6 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let unchecked = if input.recheck_warnings { self.recheck_warnings(&role, &input).await? } else { Vec::new() };
         let mut tx = write_transaction::begin(&self.db).await?;
         let mut store = Store::new(&mut tx, &role);
-        store.registry = self.db.data.clone();
         store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
         let scope = Scope::review(&mut store, &input.profile, &input.connection).await?;
         let mut plan = Plan::compute(&mut store, &scope, &input, Purpose::Preview).await?;
@@ -82,7 +81,6 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let options = RowOptions::new(Default::default(), vec![]);
             let mut batch = RowBatch::begin(&self.db, &self.indexer, options).await?;
             let mut store = Store::new(batch.connection(), &role);
-            store.registry = self.db.data.clone();
             store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
             let scope = Scope::review(&mut store, &review.profile, &review.connection).await?;
             let plan = Plan::compute(&mut store, &scope, review, Purpose::Allow).await?;

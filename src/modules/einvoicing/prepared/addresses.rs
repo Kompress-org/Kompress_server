@@ -80,9 +80,9 @@ async fn tax_number(
     tx: &mut PgConnection,
     table: i64,
     address: &str,
-) -> Result<Option<(String, i64, String, String, i16)>, Status> {
+) -> Result<Option<(String, i64, String, String)>, Status> {
     sqlx::query_as(
-        "SELECT link.physical_name, linked.linked_table_id, number.physical_name, book.table_name, linked.mode
+        "SELECT link.physical_name, linked.linked_table_id, number.physical_name, book.table_name
          FROM table_definition_columns address
          JOIN table_definition_link_projections copied ON copied.output_column_id = address.id
          JOIN table_definition_columns link ON link.id = copied.link_column_id
@@ -116,20 +116,13 @@ pub(super) async fn complete(
         if open == 0 {
             continue;
         }
-        let Some((link, table, column, name, mode)) = tax_number(tx, template.scopes[0].table_id, party.address).await? else {
+        let Some((link, table, column, name)) = tax_number(tx, template.scopes[0].table_id, party.address).await? else {
             continue;
         };
         if let Some(role) = role && rbac::authorize_catalogue_read_on(tx, role, table).await.is_err() {
             continue;
         }
         books.insert(role_name, name);
-        // A versioned party already supplied its endpoint. Looking up the
-        // current DIČ could silently route a draft to a different address.
-        if crate::table_definition::models::parse_link_mode(mode)?
-            == common::proto::kompress::table_definition::LinkMode::Copied
-        {
-            continue;
-        }
         let linked = |record: &Record| value(record, &link).parse::<i64>().ok();
         let ids: Vec<_> = records[..open].iter().filter_map(|record| linked(record)).collect();
         let source = table_source::load(&mut *tx, table).await?;

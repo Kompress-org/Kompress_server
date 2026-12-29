@@ -126,7 +126,7 @@ async fn check(
 }
 
 #[sqlx::test(migrations = false)]
-#[ignore = "requires CONNECT_ERP pointing to the first Sklad a predaj profile"]
+#[ignore = "requires CONNECT_ERP"]
 #[serial_test::serial]
 async fn outgoing_follow(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), exercise(pool))
@@ -176,7 +176,6 @@ async fn exercise(pool: PgPool) {
                 "Due date",
                 "Delivery date",
                 "Type code",
-                "Currency code",
                 "Seller",
                 "Buyer",
                 "Tax exclusive total",
@@ -229,21 +228,7 @@ async fn exercise(pool: PgPool) {
     connections
         .as_array_mut()
         .unwrap()
-        .retain(|c| c["seal_source"] == true);
-    // This scenario drives the posting itself. Keep the first profile's buyer
-    // lookup and direct seller, with invoice VAT calculated from the lines.
-    for group in connections[0]["groups"].as_array_mut().unwrap() {
-        let targets = group["targets"].as_array_mut().unwrap();
-        targets.retain(|t| matches!(t["key"].as_str(), Some("buyer" | "invoice" | "account" | "posting" | "vat" | "line")));
-        for target in targets {
-            let Some(pairs) = target.get_mut("pairs").and_then(|v| v.as_array_mut()) else { continue };
-            pairs.retain(|p| !matches!(p["column"]["name"].as_str(), Some(
-                "Tax point date" | "Order reference" | "Delivery note" | "Delivery name" | "Delivery street"
-                | "Delivery city" | "Delivery postal code" | "Delivery country" | "Payment ID" | "Seller item ID"
-                | "Taxable amount" | "Tax amount"
-            )));
-        }
-    }
+        .retain(|c| c["follow"] == true);
     let name = connections[0]["name"].as_str().unwrap().to_owned();
     // The complete year is imported by the receipt tests.
     let tables: std::collections::HashSet<_> =
@@ -264,6 +249,9 @@ async fn exercise(pool: PgPool) {
     year["profile"]["table_connections"] = connections;
     year["tables"].as_array_mut().unwrap().sort_by_key(|t| t["name"] != fields["line"]);
     for table in year["tables"].as_array_mut().unwrap() {
+        if table["name"] == fields["posting"] {
+            continue;
+        }
         let table = table.as_object_mut().unwrap();
         for key in [
             "carry",
@@ -271,9 +259,6 @@ async fn exercise(pool: PgPool) {
             "indexes",
             "scripts",
             "row_display_columns",
-            "hidden_from_forms",
-            "validations",
-            "option_aliases",
         ] {
             table.remove(key);
         }
@@ -355,8 +340,7 @@ async fn exercise(pool: PgPool) {
                 (fields["order_number"], text(order)),
                 (fields["number"], text(number)),
                 (fields["buyer"], link(address)),
-                (fields["seller"], link(seller)),
-                (fields["delivery"], date.clone()),
+                (fields["date"], date.clone()),
             ],
         )
         .await
@@ -395,11 +379,8 @@ async fn exercise(pool: PgPool) {
     let draft = tracked(source).await;
     assert_eq!(draft.rows[0].targets["posting"], posting);
     let invoice = draft.rows[0].targets["invoice"];
-    let selected = draft.rows[0].targets["buyer"];
-    assert_eq!(get(&f, "einvoice_adresar", selected).await.data[fields["company"]], customer.to_string());
+    assert_eq!(draft.rows[0].targets["seller"], seller);
     let initial = get(&f, "einvoices", invoice).await;
-    assert_eq!(initial.data["Seller"], seller.to_string());
-    assert_eq!(initial.data["Buyer"], selected.to_string());
     assert_eq!(initial.data["Number"], "2601");
     assert_eq!(initial.data["Delivery date"], "2026-12-01");
     assert!(
@@ -428,7 +409,14 @@ async fn exercise(pool: PgPool) {
             &[(fields["company"], link(party("Manual").await))],
         )
         .await;
-    assert!(edit(&f, "einvoices", invoice, &[("Buyer", link(buyer).to_proto().into())]).await.is_err());
+    edit(
+        &f,
+        "einvoices",
+        invoice,
+        &[("Buyer", link(buyer).to_proto().into())],
+    )
+    .await
+    .unwrap();
     let buyer_revision = get(&f, "einvoices", invoice).await.data["row_revision"].clone();
     edit(
         &f,
@@ -588,7 +576,7 @@ async fn exercise(pool: PgPool) {
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
-    assert!(edit(&f, fields["order"], source, &[(fields["delivery"], Cell::Empty.to_proto().into())]).await.is_err());
+    assert!(edit(&f, fields["order"], source, &[(fields["date"], Cell::Empty.to_proto().into())]).await.is_err());
     assert!(edit(&f, fields["line"], first, &[(fields["quantity"], Cell::Decimal(dec!(4)).to_proto().into())]).await.is_err());
     let later = Cell::Temporal("2026-12-02".into());
     edit(&f, fields["posting"], posting, &[(fields["date"], later.to_proto().into())]).await.unwrap();
@@ -734,18 +722,18 @@ async fn exercise(pool: PgPool) {
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
     unretire(YEAR, fields["order"], source, retired).await;
 
-    assert_eq!(get(&f, "einvoices", recreated).await.data["Seller"], seller.to_string());
+    edit(&f, "einvoices", recreated, &[("Seller", link(seller).to_proto().into())]).await.unwrap();
     let retired = retire("global", "einvoices", recreated).await;
     let unfinished = f
         .insert(
             YEAR,
             fields["order"],
-            &[(fields["order_number"], text("1509")), (fields["seller"], link(seller))],
+            &[(fields["order_number"], text("1509"))],
         )
         .await;
     let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
-    assert_eq!(get(&f, "einvoices", empty).await.data["Seller"], seller.to_string());
+    assert_eq!(tracked(unfinished).await.rows[0].targets["seller"], seller);
     unretire("global", "einvoices", recreated, retired).await;
     delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
@@ -919,14 +907,6 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     let set = async |key: &str, value: Cell| {
         edit(&f, "Zakazka", order, &[(key, value.to_proto().into())]).await.unwrap();
     };
-    let account_name = async |value: Cell| {
-        edit(&f, "einvoice_accounts", account, &[("Account name", value.to_proto().into())]).await.unwrap();
-    };
-    account_name(text("A only")).await;
-    assert!(edit(&f, "Zakazka", order, &[("Dodavatel", link(other).to_proto().into())]).await.is_err());
-    assert_eq!(get(&f, "Zakazka", order).await.data["Dodavatel"], seller.to_string());
-    expect(seller, buyer, "A", iban).await;
-    account_name(Cell::Empty).await;
     set("Dodavatel", link(other)).await;
     expect(other, buyer, "B", "").await;
     set("Odberatel", link(first)).await;

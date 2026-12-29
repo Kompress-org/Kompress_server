@@ -16,7 +16,7 @@ use crate::column_types::iban::plain_iban;
 /// Without spaces and in capitals. iPoštár warns only once about a new account,
 /// so its warning counts for every invoice of the same supplier, and so does the
 /// confirmation of a person. What was rejected still warns, but confirms nothing.
-pub(in crate::modules::einvoicing) async fn unconfirmed(
+pub(super) async fn unconfirmed(
     connection: &mut PgConnection,
     inbox: i64,
 ) -> Result<BTreeSet<String>, Status> {

@@ -14,7 +14,7 @@ use super::postman::{problem::{self, Problem, Work}, routing};
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
-use super::{postman, review, transport, warehouse};
+use super::{postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
@@ -481,7 +481,6 @@ async fn prepare(
     let (xml::service::ExportedRecord { xml, table_id, linked_repeats }, books) =
         super::prepared::export_for_review(tx, schema_id, &template, record_id, None).await?;
     let (document, mut checked) = review::validate(&channel, &format, &xml, today, &books)?;
-    warehouse::review(tx, db, table_id, &document, warehouse::Output::Electronic, &mut checked.issues).await?;
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
