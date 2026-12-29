@@ -61,6 +61,17 @@ pub(crate) fn change_running(detail: &str) -> Status {
     waited_too_long("server-error-change-running", detail.to_string())
 }
 
+/// A setup of many tables is undone as a whole, so it says what helps more than
+/// trying again at once.
+pub(crate) fn setup_gave_up(status: Status) -> Status {
+    if status.code() != Code::DeadlineExceeded {
+        return status;
+    }
+    let detail = std::error::Error::source(&status)
+        .map_or_else(|| status.message().to_string(), |cause| cause.to_string());
+    waited_too_long("server-error-setup-gave-up", detail)
+}
+
 fn waited_too_long(key: &'static str, detail: String) -> Status {
     tracing::warn!(error = %detail, "request gave up waiting");
     let mut status = crate::i18n::status(Code::DeadlineExceeded, key);
@@ -194,6 +205,10 @@ mod tests {
             assert_eq!(super::from_error(&status).message(), status.message());
             assert!(!crate::tables_data::retry::is_retryable_transaction_failure(&status));
         }
+        let undone = super::setup_gave_up(super::internal("canceling statement due to lock timeout"));
+        assert_eq!(undone.code(), tonic::Code::DeadlineExceeded);
+        assert!(undone.message().contains("nothing was saved"), "{}", undone.message());
+        assert_eq!(super::setup_gave_up(tonic::Status::not_found("No year")).message(), "No year");
         let structured = super::from_error(&sqlx::Error::PoolTimedOut);
         assert_eq!(structured.code(), tonic::Code::DeadlineExceeded);
     }

@@ -87,6 +87,7 @@ pub async fn copy_profile(
     request: CopyProfileRequest,
 ) -> Result<CopyProfileResponse, Status> {
     write_transaction::retry(|| copy_profile_attempt(db_pool, request.clone())).await
+        .map_err(crate::error::setup_gave_up)
 }
 
 async fn copy_profile_attempt(

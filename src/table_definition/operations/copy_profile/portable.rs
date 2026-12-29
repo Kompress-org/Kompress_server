@@ -231,6 +231,7 @@ pub async fn import_profile_blueprint(
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
     write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint)).await
+        .map_err(crate::error::setup_gave_up)
 }
 
 async fn import_attempt(
