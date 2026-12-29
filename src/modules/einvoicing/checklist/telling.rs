@@ -108,10 +108,11 @@ pub(in crate::modules::einvoicing) async fn round(db: &DatabaseContext) -> Resul
     Ok(())
 }
 
+/// The message stands in the history by now, whether it went out or not.
 async fn end(db: &DatabaseContext, row: &Due, reason: &str) -> Result<(), Status> {
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     sqlx::query(
-        "UPDATE einvoicing_received_decisions SET tell_at = NULL, message = NULL, failures = 0, failure = $3
+        "UPDATE einvoicing_received_decisions SET tell_at = NULL, failures = 0, failure = $3
          WHERE inbox_id = $1 AND tell_at = $2",
     )
     .bind(row.inbox_id)
@@ -157,7 +158,8 @@ async fn later(
     tx.commit().await.map_err(crate::error::database)
 }
 
-/// A new key may be allowed what the previous one was refused.
+/// A new key may be allowed what the previous one was refused, and may see a
+/// document that seemed to be gone.
 pub(in crate::modules::einvoicing) async fn ask_again(
     connection: &mut PgConnection,
     channel: i64,
@@ -165,7 +167,8 @@ pub(in crate::modules::einvoicing) async fn ask_again(
     sqlx::query(
         "UPDATE einvoicing_received_decisions decided SET tell_at = CURRENT_TIMESTAMP, failures = 0
          FROM e_inbox inbox
-         WHERE inbox.id = decided.inbox_id AND inbox.channel_id = $1 AND decided.tell_at IS NOT NULL",
+         WHERE inbox.id = decided.inbox_id AND inbox.channel_id = $1
+           AND (decided.tell_at IS NOT NULL OR decided.failure <> '')",
     )
     .bind(channel)
     .execute(connection)

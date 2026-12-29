@@ -139,7 +139,8 @@ pub(in crate::modules::einvoicing) async fn complete(
         .collect::<Vec<_>>();
     let rows = sqlx::query(
         "SELECT inbox.id, inbox.provider_approval, inbox.provider_updated_at, answers.journal,
-                decided.entry, decided.links, decided.tell_at IS NOT NULL AS waiting, kept.table_id
+                decided.entry, decided.links, decided.tell_at IS NOT NULL AS waiting, kept.table_id,
+                CASE WHEN decided.tell_at IS NULL AND answers.journal ? 'kept' THEN decided.failure END AS refused
          FROM e_inbox inbox LEFT JOIN einvoicing_invoice_answers answers ON answers.inbox_id = inbox.id
          LEFT JOIN einvoicing_received_decisions decided ON decided.inbox_id = inbox.id
          LEFT JOIN xml_imports kept ON kept.id = inbox.import_id WHERE inbox.id = ANY($1)",
@@ -161,6 +162,11 @@ pub(in crate::modules::einvoicing) async fn complete(
             .is_some_and(|entry| row.get::<Option<Uuid>, _>("entry") == Some(entry));
         if let Some(decision) = &mut decision {
             decision.postman_waiting = row.get("waiting");
+            // Only we know the decision, and the postman will never take it.
+            if ours {
+                decision.postman_refused =
+                    row.get::<Option<String>, _>("refused").unwrap_or_default();
+            }
         }
         let approved = decision
             .as_ref()
