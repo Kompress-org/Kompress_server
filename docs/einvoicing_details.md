@@ -5,13 +5,26 @@ in a profile with the [SK eFaktúra preset](../src/modules/einvoicing/presets/sk
 The tables below belong to that preset. Enabling the module alone does not
 populate them from your sales orders.
 
+The preset stores the amounts you supply. A sales connection, an import or
+a person entering a draft must provide each **Line amount**, each VAT row’s
+**Taxable amount** and **Tax amount**, and the header’s **Line total**,
+**Tax exclusive total**, **Tax total**, **Tax inclusive total** and
+**Payable amount**. Supply the applicable discounts, charges, prepayment
+and rounding too. Changing a quantity or a price leaves those amounts
+unchanged until you supply the new values.
+
+Set **Electronic address** and **Electronic address scheme** on the
+`einvoice_adresar` rows used to match incoming documents. For a Slovak
+company, XML preparation can fill a missing endpoint from its ten-digit
+DIČ under scheme `0245`. This leaves the stored address book unchanged.
+
 ## Price an item or service
 
 Add a row to `einvoice_lines`. Pick **Invoice** and the **VAT row** for
 the same invoice. Enter **Item**, **Quantity**, **Unit** and **Unit price**.
 For an exemption, you can give the applicable **Exemption reason code**
 alongside the **Exemption reason** on the VAT row.
-**Price base quantity** defaults to 1. For a price of 12.00 EUR per 100
+Enter **Price base quantity** 1 for a unit price. For a price of 12.00 EUR per 100
 pieces, set the base to 100. A quantity of 25 then costs 3.00 EUR before
 discounts and VAT. Use the same unit for the price and quantity. The
 preset defaults to `C62` and also accepts codes such as `HUR` for hours.
@@ -33,8 +46,9 @@ use `einvoice_line_codes` and for named attributes use `einvoice_line_properties
 2. Enter a positive **Amount** before VAT. Set **Charge** to false for
    a discount or true for a charge. Give a **Reason** or a **Reason code**.
    For a percentage, also enter **Base amount** and **Percent** together.
-   For example, enter 50.00 EUR, 10 and an **Amount** of 5.00 EUR. The
-   calculation uses **Amount**. The other two fields explain how you got it.
+   For example, enter 50.00 EUR, 10 and an **Amount** of 5.00 EUR.
+   Include the adjustment in the amounts you supply for the line or
+   document and its VAT row.
 3. For a document discount spanning multiple VAT rates, enter one row for
    each rate with its share of the discount. A line adjustment already
    inherits the line's VAT treatment.

@@ -93,7 +93,7 @@ pub(super) async fn invoice(
         if matches!(category, "K" | "G") {
             let (country, vat) = if category == "K" { ("AT", "ATU12345678") } else { ("CH", "") };
             try_type_over(db, PROFILE, "einvoice_adresar", buyer.parse().unwrap(), &[
-                ("Stat", country), ("IC DPH", vat), ("ICO", ""), ("DIC", ""),
+                ("Stat", country), ("IC DPH", vat), ("ICO", ""), ("DIC", ""), ("Registration ID scheme", ""),
                 ("Electronic address scheme", "0088"), ("Electronic address", "9501101530003"),
             ]).await.unwrap();
         }
@@ -154,44 +154,10 @@ pub(super) async fn invoice(
     if case == Case::Sepa {
         fields.push(("SEPA creditor ID", "SK98ZZZ01234567890"));
     }
-    let record_id = insert(db, PROFILE, "einvoices", &fields).await;
-    let id = record_id.to_string();
-    if let Case::Correction(original) = case {
-        insert(db, PROFILE, "einvoice_references", &[
-            ("Invoice", &id), ("Original invoice", &original.to_string()),
-        ]).await;
-    }
-    if matches!(case, Case::Full(_) | Case::Advance | Case::Kind("381" | "383" | "384" | "396" | "527" | "261")) {
-        insert(db, PROFILE, "einvoice_references", &[
-            ("Invoice", &id), ("Original invoice number", &format!("ORIG-{reference}")),
-            ("Original issue date", &day), ("Purpose", if case == Case::Advance { "advance" } else { "change" }),
-        ]).await;
-    }
-    let mut account = vec![("Invoice", id.as_str())];
-    if case == Case::Full("380") {
-        account.extend([("Payment means", "48"), ("Payment ID", "CARD"),
-            ("Card last 4 to 6 digits", "123456"), ("Card network ID", "VISA"), ("Card holder", "Ján Novák")]);
-    } else if matches!(case, Case::Mixed | Case::Filled | Case::Full(_)) {
-        account.extend([
-            ("Payment means", "30"), ("Payment ID", "20270001"),
-            ("IBAN", "SK3112000000198742637541"), ("Payment provider ID", "TATRSKBX"),
-        ]);
-    } else if case == Case::Sepa {
-        account.extend([
-            ("Payment means", "59"), ("IBAN", "SK6807200002891987426353"),
-            ("Mandate reference", "MND-2026-1"), ("Debited account", "SK3112000000198742637541"),
-        ]);
-    } else {
-        account.push(("Payment means", "10"));
-    }
-    if case != Case::Kind("381") {
-        insert(db, PROFILE, "einvoice_accounts", &account).await;
-    }
-    if matches!(case, Case::Full(_) | Case::Advance) {
-        return detailed(db, record_id, case, date, validator).await;
-    }
-    // One line per VAT row. The last two columns are expected net and VAT.
+    // The simple fixtures supply one line per VAT row, including its net and VAT.
     let (lines, totals): (&[(&str, &str, &str, &str, &str)], _) = match case {
+        Case::Advance => (&[], ["150.00", "34.50", "184.50"]),
+        Case::Full(_) => (&[], ["94.15", "13.13", "107.28"]),
         Case::Mixed => (
             &[
                 ("23", "2", "10.00", "20.00", "4.60"),
@@ -224,6 +190,52 @@ pub(super) async fn invoice(
             ["20.00", "4.60", "24.60"],
         ),
     };
+    let [net, tax, gross] = totals;
+    fields.extend([("Tax exclusive total", net), ("Tax total", tax), ("Tax inclusive total", gross)]);
+    if matches!(case, Case::Full(_)) {
+        fields.extend([
+            ("Line total", "93.50"), ("Discount total", "2.35"), ("Charge total", "3.00"),
+            ("Prepaid amount", "10.00"), ("Rounding amount", "0.02"), ("Payable amount", "97.30"),
+        ]);
+    } else {
+        fields.extend([("Line total", net), ("Payable amount", gross)]);
+    }
+    let record_id = insert_in(db, PROFILE, "einvoices", &fields, currency).await;
+    let id = record_id.to_string();
+    if let Case::Correction(original) = case {
+        insert(db, PROFILE, "einvoice_references", &[
+            ("Invoice", &id), ("Original invoice", &original.to_string()), ("Purpose", "change"),
+        ]).await;
+    }
+    if matches!(case, Case::Full(_) | Case::Advance | Case::Kind("381" | "383" | "384" | "396" | "527" | "261")) {
+        insert(db, PROFILE, "einvoice_references", &[
+            ("Invoice", &id), ("Original invoice number", &format!("ORIG-{reference}")),
+            ("Original issue date", &day), ("Purpose", if case == Case::Advance { "advance" } else { "change" }),
+        ]).await;
+    }
+    let mut account = vec![("Invoice", id.as_str())];
+    if case == Case::Full("380") {
+        account.extend([("Payment means", "48"), ("Payment ID", "CARD"),
+            ("Card last 4 to 6 digits", "123456"), ("Card network ID", "VISA"), ("Card holder", "Ján Novák")]);
+    } else if matches!(case, Case::Mixed | Case::Filled | Case::Full(_)) {
+        account.extend([
+            ("Payment means", "30"), ("Payment ID", "20270001"),
+            ("IBAN", "SK3112000000198742637541"), ("Payment provider ID", "TATRSKBX"),
+        ]);
+    } else if case == Case::Sepa {
+        account.extend([
+            ("Payment means", "59"), ("IBAN", "SK6807200002891987426353"),
+            ("Mandate reference", "MND-2026-1"), ("Debited account", "SK3112000000198742637541"),
+        ]);
+    } else {
+        account.push(("Payment means", "10"));
+    }
+    if case != Case::Kind("381") {
+        insert(db, PROFILE, "einvoice_accounts", &account).await;
+    }
+    if matches!(case, Case::Full(_) | Case::Advance) {
+        return detailed(db, record_id, case, date, validator).await;
+    }
     let mut line_ids = vec![];
     let mut vats = vec![];
     for (i, &(rate, qty, price, net, tax)) in lines.iter().enumerate() {
@@ -241,7 +253,8 @@ pub(super) async fn invoice(
         } else {
             vat.push(("VAT category", "S"));
         }
-        let vat = insert(db, PROFILE, "einvoice_vat", &vat).await;
+        vat.extend([("Taxable amount", net), ("Tax amount", tax)]);
+        let vat = insert_in(db, PROFILE, "einvoice_vat", &vat, currency).await;
         let line = insert_in(
             db,
             PROFILE,
@@ -253,6 +266,8 @@ pub(super) async fn invoice(
                 ("Quantity", qty),
                 ("Unit", "H87"),
                 ("Unit price", price),
+                ("Price base quantity", "1"),
+                ("Line amount", net),
                 ("VAT row", &vat.to_string()),
             ],
             currency,
@@ -336,26 +351,37 @@ async fn detailed(db: &DatabaseContext, id: i64, case: Case, date: Date, validat
     let mut vats = Vec::new();
     let mut lines = Vec::new();
     let advance = case == Case::Advance;
-    let items: &[(&str, &str, &str, &str)] = if advance {
-        &[("23", "1", "200.00", "Service"), ("23", "-1", "50.00", "Advance")]
+    let rates: &[(&str, &str, &str)] = if advance {
+        &[("23", "150.00", "34.50")]
     } else {
-        &[("23", "200", "12.50", CHAIRS), ("19", "3", "10.00", "Konzultácia"), ("5", "2", "20.00", "Kniha")]
+        &[("23", "21.15", "4.86"), ("19", "33.00", "6.27"), ("5", "40.00", "2.00")]
     };
-    for (index, &(rate, quantity, price, item)) in items.iter().enumerate() {
-        if index == 0 || !advance {
-            vats.push(insert(db, PROFILE, "einvoice_vat", &[
-                ("Invoice", &owner), ("VAT category", "S"), ("VAT rate", rate),
-            ]).await);
-        }
-        let vat = vats.last().unwrap().to_string();
+    for &(rate, taxable, tax) in rates {
+        vats.push(insert(db, PROFILE, "einvoice_vat", &[
+            ("Invoice", &owner), ("VAT category", "S"), ("VAT rate", rate),
+            ("Taxable amount", taxable), ("Tax amount", tax),
+        ]).await);
+    }
+    let items: &[(&str, &str, &str, &str, &str)] = if advance {
+        &[("1", "200.00", "1", "200.00", "Service"), ("-1", "50.00", "1", "-50.00", "Advance")]
+    } else {
+        &[
+            ("200", "12.50", "100", "23.50", CHAIRS),
+            ("3", "10.00", "1", "30.00", "Konzultácia"),
+            ("2", "20.00", "1", "40.00", "Kniha"),
+        ]
+    };
+    for (index, &(quantity, price, base, amount, item)) in items.iter().enumerate() {
+        let vat = vats[if advance { 0 } else { index }].to_string();
         let number = (index + 1).to_string();
         let mut fields = vec![
             ("Invoice", owner.as_str()), ("Line ID", &number), ("Item", item), ("VAT row", &vat),
             ("Quantity", quantity), ("Unit", "H87"), ("Unit price", price),
+            ("Price base quantity", base), ("Line amount", amount),
         ];
         if index == 0 && !advance {
             fields.extend([
-                ("Price base quantity", "100"), ("Order line reference", "OL-1"), ("Period start", &day),
+                ("Order line reference", "OL-1"), ("Period start", &day),
                 ("Period end", &day), ("Line note", "Poznámka"), ("Description", "Ergonomická stolička"),
                 ("Buyer item ID", "BUY-1"), ("Seller item ID", "SKU-1"), ("EAN", "4006381333931"),
                 ("Origin country", "SK"),
@@ -390,9 +416,6 @@ async fn detailed(db: &DatabaseContext, id: i64, case: Case, date: Date, validat
         insert(db, PROFILE, "einvoice_attachments", &[
             ("Invoice", &owner), ("Document ID", "URI"), ("Description", "Podmienky"), ("URI", "https://example.org/terms"),
         ]).await;
-        super::super::try_type_over(db, PROFILE, "einvoices", id, &[
-            ("Prepaid amount", "10.00"), ("Rounding amount", "0.02"),
-        ]).await.unwrap();
     }
     let check = check_document(db, CHANNEL, id, date, true, validator).await;
     Document { validator, channel: CHANNEL, id, lines, vats, check }
@@ -433,16 +456,20 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
         ("Number", &format!("DB-{number}")), ("Issue date", &date.to_string()),
         ("Type code", "381"), ("Buyer reference", "SANDBOX"),
         ("Seller", &parties[0]), ("Buyer", &parties[1]),
+        ("Line total", "10.00"), ("Tax exclusive total", "10.00"), ("Tax total", "2.30"),
+        ("Tax inclusive total", "12.30"), ("Payable amount", "12.30"),
     ]).await;
     insert(db, PROFILE, "einvoice_references", &[
         ("Invoice", &note.to_string()), ("Original invoice", &original.id.to_string()), ("Purpose", "change"),
     ]).await;
     let vat = insert(db, PROFILE, "einvoice_vat", &[
         ("Invoice", &note.to_string()), ("VAT category", "S"), ("VAT rate", "23"),
+        ("Taxable amount", "10.00"), ("Tax amount", "2.30"),
     ]).await;
     let line = insert(db, PROFILE, "einvoice_lines", &[
         ("Invoice", &note.to_string()), ("Item", CHAIRS), ("Line ID", "1"),
         ("VAT row", &vat.to_string()), ("Quantity", "1"), ("Unit price", "10.00"), ("Unit", "H87"),
+        ("Price base quantity", "1"), ("Line amount", "10.00"),
     ]).await;
     let totals = ["10.00", "2.30", "12.30"];
     assert_eq!(
@@ -507,6 +534,26 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
                 .await
                 .unwrap();
             super::compare::round_trip(&db, &sent, id).await;
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn offline_sandbox_supplied_totals_for_adjustments_and_advances(pool: sqlx::PgPool) {
+    let (db, _) = profile(&pool).await;
+    let participant = "0245:1234567890";
+    configure(&db, participant, "ipk_test_fixture").await;
+    for (number, case, lines, gross, payable) in [
+        ("TEST-FULL", Case::Full("380"), "93.50", "107.28", "97.30"),
+        ("TEST-CREDIT", Case::Full("381"), "93.50", "107.28", "97.30"),
+        ("TEST-ADVANCE", Case::Advance, "150.00", "184.50", "184.50"),
+    ] {
+        let doc = invoice(&db, participant, participant, number, today(), case, Validator::Fixture).await;
+        assert!(doc.check.can_send, "{case:?} failed{}", report::issues(&doc.check));
+        let (_, totals) = doc.check.xml.split_once("<cac:LegalMonetaryTotal>").unwrap();
+        let (totals, _) = totals.split_once("</cac:LegalMonetaryTotal>").unwrap();
+        for (tag, amount) in [("LineExtensionAmount", lines), ("TaxInclusiveAmount", gross), ("PayableAmount", payable)] {
+            assert!(totals.contains(&format!(r#"<cbc:{tag} currencyID="EUR">{amount}</cbc:{tag}>"#)));
         }
     }
 }

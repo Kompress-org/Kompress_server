@@ -30,6 +30,11 @@
                   {"column": {"name": "Delivery date"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Date"}}}},
                   {"column": {"name": "Seller"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Seller"}}}},
                   {"column": {"name": "Buyer"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Customer"}}}},
+                  {"column": {"name": "Line total"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Net"}}}},
+                  {"column": {"name": "Tax exclusive total"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Net"}}}},
+                  {"column": {"name": "Tax total"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "VAT"}}}},
+                  {"column": {"name": "Tax inclusive total"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Gross"}}}},
+                  {"column": {"name": "Payable amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Gross"}}}},
                   {"column": {"name": "Currency code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "EUR"}}}}}
                 ]
               },
@@ -39,6 +44,8 @@
                 "can_create": true,
                 "pairs": [
                   {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "Taxable amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Full net"}}}},
+                  {"column": {"name": "Tax amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Full VAT"}}}},
                   {"column": {"name": "VAT category"}, "value": {"kind": {"Fixed": {"kind": {"Text": "S"}}}}},
                   {"column": {"name": "VAT rate"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "23"}}}}}
                 ]
@@ -49,6 +56,8 @@
                 "can_create": true,
                 "pairs": [
                   {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "Taxable amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Reduced net"}}}},
+                  {"column": {"name": "Tax amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Reduced VAT"}}}},
                   {"column": {"name": "VAT category"}, "value": {"kind": {"Fixed": {"kind": {"Text": "S"}}}}},
                   {"column": {"name": "VAT rate"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "5"}}}}}
                 ]
@@ -79,6 +88,8 @@
                   {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Quantity"}}}},
                   {"column": {"name": "Unit"}, "value": {"kind": {"Fixed": {"kind": {"Text": "H87"}}}}},
                   {"column": {"name": "Unit price"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Price"}}}},
+                  {"column": {"name": "Price base quantity"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}},
+                  {"column": {"name": "Line amount"}, "value": {"kind": {"Source": {"table": {"name": "order_lines"}, "name": "Amount"}}}},
                   {
                     "column": {"name": "VAT row"},
                     "value": {
@@ -111,6 +122,13 @@
         {"name": "Date", "field_type": "date"},
         {"name": "Seller", "field_type": "link(einvoice_adresar)"},
         {"name": "Customer", "field_type": "link(einvoice_adresar)"},
+        {"name": "Full net", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Full VAT", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Reduced net", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Reduced VAT", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Net", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "VAT", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Gross", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
         {"name": "State", "field_type": "enum_ledger(e, k, fs!, fv!)"}
       ]
     },
@@ -123,7 +141,8 @@
         {"name": "Item", "field_type": "text"},
         {"name": "Rate", "field_type": "text"},
         {"name": "Quantity", "field_type": "numeric"},
-        {"name": "Price", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+        {"name": "Price", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Amount", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
       ]
     },
     {

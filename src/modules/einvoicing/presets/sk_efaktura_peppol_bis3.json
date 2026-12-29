@@ -5233,15 +5233,7 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "einvoice_accounts",
-      "scripts": [
-        {
-          "column": "Payment means",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(begin \"30\")"
-        }
-      ]
+      "name": "einvoice_accounts"
     },
     {
       "columns": [
@@ -5377,26 +5369,6 @@
         "Nazov",
         "ICO",
         "Mesto"
-      ],
-      "scripts": [
-        {
-          "column": "Electronic address",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_get_column \"DIC\")"
-        },
-        {
-          "column": "Registration ID scheme",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (and (has-var? \"ICO\") (equal? (steel_get_column \"Stat\") \"SK\")) \"0158\" void)"
-        },
-        {
-          "column": "Electronic address scheme",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (equal? (steel_get_column \"Stat\") \"SK\") \"0245\" void)"
-        }
       ]
     },
     {
@@ -5534,21 +5506,7 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
       },
-      "name": "einvoice_discounts",
-      "scripts": [
-        {
-          "column": "Discount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (steel_get_column \"Charge\") (money-mul (steel_get_column \"Amount\") 0) (steel_get_column \"Amount\"))"
-        },
-        {
-          "column": "Surcharge",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") 0))"
-        }
-      ]
+      "name": "einvoice_discounts"
     },
     {
       "columns": [
@@ -5654,15 +5612,7 @@
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Line"
       },
-      "name": "einvoice_line_discounts",
-      "scripts": [
-        {
-          "column": "Net change",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") -1))"
-        }
-      ]
+      "name": "einvoice_line_discounts"
     },
     {
       "columns": [
@@ -5809,20 +5759,6 @@
         "Unit",
         "Line amount",
         "Invoice"
-      ],
-      "scripts": [
-        {
-          "column": "Line amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-add (money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\")) (steel_related_aggregate \"sum\" \"einvoice_line_discounts\" \"Net change\" \"einvoice_line_discounts\"))"
-        },
-        {
-          "column": "Price base quantity",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(decimal \"1\")"
-        }
       ]
     },
     {
@@ -5865,14 +5801,6 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_references",
-      "scripts": [
-        {
-          "column": "Purpose",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(begin \"change\")"
-        }
-      ],
       "validations": [
         {
           "changes": {
@@ -5954,20 +5882,6 @@
         "Taxable amount",
         "Tax amount",
         "Invoice"
-      ],
-      "scripts": [
-        {
-          "column": "Tax amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(if (has-var? \"VAT rate\") (money-mul (steel_get_column \"Taxable amount\") (decimal-div (steel_get_column \"VAT rate\") 100)) (if (equal? (steel_get_column \"VAT category\") \"O\") (money-mul (steel_get_column \"Taxable amount\") 0) void))"
-        },
-        {
-          "column": "Taxable amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-sub (money-add (steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\") (steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Surcharge\" \"einvoice_discounts\")) (steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Discount\" \"einvoice_discounts\"))"
-        }
       ]
     },
     {
@@ -6501,62 +6415,6 @@
         "Buyer name",
         "Issue date",
         "Payable amount"
-      ],
-      "scripts": [
-        {
-          "column": "Charge total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Surcharge\" \"einvoice_discounts\")"
-        },
-        {
-          "column": "Discount total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_discounts\" \"Discount\" \"einvoice_discounts\")"
-        },
-        {
-          "column": "Line total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
-        },
-        {
-          "column": "Payable amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-add (money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\")) (steel_get_column \"Rounding amount\"))"
-        },
-        {
-          "column": "Prepaid amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
-        },
-        {
-          "column": "Rounding amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
-        },
-        {
-          "column": "Tax exclusive total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Taxable amount\" \"einvoice_vat\")"
-        },
-        {
-          "column": "Tax inclusive total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(money-add (steel_get_column \"Tax exclusive total\") (steel_get_column \"Tax total\"))"
-        },
-        {
-          "column": "Tax total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Tax amount\" \"einvoice_vat\")"
-        }
       ],
       "unique_groups": [
         {

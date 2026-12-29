@@ -13,7 +13,10 @@ async fn exemption_code_is_shared_by_the_four_layouts(pool: sqlx::PgPool) {
     build_preset(&db).await;
     let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
     type_over(&db, "einvoice_vat", 1, &[
-        ("VAT category", "E"), ("VAT rate", "0"), ("Exemption reason code", "VATEX-EU-132"),
+        ("VAT category", "E"), ("VAT rate", "0"), ("Tax amount", "0.00"), ("Exemption reason code", "VATEX-EU-132"),
+    ]).await;
+    type_over(&db, "einvoices", invoice, &[
+        ("Tax total", "0.00"), ("Tax inclusive total", "150.00"), ("Payable amount", "150.00"),
     ]).await;
     let credit = invoice;
     for (mapping, record) in [

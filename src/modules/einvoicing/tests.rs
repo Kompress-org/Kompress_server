@@ -285,6 +285,11 @@ pub(super) mod database {
         assert_eq!(channels.len(), 1);
         assert!(channels[0].disabled);
         assert_eq!(channels[0].layouts.len(), 3);
+        let scripts: Vec<String> = sqlx::query_scalar(
+            "SELECT t.table_name FROM table_scripts s JOIN table_definitions t ON t.id = s.table_definitions_id
+             WHERE t.is_global AND starts_with(t.table_name, 'einvoice')",
+        ).fetch_all(&pool).await.unwrap();
+        assert!(scripts.is_empty(), "Outgoing tables with scripts: {scripts:?}");
         for table in ["einvoices", RECEIVED] {
             let header = crate::catalog::shared::table_resolution::resolve_visible_table(&db, "global", table)
                 .await.unwrap();
@@ -308,16 +313,16 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn vat_currency_and_missing_rate_follow_the_preset(pool: sqlx::PgPool) {
+    async fn vat_currency_is_validated_and_missing_tax_stays_empty(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;
         let invoice = insert(&db, PROFILE, "einvoices", &[("Number", "VAT-O"), ("Currency code", "EUR")]).await;
         assert!(try_type_over(&db, PROFILE, "einvoices", invoice, &[("VAT currency code", "CZK")]).await.is_err());
-        for (category, expected) in [("O", "0.00"), ("S", "")] {
+        for category in ["O", "S"] {
             let vat = insert(&db, PROFILE, "einvoice_vat", &[
                 ("Invoice", &invoice.to_string()), ("VAT category", category), ("Taxable amount", "20"),
             ]).await;
-            assert_eq!(values(&db, PROFILE, "einvoice_vat", vat, &["Tax amount"]).await, [expected]);
+            assert_eq!(values(&db, PROFILE, "einvoice_vat", vat, &["Tax amount"]).await, [""]);
         }
     }
 
@@ -431,32 +436,38 @@ pub(super) mod database {
     const TOTALS: [&str; 3] = ["Tax exclusive total", "Tax total", "Tax inclusive total"];
 
     #[sqlx::test(migrations = false)]
-    async fn the_bundled_preset_calculates_the_invoice_from_its_lines(pool: sqlx::PgPool) {
+    async fn the_bundled_preset_preserves_supplied_invoice_amounts(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
 
         let (db, writer) = setup(&pool, &[]).await;
         let profile = "vat_invoice";
         import_blueprint(&db, profile, &local_setup(), writer.actor).await;
         let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-1"), ("Currency code", "EUR")]).await;
-        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["0.00"; 3]);
+        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, [""; 3]);
+        try_type_over(&db, profile, "einvoices", invoice, &[
+            ("Line total", "36.78"), ("Tax exclusive total", "36.78"), ("Tax total", "4.97"),
+            ("Tax inclusive total", "41.75"), ("Payable amount", "41.75"),
+        ]).await.unwrap();
         let id = invoice.to_string();
-        // The first line rounds to 20.01. Together the two 23 % lines give 20.78, with VAT rounded to 4.78.
         let mut vat_rows = Vec::new();
-        for (category, rate, code, reason) in [
-            ("S", "23", "", ""), ("S", "19", "", ""), ("AE", "0", "VATEX-EU-AE", "Prenesenie daňovej povinnosti"),
+        for (category, rate, base, tax, code, reason) in [
+            ("S", "23", "20.78", "4.78", "", ""), ("S", "19", "1.00", "0.19", "", ""),
+            ("AE", "0", "15.00", "0.00", "VATEX-EU-AE", "Prenesenie daňovej povinnosti"),
         ] {
             vat_rows.push(insert(&db, profile, "einvoice_vat", &[
                 ("Invoice", &id), ("VAT category", category), ("VAT rate", rate),
+                ("Taxable amount", base), ("Tax amount", tax),
                 ("Exemption reason code", code), ("Exemption reason", reason),
             ]).await);
         }
         let mut lines = Vec::new();
-        for (number, vat, quantity, price) in
-            [("1", 0, "2", "10.004"), ("2", 0, "1", "0.77"), ("3", 1, "1", "1.00"), ("4", 2, "3", "5.00")]
-        {
+        for (number, vat, quantity, price, amount) in [
+            ("1", 0, "2", "10.004", "20.01"), ("2", 0, "1", "0.77", "0.77"),
+            ("3", 1, "1", "1.00", "1.00"), ("4", 2, "3", "5.00", "15.00"),
+        ] {
             lines.push(insert(&db, profile, "einvoice_lines", &[
                 ("Invoice", &id), ("VAT row", &vat_rows[vat].to_string()), ("Line ID", number),
-                ("Item", "Stolička"), ("Quantity", quantity), ("Unit price", price),
+                ("Item", "Stolička"), ("Quantity", quantity), ("Unit price", price), ("Line amount", amount),
             ]).await);
         }
         for (line, expected) in lines.iter().zip([
@@ -492,6 +503,12 @@ pub(super) mod database {
         assert_eq!(document.matches("<cbc:TaxExemptionReason>").count(), 1);
         assert!(document.find(code).unwrap() < document.find(reason).unwrap());
         assert!(!document.contains(r#"currencyID="EUR"/>"#));
+
+        // A draft edit alone must not replace amounts supplied by the sales profile.
+        try_type_over(&db, profile, "einvoice_lines", lines[0], &[("Quantity", "3")]).await.unwrap();
+        assert_eq!(values(&db, profile, "einvoice_lines", lines[0], &["Line amount"]).await, ["20.01"]);
+        assert_eq!(values(&db, profile, "einvoice_vat", vat_rows[0], &["Taxable amount", "Tax amount"]).await, ["20.78", "4.78"]);
+        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["36.78", "4.97", "41.75"]);
 
         // The supplier rounded differently, and those amounts stay.
         let supplier = document.replace("4.97", "4.98").replace("41.75", "41.76").replace("20.01", "20.00");
@@ -621,7 +638,7 @@ pub(super) mod database {
             "Nazov", "ICO", "DIC", "IC DPH", "Ulica", "Mesto", "PSC", "Stat", "Electronic address",
         ];
         let mut pairs = names.into_iter().zip(values).collect::<Vec<_>>();
-        pairs.push(("Currency code", "EUR"));
+        pairs.extend([("Currency code", "EUR"), ("Electronic address scheme", "0245"), ("Registration ID scheme", "0158")]);
         insert(db, profile, "einvoice_adresar", &pairs).await
     }
 
@@ -880,21 +897,31 @@ pub(super) mod database {
         let invoice = fill_invoice(db, PROFILE, "2020123456").await;
         let chairs = insert(db, PROFILE, "einvoice_lines", &[
             ("Invoice", &invoice.to_string()), ("VAT row", VAT_ROW), ("Line ID", "3"), ("Item", "Stolička"),
-            ("Quantity", "2"), ("Unit", "H87"), ("Unit price", "20.00"),
+            ("Quantity", "2"), ("Unit", "H87"), ("Unit price", "20.00"), ("Line amount", "40.00"),
+        ]).await;
+        type_over(db, "einvoice_vat", 1, &[("Taxable amount", "190.00"), ("Tax amount", "43.70")]).await;
+        type_over(db, "einvoices", invoice, &[
+            ("Line total", "190.00"), ("Tax exclusive total", "190.00"), ("Tax total", "43.70"),
+            ("Tax inclusive total", "233.70"), ("Payable amount", "233.70"),
         ]).await;
         let note = insert(db, PROFILE, "einvoices", &[
             ("Number", "DB-2027-0001"), ("Issue date", "2027-02-03"), ("Type code", "381"),
             ("Seller", "1"), ("Buyer", "2"), ("Buyer reference", "PO-77"),
+            ("Line total", "20.00"), ("Tax exclusive total", "20.00"), ("Tax total", "4.60"),
+            ("Tax inclusive total", "24.60"), ("Payable amount", "24.60"),
+            ("Discount total", "0.00"), ("Charge total", "0.00"), ("Prepaid amount", "0.00"), ("Rounding amount", "0.00"),
         ]).await;
         insert(db, PROFILE, "einvoice_references", &[
             ("Invoice", &note.to_string()), ("Original invoice", &invoice.to_string()), ("Purpose", "change"),
         ]).await;
         let vat = insert(db, PROFILE, "einvoice_vat", &[
             ("Invoice", &note.to_string()), ("VAT category", "S"), ("VAT rate", "23"),
+            ("Taxable amount", "20.00"), ("Tax amount", "4.60"),
         ]).await;
         let line = insert(db, PROFILE, "einvoice_lines", &[
             ("Invoice", &note.to_string()), ("Line ID", "3"), ("Item", "Stolička"),
             ("VAT row", &vat.to_string()), ("Quantity", "1"), ("Unit", "H87"), ("Unit price", "20.00"),
+            ("Price base quantity", "1"), ("Line amount", "20.00"),
         ]).await;
         [invoice, chairs, note, line]
     }
@@ -1007,7 +1034,8 @@ pub(super) mod database {
             ],
         )
         .await;
-        let invoice = insert(
+        let (tax, gross) = if currency == "JPY" { ("35", "185") } else { ("34.50", "184.50") };
+        let invoice = insert_in(
             db,
             profile,
             "einvoices",
@@ -1020,7 +1048,11 @@ pub(super) mod database {
                 ("Buyer reference", "PO-77"),
                 ("Seller", &seller.to_string()),
                 ("Buyer", &buyer.to_string()),
+                ("Line total", "150"), ("Tax exclusive total", "150"), ("Tax total", tax),
+                ("Tax inclusive total", gross), ("Payable amount", gross),
+                ("Discount total", "0"), ("Charge total", "0"), ("Prepaid amount", "0"), ("Rounding amount", "0"),
             ],
+            currency,
         )
         .await;
         let invoice_id = invoice.to_string();
@@ -1028,7 +1060,7 @@ pub(super) mod database {
             ("Invoice", &invoice_id), ("Payment means", "30"), ("IBAN", "SK3112000000198742637541"),
             ("Payment ID", "20270001"),
         ]).await;
-        let vat = insert(
+        let vat = insert_in(
             db,
             profile,
             "einvoice_vat",
@@ -1036,12 +1068,14 @@ pub(super) mod database {
                 ("Invoice", &invoice_id),
                 ("VAT category", "S"),
                 ("VAT rate", "23"),
+                ("Taxable amount", "150"), ("Tax amount", tax),
             ],
+            currency,
         )
         .await;
         for line in [
-            ["1", "Consulting", "10", "HUR", "12.00"],
-            ["2", "Travel", "1", "", "30.00"],
+            ["1", "Consulting", "10", "HUR", "12.00", "120"],
+            ["2", "Travel", "1", "", "30.00", "30"],
         ] {
             insert_in(
                 db,
@@ -1054,6 +1088,8 @@ pub(super) mod database {
                     ("Quantity", line[2]),
                     ("Unit", line[3]),
                     ("Unit price", line[4]),
+                    ("Price base quantity", "1"),
+                    ("Line amount", line[5]),
                     ("VAT row", &vat.to_string()),
                 ],
                 currency,
@@ -1102,7 +1138,7 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn row_currency_invoices_calculate_and_export_in_the_chosen_currency(pool: sqlx::PgPool) {
+    async fn row_currency_invoices_export_supplied_amounts_in_the_chosen_currency(pool: sqlx::PgPool) {
         use crate::modules::einvoicing::local_validation::LocalValidators;
         use crate::modules::xml::service as xml;
 
@@ -1161,13 +1197,13 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn references_repeat_and_prepayment_only_changes_the_payable_amount(pool: sqlx::PgPool) {
+    async fn references_repeat_and_the_supplied_prepayment_and_payable_amount_are_exported(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
         type_over(&db, "einvoices", invoice, &[
-            ("Prepaid amount", "24.50"),
+            ("Prepaid amount", "24.50"), ("Payable amount", "160.00"),
         ]).await;
         for number in ["ADV-1", "ADV-2", "ADV-3"] {
             insert(&db, PROFILE, "einvoice_references", &[
@@ -3202,12 +3238,14 @@ pub(super) mod database {
         let mut preset: serde_json::Value = serde_json::from_str(&local_setup()).unwrap();
         let references = preset["tables"].as_array_mut().unwrap().iter_mut()
             .find(|table| table["name"] == "einvoice_references").unwrap();
-        references["scripts"][0]["script"] = r#"(begin "advance")"#.into();
+        references["scripts"] = serde_json::json!([{
+            "column": "Purpose", "enforcement": "overridable", "description": "", "script": r#"(begin "advance")"#,
+        }]);
         let header = preset["tables"].as_array_mut().unwrap().iter_mut()
             .find(|table| table["name"] == "einvoices").unwrap();
-        header["scripts"].as_array_mut().unwrap().push(serde_json::json!({
+        header["scripts"] = serde_json::json!([{
             "column": "Number", "enforcement": "overridable", "description": "", "script": r#"(begin "AUTO")"#,
-        }));
+        }]);
         import_blueprint(&db, PROFILE, &preset.to_string(), writer.actor).await;
         let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
             &pool, PROFILE, "einvoice_attachments",
@@ -3230,10 +3268,15 @@ pub(super) mod database {
         let root = record.to_string();
         let vat = insert(&db, PROFILE, "einvoice_vat", &[
             ("Invoice", &root), ("VAT category", "S"), ("VAT rate", "5"),
+            ("Taxable amount", "10.00"), ("Tax amount", "0.50"),
         ]).await;
         insert(&db, PROFILE, "einvoice_lines", &[
             ("Invoice", &root), ("Line ID", "3"), ("Item", "Book"), ("Quantity", "1"),
-            ("Unit price", "10.00"), ("VAT row", &vat.to_string()),
+            ("Unit price", "10.00"), ("VAT row", &vat.to_string()), ("Line amount", "10.00"),
+        ]).await;
+        type_over(&db, "einvoices", record, &[
+            ("Line total", "160.00"), ("Tax exclusive total", "160.00"), ("Tax total", "35.00"),
+            ("Tax inclusive total", "195.00"), ("Payable amount", "195.00"),
         ]).await;
         insert(&db, PROFILE, "einvoice_references", &[
             ("Invoice", &root), ("Original invoice number", "ADV-1"), ("Purpose", "advance"),
@@ -3282,6 +3325,7 @@ pub(super) mod database {
             let id = draft.to_string();
             assert_eq!(values(&db, PROFILE, "einvoices", draft, &["Status", "Type code", "Number", "Issue date"]).await,
                 ["draft", code, "", ""]);
+            assert_eq!(values(&db, PROFILE, "einvoices", draft, &TOTALS).await, ["160.00", "35.00", "195.00"]);
             let vats = matching_ids(&db, "einvoice_vat", "Invoice", &id).await;
             let lines = matching_ids(&db, "einvoice_lines", "Invoice", &id).await;
             assert_eq!((vats.len(), lines.len()), (2, 3));
@@ -3427,7 +3471,9 @@ pub(super) mod database {
         account.participant_id = "0245:2020654321".into();
         service::put_channel(&db, account).await.unwrap();
         let (schema, channel) = service::load_channel(&db, "global", CHANNEL).await.unwrap();
-        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456"), ("Stat", "SK")]).await;
+        let seller = insert(&db, "global", "einvoice_adresar", &[
+            ("Electronic address", "2020123456"), ("Electronic address scheme", "0245"),
+        ]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let receipt = async |provider_id: &str, xml: &str| {
             let mut tx = db.begin().await.unwrap();

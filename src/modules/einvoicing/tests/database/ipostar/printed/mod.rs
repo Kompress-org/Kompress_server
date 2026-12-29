@@ -189,13 +189,20 @@ impl Case {
                 ("Date", &today().to_string()),
                 ("Seller", &self.seller.to_string()),
                 ("Customer", &self.customer.to_string()),
+                ("Full net", "20.00"),
+                ("Full VAT", "4.60"),
+                ("Reduced net", "20.00"),
+                ("Reduced VAT", "1.00"),
+                ("Net", "40.00"),
+                ("VAT", "5.60"),
+                ("Gross", "45.60"),
             ],
         )
         .await;
         let mut line = 0;
-        for (position, item, rate, quantity, price) in [
-            ("1", CHAIRS, "23", "2", "10.00"),
-            ("2", "Kniha", "5", "1", "20.00"),
+        for (position, item, rate, quantity, price, amount) in [
+            ("1", CHAIRS, "23", "2", "10.00", "20.00"),
+            ("2", "Kniha", "5", "1", "20.00", "20.00"),
         ] {
             line = insert(
                 &self.db,
@@ -208,6 +215,7 @@ impl Case {
                     ("Rate", rate),
                     ("Quantity", quantity),
                     ("Price", price),
+                    ("Amount", amount),
                 ],
             )
             .await;

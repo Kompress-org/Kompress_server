@@ -65,16 +65,12 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         "Note",
         "Order reference",
         "Buyer reference",
+        "Line total",
         "Tax exclusive total",
         "Tax inclusive total",
+        "Payable amount",
     ] {
         compare(name, &source[name], &header[name]);
-    }
-    for (name, target) in [
-        ("Tax exclusive total", "Line total"),
-        ("Tax inclusive total", "Payable amount"),
-    ] {
-        compare(target, &source[name], &header[target]);
     }
     let refs = child_ids(db, "received_references", "Invoice", id).await;
     assert!(refs.is_empty());

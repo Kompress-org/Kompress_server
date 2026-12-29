@@ -116,15 +116,16 @@ and invoice number in their own fields.
 | Table | Enter these values | UBL result |
 |---|---|---|
 | 1. `einvoice_adresar` | Create two rows with **Nazov**, **Ulica**, **Mesto**, **PSC**, **Stat**. Set **Currency code** to EUR on both rows for this example. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
-| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **DIC** and **Electronic address**. Set **Electronic address scheme** to `0245`, **ICO** (test IČO) to `12345679` and **IC DPH** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
+| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **DIC** and **Electronic address**. Set **Electronic address scheme** to `0245`, **ICO** (test IČO) to `12345679`, **Registration ID scheme** to `0158` and **IC DPH** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
 | 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Keep the seller’s default currency for this example. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`. | Invoice `ID`, parties and dates |
 | `einvoice_accounts` | Link **Invoice** to the saved invoice. Enter **Payment means** `10`. | `PaymentMeansCode` |
-| 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`. | One `TaxSubtotal` |
-| 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
+| 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`, **Taxable amount** 20.00 EUR, **Tax amount** 4.60 EUR. | One `TaxSubtotal` |
+| 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** 10.00 EUR, **Price base quantity** 1, **Line amount** 20.00 EUR. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
 
-Each line takes its VAT category and rate from its **VAT row**. The blueprint
-calculates line amounts, VAT and invoice totals. For the chairs, that gives
-20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR payable.
+Each line takes its VAT category and rate from its **VAT row**.
+On `einvoices`, enter 20.00 EUR for both **Line total** and **Tax exclusive total**,
+4.60 EUR for **Tax total** and 24.60 EUR for both **Tax inclusive total** and **Payable amount**.
+The preset stores these values as supplied.
 
 Create one VAT row per combination of rate, category and reason on each
 invoice. For exemptions and reverse charge, enter **Exemption reason code**
@@ -232,7 +233,7 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 
 ## Provider validation before sending
 
-Table formulas calculate invoice amounts. Kompress checks the configured
+Kompress exports the supplied invoice amounts and checks the configured
 format and routing rules. **Send** skips the local validator and asks the
 digital postman to validate the exact XML before submission.
 `CheckDocument` indicates when a provider check is required. Only **Send**
@@ -314,6 +315,9 @@ goes down. Create another `einvoices` row, normally type 381. Link the
 original in `einvoice_references` with **Purpose** `change`. For a document
 issued elsewhere, enter the original number and optional date directly.
 Give the credit note its own `einvoice_vat` and `einvoice_lines` rows.
+If you start from a copy, replace the original amounts with the credited
+line amounts, VAT bases, VAT amounts and document totals. Editing the
+returned quantity alone leaves the original amounts in place.
 
 Enter the returned quantity as a positive number. One returned chair at
 20.00 EUR gives 20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR in total.
