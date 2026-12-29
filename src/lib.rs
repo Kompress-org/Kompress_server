@@ -27,6 +27,7 @@ pub mod modules;
 pub mod reporting;
 pub mod script_support;
 pub mod search;
+mod setup_pause;
 pub mod steel;
 pub mod table_definition;
 pub mod table_interaction;

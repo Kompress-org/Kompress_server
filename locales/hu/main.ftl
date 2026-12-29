@@ -2408,6 +2408,7 @@ server-error-unavailable-reference = A kiszolgáló átmenetileg nem érhető el
 server-error-timeout-reference = A kiszolgálóművelet túllépte az időkorlátot: { $detail } (hivatkozás: { $reference })
 server-error-connections-busy = A kiszolgáló más kérésekkel van elfoglalva. Próbálja újra egy kis idő múlva.
 server-error-change-running = Még folyamatban van a táblák vagy ugyanezen adatok egy másik módosítása. Próbálja újra egy kis idő múlva.
+server-error-setup-not-started = A táblák előkészítése nem indult el, mert valaki más hosszabb munkája még fut. Semmi sem változott. Indítsa el újra, amikor ez a munka befejeződött.
 server-error-setup-gave-up = A táblák előkészítése visszavonásra került, és semmi sem lett mentve, mert valaki más túl sokáig olvasta vagy módosította ugyanezeket az adatokat. Indítsa el újra, amikor kevesebben dolgoznak.
 server-backup-start = A pgBackRest-mentés elindult
 server-backup-check-start = A pgBackRest-ellenőrzés elindult

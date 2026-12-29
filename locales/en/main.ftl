@@ -2408,6 +2408,7 @@ server-error-unavailable-reference = Server temporarily unavailable: { $detail }
 server-error-timeout-reference = Server operation timed out: { $detail } (reference: { $reference })
 server-error-connections-busy = The server is busy with other requests. Try again in a moment.
 server-error-change-running = Another change of the tables or of the same data is still running. Try again in a moment.
+server-error-setup-not-started = The setup of the tables did not start, because longer work of somebody else is still running. Nothing was changed. Start it again when that work is finished.
 server-error-setup-gave-up = The setup of the tables was undone and nothing was saved, because somebody else was reading or changing the same data for too long. Run it again when fewer people are working.
 server-backup-start = pgBackRest backup started
 server-backup-check-start = pgBackRest check started

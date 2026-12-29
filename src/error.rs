@@ -61,6 +61,10 @@ pub(crate) fn change_running(detail: &str) -> Status {
     waited_too_long("server-error-change-running", detail.to_string())
 }
 
+pub(crate) fn setup_not_started() -> Status {
+    waited_too_long("server-error-setup-not-started", "Still waiting for work to finish".into())
+}
+
 /// A setup of many tables is undone as a whole, so it says what helps more than
 /// trying again at once.
 pub(crate) fn setup_gave_up(status: Status) -> Status {

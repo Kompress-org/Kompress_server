@@ -195,6 +195,7 @@ pub async fn run_server(
     };
 
     let server = Server::builder()
+        .layer(crate::setup_pause::PauseLayer(database.setup_pause.clone()))
         .add_service(auth_layer.wrap(common::proto::kompress::ui_assistance::ui_assistance_server::UiAssistanceServer::new(
             crate::ui_assistance::grpc::UiAssistanceService::new(db_pool.clone()))
             .max_decoding_message_size(64 * 1024)))

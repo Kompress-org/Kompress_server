@@ -2408,6 +2408,7 @@ server-error-unavailable-reference = Server je dočasně nedostupný: { $detail 
 server-error-timeout-reference = Vypršel časový limit operace serveru: { $detail } (reference: { $reference })
 server-error-connections-busy = Server je zaneprázdněný jinými požadavky. Zkuste to znovu za chvíli.
 server-error-change-running = Ještě probíhá jiná změna tabulek nebo stejných údajů. Zkuste to znovu za chvíli.
+server-error-setup-not-started = Příprava tabulek nezačala, protože ještě běží delší práce někoho jiného. Nic se nezměnilo. Spusťte ji znovu, až tato práce skončí.
 server-error-setup-gave-up = Příprava tabulek se zrušila a nic se neuložilo, protože někdo jiný příliš dlouho četl nebo měnil stejné údaje. Spusťte ji znovu, až bude pracovat méně lidí.
 server-backup-start = Zálohování pgBackRest spuštěno
 server-backup-check-start = Kontrola pgBackRest spuštěna
