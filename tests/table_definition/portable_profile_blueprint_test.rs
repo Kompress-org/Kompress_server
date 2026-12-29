@@ -12,6 +12,9 @@ use server::table_definition::{
     plan_profile_blueprint_import, post_table_definition, set_carry_rules,
 };
 
+mod shared;
+mod shared_failures;
+
 const GLOBAL_TABLE: &str = "portable_tax_codes";
 const LOCAL_TABLE: &str = "portable_orders";
 const ACCOUNT_TABLE: &str = "portable_accounting";

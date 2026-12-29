@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use common::{
-    alias::canonical_table_name, blueprint::BlueprintSettings,
+    alias::{canonical_alias, canonical_table_name}, blueprint::BlueprintSettings,
     proto::kompress::connect_tables as api,
 };
 use serde::Serialize;
@@ -132,6 +132,38 @@ pub(in crate::modules::connect_tables) async fn copy(
     Ok(())
 }
 
+// The planner exposes the base and fields this profile requests. Looking up
+// the live table here would also expose fields installed by other profiles.
+fn check_shared_references(
+    def: &mut api::Connection,
+    extensions: &HashMap<String, HashSet<String>>,
+    context: &BlueprintPlanContext<'_>,
+) -> Result<(), Status> {
+    if extensions.is_empty() {
+        return Ok(());
+    }
+    references::visit(def, &mut |mut reference, _| {
+        let table = reference.table()?;
+        let name = canonical_table_name(&table.name);
+        let Some(fields) = extensions.get(&name) else {
+            return Ok(());
+        };
+        if !table.global {
+            if context.tables.iter().any(|t| !t.global && canonical_table_name(&t.name) == name) {
+                return Ok(());
+            }
+            return Err(super::problem("server-connect-reference", &table.name));
+        }
+        if let Reference::Column(column) = reference
+            && !fields.contains(&canonical_alias(&column.name))
+        {
+            let path = format!("{}.{}", name, column.name);
+            return Err(super::problem("server-connect-reference", &path));
+        }
+        Ok(())
+    })
+}
+
 pub(crate) struct ConnectionsBlueprint;
 
 impl ProfileBlueprint for ConnectionsBlueprint {
@@ -204,9 +236,23 @@ impl ProfileBlueprint for ConnectionsBlueprint {
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
+        let extensions = context.tables.iter()
+            .filter(|table| table.shared.as_ref().is_some_and(|shared| shared.is_extension()))
+            .map(|table| {
+                let fields = table.columns.iter().map(|c| canonical_alias(&c.name)).collect();
+                (canonical_table_name(&table.name), fields)
+            })
+            .collect();
         let mut steps = Vec::new();
-        for def in incoming {
+        for mut def in incoming {
             let resource = format!("{}/{}", super::super::ID, def.name);
+            if let Err(error) = check_shared_references(&mut def, &extensions, context) {
+                steps.push(BlueprintStep::Conflict {
+                    resource,
+                    detail: error.message().into(),
+                });
+                continue;
+            }
             steps.push(
                 match existing
                     .iter()

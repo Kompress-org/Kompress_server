@@ -21,6 +21,8 @@ use tonic::Status;
 
 mod portable;
 
+pub(crate) use portable::{apply_parsed_import, parse_blueprint, plan_parsed_import};
+
 pub use portable::{
     export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
 };

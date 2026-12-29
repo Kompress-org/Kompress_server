@@ -1,3 +1,6 @@
+mod shared;
+mod shared_catalog;
+
 use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
@@ -43,6 +46,7 @@ use crate::capabilities::BlueprintAction as ActionRecord;
 #[derive(Serialize)]
 enum TableImportOperation {
     Create,
+    Shared(Box<shared::Existing>),
     Reuse {
         id: i64,
         validations: Vec<ValidationDeclaration>,
@@ -67,6 +71,7 @@ struct Plan {
     modules: Vec<ModuleImportPlan>,
     module_tables: Vec<BlueprintStep<ModuleTableOperation>>,
     tables: Vec<TableImportOperation>,
+    references_additions: bool,
     kept_tables: Vec<bool>,
     actions: Vec<ActionRecord>,
     can_import: bool,
@@ -192,6 +197,13 @@ pub async fn export_profile_blueprint(
 }
 
 fn import_target(name: &str, blueprint: &Blueprint) -> Result<String, Status> {
+    for shared in blueprint.tables.iter().filter_map(|table| table.shared.as_ref()) {
+        if shared.is_extension() == (name == GLOBAL_SCHEMA_NAME) {
+            return Err(Status::invalid_argument(
+                "Shared bases require the global destination and extensions require a user profile",
+            ));
+        }
+    }
     // A profile-local declaration cannot be promoted to shared storage implicitly.
     if name == GLOBAL_SCHEMA_NAME && blueprint.tables.iter().all(|table| table.global) {
         return Ok(name.to_owned());
@@ -204,6 +216,14 @@ pub async fn plan_profile_blueprint_import(
     request: PlanProfileBlueprintImportRequest,
 ) -> Result<PlanProfileBlueprintImportResponse, Status> {
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    plan_parsed_import(db, request, blueprint).await
+}
+
+pub(crate) async fn plan_parsed_import(
+    db: &DatabaseContext,
+    request: PlanProfileBlueprintImportRequest,
+    blueprint: Blueprint,
+) -> Result<PlanProfileBlueprintImportResponse, Status> {
     let target = import_target(&request.target_profile_name, &blueprint)?;
     let mut tx = db
         .begin()
@@ -226,6 +246,15 @@ pub async fn import_profile_blueprint(
     actor: uuid::Uuid,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    apply_parsed_import(db, request, actor, blueprint).await
+}
+
+pub(crate) async fn apply_parsed_import(
+    db: &DatabaseContext,
+    request: ImportProfileBlueprintRequest,
+    actor: uuid::Uuid,
+    blueprint: Blueprint,
+) -> Result<ImportProfileBlueprintResponse, Status> {
     let target = import_target(&request.target_profile_name, &blueprint)?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
@@ -282,9 +311,27 @@ async fn import_attempt(
             "server-extra-cddd5dd58d2d",
         ));
     }
-    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
+    // A reader arriving after ALTER TABLE can block on our transaction. Drain
+    // readers before taking that lock, as late as the dependencies allow.
+    let mut setup = Some(setup);
+    let mut change = None;
+    let timing = shared::timing(blueprint, &plan);
+    if timing == shared::Timing::BeforeTables {
+        change = Some(setup.take().unwrap().finish().await?);
+    }
+    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor, timing).await?;
+    if timing == shared::Timing::AfterTables {
+        change = Some(setup.take().unwrap().finish().await?);
+        let schema_id = get_schema_id(&mut tx, target).await?
+            .ok_or_else(|| crate::error::internal("Imported destination profile is missing"))?;
+        shared::apply(&mut tx, target, schema_id, blueprint, &plan).await?;
+    }
     verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
-    write_transaction::commit_schema(tx, Some(actor), setup.finish().await?).await?;
+    let change = match change {
+        Some(change) => change,
+        None => setup.unwrap().finish().await?,
+    };
+    write_transaction::commit_schema(tx, Some(actor), change).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(
@@ -299,7 +346,7 @@ async fn import_attempt(
     })
 }
 
-fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
+pub(crate) fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     let mut blueprint = common::blueprint::parse(json).map_err(|error| match error {
         ParseError::TooLarge => {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-b13f349f3673")
@@ -596,6 +643,13 @@ fn validate_declared_options(
     if !tables.iter().any(has_option_settings) {
         return Ok(());
     }
+    resolve_declared_types(tables, &mut types)
+}
+
+fn resolve_declared_types(
+    tables: &[TableDeclaration],
+    types: &mut HashMap<TableKey, HashMap<String, FieldType>>,
+) -> Result<(), Status> {
     let mut pending = tables.iter().flat_map(|table| {
         table.columns.iter().map(move |column| (table, column))
     }).collect::<Vec<_>>();
@@ -1543,6 +1597,7 @@ fn declare_from_recipe(
         name: contract.name.clone(),
         global: contract.global,
         create: contract.create,
+        shared: None,
         root_table: contract.root_table.clone(),
         default_currency: contract.default_currency.clone(),
         columns: recipe.columns,
@@ -1934,7 +1989,19 @@ async fn plan_in_tx(
                 && canonical_table_name(&entry.name) == canonical_table_name(&table.name)
         });
         let mut kept = false;
-        let operation = if let Some(id) = existing {
+        let shared = if keep_requested && table.shared.is_some() {
+            Some(TableImportOperation::Conflict {
+                detail: "Keep existing cannot skip a shared contract. Remove the Keep choice and review the shared table".into(),
+                differences: None,
+            })
+        } else if let Some(contract) = &table.shared {
+            shared::plan(tx, table, contract, existing, target_schema_id, &blueprint.tables).await?
+        } else {
+            None
+        };
+        let operation = if let Some(operation) = shared {
+            operation
+        } else if let Some(id) = existing {
             if has_option_settings(table) {
                 for column in crate::catalog::repo::columns::by_table(&mut **tx, id).await? {
                     validate_option_settings(table, &column.display_name, &column.field_type)?;
@@ -2014,7 +2081,11 @@ async fn plan_in_tx(
             TableImportOperation::Create
         };
         let (kind, detail) = match &operation {
+            TableImportOperation::Create if table.shared.is_some() => (
+                BlueprintActionKind::Create, "create and register shared base",
+            ),
             TableImportOperation::Create => (BlueprintActionKind::Create, "table is missing"),
+            TableImportOperation::Shared(_) => (BlueprintActionKind::Reuse, "registered shared table"),
             TableImportOperation::Reuse { .. } if operation.needs_completion() => (
                 BlueprintActionKind::Reuse,
                 "table definition matches; missing scripts and validations will be imported",
@@ -2043,11 +2114,16 @@ async fn plan_in_tx(
             table_action.differences = differences.clone();
         }
         actions.push(table_action);
+        if let TableImportOperation::Shared(existing) = &operation {
+            existing.actions(target, table, &mut actions);
+        }
         table_operations.push(operation);
         kept_tables.push(kept);
     }
 
     actions.extend(missing_link_targets(tx, blueprint).await?);
+    let (planning_tables, references_additions) =
+        shared::planning_tables(blueprint, &table_operations, &mut actions)?;
 
     let created_tables = blueprint
         .tables
@@ -2066,7 +2142,7 @@ async fn plan_in_tx(
             &crate::capabilities::BlueprintPlanContext {
                 target_schema_id,
                 target_profile_name: target,
-                tables: &blueprint.tables,
+                tables: &planning_tables,
                 created_tables: &created_tables,
                 accounting_currency,
             },
@@ -2123,6 +2199,7 @@ async fn plan_in_tx(
     let hash = sha256_hex(&operations);
     Ok(Plan {
         tables: table_operations,
+        references_additions,
         kept_tables,
         enable_modules,
         modules,
@@ -2623,7 +2700,7 @@ fn copy_suggestions(
         let eligible = match operation {
             TableImportOperation::Create => true,
             TableImportOperation::Reuse { .. } => !kept && !operation.needs_completion(),
-            TableImportOperation::Conflict { .. } => false,
+            TableImportOperation::Shared(_) | TableImportOperation::Conflict { .. } => false,
         };
         if table.create && eligible {
             columns.insert(table_key(table), table.columns.iter()
@@ -2721,9 +2798,13 @@ async fn apply_blueprint(
     blueprint: &Blueprint,
     plan: &Plan,
     actor: uuid::Uuid,
+    timing: shared::Timing,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) =
         ensure_destination_profile(tx, target, &blueprint.profile).await?;
+    if timing != shared::Timing::AfterTables {
+        shared::apply(tx, target, target_schema_id, blueprint, plan).await?;
+    }
     for operation in &plan.enable_modules {
         operation.execute(tx, target).await?;
     }
@@ -2824,6 +2905,10 @@ async fn apply_blueprint(
                     tables_created += 1;
                 }
             }
+            TableImportOperation::Shared(existing) => {
+                globals_reused += 1;
+                ids.insert(table_key(table), existing.id);
+            }
             TableImportOperation::Reuse { id, .. } => {
                 if table.global {
                     globals_reused += 1;
@@ -2896,8 +2981,8 @@ async fn apply_blueprint(
             .await?;
     }
     // Child reference columns exist once every table linking to theirs does.
-    for (table, kept) in blueprint.tables.iter().zip(&plan.kept_tables) {
-        if *kept {
+    for ((table, kept), operation) in blueprint.tables.iter().zip(&plan.kept_tables).zip(&plan.tables) {
+        if *kept || matches!(operation, TableImportOperation::Shared(_)) {
             continue;
         }
         if let Some(id) = ids.get(&table_key(table)) {
@@ -3005,6 +3090,12 @@ async fn apply_blueprint(
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
     script_changes.follow(tx, Some(actor)).await?;
+    for table in &created {
+        if let Some(owner) = &table.shared {
+            let id = table_id(&ids, true, &table.name)?;
+            shared::register(tx, id, owner, table).await?;
+        }
+    }
     Ok(ApplyStats {
         tables_created,
         globals_created,
@@ -3038,7 +3129,7 @@ async fn verify_applied_tables(
             ));
         }
     }
-    for (expected, kept) in blueprint.tables.iter().zip(&plan.kept_tables) {
+    for ((expected, kept), operation) in blueprint.tables.iter().zip(&plan.kept_tables).zip(&plan.tables) {
         if *kept {
             continue;
         }
@@ -3055,13 +3146,19 @@ async fn verify_applied_tables(
             )
         })?;
         crate::column_types::row_currency::validate_table(&mut **tx, actual_id).await?;
-        let actual = without_child_presentation(
-            &declare_table(tx, actual_id, false).await?,
-            &blueprint.tables,
-        );
+        if let TableImportOperation::Shared(existing) = operation {
+            existing.verify(tx, target_schema_id, actual_id, expected).await?;
+            continue;
+        }
+        let actual = declare_table(tx, actual_id, false).await?;
+        if let Some(owner) = &expected.shared {
+            shared::verify_registration(tx, actual_id, owner, &actual).await?;
+        }
+        let actual = without_child_presentation(&actual, &blueprint.tables);
         let mut expected =
             with_resolved_currencies(&without_child_presentation(expected, &blueprint.tables), &actual);
         expected.create = false;
+        expected.shared = None;
         if actual != expected {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
