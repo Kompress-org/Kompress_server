@@ -369,6 +369,12 @@ impl<'a> Store<'a> {
         Ok(r)
     }
 
+    /// Which of these rows are counted in packages, as their module knows it.
+    pub async fn packed(&mut self, table: i64, ids: &[i64]) -> Result<BTreeSet<i64>> {
+        let relation = self.relation(table).await?;
+        relation.modules.packed_rows(self.db, table, ids).await
+    }
+
     /// A module refuses every change of this record, so it can only be linked.
     pub async fn unchangeable(&mut self, table: i64, id: i64) -> Result<bool> {
         let relation = self.relation(table).await?;

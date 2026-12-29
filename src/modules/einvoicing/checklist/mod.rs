@@ -141,6 +141,32 @@ pub(super) async fn read(
     })
 }
 
+/// Which of these lines are counted in packages, or in anything else than single
+/// pieces. The review of Connect tables asks it too.
+pub(super) async fn packed(
+    connection: &mut PgConnection,
+    table: i64,
+    ids: &[i64],
+) -> Result<Vec<i64>, Status> {
+    let received = tables::above(connection, table).await?;
+    let mut parts = received.iter().flat_map(|received| &received.parts);
+    let sql = parts
+        .find(|part| part.table == table)
+        .and_then(|part| part.units_sql());
+    let Some(sql) = sql else {
+        return Ok(Vec::new());
+    };
+    let units = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(connection)
+        .await
+        .map_err(crate::error::database)?;
+    let packed = units
+        .into_iter()
+        .filter(|(_, unit)| create::is_packed(unit));
+    Ok(packed.map(|(id, _)| id).collect())
+}
+
 /// What the connections of the year know about what is still missing.
 async fn look(
     connection: &mut PgConnection,

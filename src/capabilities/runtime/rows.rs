@@ -153,6 +153,19 @@ impl CapabilityRegistry {
         Ok(Vec::new())
     }
 
+    pub(crate) async fn packed_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
+        let mut rows = BTreeSet::new();
+        for entry in &self.entries {
+            rows.extend(entry.packed_rows(connection, table, ids).await?);
+        }
+        Ok(rows)
+    }
+
     pub(crate) async fn unchangeable_rows(
         &self,
         connection: &mut PgConnection,

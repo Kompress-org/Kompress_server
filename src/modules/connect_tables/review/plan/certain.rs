@@ -133,7 +133,9 @@ fn needs(group: &api::Group) -> BTreeSet<&str> {
 
 /// The questions about a number something is counted with, such as the pieces
 /// in a package, for which the connection only suggests a fixed one.
-fn suggested(group: &api::Group) -> BTreeSet<&str> {
+pub(in crate::modules::connect_tables::review) fn suggested(
+    group: &api::Group,
+) -> BTreeSet<String> {
     let operands = values(group)
         .into_iter()
         .filter_map(|value| match &value.kind {
@@ -156,7 +158,7 @@ fn suggested(group: &api::Group) -> BTreeSet<&str> {
     };
     asked
         .filter(|ask| fixed(ask))
-        .map(|ask| ask.key.as_str())
+        .map(|ask| ask.key.clone())
         .collect()
 }
 
@@ -300,6 +302,10 @@ impl Look<'_> {
             questions: vec![],
             missing_result: false,
             allow_fixed: true,
+            person_only: match self.packed {
+                true => suggested(self.group),
+                false => BTreeSet::new(),
+            },
             numbers,
         }
     }
@@ -358,14 +364,9 @@ impl Look<'_> {
                 mark.undo(plan, numbers);
                 continue;
             }
-            let open = self.unanswered(&eval);
-            let problem = self.problem(&out, &eval.questions);
             let mut tried = Tried {
-                doubt: problem.or_else(|| {
-                    let (_, name) = open.first_key_value()?;
-                    Some(named("server-checklist-pieces", name))
-                }),
-                values: self.known(&out, &open),
+                doubt: self.problem(&out, &eval),
+                values: self.known(&out),
                 ..Default::default()
             };
             if tried.doubt.is_none() {
@@ -399,30 +400,9 @@ impl Look<'_> {
             .line(&mut eval, self.scope, self.group, &mut out, false)
             .await
         {
-            Ok(()) => Ok(self.known(&out, &self.unanswered(&eval))),
+            Ok(()) => Ok(self.known(&out)),
             Err(error) => doubtful(error).map(|_| BTreeMap::new()),
         }
-    }
-
-    /// The questions with a suggested number that no person answered for these
-    /// goods, with their names. One piece in a package is only a suggestion.
-    fn unanswered(&self, eval: &Eval<'_, '_>) -> BTreeMap<String, String> {
-        if !self.packed {
-            return BTreeMap::new();
-        }
-        let suggested = suggested(self.group);
-        let open = eval.questions.iter().filter(|question| {
-            suggested.contains(question.key.as_str())
-                && eval.defaults.get(&question.key).is_none_or(Cell::is_empty)
-        });
-        open.map(|question| {
-            let name = match question.label.as_str() {
-                "" => &question.key,
-                _ => &question.label,
-            };
-            (question.key.clone(), name.clone())
-        })
-        .collect()
     }
 
     /// Nothing is open but records that somebody entered without a link.
@@ -573,11 +553,7 @@ impl Look<'_> {
 
     /// Only what the connection reads for certain. A suggested number is not,
     /// and neither is a row that does not exist yet.
-    fn known(
-        &self,
-        out: &api::ReviewRow,
-        open: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
+    fn known(&self, out: &api::ReviewRow) -> BTreeMap<String, String> {
         let main = self
             .group
             .targets
@@ -590,21 +566,17 @@ impl Look<'_> {
         let (Some(main), Some(shown)) = (main, shown) else {
             return BTreeMap::new();
         };
-        let guessed = |id: i64| {
-            let of_column = main
-                .pairs
-                .iter()
-                .filter(|pair| pair.column.as_ref().is_some_and(|column| column.id == id));
-            nested(of_column.filter_map(|pair| pair.value.as_ref()).collect())
-                .iter()
-                .any(|value| {
-                    matches!(&value.kind, Some(Kind::Ask(ask)) if ask.suggest_next || open.contains_key(&ask.key))
-                })
+        let numbered = |id: i64| {
+            main.pairs.iter().any(|pair| {
+                pair.column.as_ref().is_some_and(|column| column.id == id)
+                    && matches!(pair.value.as_ref().and_then(|value| value.kind.as_ref()),
+                        Some(Kind::Ask(ask)) if ask.suggest_next)
+            })
         };
         let known = |cell: &api::Cell| {
             let column = cell.column.as_ref()?;
             let value = Cell::from_request(cell.after.clone()?, &column.name).ok()?;
-            (!value.is_empty() && !guessed(column.id))
+            (!value.is_empty() && !numbered(column.id))
                 .then(|| (column.name.clone(), value.to_string()))
         };
         shown.cells.iter().filter_map(known).collect()
@@ -639,7 +611,7 @@ impl Look<'_> {
     }
 
     /// What the review would ask a person about.
-    fn problem(&self, out: &api::ReviewRow, questions: &[api::Question]) -> Option<String> {
+    fn problem(&self, out: &api::ReviewRow, eval: &Eval<'_, '_>) -> Option<String> {
         if let Some(open) = out.targets.iter().find(|target| target.needs_choice) {
             let target = self
                 .group
@@ -647,6 +619,15 @@ impl Look<'_> {
                 .iter()
                 .find(|target| target.key == open.key);
             return Some(named("server-checklist-choose", target.map_or("", label)));
+        }
+        let missing = |question: &&api::Question| question.missing;
+        let name = |question: &api::Question| match question.label.as_str() {
+            "" => question.key.clone(),
+            label => label.to_owned(),
+        };
+        let mut open = eval.questions.iter().filter(missing);
+        if let Some(question) = open.find(|question| eval.person_only.contains(&question.key)) {
+            return Some(named("server-checklist-pieces", &name(question)));
         }
         // A row that was found stays as it is, also with empty columns.
         let mut cells = out
@@ -657,11 +638,11 @@ impl Look<'_> {
         let cell = cells
             .find(|cell| cell.missing)
             .and_then(|cell| cell.column.as_ref());
-        let question = questions.iter().find(|question| question.missing);
+        let question = eval.questions.iter().find(missing);
         let name = cell
-            .map(|column| column.name.as_str())
-            .or(question.map(|question| question.label.as_str()))?;
-        Some(named("server-checklist-missing", name))
+            .map(|column| column.name.clone())
+            .or(question.map(name))?;
+        Some(named("server-checklist-missing", &name))
     }
 
     /// A found row has to fit everything the document says about it, not only

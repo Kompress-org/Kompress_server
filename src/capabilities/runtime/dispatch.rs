@@ -2838,6 +2838,36 @@ impl Module {
         }
     }
 
+    pub(crate) async fn packed_rows(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, Status> {
+        match self {
+            Self::Accounting(module) => module.packed_rows(connection, table, ids).await,
+            Self::ExchangeRates(module) => module.packed_rows(connection, table, ids).await,
+            Self::DocumentsTypst(module) => module.packed_rows(connection, table, ids).await,
+            Self::DocumentsText(module) => module.packed_rows(connection, table, ids).await,
+            Self::FinancialReports(module) => module.packed_rows(connection, table, ids).await,
+            Self::PostingTemplates(module) => module.packed_rows(connection, table, ids).await,
+            Self::CarryManual(module) => module.packed_rows(connection, table, ids).await,
+            Self::CarryAccounts(module) => module.packed_rows(connection, table, ids).await,
+            Self::LegalArchive(module) => module.packed_rows(connection, table, ids).await,
+            Self::ConnectTables(module) => module.packed_rows(connection, table, ids).await,
+            Self::Xml(module) => module.packed_rows(connection, table, ids).await,
+            Self::Einvoicing(module) => module.packed_rows(connection, table, ids).await,
+            Self::Eshop(module) => module.packed_rows(connection, table, ids).await,
+            Self::BankReconciliation(module) => module.packed_rows(connection, table, ids).await,
+            Self::SingleEntryAccounting(module) => module.packed_rows(connection, table, ids).await,
+            Self::Sales(module) => module.packed_rows(connection, table, ids).await,
+            Self::Companies(module) => module.packed_rows(connection, table, ids).await,
+            Self::CompanyDirectory(module) => module.packed_rows(connection, table, ids).await,
+            Self::InventoryValuation(module) => module.packed_rows(connection, table, ids).await,
+            Self::Pricing(module) => module.packed_rows(connection, table, ids).await,
+        }
+    }
+
     pub(crate) async fn unchangeable_rows(
         &self,
         connection: &mut PgConnection,

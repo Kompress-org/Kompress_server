@@ -144,6 +144,22 @@ pub(super) async fn load(
         .collect())
 }
 
+/// The tables of the documents with rows in this one.
+pub(super) async fn above(
+    connection: &mut PgConnection,
+    table: i64,
+) -> Result<Vec<Received>, Status> {
+    let documents = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT mapping.table_id FROM xml_mapping_nodes node
+         JOIN xml_mappings mapping ON mapping.id = node.mapping_id WHERE node.repeat_table_id = $1",
+    )
+    .bind(table)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::database)?;
+    load(connection, &documents).await
+}
+
 /// The fields a mapping fills at these places below `base`.
 fn fields(nodes: &[&Node], base: &str, places: &[(&str, Field)]) -> BTreeMap<Field, Column> {
     let place = |node: &Node| {
@@ -255,6 +271,17 @@ impl Part {
             }
         }
         format!("SELECT part.id AS row_id, {owner} AS record_id FROM {from} WHERE NOT part.deleted")
+    }
+
+    /// The units of these rows that have a count.
+    pub fn units_sql(&self) -> Option<String> {
+        let column = |field: Field| Some(quote(&self.fields.get(&field)?.physical));
+        Some(format!(
+            "SELECT part.id, COALESCE(part.{}::TEXT, '') FROM {} part WHERE part.id = ANY($1) AND part.{} IS NOT NULL",
+            column(Field::Unit)?,
+            self.relation,
+            column(Field::Quantity)?,
+        ))
     }
 
     /// Its fields of the rows of one document, in the order of the document.

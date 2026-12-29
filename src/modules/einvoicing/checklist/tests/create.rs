@@ -472,3 +472,113 @@ async fn a_record_without_a_link_waits_only_when_it_could_be_the_same(pool: PgPo
     let created = case.create(case.anna, id).await.unwrap();
     assert_eq!(tables(&created.created), ["Papers", "Stock"]);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_number(pool: PgPool) {
+    use crate::modules::connect_tables::ReviewService;
+    use connected::connect_tables_review_server::ConnectTablesReview;
+    let case = Case::new(&pool).await;
+    case.table(YEAR, "Items", &[("Label", "text")]).await;
+    case.table(
+        YEAR,
+        "Stock",
+        &[
+            ("Count", "numeric"),
+            ("Item", "link(Items)"),
+            ("Line", "link(received_lines)"),
+        ],
+    )
+    .await;
+    let lines = json!({"name": "received_lines", "global": true});
+    let read = |name: &str| json!({"kind": {"Source": {"table": lines, "name": name}}});
+    let definition = json!({
+        "profile": YEAR, "name": "goods", "source": {"name": "received_invoices", "global": true},
+        "groups": [{
+            "key": "goods", "main": "delivery", "link_back": {"name": "Line"}, "each": {"table": lines, "name": "Invoice"},
+            "targets": [
+                {
+                    "key": "item", "table": {"name": "Items"}, "can_create": true,
+                    "pairs": [{"column": {"name": "Label"}, "value": read("Item")}],
+                    "remember": {
+                        "table": {"name": "Choices"}, "row": {"name": "Item"},
+                        "keys": [{"column": {"name": "Name"}, "value": read("Item")}],
+                        "inputs": [{"ask": "pieces", "column": {"name": "Pieces"}}]
+                    }
+                },
+                {
+                    "key": "delivery", "table": {"name": "Stock"}, "can_create": true,
+                    "pairs": [
+                        {"column": {"name": "Item"}, "value": {"kind": {"Row": "item"}}},
+                        {"column": {"name": "Count"}, "value": {"kind": {"Multiply": {
+                            "left": read("Quantity"),
+                            "right": {"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
+                        }}}}
+                    ]
+                }
+            ]
+        }]
+    });
+    case.put(serde_json::from_value(definition).unwrap()).await;
+    let id = case
+        .receive(
+            "1",
+            &FULL_INVOICE.replace("unitCode=\"H87\">2<", "unitCode=\"XBX\">2<"),
+        )
+        .await;
+    let checklist = case.read(id).await;
+    let review = ReviewService {
+        db: case.db.clone(),
+        indexer: case.server.indexer_tx.clone(),
+    };
+    let answers = of(&checklist, Kind::Line)
+        .into_iter()
+        .map(|line| connected::Answer {
+            group: "goods".into(),
+            source_row: line.row,
+            create: vec!["item".into()],
+            ..Default::default()
+        });
+    let mut input = connected::ReviewRequest {
+        profile: YEAR.into(),
+        connection: "goods".into(),
+        source: checklist.document.as_ref().unwrap().record_id.unwrap(),
+        answers: answers.collect(),
+        ..Default::default()
+    };
+    let preview = async |input: &connected::ReviewRequest| {
+        review
+            .preview_review(request(case.anna, input.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+    };
+    let allow = async |input: &connected::ReviewRequest, shown: &connected::Review| {
+        let allowed = connected::AllowRequest {
+            review: Some(input.clone()),
+            digest: shown.digest.clone(),
+        };
+        review.allow_review(request(case.anna, allowed)).await
+    };
+    let one = crate::catalog::shared::cell::Cell::Decimal(rust_decimal::Decimal::ONE).to_proto();
+    // The box waits for a number. A single piece needs none.
+    let shown = preview(&input).await;
+    let questions = shown
+        .rows
+        .iter()
+        .map(|row| &row.questions[0])
+        .collect::<Vec<_>>();
+    assert!(questions[0].missing && questions[0].value != Some(one.clone()));
+    assert!(!questions[1].missing && questions[1].value == Some(one));
+    assert!(!shown.complete);
+    assert!(allow(&input, &shown).await.is_err());
+
+    let dozen = crate::catalog::shared::cell::Cell::Decimal(12.into()).to_proto();
+    input.answers[0].inputs = [("pieces".into(), dozen)].into();
+    let shown = preview(&input).await;
+    assert!(shown.complete);
+    allow(&input, &shown).await.unwrap();
+    assert_eq!(case.numbers("Stock", "Count").await, ["24", "1"]);
+    // The next box is known, and nobody chose one piece for the other goods.
+    assert_eq!(case.numbers("Choices", "Pieces").await, ["12", ""]);
+}

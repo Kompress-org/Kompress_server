@@ -140,7 +140,7 @@ impl Eval<'_, '_> {
                 defaults: self.defaults.clone(),
                 questions: vec![],
                 missing_result: false,
-                allow_fixed: true,
+                allow_fixed: true, person_only: Default::default(),
                 numbers: self.numbers,
             };
             let mut tests = vec![];

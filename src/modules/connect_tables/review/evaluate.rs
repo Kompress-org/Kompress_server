@@ -31,6 +31,8 @@ pub(super) struct Eval<'a, 'db> {
     pub questions: Vec<api::Question>,
     pub missing_result: bool,
     pub allow_fixed: bool,
+    /// Questions for which nothing is suggested, because only a person knows it.
+    pub person_only: BTreeSet<String>,
     pub numbers: &'a mut HashMap<i64, (u128, usize)>,
 }
 
@@ -267,6 +269,7 @@ impl Eval<'_, '_> {
             value = Some(self.store.get(need(&column.table)?.id, id).await?.read(column)?);
         } else if value.is_none() && let Some(initial) = &ask.initial
             && (self.allow_fixed || !matches!(initial.kind, Some(api::value::Kind::Fixed(_))))
+            && !self.person_only.contains(&ask.key)
         {
             value = Some(self.value(initial, column).await?);
         }

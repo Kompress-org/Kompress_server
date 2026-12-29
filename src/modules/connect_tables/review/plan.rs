@@ -213,6 +213,13 @@ impl Plan {
                     }
                 }
             }
+            // How many pieces are in a package only a person knows.
+            let suggested = certain::suggested(group);
+            let packed = if plan.taken.is_none() && !suggested.is_empty() && let Some(first) = path.rows.first() {
+                store.packed(first.table, &path.rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?
+            } else {
+                BTreeSet::new()
+            };
             for source in path.rows {
                 let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
@@ -248,6 +255,7 @@ impl Plan {
                     questions: vec![],
                     missing_result: false,
                     allow_fixed: true,
+                    person_only: if packed.contains(&source.id) { suggested.clone() } else { BTreeSet::new() },
                 };
                 if plan.taken.is_some() {
                     plan.line(&mut eval, scope, group, &mut row, false).await?;
@@ -486,8 +494,9 @@ impl Plan {
                 if !value.is_empty() && chosen {
                     memory.inputs.insert(input.ask.clone(), value.clone());
                 }
-                // Nobody saw what the connection only suggests, so it is no choice of a person.
-                if self.keep_found && !chosen {
+                // What the connection only suggests is no choice of a person, also
+                // when somebody allowed the review with it.
+                if !chosen {
                     continue;
                 }
                 values.insert(column.id, value);

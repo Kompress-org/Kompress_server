@@ -105,9 +105,10 @@ fn doubt(item: &Item) -> Option<String> {
     is_one_of(&item.unit, &TIME).then(|| crate::i18n::text("server-checklist-time"))
 }
 
-/// Its count is not one of single pieces. An hour has nothing packed in it.
-fn packed(item: &Item) -> bool {
-    item.quantity.is_some() && !is_one_of(&item.unit, &SINGLE) && !is_one_of(&item.unit, &TIME)
+/// A count in this unit is not one of single pieces. An hour has nothing packed
+/// in it.
+pub(super) fn is_packed(unit: &str) -> bool {
+    !is_one_of(unit, &SINGLE) && !is_one_of(unit, &TIME)
 }
 
 /// The column with the number the supplier gave the document.
@@ -119,7 +120,8 @@ fn number(checked: &Checked) -> Option<i64> {
 
 /// Finished items too, because their records are compared.
 pub(super) fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
-    let items = checked.items.iter().filter(|item| packed(item));
+    let counted = checked.items.iter().filter(|item| item.quantity.is_some());
+    let items = counted.filter(|item| is_packed(&item.unit));
     items.map(|item| item.row).collect()
 }
 

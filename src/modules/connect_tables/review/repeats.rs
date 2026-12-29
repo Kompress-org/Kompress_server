@@ -6,7 +6,7 @@ use super::super::row_path;
 use super::checklist::Person;
 use super::data::{Record, Store};
 use super::evaluate::Eval;
-use super::plan::certain::doubtful;
+use super::plan::certain::{doubtful, suggested};
 use super::sources::Document;
 use super::*;
 use crate::column_types::money::{self, IsoMoney};
@@ -190,6 +190,7 @@ impl Reader<'_> {
                 questions: vec![],
                 missing_result: false,
                 allow_fixed: true,
+                person_only: BTreeSet::new(),
                 numbers: &mut numbers,
             };
             for target in group
@@ -255,6 +256,10 @@ impl Reader<'_> {
             questions: vec![],
             missing_result: false,
             allow_fixed: true,
+            person_only: match packed {
+                true => suggested(group),
+                false => BTreeSet::new(),
+            },
             numbers: &mut numbers,
         };
         for remember in group
@@ -266,10 +271,6 @@ impl Reader<'_> {
             if !remember.inputs.is_empty() && memory.keys.values().any(Cell::is_empty) {
                 return Ok(None);
             }
-        }
-        let suggested = |value: &&api::Value| matches!(&value.kind, Some(Kind::Ask(ask)) if eval.defaults.get(&ask.key).is_none_or(Cell::is_empty));
-        if packed && repeat.factors.iter().any(suggested) {
-            return Ok(None);
         }
         let mut factor = Decimal::ONE;
         for value in &repeat.factors {

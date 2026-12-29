@@ -376,6 +376,30 @@ impl Case {
             .inserted_id
     }
 
+    /// The numbers in a column of the year, in the order of the records.
+    async fn numbers(&self, table: &str, name: &str) -> Vec<String> {
+        use crate::catalog::shared::{column_mapping, table_resolution};
+        let id = table_resolution::resolve_visible_table(self.db.pool(), YEAR, table)
+            .await
+            .unwrap()
+            .table_definition_id;
+        let columns = column_mapping::load_table_column_mappings(self.db.pool(), id, &[])
+            .await
+            .unwrap();
+        let column = columns
+            .iter()
+            .find(|column| column.display_name == name)
+            .unwrap();
+        let sql = format!(
+            "SELECT COALESCE(trim_scale(\"{}\")::TEXT, '') FROM \"{YEAR}\".\"{table}\" ORDER BY id",
+            column.physical_name
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_all(self.db.pool())
+            .await
+            .unwrap()
+    }
+
     async fn delete(&self, table: &str, record: i64) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE \"{YEAR}\".\"{table}\" SET deleted = TRUE WHERE id = $1"
