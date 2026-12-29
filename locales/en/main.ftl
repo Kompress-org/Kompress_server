@@ -3455,6 +3455,7 @@ server-2c51532f164a = This posting would overpay the receivable or payable or le
 server-c121d84bcb76 = The posting would create a negative register quantity or value; check its date and later postings
 server-template-77d3f9d5cc36 = Invalid stored single-entry { $v0 }
 server-template-352e48fbdb55 = Invalid inventory { $v0 }
+server-template-field-does-not-fit = Field { $field } must fit on one line in { $width } characters. Check the value or increase the field width in the template.
 server-template-9baee0be9b3b = Invalid text field width ':{ $v0 }'; use e.g. :10 for at least 10 characters
 server-1c378f636f0c = accounting field
 server-9277def6c2c3 = account name

@@ -3455,6 +3455,7 @@ server-2c51532f164a = Ez a könyvelés túlfizetné a követelést vagy kötelez
 server-c121d84bcb76 = A könyvelés negatív nyilvántartási mennyiséget vagy értéket eredményezne; ellenőrizze a dátumát és a későbbi könyveléseket
 server-template-77d3f9d5cc36 = Érvénytelen tárolt egyszeres könyvviteli érték: { $v0 }
 server-template-352e48fbdb55 = Érvénytelen készletérték: { $v0 }
+server-template-field-does-not-fit = A(z) { $field } mezőnek egy sorban, { $width } karakteren belül kell elférnie. Ellenőrizze az értéket, vagy növelje a mező szélességét a sablonban.
 server-template-9baee0be9b3b = Érvénytelen szövegmező-szélesség: „:{ $v0 }”; használja pl. a :10 formát legalább 10 karakterhez
 server-1c378f636f0c = könyvelési mező
 server-9277def6c2c3 = számla neve

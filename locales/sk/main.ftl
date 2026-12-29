@@ -3455,6 +3455,7 @@ server-2c51532f164a = Toto zaúčtovanie by preplatilo pohľadávku alebo závä
 server-c121d84bcb76 = Zaúčtovanie by vytvorilo záporné množstvo alebo hodnotu v evidencii; skontrolujte jeho dátum a neskoršie zaúčtovania
 server-template-77d3f9d5cc36 = Neplatná uložená hodnota jednoduchého účtovníctva: { $v0 }
 server-template-352e48fbdb55 = Neplatná hodnota zásob: { $v0 }
+server-template-field-does-not-fit = Pole { $field } sa musí zmestiť do jedného riadka so šírkou { $width } znakov. Skontrolujte hodnotu alebo zväčšite šírku poľa v šablóne.
 server-template-9baee0be9b3b = Neplatná šírka textového poľa „:{ $v0 }“; použite napr. :10 pre aspoň 10 znakov
 server-1c378f636f0c = účtovné pole
 server-9277def6c2c3 = názov účtu
