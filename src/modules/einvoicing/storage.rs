@@ -407,6 +407,9 @@ pub(super) async fn save_channel_if_current(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if key_changed {
+        super::received_files::ask_again(connection, id).await?;
+    }
     if let Some(verified) = verified && protocol == Protocol::Ipostar {
         super::postman::pin_environment(connection, schema_id, id, verified.environment).await?;
     }
@@ -1500,13 +1503,14 @@ fn credit_guidance_retains_the_original_refusal_and_delay() {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum History {
     Profile(i64),
     Channel(i64),
 }
 
 impl History {
-    fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
+    pub(super) fn filter(self, query: &mut sqlx::QueryBuilder<Postgres>) {
         match self {
             Self::Profile(id) => query.push("schema_id = ").push_bind(id),
             Self::Channel(id) => query.push("channel_id = ").push_bind(id),
@@ -1663,7 +1667,7 @@ pub(crate) async fn keep_received(
     received: NewReceived<'_>,
 ) -> Result<(), Status> {
     let header = super::received::header(received.xml);
-    sqlx::query(
+    let kept = sqlx::query_as::<_, (i64, serde_json::Value)>(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
                               receiver, received_by, invoice_number, supplier_name, invoice_total, invoice_currency, xml_bytes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -1672,7 +1676,8 @@ pub(crate) async fn keep_received(
              receiver = EXCLUDED.receiver, invoice_number = EXCLUDED.invoice_number, supplier_name = EXCLUDED.supplier_name,
              invoice_total = EXCLUDED.invoice_total, invoice_currency = EXCLUDED.invoice_currency, xml_bytes = EXCLUDED.xml_bytes,
              import_error = '', settled_at = NULL, fetched = TRUE
-         WHERE NOT e_inbox.fetched",
+         WHERE NOT e_inbox.fetched
+         RETURNING id, metadata",
     )
     .bind(received.schema_id)
     .bind(received.channel_id)
@@ -1682,14 +1687,17 @@ pub(crate) async fn keep_received(
     .bind(crate::digest::sha256_hex(received.xml.as_bytes()))
     .bind(received.receiver)
     .bind(received.actor)
-    .bind(header.number)
-    .bind(header.supplier)
+    .bind(&header.number)
+    .bind(&header.supplier)
     .bind(header.total.as_ref().map(|money| *money.amount()))
     .bind(header.total.as_ref().map(|money| money.currency().iso_alpha_code))
     .bind(received.xml.len() as i64)
-    .execute(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if let Some((id, metadata)) = kept {
+        super::received_list::details::keep(connection, id, received.xml, &header, &metadata).await?;
+    }
     Ok(())
 }
 
@@ -1701,19 +1709,22 @@ pub(super) async fn keep_unfetched(
     received: NewReceived<'_>,
     reason: &str,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar(
+    let kept = sqlx::query_as::<_, (i64, serde_json::Value)>(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
                               receiver, received_by, import_error, settled_at, fetched)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP, FALSE)
          ON CONFLICT (channel_id, provider_document_id) DO UPDATE
          SET metadata = e_inbox.metadata || EXCLUDED.metadata, import_error = EXCLUDED.import_error
          WHERE NOT e_inbox.fetched
-         RETURNING id",
+         RETURNING id, metadata",
     )
     .bind(received.schema_id).bind(received.channel_id).bind(received.provider_document_id)
     .bind(received.metadata).bind(received.xml).bind(crate::digest::sha256_hex(received.xml.as_bytes()))
     .bind(received.receiver).bind(received.actor).bind(reason)
-    .fetch_optional(&mut *connection).await.map_err(crate::error::database)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::database)?;
+    let Some((id, metadata)) = kept else { return Ok(None) };
+    super::received_list::details::keep(connection, id, received.xml, &Default::default(), &metadata).await?;
+    Ok(Some(id))
 }
 
 /// Keeps what the postman warns about now beside what it said before. It
@@ -1900,9 +1911,7 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         id: row.get("id"),
         channel: row.get("channel_name"),
         provider_document_id: row.get("provider_document_id"),
-        provider_approval: row.get::<Option<i32>, _>("provider_approval")
-            .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
-            .unwrap_or(api::ProviderApproval::Unspecified).into(),
+        provider_approval: super::answers::approval(row)?.into(),
         provider_updated_at: provider_updated_at.map(|at| at.to_jiff().to_string()).unwrap_or_default(),
         document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_default(),
         document_type_id: field("documentTypeId"),
@@ -1920,6 +1929,12 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         unfilled_links: Vec::new(),
         warnings: super::received::provider_warnings(&metadata),
         not_fetched: !row.get::<bool, _>("fetched"),
+        // Kept beside the row, see received_list::complete.
+        kind: Default::default(),
+        issue_date: String::new(),
+        due_date: String::new(),
+        ibans: Vec::new(),
+        copies: Vec::new(),
     })
 }
 
@@ -1952,6 +1967,7 @@ async fn current_documents(
             }
         }
     }
+    super::received_list::complete(connection, &mut documents).await?;
     Ok(documents)
 }
 
@@ -1991,7 +2007,10 @@ pub(super) async fn report_links(
         let mut warnings = modules.record_warnings(&mut tx, role, table, &ids).await?;
         for (index, record, needs_header) in group {
             if needs_header && let Some((name, total)) = headers.get(&record) {
-                documents[index].supplier_name.clone_from(name);
+                // The name read from the original is already right.
+                if documents[index].supplier_name.is_empty() {
+                    documents[index].supplier_name.clone_from(name);
+                }
                 documents[index].total.clone_from(total);
             }
             for warning in warnings.remove(&record).unwrap_or_default() {
@@ -2021,21 +2040,15 @@ pub(super) async fn received_summary(
     Ok(current_documents(connection, &[row]).await?.remove(0))
 }
 
-/// Up to `limit` received documents older than `before_id` (any when None),
-/// newest first.
-pub(super) async fn received_page(
+/// The chosen documents, newest first.
+pub(super) async fn received_documents(
     connection: &mut PgConnection,
-    history: History,
-    before_id: Option<i64>,
-    limit: i64,
+    ids: &[i64],
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(format!("SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE "));
-    history.filter(&mut query);
-    if let Some(id) = before_id {
-        query.push(" AND id < ").push_bind(id);
-    }
-    query.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
-    let rows = query.build().fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE id = ANY($1) ORDER BY id DESC"
+    )))
+    .bind(ids).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     current_documents(connection, &rows).await
 }
 

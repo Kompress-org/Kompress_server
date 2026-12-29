@@ -25,6 +25,8 @@ mod printed;
 mod protocol;
 mod providers;
 mod received;
+mod received_files;
+mod received_list;
 mod review;
 pub(crate) mod schema;
 mod sending;

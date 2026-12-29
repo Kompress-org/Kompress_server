@@ -64,10 +64,11 @@ pub(super) fn read(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
 
 pub(super) fn private_decision(value: &api::InvoiceAnswer) -> Result<Answer, Status> {
     let status = read_status(value.status)?;
-    if !matches!(status, AnswerStatus::Accepted | AnswerStatus::Rejected)
-        || value.reason_code.is_some() || !value.reason.is_empty()
-    {
+    if !matches!(status, AnswerStatus::Accepted | AnswerStatus::Rejected) {
         return Err(invalid());
+    }
+    if value.reason_code.is_some() || !value.reason.is_empty() {
+        return read(value);
     }
     Ok(Answer { status, reason_code: None, reason: None })
 }
@@ -213,7 +214,10 @@ impl Journal {
             revision: revision.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
             history_read: api::InvoiceHistoryRead::Unspecified.into(),
-            can_decide: may_answer && fresh && revision.is_some() && self.can_decide(),
+            can_decide: may_answer && revision.is_some() && match state {
+                api::AnswerViewState::NotFound => self.can_keep(),
+                _ => fresh && self.can_decide(),
+            },
             can_resolve: may_answer && self.resolvable().is_some_and(|id| !super::sending::active(id)),
             problem: None,
         })

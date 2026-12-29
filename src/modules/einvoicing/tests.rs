@@ -134,7 +134,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 pub(super) mod database {
     mod details;
     mod document_types;
-    mod ipostar;
+    pub(in crate::modules::einvoicing) mod ipostar;
     mod local_gate;
     mod self_billing;
 
@@ -1659,7 +1659,7 @@ pub(super) mod database {
                     code: digital_postman::WarningCode::IbanChanged, message: "Verify …5671".into(),
                 }]),
                 received_at: Some("2026-11-27T18:00:00Z".parse().unwrap()),
-                id: "73".into(), approval: Some(Some(Approval::Approved)), updated_at: Some(jiff::Timestamp::now()),
+                id: "73".into(), approval: Some(Some(Approval::Approved)), approval_at: None, updated_at: Some(jiff::Timestamp::now()),
             }],
             next_cursor: Some("first".into()), has_more: false,
         };
@@ -2770,6 +2770,7 @@ pub(super) mod database {
             channel: CHANNEL.into(),
             page_size,
             before_id,
+            ..Default::default()
         };
         let first = service::list_received(&db, &page(2, 0)).await.unwrap();
         assert_eq!(ids(&first.documents), ["in-4", "in-3"]);

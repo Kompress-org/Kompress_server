@@ -3,6 +3,7 @@ use common::proto::kompress::einvoicing::{self as api, get_invoice_pdf_request::
 use digital_postman::{Direction, PdfSource};
 use tonic::Status;
 
+use super::super::received_files::{self, File};
 use super::{authenticate, changed, provider_failed, service};
 
 pub(in crate::modules::einvoicing) async fn get(
@@ -18,12 +19,34 @@ pub(in crate::modules::einvoicing) async fn get(
         api::PdfSource::Generated => PdfSource::Generated,
     };
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
+    let document = input.document.ok_or_else(changed)?;
+    // The saved copy needs neither the postman nor its key. Only a damaged one is fetched again.
+    let damaged = match document {
+        Document::InboxId(id) => match received_files::pdf(db, schema, &channel, id, source).await {
+            Ok(Some(pdf)) => return Ok(api::InvoicePdf { source: input.source, pdf }),
+            Ok(None) => None,
+            Err(error) if error.code() == tonic::Code::DataLoss => Some(error),
+            Err(error) => return Err(error),
+        },
+        Document::DeliveryId(_) => None,
+    };
+    ask(db, input, schema, &channel, document, source).await.map_err(|error| damaged.unwrap_or(error))
+}
+
+async fn ask(
+    db: &DatabaseContext,
+    input: &api::GetInvoicePdfRequest,
+    schema: i64,
+    channel: &super::Channel,
+    document: Document,
+    source: PdfSource,
+) -> Result<api::InvoicePdf, Status> {
     if !channel.protocol.postman().capabilities().pdf {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-pdf-unsupported"));
     }
-    let (remote, digest, direction) = match input.document.ok_or_else(changed)? {
+    let (remote, digest, direction) = match document {
         Document::InboxId(id) => {
-            let (remote, _) = receipt(db, schema, &channel, id).await?;
+            let (remote, _) = receipt(db, schema, channel, id).await?;
             (remote, None, Direction::Incoming)
         }
         Document::DeliveryId(id) => {
@@ -40,7 +63,7 @@ pub(in crate::modules::einvoicing) async fn get(
             (remote, Some(digest), Direction::Outgoing)
         }
     };
-    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
+    let (provider, _) = authenticate(db, &input.profile_name, schema, channel).await?;
     // A duplicate reference may return the ID of an unrelated submission.
     if direction == Direction::Outgoing {
         let xml = provider
@@ -64,6 +87,9 @@ pub(in crate::modules::einvoicing) async fn get(
             }
             _ => provider_failed(error),
         })?;
+    if let Document::InboxId(id) = document {
+        received_files::keep(db, id, File::Pdf(source, &file.bytes)).await;
+    }
     Ok(api::InvoicePdf {
         source: match file.source {
             PdfSource::Embedded => api::PdfSource::Embedded,
@@ -80,13 +106,23 @@ pub(in crate::modules::einvoicing) async fn envelope(
     input: &api::GetReceivedDocumentRequest,
 ) -> Result<api::ReceivedEnvelope, Status> {
     let (schema, channel) = service::load_channel(db, &input.profile_name, &input.channel).await?;
-    if !channel.protocol.postman().capabilities().received_envelope {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-envelope-unsupported"));
-    }
-    let (remote, _) = receipt(db, schema, &channel, input.id).await?;
-    let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
-    let xml = provider.received_envelope(&remote).await.map_err(provider_failed)?;
-    Ok(api::ReceivedEnvelope { xml })
+    let damaged = match received_files::envelope(db, schema, &channel, input.id).await {
+        Ok(Some(xml)) => return Ok(api::ReceivedEnvelope { xml }),
+        Ok(None) => None,
+        Err(error) if error.code() == tonic::Code::DataLoss => Some(error),
+        Err(error) => return Err(error),
+    };
+    let asked = async {
+        if !channel.protocol.postman().capabilities().received_envelope {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-envelope-unsupported"));
+        }
+        let (remote, _) = receipt(db, schema, &channel, input.id).await?;
+        let (provider, _) = authenticate(db, &input.profile_name, schema, &channel).await?;
+        let xml = provider.received_envelope(&remote).await.map_err(provider_failed)?;
+        received_files::keep(db, input.id, File::Envelope(&xml)).await;
+        Ok(api::ReceivedEnvelope { xml })
+    };
+    asked.await.map_err(|error| damaged.unwrap_or(error))
 }
 
 pub(in crate::modules::einvoicing) async fn downloads(

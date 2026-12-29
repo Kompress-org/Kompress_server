@@ -21,8 +21,16 @@ const TOTAL: &str = "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount";
 #[derive(Default)]
 pub(super) struct Header {
     pub number: Option<String>,
+    /// Who we deal with. On a self-billed document that is the customer.
     pub supplier: String,
     pub total: Option<IsoMoney>,
+}
+
+/// Issued by the customer in our name, so the supplier in it is our own firm.
+pub(super) fn self_billed(document: &crate::modules::xml::XmlElement) -> bool {
+    use super::presets::DocumentType;
+    matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
+        | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
 }
 
 /// Read all three fields together when keeping the original, before an
@@ -30,7 +38,8 @@ pub(super) struct Header {
 pub(super) fn header(xml: &str) -> Header {
     let Ok(document) = crate::modules::xml::parse(xml) else { return Header::default() };
     let root = super::ubl::Node(&document);
-    let seller = root.one(CAC, "AccountingSupplierParty").and_then(|seller| seller.one(CAC, "Party"))
+    let other = if self_billed(&document) { "AccountingCustomerParty" } else { "AccountingSupplierParty" };
+    let supplier = root.one(CAC, other).and_then(|side| side.one(CAC, "Party"))
         .and_then(|party| {
             party.one(CAC, "PartyLegalEntity").and_then(|entity| entity.value("RegistrationName"))
                 .or_else(|_| party.one(CAC, "PartyName").and_then(|name| name.value("Name")))
@@ -46,7 +55,7 @@ pub(super) fn header(xml: &str) -> Header {
     })();
     Header {
         number: root.value("ID").ok().map(str::to_owned),
-        supplier: seller.to_owned(),
+        supplier: supplier.to_owned(),
         total,
     }
 }
@@ -70,6 +79,18 @@ fn original_supplier_and_total_keep_their_currency() {
     assert!(header(&xml.replace("TaxInclusiveAmount currencyID=\"EUR\"", "TaxInclusiveAmount currencyID=\"USD\"")).total.is_none());
     let missing = header("<Invoice/>");
     assert!(missing.number.is_none() && missing.supplier.is_empty() && missing.total.is_none());
+}
+
+#[test]
+fn a_self_billed_document_names_the_customer_and_not_our_own_firm() {
+    use super::tests::database::{FULL_CREDIT_NOTE, FULL_INVOICE};
+    let own = |xml: &str| xml.replace("poacc:billing:", "poacc:selfbilling:");
+    for (xml, code) in [(FULL_INVOICE, "389"), (FULL_INVOICE, "527"), (FULL_CREDIT_NOTE, "261")] {
+        let coded = xml.replace("TypeCode>380<", &format!("TypeCode>{code}<")).replace("TypeCode>381<", &format!("TypeCode>{code}<"));
+        assert_eq!(header(&own(&coded)).supplier, "Buyer a.s.", "{code}");
+        // The code alone does not tell who issued it.
+        assert_eq!(header(&coded).supplier, "Seller s.r.o.", "{code}");
+    }
 }
 
 /// A reviewer can read the source table without access to the inbox.
@@ -342,7 +363,9 @@ async fn received_list_uses_snapshots_and_readable_earlier_imports(pool: sqlx::P
              import_id = CASE WHEN provider_document_id = 'old' THEN $2::bigint END
          WHERE channel_id = $1 AND provider_document_id <> 'new'",
     ).bind(channel.id).bind(import).execute(&mut *connection).await.unwrap();
-    let mut page = storage::received_page(&mut connection, storage::History::Channel(channel.id), None, 10).await.unwrap();
+    sqlx::query("DELETE FROM einvoicing_received_details").execute(&mut *connection).await.unwrap();
+    let ids = sqlx::query_scalar::<_, i64>("SELECT id FROM e_inbox").fetch_all(&mut *connection).await.unwrap();
+    let mut page = storage::received_documents(&mut connection, &ids).await.unwrap();
     drop(connection);
     assert_eq!(page.len(), 3);
     assert!(page[2].supplier_name.is_empty());

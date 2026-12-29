@@ -5,6 +5,7 @@ mod review;
 mod setup;
 
 pub(crate) use capability::ConnectTablesCapability;
+pub(crate) use review::Waiting;
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use setup::SetupService;
 

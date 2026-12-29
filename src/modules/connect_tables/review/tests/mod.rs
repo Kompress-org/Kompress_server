@@ -1,6 +1,7 @@
 mod blank_inputs;
 mod chain;
 mod fixture;
+mod inbox;
 mod nested;
 mod outgoing;
 mod preset;

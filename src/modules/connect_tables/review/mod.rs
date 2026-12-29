@@ -7,10 +7,12 @@ mod reduced;
 mod select;
 mod sources;
 mod taken;
+mod waiting;
 mod write;
 
 pub(super) use made::made_rows;
 pub(super) use taken::{lock_inputs, lock_owner, record_event};
+pub(crate) use waiting::Waiting;
 
 #[cfg(test)]
 mod tests;

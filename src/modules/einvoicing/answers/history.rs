@@ -8,8 +8,19 @@ use uuid::Uuid;
 pub(super) struct Journal {
     pub decision: Decision,
     pub pending_decision: Option<Uuid>,
+    /// The entry with the present decision when it was kept here alone,
+    /// because the postman could not take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Uuid>,
     pub sandbox: Option<bool>,
     pub entries: Vec<Entry>,
+}
+
+/// The list tells the time of a decision more exactly than the answer to it,
+/// or not at all.
+fn same(known: &Decision, approval: Option<Approval>, at: Option<Timestamp>) -> bool {
+    known.approval == approval && known.approval_at.zip(at)
+        .is_none_or(|(known, told)| known.duration_since(told).abs() < SignedDuration::from_secs(1))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -60,29 +71,98 @@ impl Journal {
                 }
                 continue;
             }
-            let place = self.entries.iter().rposition(|entry| entry.created_at <= created_at).map_or(0, |last| last + 1);
-            self.entries.insert(place, Entry {
+            self.insert(Entry {
                 attempt: None, actor: None, created_at, answer, receipt, saved_decision: None, resolution: None,
             });
         }
     }
 
+    fn insert(&mut self, entry: Entry) {
+        let place = self.entries.iter().rposition(|known| known.created_at <= entry.created_at).map_or(0, |last| last + 1);
+        self.entries.insert(place, entry);
+    }
+
+    /// A decision of the postman that a newer one kept here outweighs. The
+    /// postman may lose it too, so it stays in the history. No message
+    /// belongs to it. `at` is its time, or the one of the listing.
+    pub fn remember(&mut self, decision: Decision, at: Timestamp) {
+        let status = match decision.approval {
+            Some(Approval::Approved) => AnswerStatus::Accepted,
+            Some(Approval::Rejected) => AnswerStatus::Rejected,
+            Some(Approval::Pending) | None => return,
+        };
+        let known = |entry: &Entry| entry.saved_decision.as_ref().is_some_and(|saved| same(saved, decision.approval, Some(at)));
+        if self.entries.iter().any(known) {
+            return;
+        }
+        self.insert(Entry {
+            attempt: None,
+            actor: None,
+            created_at: at,
+            answer: Answer { status, reason_code: None, reason: None },
+            receipt: Receipt::new(AnswerDelivery::NotSent),
+            saved_decision: Some(decision),
+            resolution: None,
+        });
+    }
+
     /// The list tells neither who decided nor why. Both stay with the decision they were saved for.
     pub fn tell(&mut self, told: ListedDecision) {
-        let known = &mut self.decision;
-        let same = known.approval == told.approval && known.approval_at.zip(told.approval_at)
-            .is_none_or(|(known, told)| known.duration_since(told).abs() < SignedDuration::from_secs(1));
-        if !same {
-            *known = Decision { approval: told.approval, approval_at: told.approval_at, ..Default::default() };
-        } else if known.approval_at.is_none() {
-            known.approval_at = told.approval_at;
+        let listed = Decision { approval: told.approval, approval_at: told.approval_at, ..Default::default() };
+        if self.kept.is_some() {
+            // Of two decisions the newer one counts. `checkpoint` keeps the same rule for the row in the list.
+            let newer = match told.approval {
+                // The row of a document without its content waits for ever.
+                Some(Approval::Pending) => !told.content_deleted,
+                Some(Approval::Approved | Approval::Rejected) => told.approval_at > self.decision.approval_at,
+                None => false,
+            };
+            if !newer {
+                if let Some(at) = told.approval_at {
+                    self.remember(listed, at);
+                }
+                return;
+            }
+            self.kept = None;
+        }
+        if !same(&self.decision, told.approval, told.approval_at) {
+            self.decision = listed;
+        } else if self.decision.approval_at.is_none() {
+            self.decision.approval_at = told.approval_at;
         }
     }
 
     pub fn can_decide(&self) -> bool {
-        self.decision.approval.is_some()
-            && self.pending_decision.is_none()
-            && self.unresolved().is_none()
+        self.decision.approval.is_some() && self.can_keep()
+    }
+
+    pub fn can_keep(&self) -> bool {
+        self.pending_decision.is_none() && self.unresolved().is_none()
+    }
+
+    /// A decision the postman can not take. Nothing is sent.
+    pub fn keep(&mut self, actor: Uuid, name: String, answer: Answer, note: Option<String>) {
+        let attempt = self.reserve(actor, answer);
+        self.decide(attempt, name, note);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.receipt = Receipt::new(AnswerDelivery::NotFound);
+        }
+    }
+
+    /// Accepting or rejecting is a decision too, and here it counts alone,
+    /// whatever becomes of the message.
+    pub fn decide(&mut self, attempt: Uuid, name: String, note: Option<String>) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.attempt == Some(attempt)) else { return };
+        let approval = match entry.answer.status {
+            AnswerStatus::Accepted => Approval::Approved,
+            AnswerStatus::Rejected => Approval::Rejected,
+            _ => return,
+        };
+        self.decision = Decision {
+            approval: Some(approval), approval_at: Some(entry.created_at), approval_by: Some(name), approval_note: note,
+        };
+        entry.saved_decision = Some(self.decision.clone());
+        self.kept = Some(attempt);
     }
 
     pub fn allows(&self, next: AnswerStatus) -> bool {
@@ -99,6 +179,11 @@ impl Journal {
 
     fn newest(&self, delivery: AnswerDelivery) -> Option<&Entry> {
         self.entries.iter().rev().find(|entry| entry.attempt.is_some() && entry.receipt.delivery == delivery)
+    }
+
+    /// The postman did not have the document for a decision or a message of ours.
+    pub fn not_found(&self) -> bool {
+        self.newest(AnswerDelivery::NotFound).is_some()
     }
 
     fn open_attempt(&self) -> Option<&Entry> {
@@ -164,7 +249,7 @@ impl Journal {
             return false;
         };
         if let Some(decision) = outcome.decision {
-            if self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
+            if self.kept.take().is_some() || self.decision.approval_at <= decision.approval_at || decision.approval_at.is_none() {
                 self.decision = decision.clone();
             }
             entry.saved_decision = Some(decision);
@@ -181,6 +266,19 @@ impl Journal {
                 entry.answer.status == AnswerStatus::Rejected
                     && (entry.communicated() || entry.receipt.delivery == AnswerDelivery::Queued)
             })
+            || self.decided_here().is_some_and(|entry| entry.answer.status == AnswerStatus::Rejected)
+    }
+
+    /// An account without approvals has no other record of a decision than the
+    /// answer to the supplier. One the supplier can not get still counts here,
+    /// with its person and time. Nobody else knows it, so the newest one holds.
+    fn decided_here(&self) -> Option<&Entry> {
+        use AnswerDelivery::{NotPeppol, NotSupported, Queued};
+        if self.decision.approval.is_some() {
+            return None;
+        }
+        self.entries.iter().rev()
+            .find(|entry| entry.communicated() || matches!(entry.receipt.delivery, Queued | NotSupported | NotPeppol))
     }
 }
 

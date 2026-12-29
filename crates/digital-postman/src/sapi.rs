@@ -612,6 +612,7 @@ impl<'a> Sapi<'a> {
                 warnings: None,
                 id,
                 approval: None,
+                approval_at: None,
                 received_at: None,
                 updated_at: None,
             });

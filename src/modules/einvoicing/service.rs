@@ -975,6 +975,10 @@ pub(crate) async fn receive_documents(
     let received = postman::inbox::receive(
         db, indexer, writer, profile, schema_id, &channel, postman::inbox::Fetch::Everything,
     ).await;
+    // Copying their files is work of its own. The receive neither waits for it nor learns how it ended.
+    if received.as_ref().is_ok_and(|received| received.received_count > 0) {
+        super::received_files::background::wake();
+    }
     // Only a durable feed is also read by itself, so only there somebody has
     // to learn later that nothing arrives any more.
     if !channel.protocol.postman().capabilities().durable_cursor {
@@ -1004,19 +1008,7 @@ pub(crate) async fn receive_documents(
     Ok(response)
 }
 
-/// Documents in a page unless the request asks for fewer; never more than
-/// the maximum.
-const RECEIVED_PAGE: i64 = 50;
-const RECEIVED_PAGE_MAX: i64 = 200;
-
-fn received_page_size(page_size: i32) -> i64 {
-    match i64::from(page_size) {
-        size if size <= 0 => RECEIVED_PAGE,
-        size => size.min(RECEIVED_PAGE_MAX),
-    }
-}
-
-async fn history(
+pub(super) async fn history(
     connection: &mut PgConnection,
     schema: i64,
     name: &str,
@@ -1028,35 +1020,13 @@ async fn history(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let limit = received_page_size(request.page_size);
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    let scope = history(&mut tx, schema_id, &request.channel).await?;
-    let before = (request.before_id > 0).then_some(request.before_id);
-    let problem = match before {
-        None => Work::Receiving.standing(&mut tx, schema_id, &scope).await?,
-        Some(_) => None,
-    };
-    let mut documents = storage::received_page(&mut tx, scope, before, limit + 1).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    let next_before_id = if documents.len() as i64 > limit {
-        documents.truncate(limit as usize);
-        documents
-            .last()
-            .map(|document| document.id)
-            .unwrap_or_default()
-    } else {
-        0
-    };
-    Ok(api::ListReceivedDocumentsResponse {
-        documents,
-        next_before_id,
-        problem,
-    })
+    let reader = super::received_list::Reader { role: crate::auth::rbac::SUPERADMIN, timezone: "UTC" };
+    super::received_list::page(db, &reader, request).await
 }
 
 /// Use the original submission even when there is no archive entry (e.g. sandbox).

@@ -124,11 +124,13 @@ impl Ipostar<'_> {
             id: NonZeroU64,
             #[serde(default, deserialize_with = "crate::http::told_enum_string")]
             approval: Option<Option<Approval>>,
+            approval_at: Option<Value>,
             received_at: Option<Timestamp>,
             updated_at: Timestamp,
             warnings: Option<Value>,
             read: Option<Value>,
             downloaded: Option<Value>,
+            content_deleted: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -144,7 +146,14 @@ impl Ipostar<'_> {
             .into_iter()
             .map(|JsonObject(document)| InboxItem {
                 id: document.id.to_string(),
-                approval: document.approval,
+                // Only the row is left of a document without its content. That it waits, or that
+                // it is outside the approvals, takes back nothing known before.
+                approval: document.approval.filter(|approval| {
+                    matches!(approval, Some(Approval::Approved | Approval::Rejected))
+                        || document.content_deleted.as_ref().and_then(Value::as_bool) != Some(true)
+                }),
+                // An unreadable time is as good as none and must not stop the receive.
+                approval_at: document.approval_at.as_ref().and_then(Value::as_str).and_then(|at| at.parse().ok()),
                 download_state: crate::DownloadState {
                     read: document.read.and_then(|v| v.as_bool()),
                     downloaded: document.downloaded.and_then(|v| v.as_bool()),
@@ -186,7 +195,8 @@ impl Ipostar<'_> {
     }
 
     pub(crate) async fn received_envelope(&self, id: &str) -> Result<String, Failure> {
-        let url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        let mut url = self.url(&["inbox", provider_id(id)?, "sbd"]);
+        url.query_pairs_mut().append_pair("silentDownload", "true");
         Ok(self.request(url, Request::Xml).await?.body)
     }
 
