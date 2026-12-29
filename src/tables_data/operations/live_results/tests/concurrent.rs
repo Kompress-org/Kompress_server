@@ -23,7 +23,7 @@ async fn an_update_that_waits_too_long_says_so(
 ) {
     let limited = connection.options([("lock_timeout", "300ms")]);
     let f = Fixture::new(options.connect_with(limited).await.unwrap()).await;
-    f.define("item", vec![column("amount", "integer")]).await;
+    f.define("item", vec![column("amount", "int")]).await;
     let id = f.insert("item", vec![("amount", int(1))]).await;
     let source = table_source::load(f.pool.pool(), f.ids("item").await.1).await.unwrap();
     let mut rebuild = f.pool.begin().await.unwrap();
