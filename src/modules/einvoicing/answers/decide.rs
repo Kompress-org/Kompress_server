@@ -351,9 +351,12 @@ pub(in crate::modules::einvoicing) async fn tell(
             }
             None => {
                 // Somebody can have decided there at the same time.
-                invoice.refresh(db, profile, provider, sandbox).await?;
+                let state = invoice.refresh(db, profile, provider, sandbox).await?;
                 if !untold(&invoice.journal) {
                     return Ok(Told::Done);
+                }
+                if state == State::NotFound {
+                    return Ok(Told::Refused(crate::i18n::text("server-checklist-gone")));
                 }
                 // The code is of no use for the person, but for support.
                 tracing::warn!(

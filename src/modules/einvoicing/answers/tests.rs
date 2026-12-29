@@ -1670,3 +1670,24 @@ async fn the_answer_to_an_earlier_decision_finds_the_later_one_in_the_list_too(p
     list().await;
     assert_eq!(counted(&db).await, (0, 1, Rejected));
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_document_that_waits_there_again_never_takes_our_decision_back(pool: PgPool) {
+    use api::ProviderApproval::Approved;
+    let (db, actor, input) = fixture(&pool).await;
+    let request = api::DecideReceivedInvoiceRequest { decision: Approved.into(), ..Default::default() };
+    let mut tx = db.begin().await.unwrap();
+    let saved = decide::save(&mut tx, input.id, actor, decide::Decision::read(&request).unwrap()).await.unwrap();
+    tx.commit().await.unwrap();
+    // The postman took it, and nothing is left to tell.
+    let mut invoice = Invoice::load(&db, &input).await.unwrap();
+    invoice.taken(&db, saved.entry.unwrap(), approved_at("2026-12-02T10:00:00Z".parse().unwrap())).await.unwrap();
+    assert!(invoice.journal.kept.is_none());
+    for approval in [Some(Approval::Pending), None] {
+        look(&db, approval, None, "2099-01-01T10:00:00Z").await;
+        assert_eq!(counted(&db).await, (1, 0, Approved));
+    }
+    let view = IPOSTAR_TRANSPORT.scope(reply, open(&db, &input, true, None)).await.unwrap();
+    assert_eq!(view.decision.unwrap().decided_by, "xml-test");
+    assert_eq!(counted(&db).await, (1, 0, Approved));
+}

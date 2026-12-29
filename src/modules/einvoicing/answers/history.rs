@@ -135,6 +135,12 @@ impl Journal {
             }
             self.kept = None;
         }
+        // The postman was told ours. That it waits there again, or takes no
+        // decisions any more, is none.
+        let decided = matches!(told.approval, Some(Approval::Approved | Approval::Rejected));
+        if !decided && self.own().is_some_and(|entry| entry.decision_only) {
+            return;
+        }
         if !same(&self.decision, told.approval, told.approval_at) {
             self.confirm(listed);
         } else if self.decision.approval_at.is_none() {
