@@ -238,7 +238,7 @@ impl Journal {
     /// The accounts confirmed with the present decision. One made elsewhere has
     /// none, because nobody could confirm them there.
     pub fn verified_ibans(&self) -> &[String] {
-        self.own().map_or(&[], |entry| &entry.verified_ibans)
+        self.own().map_or(&[][..], |entry| entry.verified_ibans.as_slice())
     }
 
     /// The person of this entry confirmed these accounts.

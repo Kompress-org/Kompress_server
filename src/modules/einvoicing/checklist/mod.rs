@@ -289,7 +289,7 @@ impl Shown<'_> {
             .and_then(|known| known.get(&item.row));
         let differences = held.iter().flat_map(|held| {
             let different = held.different.iter();
-            different.map(|in_tables| difference(held, *in_tables))
+            different.map(move |in_tables| difference(held, *in_tables))
         });
         let doubt = self.refused.get(&item.row).filter(|_| !item.done());
         let doubt =

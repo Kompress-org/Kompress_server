@@ -406,7 +406,7 @@ impl Look<'_> {
             let same = edit
                 .values
                 .iter()
-                .filter(|(column, value)| columns.contains(column) && !value.is_empty())
+                .filter(|(column, value)| columns.contains(*column) && !value.is_empty())
                 .map(|(column, value)| (*column, value.clone()))
                 .collect();
             if !usable(&same) {
