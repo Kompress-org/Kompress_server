@@ -186,7 +186,11 @@ pub(crate) async fn store_table_script(
             &[("detail0", format!("{}", error))],
         )
     })?;
-    validate_script_before_storage(&request.script)?;
+    // The check builds a script engine. On this thread it would hold up every other request.
+    let script = request.script.clone();
+    tokio::task::spawn_blocking(move || validate_script_before_storage(&script))
+        .await
+        .map_err(crate::error::internal)??;
 
     // Validate the target column and get its type (includes prohibited type check)
     let column_type = validate_target_column(

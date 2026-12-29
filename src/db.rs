@@ -19,6 +19,17 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 const RESERVED_DATABASES: [&str; 3] = ["postgres", "template0", "template1"];
 
+/// One page of the desktop sends about ten requests at once. The rest is for
+/// other people and for saves that wait for each other.
+const DEFAULT_MAX_CONNECTIONS: u32 = 20;
+/// For work that nobody waits for, see [`background_pool`].
+const BACKGROUND_CONNECTIONS: u32 = 4;
+/// How long a statement waits for somebody else's change. Then the person is
+/// told to try again, see `error::internal`.
+const LOCK_WAIT: &str = "5s";
+/// Longer than [`LOCK_WAIT`], so a request behind waiting ones still gets its turn.
+pub(crate) const CONNECTION_WAIT: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DatabaseMode {
     Embedded,
@@ -121,6 +132,7 @@ impl DatabaseConfig {
             .username(&self.username)
             .password(&self.password)
             .database(&self.database_name)
+            .options([("lock_timeout", LOCK_WAIT)])
     }
 
     pub fn for_database(&self, database_name: String) -> Self {
@@ -251,9 +263,19 @@ pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error>
     );
     PgPoolOptions::new()
         .max_connections(config.max_connections)
-        .acquire_timeout(Duration::from_secs(3))
+        .acquire_timeout(CONNECTION_WAIT)
         .connect_with(config.connect_options())
         .await
+}
+
+/// Separate connections for work that nobody waits for, such as the search
+/// index, following invoices and downloads. It can never take the connections of
+/// a person, and it goes on when those are all in use.
+pub(crate) fn background_pool(config: &DatabaseConfig) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(BACKGROUND_CONNECTIONS)
+        .acquire_timeout(CONNECTION_WAIT)
+        .connect_lazy_with(config.connect_options())
 }
 
 pub async fn check_connection(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -262,7 +284,7 @@ pub async fn check_connection(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 fn max_connections() -> Result<u32, String> {
-    parse_env("RUST_DB_MAX_CONNECTIONS", Some(5))
+    parse_env("RUST_DB_MAX_CONNECTIONS", Some(DEFAULT_MAX_CONNECTIONS))
 }
 
 fn parse_env<T>(name: &str, default: Option<T>) -> Result<T, String>
@@ -420,6 +442,53 @@ mod tests {
     #[test]
     fn release_binary_contains_migrations() {
         assert!(MIGRATOR.iter().next().is_some());
+    }
+
+    async fn test_config(pool: &PgPool, max_connections: u32) -> DatabaseConfig {
+        let url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+        DatabaseConfig {
+            username: url.username().into(),
+            password: url.password().unwrap_or_default().into(),
+            host: url.host_str().unwrap().into(),
+            port: url.port().unwrap_or(5432),
+            database_name: sqlx::query_scalar("SELECT current_database()").fetch_one(pool).await.unwrap(),
+            max_connections,
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn waiting_for_somebody_elses_change_ends_with_a_clear_message(pool: PgPool) {
+        let served = create_pool(&test_config(&pool, 2).await).await.unwrap();
+        let change = "SELECT pg_advisory_xact_lock(1)";
+        let mut first = served.begin().await.unwrap();
+        sqlx::query(change).execute(&mut *first).await.unwrap();
+        let mut second = served.begin().await.unwrap();
+        let limit: String = sqlx::query_scalar("SHOW lock_timeout").fetch_one(&mut *second).await.unwrap();
+        assert_eq!(limit, "5s");
+        sqlx::query("SET LOCAL lock_timeout = '50ms'").execute(&mut *second).await.unwrap();
+        let refused = crate::error::database(sqlx::query(change).execute(&mut *second).await.unwrap_err());
+        assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
+        assert!(refused.message().starts_with("Another change"), "{}", refused.message());
+        drop((first, second));
+        served.close().await;
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn background_work_and_people_do_not_take_each_others_connections(pool: PgPool) {
+        let config = test_config(&pool, 1).await;
+        let (served, background) = (create_pool(&config).await.unwrap(), background_pool(&config));
+        let person = served.acquire().await.unwrap();
+        check_connection(&background).await.unwrap();
+        let mut jobs = Vec::new();
+        for _ in 0..BACKGROUND_CONNECTIONS {
+            jobs.push(background.acquire().await.unwrap());
+        }
+        assert!(background.try_acquire().is_none());
+        drop(person);
+        check_connection(&served).await.unwrap();
+        drop(jobs);
+        served.close().await;
+        background.close().await;
     }
 
     #[test]

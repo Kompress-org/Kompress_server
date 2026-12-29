@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::proto::kompress::eshop as api;
-use sqlx::postgres::PgListener;
+use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{
     sync::{broadcast, mpsc},
     time::{Instant, sleep, sleep_until},
@@ -92,9 +92,13 @@ async fn sweep(db: &DatabaseContext) -> Result<Vec<i64>, sqlx::Error> {
 /// Forward commit notices to the sender. A dropped connection is reopened, and
 /// everything is swept once so notices sent meanwhile are not lost.
 async fn listen(db: DatabaseContext, worker: Arc<SyncWorker>) {
+    // LISTEN holds a connection for its lifetime, so it stays out of the application pool.
+    let connections = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with((*db.connect_options()).clone());
     loop {
         let result = async {
-            let mut listener = PgListener::connect_with(db.pool()).await?;
+            let mut listener = PgListener::connect_with(&connections).await?;
             listener.listen(CHANNEL).await?;
             for schema in sweep(&db).await? {
                 worker.wake(schema);
@@ -166,7 +170,7 @@ async fn run(
                         }
                     }
                 }
-                Err((profile, error)) if error.code() == tonic::Code::Unavailable => {
+                Err((profile, error)) if sync::passes(&error) => {
                     let pending = pending(&db, schema).await;
                     if let Some(pause) = RETRY_AFTER.get(attempts) {
                         due.insert(schema, (attempts + 1, Instant::now() + *pause));

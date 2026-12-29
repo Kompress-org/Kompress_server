@@ -23,18 +23,38 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
+/// The shop does not answer, or somebody else is saving the same data for long.
+/// Nothing is wrong with the row, so it stays marked and is sent later.
+pub(super) fn passes(error: &Status) -> bool {
+    matches!(error.code(), tonic::Code::Unavailable | tonic::Code::DeadlineExceeded)
+}
+
+/// Exchanges that run or wait for a running one. Any more wait without a connection.
+static EXCHANGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+pub(super) struct Exchange {
+    _lock: sqlx::PgConnection,
+    _permit: tokio::sync::SemaphorePermit<'static>,
+}
+
 /// Serialize exchanges per profile. Waits for a running exchange to finish.
+/// The lock lasts as long as its connection. That one is not from the pool,
+/// because an exchange waits for the shop and saves through the pool meanwhile.
 pub(super) async fn lock(
     db: &DatabaseContext,
     schema: i64,
-) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, Status> {
-    let mut lock = db.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('eshop_exchange', $1))")
-        .bind(schema)
-        .execute(&mut *lock)
+) -> Result<Exchange, Status> {
+    let permit = EXCHANGES.acquire().await.map_err(crate::error::internal)?;
+    let options = (*db.connect_options()).clone().options([("lock_timeout", "0")]);
+    let mut lock = sqlx::ConnectOptions::connect(&options)
         .await
         .map_err(crate::error::internal)?;
-    Ok(lock)
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('eshop_exchange', $1))")
+        .bind(schema)
+        .execute(&mut lock)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(Exchange { _lock: lock, _permit: permit })
 }
 
 /// `None` is the background sender: it acts for whoever saved the row, whose
@@ -743,7 +763,7 @@ pub(super) async fn flush(
             {
                 Ok(true) => report.sent += 1,
                 Ok(false) => {}
-                Err(error) if error.code() == tonic::Code::Unavailable => return Err(error),
+                Err(error) if passes(&error) => return Err(error),
                 Err(error) => {
                     report.attention += 1;
                     let state = if error.code() == tonic::Code::Aborted {
@@ -1158,7 +1178,48 @@ async fn absorb(
                 .execute(db)
                 .await
                 .map_err(crate::error::internal)?;
+            if passes(&error) {
+                return Err(error);
+            }
             Err(Status::aborted(error.message().to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::time::Duration;
+
+    /// An exchange saves through the pool while it holds the lock, so the lock
+    /// must not take a connection from there.
+    #[sqlx::test(migrations = false)]
+    async fn an_exchange_leaves_the_pool_to_its_saves(options: PgPoolOptions, connection: PgConnectOptions) {
+        let pool = options.max_connections(1).connect_with(connection).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let exchange = lock(&db, 1).await.unwrap();
+        assert!(db.pool().try_acquire().is_some());
+        assert!(tokio::time::timeout(Duration::from_millis(300), lock(&db, 1)).await.is_err());
+        drop(exchange);
+        lock(&db, 1).await.unwrap();
+    }
+
+    /// Everybody who opens a table of the shop asks for the lock.
+    #[sqlx::test(migrations = false)]
+    async fn waiting_for_an_exchange_does_not_fill_the_database(pool: sqlx::PgPool) {
+        let db = DatabaseContext::uncached(pool);
+        let _exchange = lock(&db, 1).await.unwrap();
+        let waiting = futures::future::join_all((0..12).map(|_| lock(&db, 1)));
+        let counted = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
+                .fetch_one(db.pool()).await.unwrap()
+        };
+        tokio::select! {
+            _ = waiting => panic!("the running exchange was not waited for"),
+            count = counted => assert!(count <= 3, "{count}"),
         }
     }
 }

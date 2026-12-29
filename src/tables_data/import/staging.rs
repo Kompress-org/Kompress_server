@@ -201,7 +201,7 @@ pub(crate) async fn stage(
         &mut *transaction, resolved.table_definition_id,
     ).await?;
     let staged_link_matches = super::link_matching::StagedLinkMatches::prepare(
-        pool,
+        &mut *transaction,
         resolved.table_definition_id,
         &column_names,
         &rows,

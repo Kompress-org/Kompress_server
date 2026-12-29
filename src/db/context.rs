@@ -32,6 +32,11 @@ impl DatabaseContext {
         }
     }
 
+    /// The same context on other connections, see [`background_pool`](super::background_pool).
+    pub(crate) fn on(&self, pool: PgPool) -> Self {
+        Self { pool, ..self.clone() }
+    }
+
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }

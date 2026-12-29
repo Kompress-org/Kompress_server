@@ -46,6 +46,13 @@ Every transaction that changes plan metadata must:
 2. Perform the transaction's metadata and physical schema changes.
 3. Commit with `schema_change.commit(tx)` instead of `tx.commit()`.
 
+A setup of many tables, such as a blueprint import or a profile copy, can take a
+minute. It calls `begin_setup(&pool)` instead, so rows stay readable, and
+`setup.finish()` before the commit, which excludes the readers for at most the
+commit. Reads that also save rows call `read_before_save(&pool)` instead of
+`read(&pool)`. They wait for a running setup before they take the schema gate or
+a database connection.
+
 The write guard excludes plan readers. Commit clears all entries, including
 plans referencing renamed or otherwise changed target tables. Since old reads
 and builders have already finished, they cannot repopulate stale entries.

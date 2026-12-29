@@ -2317,6 +2317,34 @@ async fn carry_forward_posts_counter_rules_and_one_shared_entry() {
     assert!(journals.iter().all(|(debit, credit, closed, date)| debit == credit && *closed && *date == Date::new(2027, 1, 1).unwrap()));
 }
 
+/// A long import into the next year holds the balances the openings are added to.
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_that_waits_too_long_refuses_the_close() {
+    let f = PostingFixture::new().await;
+    f.rules().await;
+    let account = account_id(&f.pool, &f.profile, "311").await;
+    let mut import = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("{}\u{1f}accounts:{account}", f.profile)).execute(&mut *import).await.unwrap();
+    let options = (*f.pool.connect_options()).clone().options([("lock_timeout", "300ms")]);
+    let limited = DatabaseContext::uncached(
+        sqlx::postgres::PgPoolOptions::new().max_connections(2).connect_with(options).await.unwrap(),
+    );
+    let error = close_accounting_period(&limited, CloseAccountingPeriodRequest {
+        period_id: f.source, revaluation_preview: String::new(),
+    }, f.actor).await.unwrap_err();
+    assert_eq!(error.code(), Code::DeadlineExceeded, "{}", error.message());
+    let open: bool = sqlx::query_scalar("SELECT status = 'open' FROM periods WHERE id = $1")
+        .bind(f.source).fetch_one(&f.pool).await.unwrap();
+    assert!(open);
+    assert!(f.postings().await.is_empty());
+    limited.pool().close().await;
+    import.rollback().await.unwrap();
+    f.close().await;
+    assert_eq!(f.postings().await.len(), 3);
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn carry_forward_reopen_reverses_and_reclose_posts_once() {

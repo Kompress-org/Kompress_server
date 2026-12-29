@@ -1300,7 +1300,10 @@ pub(super) async fn settle_submission(
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
     }
     if status == DeliveryStatus::Accepted {
-        super::printed::after_acceptance(db, id).await;
+        // Until it is archived, `retry_pending` tries both again.
+        if !super::printed::after_acceptance(db, id).await {
+            return None;
+        }
         return super::archive::archive_accepted(db, profile, id, actor).await;
     }
     None

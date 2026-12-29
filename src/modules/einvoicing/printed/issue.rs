@@ -367,11 +367,12 @@ pub(in crate::modules::einvoicing) async fn remember(
 }
 
 /// The postman already has the invoice, so a missing PDF is only reported. A
-/// person can issue it from the delivery.
-pub(in crate::modules::einvoicing) async fn after_acceptance(db: &DatabaseContext, delivery: i64) {
-    if let Err(error) = write_transaction::retry(|| issue_accepted(db, delivery)).await {
-        tracing::warn!(delivery, code = ?error.code(), message = error.message(), "Accepted invoice awaits its PDF");
-    }
+/// person can issue it from the delivery. False after a wait that took too long,
+/// because then the same can succeed later.
+pub(in crate::modules::einvoicing) async fn after_acceptance(db: &DatabaseContext, delivery: i64) -> bool {
+    let Err(error) = write_transaction::retry(|| issue_accepted(db, delivery)).await else { return true };
+    tracing::warn!(delivery, code = ?error.code(), message = error.message(), "Accepted invoice awaits its PDF");
+    error.code() != Code::DeadlineExceeded
 }
 
 async fn issue_accepted(db: &DatabaseContext, delivery: i64) -> Result<(), Status> {

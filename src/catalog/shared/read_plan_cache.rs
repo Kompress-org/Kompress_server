@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tonic::Status;
 
@@ -110,6 +110,11 @@ impl<T> PlanCache<T> {
 }
 
 pub(crate) struct DatabaseReadPlans {
+    /// A setup of many tables has this alone for all of its work. Whoever else
+    /// changes tables, or waits for the module selection with the gate in hand,
+    /// shares it and takes it before the gate. So they wait for a setup without
+    /// stopping the readers, and never hold what the setup needs at its end.
+    setups: Arc<RwLock<()>>,
     gate: Arc<RwLock<()>>,
     plans: PlanCache<TableReadPlan>,
     enabled: AtomicBool,
@@ -118,6 +123,7 @@ pub(crate) struct DatabaseReadPlans {
 impl DatabaseReadPlans {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
+            setups: Arc::new(RwLock::new(())),
             gate: Arc::new(RwLock::new(())),
             plans: PlanCache::new(READ_PLAN_CAPACITY),
             enabled: AtomicBool::new(enabled),
@@ -128,6 +134,7 @@ impl DatabaseReadPlans {
 pub(crate) struct ReadPlans {
     cache: Arc<DatabaseReadPlans>,
     _guard: OwnedRwLockReadGuard<()>,
+    _setups: Option<OwnedRwLockReadGuard<()>>,
 }
 
 pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
@@ -136,6 +143,17 @@ pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
     ReadPlans {
         cache,
         _guard: guard,
+        _setups: None,
+    }
+}
+
+/// [`read`] for work that also saves rows, or runs in the same transaction as a
+/// save. That one waits for the module selection, so it lets a setup finish first.
+pub(crate) async fn read_before_save(database: &DatabaseContext) -> ReadPlans {
+    let setups = database.read_plans.setups.clone().read_owned().await;
+    ReadPlans {
+        _setups: Some(setups),
+        ..read(database).await
     }
 }
 
@@ -156,19 +174,57 @@ impl ReadPlans {
 pub(crate) struct SchemaChange {
     cache: Arc<DatabaseReadPlans>,
     _guard: OwnedRwLockWriteGuard<()>,
+    _setups: OwnedRwLockReadGuard<()>,
     uncertain_commit: bool,
 }
 
 /// Acquire before beginning the SQL transaction, never while holding a database
 /// connection or a row-read guard. The gate covers resolution, plan construction
 /// and row queries, so an old in-flight builder cannot republish after a change.
+/// It waits for a running [`Setup`] before it stops the readers.
 pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaChange {
     let cache = database.read_plans.clone();
+    let setups = cache.setups.clone().read_owned().await;
     let guard = cache.gate.clone().write_owned().await;
     SchemaChange {
         cache,
         _guard: guard,
+        _setups: setups,
         uncertain_commit: false,
+    }
+}
+
+/// How long the end of a setup waits for those who read rows. A reader can wait
+/// for a table the setup has changed. It gives up first where waiting for a lock
+/// has a limit, see `db::LOCK_WAIT`. Anywhere else the setup has to.
+const READERS_WAIT: Duration = Duration::from_secs(30);
+
+/// Work that creates many tables and can take a minute. Rows stay readable until
+/// [`Setup::finish`]. Acquire before beginning the SQL transaction, like
+/// [`begin_schema_change`].
+pub(crate) struct Setup {
+    cache: Arc<DatabaseReadPlans>,
+    alone: OwnedRwLockWriteGuard<()>,
+}
+
+pub(crate) async fn begin_setup(database: &DatabaseContext) -> Setup {
+    let cache = database.read_plans.clone();
+    let alone = cache.setups.clone().write_owned().await;
+    Setup { cache, alone }
+}
+
+impl Setup {
+    /// Stops the readers for the commit.
+    pub(crate) async fn finish(self) -> Result<SchemaChange, Status> {
+        let guard = tokio::time::timeout(READERS_WAIT, self.cache.gate.clone().write_owned())
+            .await
+            .map_err(|_| crate::error::change_running("a setup waited too long for readers"))?;
+        Ok(SchemaChange {
+            cache: self.cache,
+            _guard: guard,
+            _setups: self.alone.downgrade(),
+            uncertain_commit: false,
+        })
     }
 }
 
@@ -317,6 +373,42 @@ mod tests {
         assert!(cache.gate.try_read().is_err());
         drop(writer);
         assert!(cache.gate.try_read().is_ok());
+    }
+
+    #[tokio::test]
+    async fn read_plan_cache_readers_pass_a_setup_and_whoever_waits_for_it() {
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
+        let setup = begin_setup(&pool).await;
+        let mut change = Box::pin(begin_schema_change(&pool));
+        let mut save = Box::pin(read_before_save(&pool));
+        let mut second = Box::pin(begin_setup(&pool));
+        assert!(matches!(futures::poll!(&mut change), Poll::Pending));
+        assert!(matches!(futures::poll!(&mut save), Poll::Pending));
+        assert!(matches!(futures::poll!(&mut second), Poll::Pending));
+        let mut reader = Box::pin(read(&pool));
+        assert!(matches!(futures::poll!(&mut reader), Poll::Ready(_)));
+        drop(reader);
+
+        let commit = setup.finish().await.unwrap();
+        assert!(pool.read_plans.gate.try_read().is_err());
+        drop(commit);
+        drop(change.await);
+        drop(save.await);
+        drop(second.await);
+        assert!(pool.read_plans.gate.try_write().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn read_plan_cache_a_setup_gives_up_when_a_reader_never_ends() {
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
+        let _reader = read(&pool).await;
+        let refused = begin_setup(&pool).await.finish().await.err().unwrap();
+        assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
+        assert!(pool.read_plans.setups.try_write().is_ok());
     }
 
     #[tokio::test]
