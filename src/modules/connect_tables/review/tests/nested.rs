@@ -408,6 +408,68 @@ async fn follow(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn child_lookup_follows_filters_projected_parent_moves_and_deletion(pool: PgPool) {
+    let (f, _) = fixture(pool).await;
+    crate::table_definition::post_table_definition(
+        &f.api.db,
+        td::PostTableDefinitionRequest {
+            profile_name: "global".into(), global: true, table_name: "review_picks".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Code".into(), field_type: "text".into(), ..Default::default() },
+                td::ColumnDefinition { name: "Role".into(), field_type: "text".into(), ..Default::default() },
+                td::ColumnDefinition { name: "Line".into(), field_type: "link(review_lines)".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Document".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Line".into(), source_column: "Document".into(), ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let saved = save(&f, serde_json::from_value(json!({
+        "name": "pick", "profile": YEAR, "source": {"name": "review_documents", "global": true}, "follow": true,
+        "groups": [{"key": "header", "main": "entry", "targets": [{
+            "key": "entry", "table": {"name": "review_entries"}, "can_create": true,
+            "pairs": [
+                {"column": {"name": "Code"}, "value": {"kind": {"First": {"values": [
+                    {"kind": {"Child": {
+                        "via": {"table": {"name": "review_picks", "global": true}, "name": "Document"},
+                        "column": {"name": "Code"},
+                        "find": [{"pairs": [{"column": {"name": "Role"}, "value": {"kind": {"Fixed": {"kind": {"Text": "main"}}}}}]}]
+                    }}},
+                    {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Tax"}}}
+                ]}}}},
+                {"column": {"name": "Type"}, "value": {"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": "Type"}}}}
+            ]
+        }]}]
+    })).unwrap()).await.unwrap();
+    let first = f.invoice("380", "A").await;
+    let second = f.invoice("381", "B").await;
+    let line = first.answers[0].source_row;
+    let expect = async |a: &str, b: &str| {
+        let rows = entries(&f, &saved.groups[0].targets[0]).await;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains(&(text(a), text("380"))));
+        assert!(rows.contains(&(text(b), text("381"))));
+    };
+    let pick = f.insert("global", "review_picks", &[
+        ("Code", text("one")), ("Role", text("main")), ("Line", link(line)),
+    ]).await;
+    expect("one", "123").await;
+    edit(&f, "review_picks", pick, "Role", text("other")).await;
+    expect("123", "123").await;
+    edit(&f, "review_picks", pick, "Role", text("main")).await;
+    edit(&f, "review_lines", line, "Document", link(second.source)).await;
+    expect("123", "one").await;
+    super::outgoing::delete(&f, "review_picks", pick).await.unwrap();
+    expect("123", "123").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn nested_lookup(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), lookup(pool))
         .await

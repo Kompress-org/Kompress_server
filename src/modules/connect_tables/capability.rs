@@ -147,6 +147,7 @@ impl Capability for ConnectTablesCapability {
                    WHERE g->>'each_of' IS NULL AND (
                        (g #>> '{each,table,id}')::bigint = t.table_id
                        OR EXISTS (SELECT 1 FROM jsonb_array_elements(g->'through') p WHERE (p #>> '{table,id}')::bigint = t.table_id)
+                       OR jsonb_path_exists(g, '$.targets[*].**.Child.via.table.id ? (@ == $table)', jsonb_build_object('table', t.table_id))
                    )
                ))",
         )

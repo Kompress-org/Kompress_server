@@ -233,13 +233,8 @@ impl Plan {
                     },
                     ..Default::default()
                 };
-                let mut empty = api::Answer::default();
-                if let Some(taken) = &mut plan.taken {
-                    plan.prior = prior_map.get(&(group.key.as_str(), source.id)).copied().cloned();
-                    let line = Line::read(group, &path, source)?;
-                    line.select(plan.prior.as_ref(), group, &mut empty);
-                    taken.rows.push(line);
-                }
+                let empty = api::Answer::default();
+                let mut selection = api::Answer::default();
                 let answer = answers
                     .remove(&(group.key.as_str(), source.id))
                     .unwrap_or(&empty);
@@ -257,7 +252,12 @@ impl Plan {
                     allow_fixed: true,
                     person_only: if packed.contains(&source.id) { suggested.clone() } else { BTreeSet::new() },
                 };
-                if plan.taken.is_some() {
+                if let Some(taken) = &mut plan.taken {
+                    plan.prior = prior_map.get(&(group.key.as_str(), source.id)).copied().cloned();
+                    let line = Line::read(group, &mut eval).await?;
+                    line.select(plan.prior.as_ref(), group, &mut selection);
+                    eval.answer = &selection;
+                    taken.rows.push(line);
                     plan.line(&mut eval, scope, group, &mut row, false).await?;
                     let line = plan.taken.as_mut().and_then(|t| t.rows.last_mut()).ok_or_else(invalid)?;
                     for t in &group.targets {

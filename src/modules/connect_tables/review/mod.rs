@@ -41,3 +41,12 @@ fn need<T>(value: &Option<T>) -> Result<&T> {
 fn link(id: i64) -> Cell {
     Cell::Link { id, version: None }
 }
+
+pub(super) fn child_lookups(def: &api::Connection) -> impl Iterator<Item = &api::Child> {
+    def.groups.iter().filter(|group| group.each_of.is_none())
+        .flat_map(plan::certain::values)
+        .filter_map(|value| match &value.kind {
+            Some(api::value::Kind::Child(child)) => Some(child),
+            _ => None,
+        })
+}

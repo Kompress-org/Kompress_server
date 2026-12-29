@@ -104,7 +104,7 @@ fn label(target: &api::Target) -> &str {
 }
 
 /// Every value the rows of this group are made with.
-fn values(group: &api::Group) -> Vec<&api::Value> {
+pub(in crate::modules::connect_tables::review) fn values(group: &api::Group) -> Vec<&api::Value> {
     let mut values = Vec::new();
     for target in &group.targets {
         let remembered = target.remember.iter().flat_map(|remember| &remember.keys);
@@ -143,6 +143,10 @@ fn nested(mut pending: Vec<&api::Value>) -> Vec<&api::Value> {
         pending.extend(pairs.filter_map(|pair| pair.value.as_ref()));
     }
     found
+}
+
+pub(in crate::modules::connect_tables::review) fn reads_child(value: &api::Value) -> bool {
+    nested(vec![value]).iter().any(|v| matches!(v.kind, Some(Kind::Child(_))))
 }
 
 /// The rows of other groups that the rows of this one are made with.
