@@ -178,7 +178,7 @@ pub(super) async fn document(db: &DatabaseContext, sent: &Document, id: i64, cas
         "Delivery location ID", "Delivery name", "Delivery street", "Delivery city", "Delivery postal code",
         "Delivery country", "Payee identifier", "Payee identifier scheme", "Payee name", "Payee registration ID",
         "Payee registration scheme", "Line total", "Discount total", "Charge total", "Tax exclusive total",
-        "Tax inclusive total", "Prepaid amount", "Rounding amount", "Payable amount", "Counted amount",
+        "Tax inclusive total", "Prepaid amount", "Rounding amount", "Payable amount",
         "Seller name", "Seller street", "Seller city", "Seller postal code", "Seller country",
         "Seller registration id", "Seller registration ID scheme", "Seller electronic address", "Seller electronic address scheme",
         "Seller legal information", "Seller contact", "Seller telephone", "Seller email",

@@ -19,8 +19,11 @@ and both electronic addresses before sending.
 
 **Status** follows locking and delivery. A refusal from a buyer can arrive after
 the invoice was sealed. Reading the invoice then shows the new status without
-changing the issued row. **Counted amount** gives credit notes a negative sign
-and counts a 384 as zero.
+changing the issued row.
+
+Both invoice tables keep **Tax inclusive total** and **Payable amount** as
+shown on the document. In Connected Tables, choose the amount to copy and
+how each document type affects your own records.
 
 If enabled, the [local validator](peppol_validation.md) checks Billing during **Check**.
 The digital postman validates Billing and Self-Billing during **Send**.

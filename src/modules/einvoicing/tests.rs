@@ -285,11 +285,16 @@ pub(super) mod database {
         assert_eq!(channels.len(), 1);
         assert!(channels[0].disabled);
         assert_eq!(channels[0].layouts.len(), 3);
-        let shared: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
-             WHERE s.name = 'global' AND t.table_name = 'einvoices' AND t.is_global)"
-        ).fetch_one(&pool).await.unwrap();
-        assert!(shared);
+        for table in ["einvoices", RECEIVED] {
+            let header = crate::catalog::shared::table_resolution::resolve_visible_table(&db, "global", table)
+                .await.unwrap();
+            assert!(header.is_global);
+            assert_eq!(header.schema_name, "global");
+            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                &db, header.table_definition_id, &[],
+            ).await.unwrap();
+            assert!(!columns.iter().any(|c| c.display_name == "Counted amount"), "{table}");
+        }
         let (names, allowed): (i64, Option<serde_json::Value>) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM column_option_value_aliases a WHERE a.column_id = c.id),
                     v.config->'allowed_values'
@@ -303,25 +308,9 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn counted_amount_signs_and_foreign_corrections(pool: sqlx::PgPool) {
+    async fn vat_currency_and_missing_rate_follow_the_preset(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;
-        for table in ["einvoices", "received_invoices"] {
-            for (kind, gross, counted) in [("380", "100", "100.00"), ("381", "20", "-20.00"), ("384", "100", "0.00")] {
-                let id = insert(&db, PROFILE, table, &[
-                    ("Number", kind), ("Type code", kind), ("Currency code", "EUR"),
-                    ("Seller country", "SK"), ("Tax inclusive total", gross),
-                ]).await;
-                assert_eq!(values(&db, PROFILE, table, id, &["Counted amount"]).await, [counted]);
-            }
-        }
-        for (code, expected) in [("81", "-24.00"), ("83", "-24.00"), ("532", "-24.00"), ("386", "0.00"), ("71", "0.00")] {
-            let id = insert(&db, PROFILE, RECEIVED, &[
-                ("Number", code), ("Type code", code), ("Currency code", "EUR"),
-                ("Seller country", "AT"), ("Tax inclusive total", "24"),
-            ]).await;
-            assert_eq!(values(&db, PROFILE, RECEIVED, id, &["Counted amount"]).await, [expected]);
-        }
         let invoice = insert(&db, PROFILE, "einvoices", &[("Number", "VAT-O"), ("Currency code", "EUR")]).await;
         assert!(try_type_over(&db, PROFILE, "einvoices", invoice, &[("VAT currency code", "CZK")]).await.is_err());
         for (category, expected) in [("O", "0.00"), ("S", "")] {
@@ -330,11 +319,6 @@ pub(super) mod database {
             ]).await;
             assert_eq!(values(&db, PROFILE, "einvoice_vat", vat, &["Tax amount"]).await, [expected]);
         }
-        let foreign = insert(&db, PROFILE, RECEIVED, &[
-            ("Number", "AT-384"), ("Type code", "384"), ("Currency code", "EUR"),
-            ("Seller country", "AT"), ("Tax inclusive total", "100"),
-        ]).await;
-        assert_eq!(values(&db, PROFILE, RECEIVED, foreign, &["Counted amount"]).await, [""]);
     }
 
     #[sqlx::test(migrations = false)]
@@ -3579,6 +3563,8 @@ pub(super) mod database {
         for (column, value) in [
             ("Number", "INV-7"),
             ("Currency code", "EUR"),
+            ("Tax inclusive total", "135.30"),
+            ("Payable amount", "131.00"),
             ("Seller name", "Seller s.r.o."),
             ("Seller address line 3", "Gate B"),
             ("Buyer vat id", "SK2020654321"),
@@ -3630,6 +3616,8 @@ pub(super) mod database {
         let ids = inserted(&credit_note);
         let header = row(RECEIVED, ids[RECEIVED][0]).await;
         assert_eq!(header["Type code"], "381");
+        assert_eq!(header["Tax inclusive total"], "12.30");
+        assert_eq!(header["Payable amount"], "12.30");
         assert_eq!(header["Due date"], "2027-02-20");
         let line = row("received_lines", ids["received_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
