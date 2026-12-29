@@ -1,0 +1,526 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "rok",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [
+      {
+        "name": "Stav podľa dátumov",
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "groups": [
+          {
+            "key": "dates",
+            "label": "Dátumy a číslo faktúry",
+            "main": "entry",
+            "targets": [
+              {
+                "key": "entry",
+                "label": "Fakturacia",
+                "table": {"name": "Fakturacia"},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}},
+                  {"column": {"name": "Datum"}, "value": {"kind": {"Ask": {"key": "day", "label": "Datum", "initial": {"kind": {"Today": {}}}}}}},
+                  {
+                    "column": {"name": "Datum_dodania"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_dodania"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "Datum_vystavenia"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_vystavenia"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "Datum_splatnosti"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_splatnosti"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "Datum_potvrdenia"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_potvrdenia"}}},
+                    "lock_empty": true
+                  },
+                  {
+                    "column": {"name": "C.Faktury"},
+                    "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}},
+                    "lock_empty": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "DPH zo Zákazky",
+        "source": {"name": "Tovar"},
+        "follow": true,
+        "conditions": [],
+        "groups": [
+          {
+            "key": "vat",
+            "label": "DPH",
+            "main": "vat_item",
+            "targets": [
+              {
+                "key": "own_vat",
+                "label": "DPH podľa sadzby",
+                "table": {"name": "DPH_zakazky"},
+                "can_create": true,
+                "find": [
+                  {
+                    "pairs": [
+                      {"column": {"name": "Zakazka"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "C.Zakazky"}}}},
+                      {"column": {"name": "Sadzba"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}}
+                    ]
+                  }
+                ],
+                "pairs": [
+                  {"column": {"name": "Zakazka"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "C.Zakazky"}}}},
+                  {"column": {"name": "Sadzba"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}}
+                ]
+              },
+              {
+                "key": "vat_item",
+                "label": "Tovar v sadzbe",
+                "table": {"name": "DPH_polozka"},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Polozka"}, "value": {"kind": {"ThisRecord": {}}}},
+                  {"column": {"name": "DPH"}, "value": {"kind": {"Row": "own_vat"}}}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Faktúra zo Zákazky",
+        "seal_source": true,
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "conditions": [{"column": {"name": "Stav"}, "values": ["k"]}],
+        "groups": [
+          {
+            "key": "document",
+            "label": "Faktúra",
+            "main": "invoice",
+            "targets": [
+              {
+                "key": "buyer",
+                "label": "Odberateľ",
+                "table": {"name": "einvoice_adresar", "global": true},
+                "find": [{"pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Firma"}}}}]}],
+                "can_create": true,
+                "pairs": [{"column": {"name": "Firma"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Firma"}}}}]
+              },
+              {
+                "key": "seller",
+                "label": "Vlastná firma",
+                "table": {"name": "einvoice_adresar", "global": true},
+                "find": [
+                  {
+                    "pairs": [
+                      {
+                        "column": {"name": "Firma"},
+                        "value": {"kind": {"Child": {"via": {"table": {"name": "Fakturacia"}, "name": "Zakazka"}, "column": {"name": "Firma_dodavatela"}}}}
+                      }
+                    ]
+                  }
+                ],
+                "can_create": true,
+                "pairs": [
+                  {
+                    "column": {"name": "Firma"},
+                    "value": {"kind": {"Child": {"via": {"table": {"name": "Fakturacia"}, "name": "Zakazka"}, "column": {"name": "Firma_dodavatela"}}}}
+                  }
+                ]
+              },
+              {
+                "key": "invoice",
+                "label": "Faktúra",
+                "table": {"name": "einvoices", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {
+                    "column": {"name": "Number"},
+                    "value": {
+                      "kind": {
+                        "First": {
+                          "values": [
+                            {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}},
+                            {"kind": {"Ask": {"key": "number", "label": "Číslo faktúry"}}}
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {"column": {"name": "Type code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "380"}}}}},
+                  {"column": {"name": "Issue date"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_vystavenia"}}}},
+                  {"column": {"name": "Delivery date"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_dodania"}}}},
+                  {"column": {"name": "Due date"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_splatnosti"}}}},
+                  {"column": {"name": "Tax point date"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_dodania"}}}},
+                  {"column": {"name": "Seller"}, "value": {"kind": {"Row": "seller"}}},
+                  {"column": {"name": "Buyer"}, "value": {"kind": {"Row": "buyer"}}},
+                  {"column": {"name": "Currency code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "EUR"}}}}}
+                ]
+              },
+              {
+                "key": "account",
+                "label": "Účet",
+                "table": {"name": "einvoice_accounts", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {
+                    "column": {"name": "IBAN"},
+                    "value": {
+                      "kind": {
+                        "Ask": {
+                          "key": "iban",
+                          "label": "IBAN",
+                          "suggest_from": "seller",
+                          "suggest_column": {"table": {"name": "einvoice_adresar", "global": true}, "name": "Ucet"}
+                        }
+                      }
+                    }
+                  },
+                  {"column": {"name": "Payment ID"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "VS"}}}}
+                ]
+              },
+              {
+                "key": "posting",
+                "label": "Fakturácia",
+                "table": {"name": "Fakturacia"},
+                "find": [{"pairs": [{"column": {"name": "Zakazka"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+                "on_seal": [{"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fs"}}}}}],
+                "on_issue": [{"column": {"name": "Stav"}, "value": {"kind": {"Fixed": {"kind": {"Text": "fv"}}}}}],
+                "seal_date": {"name": "Datum"}
+              }
+            ]
+          },
+          {
+            "key": "items",
+            "label": "Položka",
+            "main": "line",
+            "each": {"table": {"name": "Tovar"}, "name": "C.Zakazky"},
+            "targets": [
+              {
+                "key": "vat",
+                "label": "DPH",
+                "table": {"name": "einvoice_vat", "global": true},
+                "can_create": true,
+                "find": [
+                  {
+                    "pairs": [
+                      {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                      {"column": {"name": "VAT rate"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}}
+                    ]
+                  }
+                ],
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {"column": {"name": "VAT rate"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}},
+                  {
+                    "column": {"name": "VAT category"},
+                    "value": {
+                      "kind": {
+                        "First": {
+                          "values": [
+                            {
+                              "kind": {"Fixed": {"kind": {"Text": "E"}}},
+                              "only_when": [{"column": {"table": {"name": "Tovar"}, "name": "DPH %"}, "values": ["0"]}]
+                            },
+                            {"kind": {"Fixed": {"kind": {"Text": "S"}}}}
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "column": {"name": "Exemption reason"},
+                    "value": {
+                      "kind": {"Ask": {"key": "reason", "label": "Dôvod oslobodenia od DPH"}},
+                      "only_when": [{"column": {"table": {"name": "Tovar"}, "name": "DPH %"}, "values": ["0"]}]
+                    }
+                  },
+                  {
+                    "column": {"name": "Taxable amount"},
+                    "value": {
+                      "kind": {
+                        "Child": {
+                          "via": {"table": {"name": "DPH_zakazky"}, "name": "Zakazka"},
+                          "column": {"name": "Zaklad"},
+                          "find": [{"pairs": [{"column": {"name": "Sadzba"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}}]}]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "column": {"name": "Tax amount"},
+                    "value": {
+                      "kind": {
+                        "Child": {
+                          "via": {"table": {"name": "DPH_zakazky"}, "name": "Zakazka"},
+                          "column": {"name": "DPH"},
+                          "find": [{"pairs": [{"column": {"name": "Sadzba"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "DPH %"}}}}]}]
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "key": "line",
+                "label": "Riadok faktúry",
+                "table": {"name": "einvoice_lines", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "invoice"}}},
+                  {
+                    "column": {"name": "Line ID"},
+                    "value": {
+                      "kind": {
+                        "Ask": {
+                          "key": "line_number",
+                          "label": "Číslo riadka",
+                          "suggest_next": true,
+                          "suggest_from": "invoice",
+                          "suggest_column": {"table": {"name": "einvoice_lines", "global": true}, "name": "Invoice"}
+                        }
+                      }
+                    }
+                  },
+                  {"column": {"name": "Item"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "Tovar"}}}},
+                  {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "PocetMJ"}}}},
+                  {
+                    "column": {"name": "Unit"},
+                    "value": {"kind": {"Ask": {"key": "unit", "label": "Jednotka", "initial": {"kind": {"Fixed": {"kind": {"Text": "H87"}}}}}}}
+                  },
+                  {"column": {"name": "Unit price"}, "value": {"kind": {"Source": {"table": {"name": "Tovar"}, "name": "JPC"}}}},
+                  {"column": {"name": "VAT row"}, "value": {"kind": {"Row": "vat"}}}
+                ]
+              },
+              {
+                "key": "batch",
+                "label": "Šarža",
+                "table": {"name": "einvoice_line_properties", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Line"}, "value": {"kind": {"Row": "line"}}},
+                  {
+                    "column": {"name": "Name"},
+                    "value": {
+                      "kind": {"Fixed": {"kind": {"Text": "Šarža"}}},
+                      "only_when": [{"column": {"table": {"name": "Tovar"}, "name": "Sarza"}, "filled": true}]
+                    }
+                  },
+                  {
+                    "column": {"name": "Value"},
+                    "value": {
+                      "kind": {"Source": {"table": {"name": "Tovar"}, "name": "Sarza"}},
+                      "only_when": [{"column": {"table": {"name": "Tovar"}, "name": "Sarza"}, "filled": true}]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Evidencia vystavených faktúr",
+        "source": {"name": "Zakazka"},
+        "follow": true,
+        "conditions": [{"column": {"name": "Stav"}, "values": ["k", "fs", "fv", "s"]}],
+        "groups": [
+          {
+            "key": "owed_to_us",
+            "label": "Evidencia faktúr",
+            "main": "issued_invoice",
+            "targets": [
+              {
+                "key": "issued_invoice",
+                "label": "Faktúra",
+                "table": {"name": "Evidencia_faktur", "global": true},
+                "can_create": true,
+                "pairs": [
+                  {"column": {"name": "Faktura"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "C.Faktury"}}}},
+                  {"column": {"name": "Firma"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Odberatel"}}}},
+                  {"column": {"name": "Smer"}, "value": {"kind": {"Fixed": {"kind": {"Text": "dlžia nám"}}}}},
+                  {"column": {"name": "Datum_splatnosti"}, "value": {"kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Datum_splatnosti"}}}},
+                  {
+                    "column": {"name": "Spolu"},
+                    "value": {
+                      "kind": {"Source": {"table": {"name": "Zakazka"}, "name": "Spolu s DPH"}},
+                      "only_when": [{"column": {"name": "Stav"}, "values": ["k", "fs", "fv"]}]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "tables": [
+    {
+      "name": "adresar",
+      "global": true,
+      "row_display_columns": ["Nazov"],
+      "columns": [
+        {"name": "Firma", "field_type": "link(company_directory)", "required": true},
+        {"name": "Mesto", "linked_value": {"link_column": "Firma", "source_column": "city"}},
+        {"name": "Nazov", "linked_value": {"link_column": "Firma", "source_column": "name"}}
+      ]
+    },
+    {
+      "name": "Zakazka",
+      "row_display_columns": ["C.Zakazky", "Odberatel", "Datum_vystavenia", "Spolu s DPH"],
+      "columns": [
+        {"name": "C.Zakazky", "field_type": "text", "required": true},
+        {"name": "Datum_dodania", "field_type": "date"},
+        {"name": "Datum_vystavenia", "field_type": "date"},
+        {"name": "Datum_splatnosti", "field_type": "date"},
+        {"name": "Datum_potvrdenia", "field_type": "date"},
+        {"name": "Stav", "field_type": "enum_ledger(e, p, v, k, s, fs!, fv!)"},
+        {"name": "C.Faktury", "field_type": "text"},
+        {"name": "VS", "field_type": "text"},
+        {"name": "Spolu bez DPH", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Spolu DPH", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Spolu s DPH", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Odberatel", "field_type": "link(adresar)"},
+        {"name": "Firma", "linked_value": {"link_column": "Odberatel", "source_column": "Firma"}}
+      ],
+      "scripts": [
+        {
+          "column": "Spolu bez DPH",
+          "script": "(steel_related_aggregate \"sum\" \"DPH_zakazky\" \"Zaklad\" \"DPH_zakazky\")",
+          "description": "Súčet základov DPH"
+        },
+        {
+          "column": "Spolu DPH",
+          "script": "(steel_related_aggregate \"sum\" \"DPH_zakazky\" \"DPH\" \"DPH_zakazky\")",
+          "description": "Súčet DPH za všetky sadzby"
+        },
+        {
+          "column": "Spolu s DPH",
+          "script": "(steel_related_aggregate \"sum\" \"DPH_zakazky\" \"Spolu\" \"DPH_zakazky\")",
+          "description": "Súčet riadkov DPH"
+        },
+        {
+          "column": "VS",
+          "script": "(if (has-var? \"Datum_dodania\") (string-append (substring (steel_get_column \"Datum_dodania\") 0 4) (steel_get_column \"C.Zakazky\")) \"\")",
+          "description": "Variabilný symbol je rok dodania a číslo zákazky"
+        }
+      ]
+    },
+    {
+      "name": "Tovar",
+      "root_table": "Zakazka",
+      "lifecycle_policy": {"owner_link_column": "C.Zakazky"},
+      "row_display_columns": ["Tovar"],
+      "columns": [
+        {"name": "C.Zakazky", "field_type": "link(Zakazka)", "required": true},
+        {"name": "Tovar", "field_type": "text"},
+        {"name": "PocetMJ", "field_type": "numeric"},
+        {"name": "JPC", "field_type": "money", "currency": "EUR"},
+        {"name": "DPH %", "field_type": "numeric", "required": true},
+        {"name": "PC", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Sarza", "field_type": "text"},
+        {"name": "Stav", "linked_value": {"link_column": "C.Zakazky", "source_column": "Stav"}}
+      ],
+      "scripts": [{"column": "PC", "script": "(money-mul (steel_get_column \"JPC\") (steel_get_column \"PocetMJ\"))", "description": "JPC × PocetMJ"}]
+    },
+    {
+      "name": "Fakturacia",
+      "columns": [
+        {"name": "Zakazka", "field_type": "link(Zakazka)", "required": true, "unique": true},
+        {"name": "Dodavatel", "field_type": "link(adresar)"},
+        {"name": "Firma_dodavatela", "linked_value": {"link_column": "Dodavatel", "source_column": "Firma"}},
+        {"name": "Datum", "field_type": "date", "required": true},
+        {"name": "Stav", "field_type": "text", "ledger_postings": [{"link_column": "Zakazka", "target_column": "Stav", "date_column": "Datum"}]},
+        {"name": "Datum_dodania", "field_type": "date"},
+        {"name": "Datum_vystavenia", "field_type": "date"},
+        {"name": "Datum_splatnosti", "field_type": "date"},
+        {"name": "Datumy_zakazky", "field_type": "text"},
+        {"name": "Datum_potvrdenia", "field_type": "date"},
+        {"name": "C.Faktury", "field_type": "text"}
+      ],
+      "scripts": [
+        {
+          "column": "Stav",
+          "enforcement": "overridable",
+          "script": "(if (has-var? \"Datum_dodania\") (if (and (has-var? \"Datum_vystavenia\") (has-var? \"Datum_splatnosti\")) \"k\" \"v\") (if (has-var? \"Datum_potvrdenia\") \"p\" \"e\"))",
+          "description": "Dátumy na zákazke určia stav. Ručná voľba platí až do obnovenia automatického výpočtu."
+        },
+        {
+          "column": "Datumy_zakazky",
+          "script": "(if (member (steel_get_column \"Stav\") (list \"k\" \"fs\" \"fv\")) (if (has-var? \"Datum_dodania\") (if (has-var? \"Datum_vystavenia\") (if (has-var? \"Datum_splatnosti\") (if (has-var? \"C.Faktury\") (if (string=? (trim (steel_get_column \"C.Faktury\")) \"\") \"Chýba C.Faktury\" (if (has-var? \"Dodavatel\") \"ano\" \"Chýba Dodavatel\")) \"Chýba C.Faktury\") \"Chýba Datum_splatnosti\") \"Chýba Datum_vystavenia\") \"Chýba Datum_dodania\") \"ano\")",
+          "description": "V tabuľke Zakazka vyplňte dátum dodania (Datum_dodania), vystavenia (Datum_vystavenia), splatnosti (Datum_splatnosti) a číslo faktúry (C.Faktury). Samotné medzery nestačia. V tabuľke Fakturacia vyberte dodávateľa (Dodavatel)."
+        }
+      ],
+      "validations": [
+        {"column": "Datumy_zakazky", "changes": {"allowed_values": {"values": ["ano"], "allow_empty": false, "case_insensitive": false}}},
+        {
+          "column": "Stav",
+          "changes": {"allowed_values": {"values": ["e", "p", "v", "k", "s", "fs", "fv"], "allow_empty": false, "case_insensitive": false}}
+        }
+      ]
+    },
+    {
+      "name": "DPH_zakazky",
+      "root_table": "Zakazka",
+      "lifecycle_policy": {"owner_link_column": "Zakazka"},
+      "row_display_columns": ["Sadzba"],
+      "columns": [
+        {"name": "Zakazka", "field_type": "link(Zakazka)", "required": true},
+        {"name": "Sadzba", "field_type": "numeric", "required": true},
+        {"name": "Zaklad", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "DPH", "field_type": "money", "currency": "EUR", "rounding": "half_up"},
+        {"name": "Spolu", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+      ],
+      "scripts": [
+        {
+          "column": "Zaklad",
+          "script": "(steel_related_aggregate \"sum\" \"DPH_polozka\" \"PC\" \"DPH_polozka\")",
+          "description": "Súčet PC tovaru v tejto sadzbe"
+        },
+        {
+          "column": "DPH",
+          "script": "(money-mul (steel_get_column \"Zaklad\") (decimal-div (steel_get_column \"Sadzba\") 100))",
+          "description": "Základ × sadzba"
+        },
+        {"column": "Spolu", "script": "(money-add (steel_get_column \"Zaklad\") (steel_get_column \"DPH\"))", "description": "Základ + DPH"}
+      ]
+    },
+    {
+      "name": "DPH_polozka",
+      "row_display_columns": ["PC"],
+      "columns": [
+        {"name": "Polozka", "field_type": "link(Tovar)", "required": true, "unique": true},
+        {"name": "DPH", "field_type": "link(DPH_zakazky)", "required": true},
+        {"name": "PC", "linked_value": {"link_column": "Polozka", "source_column": "PC"}}
+      ]
+    },
+    {
+      "name": "Evidencia_faktur",
+      "global": true,
+      "row_display_columns": ["Faktura", "Firma", "Smer"],
+      "columns": [
+        {"name": "Faktura", "field_type": "text"},
+        {"name": "Firma", "field_type": "link(adresar)"},
+        {"name": "Smer", "field_type": "text"},
+        {"name": "Datum_splatnosti", "field_type": "date"},
+        {"name": "Spolu", "field_type": "money", "currency": "EUR", "rounding": "half_up"}
+      ]
+    }
+  ]
+}

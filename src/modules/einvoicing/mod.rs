@@ -30,6 +30,7 @@ mod received_files;
 mod received_list;
 mod review;
 pub(crate) mod schema;
+mod seller_change;
 mod sending;
 mod service;
 mod storage;

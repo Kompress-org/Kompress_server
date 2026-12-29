@@ -3363,6 +3363,7 @@ server-invoice-provider-rejected = Poskytovateľ pri overení zamietol faktúru.
 server-invoice-provider-invalid-report = Výsledok overenia od poskytovateľa sa nepodarilo spracovať. Nič sa neodoslalo. Kontaktujte poskytovateľa.
 server-invoice-provider-unavailable = Poskytovateľ nepotvrdil platnosť faktúry. Nič sa neodoslalo. Skontrolujte pripojenie a podporu overovania a skúste to znova.
 server-invoice-provider-changed = Faktúra alebo kanál sa po kontrole zmenili. Pred odoslaním faktúru znova skontrolujte.
+server-invoice-former-seller = V rozpracovanej faktúre sú ešte údaje zadané pre predošlého dodávateľa: { $fields }. Vymažte ich, odstráňte aj ďalšie bankové účty a potom dodávateľa zmeňte znova. Nič sa nezmenilo.
 server-receipt-checksum = Súbor XML nezodpovedá kontrolnému súčtu od poskytovateľa faktúr.
 server-66739c16a360 = Doručenie sa nenašlo
 server-delivery-reconciliation-invalid = Vyberte overený výsledok a uveďte doklad. Ak poskytovateľ dokument prijal, uveďte jeho ID u poskytovateľa.

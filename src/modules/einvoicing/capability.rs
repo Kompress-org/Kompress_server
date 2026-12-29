@@ -82,6 +82,14 @@ impl Capability for EinvoicingCapability {
         super::checklist::packed(connection, table, ids).await
     }
 
+    async fn check_relinked(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        change: &crate::capabilities::contracts::Relinked<'_>,
+    ) -> Result<(), Status> {
+        super::seller_change::check(connection, change).await
+    }
+
     async fn recheck_warnings(
         &self,
         db: &crate::db::DatabaseContext,

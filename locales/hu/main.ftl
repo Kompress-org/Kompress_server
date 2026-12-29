@@ -3363,6 +3363,7 @@ server-invoice-provider-rejected = A szolgáltató az ellenőrzés során elutas
 server-invoice-provider-invalid-report = A szolgáltató ellenőrzési jelentését nem sikerült feldolgozni. A számlát nem küldtük el. Forduljon a szolgáltatóhoz.
 server-invoice-provider-unavailable = A szolgáltató nem igazolta a számla érvényességét. A számlát nem küldtük el. Ellenőrizze a kapcsolatot és az ellenőrzés támogatását, majd próbálja újra.
 server-invoice-provider-changed = A számla vagy a csatorna az ellenőrzés óta megváltozott. Küldés előtt ellenőrizze újra a számlát.
+server-invoice-former-seller = A számlatervezetben még a korábbi eladóhoz beírt adatok vannak: { $fields }. Törölje ezeket az értékeket és a további bankszámlákat, majd módosítsa újra az eladót. Semmi sem változott.
 server-receipt-checksum = Az XML nem egyezik meg a számlaszolgáltatótól kapott ellenőrzőösszeggel.
 server-66739c16a360 = A kézbesítés nem található
 server-delivery-reconciliation-invalid = Válassza ki az ellenőrzött eredményt és adja meg az igazolást. Ha a szolgáltató átvette a dokumentumot, a szolgáltatói dokumentumazonosító is szükséges.

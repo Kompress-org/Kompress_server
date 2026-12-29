@@ -3363,6 +3363,7 @@ server-invoice-provider-rejected = The provider rejected this invoice during val
 server-invoice-provider-invalid-report = Kompress could not read the provider's validation report. Nothing was sent. Contact the provider.
 server-invoice-provider-unavailable = The provider could not confirm that the invoice is valid. Nothing was sent. Check the connection and validation support, then retry.
 server-invoice-provider-changed = The invoice or channel changed after the check. Check the invoice again before sending.
+server-invoice-former-seller = The draft invoice still holds what was entered for the former seller: { $fields }. Clear these values and delete extra bank accounts, then change the seller again. Nothing was changed.
 server-receipt-checksum = The XML does not match the checksum from the invoice provider.
 server-66739c16a360 = Delivery not found
 server-delivery-reconciliation-invalid = Choose the verified outcome and enter supporting evidence. If the provider accepted the document, include its provider ID.
