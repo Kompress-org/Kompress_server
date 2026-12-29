@@ -2,11 +2,12 @@ use super::super::row_path;
 use super::{
     data::{Filter, Record, Relation, Store},
     evaluate::{Eval, Values, fit, input},
+    kept::filled_by_hand,
     sources::{Document, Scope, ancestor},
     *,
 };
 use crate::{
-    capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin, SealedBy},
+    capabilities::contracts::{RecordEvent, Relinked, RowMutation, SaveOrigin, SealedBy},
     catalog::shared::row_data::PhysicalRow,
     error::database,
     tables_data::{
@@ -17,7 +18,7 @@ use crate::{
 };
 use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
-use common::proto::kompress::common::CellValue;
+use common::{proto::kompress::common::CellValue, row_currency::RowCurrency};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -42,6 +43,16 @@ pub(super) struct Line {
     pub targets: BTreeMap<String, i64>,
     keys: BTreeMap<String, Vec<CellValue>>,
     locked: BTreeSet<i64>,
+}
+
+/// What one row gets from its source.
+pub(super) struct Filled {
+    pub values: Values,
+    pub sources: Vec<InputSource>,
+    /// Link columns that led to another row until now.
+    pub replaced: BTreeSet<i64>,
+    /// Columns decided anew for the row, also when the value stays as it was.
+    pub settled: BTreeSet<i64>,
 }
 
 impl Line {
@@ -98,7 +109,7 @@ impl Line {
         prior: Option<&Self>,
         back: Option<&api::Column>,
         refresh_dates: bool,
-    ) -> Result<Option<(Values, Vec<InputSource>)>> {
+    ) -> Result<Option<Filled>> {
         if !target.can_create
             || eval
                 .rows
@@ -111,6 +122,7 @@ impl Line {
         let relation = eval.store.relation(need(&target.table)?.id).await?;
         let mut values = Values::new();
         let mut sources = Vec::new();
+        let mut settled = BTreeSet::new();
         if let Some(back) = back {
             self.locked.insert(back.id);
             if old.is_none() {
@@ -177,6 +189,7 @@ impl Line {
                 {
                     continue;
                 }
+                settled.insert(column.id);
                 // Taking over an automatic value still changes its mode, even at the same amount.
                 if row.read(column)?.same_value(&value)
                     && prior.is_some_and(|p| p.locked.contains(&column.id)) == locked
@@ -188,7 +201,41 @@ impl Line {
             }
             values.insert(column.id, value);
         }
-        Ok(Some((values, sources)))
+        let mut replaced = BTreeSet::new();
+        if let Some(row) = old {
+            let changed: BTreeSet<_> = values.iter()
+                .filter(|(id, value)| row.cells.get(*id).is_some_and(|before| before.link_id() != value.link_id()))
+                .map(|(id, _)| *id).collect();
+            if !changed.is_empty() {
+                // Another linked row suggests its own currency. The amounts keep the one they are in.
+                for pair in &target.pairs {
+                    let column = need(&pair.column)?;
+                    let mapping = relation.column(column.id)?;
+                    let suggested = matches!(mapping.row_currency, RowCurrency::Currency { .. })
+                        && mapping.row_currency.source().is_some_and(|source| {
+                            relation.columns.iter().any(|c| c.physical_name == source.link_column && changed.contains(&c.id))
+                        });
+                    if !suggested || values.contains_key(&column.id) {
+                        continue;
+                    }
+                    let mut value = row.read(column)?;
+                    if value.is_empty() {
+                        value = fit(eval.value(need(&pair.value)?, Some(column)).await?, mapping)?;
+                    }
+                    if !value.is_empty() {
+                        values.insert(column.id, value);
+                    }
+                }
+                replaced.extend(changed.into_iter().filter(|id| row.cells.get(id).and_then(Cell::link_id).is_some()));
+                // What was typed over the copy of the former row says nothing about the new one.
+                for id in eval.store.typed_over(row, &replaced).await? {
+                    if !target.pairs.iter().any(|pair| pair.column.as_ref().is_some_and(|c| c.id == id)) {
+                        values.insert(id, Cell::Empty);
+                    }
+                }
+            }
+        }
+        Ok(Some(Filled { values, sources, replaced, settled }))
     }
 }
 
@@ -1138,6 +1185,9 @@ async fn sync(
         direct,
     };
     let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;
+    for (table, row, links) in &plan.relinked {
+        store.check_relinked(&Relinked { table: *table, row: *row, links, settled: &plan.settled }).await?;
+    }
     let mut relations = store.into_relations();
     if plan.edits.is_empty() && plan.removals.is_empty() && !plan.tracking_changed {
         return Ok(relations);
@@ -1174,6 +1224,11 @@ async fn sync(
         owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), &mut relations).await?;
         plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
     }
+    let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
+    let kept = filled_by_hand(&mut store, &scope.definition, &plan).await?;
+    relations = store.into_relations();
+    // Without a lock and out of the created rows it belongs to the people from now on.
+    plan.removals.retain(|(t, id)| !kept.contains(&(t.id, *id)));
     if plan.taken.is_none() {
         sqlx::query(
             "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",

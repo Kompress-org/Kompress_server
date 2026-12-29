@@ -444,6 +444,23 @@ async fn deleting_an_order_lists_its_goods_and_entered_rates_but_no_made_rate(po
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_rate_goes_with_its_last_line_whatever_was_entered_in_it(pool: PgPool) {
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("shared_rates.json")).unwrap();
+    assert_eq!(profile["tables"][2]["name"], "rates");
+    profile["tables"][2]["columns"].as_array_mut().unwrap().push(json!({"name": "Reason", "field_type": "text"}));
+    let f = imported(pool, profile.to_string()).await;
+    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
+    good(&f, order, dec!(23), "10").await;
+    let only = good(&f, order, dec!(0), "40").await;
+    let rate = rate_row(&f, order, dec!(0)).await;
+    edit(&f, "rates", rate, &[("Reason", text("Export").to_proto().into())]).await.unwrap();
+    // It belongs to the order. A rate without goods would stay in its totals.
+    delete(&f, "goods", only).await.unwrap();
+    totals(&f, order, &[(dec!(23), "10", "2.30")]).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn a_hidden_connection_names_only_the_readable_table_it_starts_from(pool: PgPool) {
     use crate::{auth::rbac, modules::connect_tables::SetupService};
     use api::connect_tables_setup_server::ConnectTablesSetup;
@@ -514,6 +531,51 @@ async fn changing_a_key_transfers_the_old_row(pool: PgPool) {
     .unwrap();
     assert!(!exists(&f, table, old).await);
     assert!(exists(&f, table, new).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_what_a_person_entered_keeps_an_unused_row(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    for (name, fields) in [
+        ("jobs", &[("Tax", "text"), ("Phone", "text")][..]),
+        ("partners", &[("Tax", "text"), ("Phone", "text"), ("Note", "text")][..]),
+        ("tasks", &[("Job", "link(jobs)"), ("Partner", "link(partners)")][..]),
+    ] {
+        fixture::table(&f.api.db, YEAR, name, fields).await;
+    }
+    let read = |name: &str| json!({
+        "column": {"name": name}, "value": {"kind": {"Source": {"table": {"name": "jobs"}, "name": name}}}
+    });
+    save(&f, serde_json::from_value(json!({
+        "name": "partners", "profile": YEAR, "source": {"name": "jobs"}, "follow": true,
+        "groups": [{"key": "work", "main": "task", "targets": [
+            {"key": "partner", "table": {"name": "partners"}, "can_create": true,
+             "find": [{"pairs": [read("Tax")]}], "pairs": [read("Tax"), read("Phone")]},
+            {"key": "task", "table": {"name": "tasks"}, "can_create": true, "pairs": [
+                {"column": {"name": "Job"}, "value": {"kind": {"ThisRecord": {}}}},
+                {"column": {"name": "Partner"}, "value": {"kind": {"Row": "partner"}}}
+            ]}
+        ]}]
+    })).unwrap()).await.unwrap();
+    let partners = table(&f, "partners").await.0;
+    let job = f.insert(YEAR, "jobs", &[("Tax", text("1")), ("Phone", text("5"))]).await;
+    let change = async |name: &str, value: &str| {
+        edit(&f, "jobs", job, &[(name, text(value).to_proto().into())]).await.unwrap();
+        review(&f, job).await.rows[0].targets["partner"]
+    };
+    // The connection itself wrote the other number, so the row still holds nothing of a person.
+    let first = change("Phone", "6").await;
+    let second = change("Tax", "2").await;
+    assert_ne!(first, second);
+    assert!(!exists(&f, partners, first).await);
+
+    edit(&f, "partners", second, &[("Note", text("Calls back").to_proto().into())]).await.unwrap();
+    assert_ne!(change("Tax", "3").await, second);
+    assert!(exists(&f, partners, second).await);
+    assert!(lock_sources(&f, partners, second).await.is_empty());
+    assert!(!review(&f, job).await.created.contains(&("partner".into(), second)));
+    assert_eq!(change("Tax", "2").await, second);
 }
 
 #[sqlx::test(migrations = false)]

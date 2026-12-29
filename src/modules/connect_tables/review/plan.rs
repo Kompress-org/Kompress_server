@@ -39,6 +39,10 @@ pub(super) struct Plan {
     pub taken: Option<Taken>,
     pub made: super::taken::Made,
     pub tracking_changed: bool,
+    /// Table, row and link columns of the rows that get another linked row.
+    pub relinked: Vec<(i64, i64, BTreeSet<i64>)>,
+    /// Table, row and column of what was decided anew in a row from before.
+    pub settled: BTreeSet<(i64, i64, i64)>,
     prior: Option<Line>,
     refresh_dates: bool,
     direct: bool,
@@ -357,7 +361,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(scope, group, choice, main_rows.get(index).copied(), &self.memories, &self.edits)
+                .select(scope, group, choice, main_rows.get(index).copied(), self.prior.as_ref(), &self.memories, &self.edits)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
@@ -395,13 +399,19 @@ impl Plan {
                         let line = taken.rows.last_mut().ok_or_else(invalid)?;
                         let back = if main { group.link_back.as_ref() } else { None };
                         let next = self.edits.len();
-                        if let Some((values, sources)) = line.values(eval, group, target, pick.row.as_ref(),
+                        if let Some(filled) = line.values(eval, group, target, pick.row.as_ref(),
                             self.prior.as_ref(), back, self.refresh_dates).await?
                         {
-                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
+                            if let Some(row) = &pick.row {
+                                self.settled.extend(filled.settled.iter().map(|&column| (row.table, row.id, column)));
+                                if !filled.replaced.is_empty() {
+                                    self.relinked.push((row.table, row.id, filled.replaced));
+                                }
+                            }
+                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), filled.values, &target.pairs);
                             eval.rows.insert(target.key.clone(), value);
                             if let Some(edit) = self.edits.get_mut(next) {
-                                edit.sources = sources;
+                                edit.sources = filled.sources;
                                 for source in &mut edit.sources {
                                     source.saved = self.direct && source.source_table == eval.path.root.table;
                                 }

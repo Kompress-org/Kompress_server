@@ -2898,6 +2898,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn check_relinked(
+        &self,
+        connection: &mut PgConnection,
+        change: &Relinked<'_>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.check_relinked(connection, change).await,
+            Self::ExchangeRates(module) => module.check_relinked(connection, change).await,
+            Self::DocumentsTypst(module) => module.check_relinked(connection, change).await,
+            Self::DocumentsText(module) => module.check_relinked(connection, change).await,
+            Self::FinancialReports(module) => module.check_relinked(connection, change).await,
+            Self::PostingTemplates(module) => module.check_relinked(connection, change).await,
+            Self::CarryManual(module) => module.check_relinked(connection, change).await,
+            Self::CarryAccounts(module) => module.check_relinked(connection, change).await,
+            Self::LegalArchive(module) => module.check_relinked(connection, change).await,
+            Self::ConnectTables(module) => module.check_relinked(connection, change).await,
+            Self::Xml(module) => module.check_relinked(connection, change).await,
+            Self::Einvoicing(module) => module.check_relinked(connection, change).await,
+            Self::Eshop(module) => module.check_relinked(connection, change).await,
+            Self::BankReconciliation(module) => module.check_relinked(connection, change).await,
+            Self::SingleEntryAccounting(module) => module.check_relinked(connection, change).await,
+            Self::Sales(module) => module.check_relinked(connection, change).await,
+            Self::Companies(module) => module.check_relinked(connection, change).await,
+            Self::CompanyDirectory(module) => module.check_relinked(connection, change).await,
+            Self::InventoryValuation(module) => module.check_relinked(connection, change).await,
+            Self::Pricing(module) => module.check_relinked(connection, change).await,
+        }
+    }
+
     pub(crate) async fn record_warnings(
         &self,
         connection: &mut PgConnection,

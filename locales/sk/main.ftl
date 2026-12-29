@@ -3624,6 +3624,7 @@ server-connect-locked = Najprv odomknite doklad v tabuľke { $table }.
 server-connect-sent = Doklad z tabuľky { $table } už bol odoslaný alebo vystavený. Opravu zaevidujte samostatne.
 server-connect-final-letter = Písmeno je konečné. { server-connect-sent }
 server-connect-cycle = Upravte prepojenie { $name }. Jeho zápisy znova spúšťajú to isté prepojenie.
+server-connect-ambiguous = Prepojenie „{ $name }“ našlo v tabuľke { $table } viac aktívnych riadkov s rovnakou hodnotou v { $columns }. Aktívny nechajte iba jeden a uložte znova. Nič sa nezmenilo.
 server-connect-seal-target = Vyberte tabuľku mimo dokladu. Pri zapečatení sú záznamy v tabuľke { $name } už uzamknuté.
 server-connect-issue-missing = Prepojenie „{ $name }“ neurčuje, akú konečnú hodnotu dostane { $table }, keď sa faktúra vystaví iba ako PDF. Doplňte ju v prepojení. Nič sa nevystavilo.
 server-link-condition-mismatch = Riadok vybraný v poli „{ $v0 }“ nepatrí k riadku v poli „{ $v1 }“. Vyberte iný riadok alebo zmeňte pole „{ $v1 }“.

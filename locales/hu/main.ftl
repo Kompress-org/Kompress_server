@@ -3624,6 +3624,7 @@ server-connect-locked = Először oldja fel a(z) { $table } táblában lévő bi
 server-connect-sent = A(z) { $table } táblában lévő bizonylatot már elküldték vagy kiállították. A javítást külön rögzítse.
 server-connect-final-letter = A betűjel végleges. { server-connect-sent }
 server-connect-cycle = Módosítsa a(z) { $name } kapcsolatot. A bejegyzései újra elindítják ugyanezt a kapcsolatot.
+server-connect-ambiguous = A(z) „{ $name }” kapcsolat a(z) { $table } táblában több aktív sort talált azonos értékkel itt: { $columns }. Csak egyet hagyjon aktívan, majd mentse újra. Semmi sem változott.
 server-connect-seal-target = Válasszon olyan táblát, amely nem része a bizonylatnak. A lezáráskor a(z) { $name } tábla érintett sorai már zárolva vannak.
 server-connect-issue-missing = A(z) „{ $name }” kapcsolat nem adja meg, milyen végső értéket kap a(z) { $table }, ha a számlát csak PDF formában állítják ki. Egészítse ki a kapcsolatot. Semmi sem lett kiállítva.
 server-link-condition-mismatch = A(z) „{ $v0 }” mezőben kiválasztott sor nem tartozik a(z) „{ $v1 }” mezőben kiválasztott sorhoz. Válasszon másik sort, vagy módosítsa a(z) „{ $v1 }” mezőt.

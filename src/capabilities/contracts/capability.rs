@@ -9,7 +9,7 @@ use super::{
     ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContext, IndexContext,
     IntrinsicOptions,
 };
-use super::{DefinitionPhase, OperationContext, RowContext, RowInput, RowPhase, RowResponse};
+use super::{DefinitionPhase, OperationContext, Relinked, RowContext, RowInput, RowPhase, RowResponse};
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
@@ -447,6 +447,16 @@ pub(crate) trait Capability {
         _ids: &[i64],
     ) -> Result<Vec<i64>, Status> {
         Ok(Vec::new())
+    }
+
+    /// Whether a record that follows another one can lead to other linked rows. A
+    /// module refuses it while the record still says something about the former ones.
+    async fn check_relinked(
+        &self,
+        _connection: &mut PgConnection,
+        _change: &Relinked<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
     /// Advisory information for readable records, keyed by their source row.

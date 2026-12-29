@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     auth::rbac,
+    capabilities::contracts::Relinked,
     catalog::shared::{
         column_mapping::{TableColumnMapping, load_table_column_mappings},
         link_paths::{self, RowLink},
@@ -738,6 +739,32 @@ impl<'a> Store<'a> {
             }
             Ok(vec![])
         })
+    }
+
+    /// The columns copied through these links in which a person typed another value.
+    pub async fn typed_over(&mut self, row: &Record, links: &BTreeSet<i64>) -> Result<Vec<i64>> {
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            "WITH RECURSIVE copied AS (
+                 SELECT output_column_id AS id, overridable FROM table_definition_link_projections WHERE link_column_id = ANY($1)
+                 UNION
+                 SELECT p.output_column_id, p.overridable FROM table_definition_link_projections p JOIN copied ON copied.id = p.link_column_id
+             )
+             SELECT col.id FROM copied
+             JOIN table_definition_columns col ON col.id = copied.id
+             JOIN table_row_value_overrides typed ON typed.table_definition_id = col.table_definition_id AND typed.target_column = col.physical_name
+             WHERE copied.overridable AND typed.table_definition_id = $2 AND typed.row_id = $3 ORDER BY col.id",
+        )
+        .bind(links.iter().copied().collect::<Vec<_>>()).bind(row.table).bind(row.id)
+        .fetch_all(&mut *self.db).await.map_err(database)
+    }
+
+    /// Asks the modules of a record whether it can lead to other linked rows.
+    pub async fn check_relinked(&mut self, change: &Relinked<'_>) -> Result<()> {
+        let relation = self.relation(change.table).await?;
+        relation.modules.check_relinked(self.db, change).await
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

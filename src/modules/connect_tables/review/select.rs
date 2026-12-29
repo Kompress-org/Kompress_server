@@ -127,6 +127,7 @@ impl Eval<'_, '_> {
         group: &api::Group,
         choice: api::Choice,
         main_id: Option<i64>,
+        prior: Option<&taken::Line>,
         pending: &[(Memory, Edit)],
         planned: &[Edit],
     ) -> Result<Selected> {
@@ -222,6 +223,14 @@ impl Eval<'_, '_> {
                     continue;
                 }
                 found.rows.retain(|id, _| *id > 0);
+                if scope.definition.follow && t.can_create && found.rows.len() > 1 {
+                    // Nobody is asked here. The row used until now stays while it still fits.
+                    let used = prior.and_then(|line| line.targets.get(&t.key)).copied();
+                    if !used.is_some_and(|id| found.rows.contains_key(&id)) {
+                        return Err(self.ambiguous(scope, t).await?);
+                    }
+                    found.rows.retain(|id, _| Some(*id) == used);
+                }
                 pick.row = found.agreed().cloned();
                 pick.candidates.extend(found.rows.keys().copied());
                 pick.needs_choice = pick.row.is_none()
@@ -278,6 +287,28 @@ impl Eval<'_, '_> {
             choice: effective,
             targets: picks,
         })
+    }
+
+    // Several active rows fit. Another one would only add to them.
+    async fn ambiguous(&mut self, scope: &sources::Scope, target: &api::Target) -> Result<Status> {
+        let table = need(&target.table)?;
+        let relation = self.store.relation(table.id).await?;
+        let mut columns = Vec::new();
+        for pair in target.find.iter().flat_map(|test| &test.pairs) {
+            let name = &relation.column(need(&pair.column)?.id)?.display_name;
+            if !columns.contains(name) {
+                columns.push(name.clone());
+            }
+        }
+        Ok(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-connect-ambiguous",
+            &[
+                ("name", scope.definition.name.clone()),
+                ("table", relation.source.relation.clone()),
+                ("columns", columns.join(", ")),
+            ],
+        ))
     }
 
     // A mapped link is either a selected row (item, supplier) or the

@@ -3624,6 +3624,7 @@ server-connect-locked = Unlock the document in { $table } first.
 server-connect-sent = The document in { $table } has already been sent or issued. Record any correction separately.
 server-connect-final-letter = The letter is final. { server-connect-sent }
 server-connect-cycle = Change connection { $name }. Its writes trigger the same connection again.
+server-connect-ambiguous = The connection “{ $name }” found several active rows in { $table } with the same value in { $columns }. Keep only one of them active and save again. Nothing was changed.
 server-connect-seal-target = Choose a table outside the document. Records in { $name } are already locked when the seal is applied.
 server-connect-issue-missing = The connection “{ $name }” does not say which final value { $table } gets when an invoice is issued only as PDF. Add it to the connection. Nothing was issued.
 server-link-condition-mismatch = The row chosen in "{ $v0 }" does not belong to the one in "{ $v1 }". Choose another row or change "{ $v1 }".

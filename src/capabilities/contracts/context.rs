@@ -154,6 +154,17 @@ pub(crate) struct MadeRow {
     pub source: (i64, i64),
 }
 
+/// A record from before gets other linked rows, because the record it follows changed.
+pub(crate) struct Relinked<'a> {
+    pub table: i64,
+    pub row: i64,
+    /// The link columns that led to another row until now.
+    pub links: &'a BTreeSet<i64>,
+    /// Table, row and column of everything the same save decides anew, here and in
+    /// the other rows that follow the same record.
+    pub settled: &'a BTreeSet<(i64, i64, i64)>,
+}
+
 pub(crate) enum RecordEvent<'a> {
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {

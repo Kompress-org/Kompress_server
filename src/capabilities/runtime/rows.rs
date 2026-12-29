@@ -179,6 +179,17 @@ impl CapabilityRegistry {
         Ok(rows)
     }
 
+    pub(crate) async fn check_relinked(
+        &self,
+        connection: &mut PgConnection,
+        change: &Relinked<'_>,
+    ) -> Result<(), Status> {
+        for entry in &self.entries {
+            entry.check_relinked(connection, change).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn record_warnings(
         &self,
         connection: &mut PgConnection,
