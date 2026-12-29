@@ -2557,6 +2557,8 @@ pub(crate) async fn store_after_close(
                     .await
                     .map_err(write_error)?;
             }
+            // The transfer itself can be right, so the year must not close without it.
+            Err(error) if crate::tables_data::retry::is_passing_failure(&error) => return Err(error),
             Err(error) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT carry_forward_store")
                     .execute(&mut **tx)
