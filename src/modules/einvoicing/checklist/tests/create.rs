@@ -178,3 +178,130 @@ async fn a_table_the_person_may_not_write_to_stays_open(pool: PgPool) {
     assert_eq!(tables(&created.created), ["Bills", "Rates", "Rates"]);
     assert_eq!(progress(&created.checklist.unwrap()), (3, 5));
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_same_invoice_received_twice_is_left_to_the_person(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    let first = case.receive("1", FULL_INVOICE).await;
+    let second = case.receive("2", FULL_INVOICE).await;
+    for id in [first, second] {
+        let checklist = case.read(id).await;
+        // Every item names the other document.
+        assert!(checklist.items.iter().all(|item| {
+            item.not_certain.contains("Another document") && item.not_certain.contains("INV-7")
+        }));
+        let created = case.create(case.anna, id).await.unwrap();
+        assert!(created.created.is_empty());
+    }
+    // By hand everything stays possible.
+    let checklist = case.read(second).await;
+    let row = text(of(&checklist, Kind::Document)[0].row);
+    case.insert(YEAR, "Bills", &[("Number", "INV-7"), ("Document", &row)])
+        .await;
+    case.mark(case.anna, second, of(&checklist, Kind::Line)[0], false)
+        .await
+        .unwrap();
+    assert_eq!(progress(&case.read(second).await), (2, 5));
+
+    // The other one was a mistake and is deleted, so this one is certain again.
+    let record: i64 = sqlx::query_scalar("SELECT kept.record_id FROM e_inbox JOIN xml_imports kept ON kept.id = import_id WHERE e_inbox.id = $1")
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE global.received_invoices SET deleted = TRUE WHERE id = $1")
+        .bind(record)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let created = case.create(case.anna, second).await.unwrap();
+    assert_eq!(tables(&created.created), ["Rates", "Rates", "Goods"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_box_stays_open_when_nobody_told_what_is_in_it(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    let id = case
+        .receive(
+            "1",
+            &FULL_INVOICE.replace("unitCode=\"H87\">2<", "unitCode=\"XBX\">2<"),
+        )
+        .await;
+    let checklist = case.read(id).await;
+    let lines = of(&checklist, Kind::Line);
+    assert_eq!(lines[0].unit, "XBX");
+    assert!(lines[0].not_certain.contains("nobody has told Pieces"));
+    let goods = lines[0]
+        .targets
+        .iter()
+        .find(|target| target.table == "Goods")
+        .unwrap();
+    assert!(goods.values.contains_key("Name") && !goods.values.contains_key("Count"));
+    assert!(lines[1].not_certain.is_empty());
+    let created = case.create(case.anna, id).await.unwrap();
+    assert_eq!(
+        tables(&created.created),
+        ["Bills", "Rates", "Rates", "Goods"]
+    );
+
+    // Whoever entered 24 pieces for the two boxes reads no warning about it.
+    let row = text(lines[0].row);
+    case.insert(
+        YEAR,
+        "Goods",
+        &[("Name", "Chair"), ("Count", "24"), ("Line", &row)],
+    )
+    .await;
+    let checklist = case.read(id).await;
+    assert_eq!(progress(&checklist), (5, 5));
+    assert!(of(&checklist, Kind::Line)[0].differences.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_failing_connection_takes_only_the_shortcut_away(pool: PgPool) {
+    let case = Case::new(&pool).await;
+    case.tables().await;
+    case.connect("380").await;
+    let id = case.receive("1", FULL_INVOICE).await;
+    let checklist = case.read(id).await;
+    assert!(checklist.can_create_missing);
+    let row = text(of(&checklist, Kind::Document)[0].row);
+    case.insert(
+        YEAR,
+        "Bills",
+        &[("Number", "INV-7"), ("Total", "1.00"), ("Document", &row)],
+    )
+    .await;
+    // Nothing can read it any more.
+    sqlx::query("UPDATE table_connections SET definition = '{\"groups\": 5}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let checklist = case.read(id).await;
+    assert!(!checklist.can_create_missing);
+    assert_eq!(progress(&checklist), (1, 5));
+    assert_eq!(checklist.items[0].links[0].display, "INV-7");
+    assert!(
+        checklist
+            .items
+            .iter()
+            .all(|item| item.differences.is_empty())
+    );
+    let line = of(&checklist, Kind::Line)[0].clone();
+    assert_eq!(
+        progress(&case.mark(case.anna, id, &line, false).await.unwrap()),
+        (2, 5)
+    );
+    let decided = case
+        .decide(case.decision(id, Approval::Approved))
+        .await
+        .unwrap();
+    assert!(summary(&decided).decision.is_some());
+}

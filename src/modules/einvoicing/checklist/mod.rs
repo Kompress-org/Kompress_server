@@ -110,13 +110,14 @@ pub(super) async fn read(
     let labels = connect_tables::labels(&mut tx, person.role, &records).await?;
     let (mut held, mut known) = (BTreeMap::new(), None);
     if let Some(source) = checked.source {
-        held = connect_tables::held(&mut tx, person, source, &measures(&checked), &linked).await?;
-        let open = create::open_rows(&checked, source);
-        if !open.open.is_empty() && !asked.year.is_empty() {
-            known = connect_tables::look(&mut tx, person, asked.year, &open).await?;
+        let (measures, packed) = (measures(&checked), create::packed_rows(&checked));
+        let found = connect_tables::held(&mut tx, person, source, &measures, &packed, &linked);
+        held = or_nothing(found.await);
+        if checked.open().next().is_some() && !asked.year.is_empty() {
+            known = or_nothing(look(&mut tx, person, &checked, source, asked.year).await);
         }
     }
-    tx.rollback().await.map_err(crate::error::database)?;
+    drop(tx);
 
     let mut document = documents.pop().ok_or_else(items::unknown)?;
     let summary = document.checklist.get_or_insert_default();
@@ -137,6 +138,31 @@ pub(super) async fn read(
         items: checked.items.iter().map(|item| shown.item(item)).collect(),
         can_create_missing: known.is_some(),
         unavailable: checked.unavailable.clone(),
+    })
+}
+
+/// What the connections of the year know about what is still missing.
+async fn look(
+    connection: &mut PgConnection,
+    person: &Person<'_>,
+    checked: &Checked,
+    source: (i64, i64),
+    year: &str,
+) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
+    let twice = create::twice(connection, source, &person.preferences.timezone).await?;
+    let open = create::open_rows(checked, source, twice.as_ref());
+    connect_tables::look(connection, person, year, &open).await
+}
+
+/// A connection only helps. One that fails may take the shortcut away, but never
+/// the page. Nothing else is read in the transaction after it.
+fn or_nothing<T: Default>(found: Result<T, Status>) -> T {
+    found.unwrap_or_else(|error| {
+        tracing::error!(
+            ?error,
+            "A connection could not help with a received document"
+        );
+        T::default()
     })
 }
 

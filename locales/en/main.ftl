@@ -3681,6 +3681,14 @@ server-checklist-unmapped = No connection of this year fills a table with it.
 server-checklist-time = It is counted in time, so it may be work and not goods. Decide yourself where it belongs.
 server-checklist-negative = It has a minus, so only you know what it means in your tables.
 server-checklist-other-year = The date { $date } belongs to the year { $profile }. Choose that year, or create the records here one by one.
+server-checklist-pieces = It is not counted in single pieces, and nobody has told { $name } for these goods yet. Create it yourself.
+server-checklist-new = New goods are added to { $name } for it. If you already have them, create it yourself with the existing ones.
+server-checklist-known = These goods may be there already as { $name }. Create it yourself with the right ones.
+server-checklist-left-out = These goods were left out before. Mark it as not needed, or create it yourself.
+server-checklist-namesake = { $name } is already in the address book, but the document has no number to be sure that it is the same company. Link it yourself, or create a new one.
+server-checklist-no-year = The date { $date } is outside this year. Create the records here one by one, or set up its year first.
+server-checklist-twice = Another document of this supplier with the number { $number } came on { $date }. Create the records one by one if both are right.
+server-checklist-twice-here = Another document of this supplier with the number { $number } is already here. Create the records one by one if both are right.
 server-checklist-unsettled = This document has not arrived completely yet.
 server-checklist-deleted = This document is no longer in the received tables. Import it again to link its records.
 

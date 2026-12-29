@@ -3,13 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use common::proto::kompress::common::record_warning::Kind;
 use common::proto::kompress::{connect_tables as connected, einvoicing as api};
 use futures::future::BoxFuture;
+use sqlx::PgConnection;
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 
-use super::super::storage;
+use super::super::{received, storage};
 use super::items::{self, Checked, Item};
+use crate::auth::rbac::SUPERADMIN;
 use crate::capabilities::RowOptions;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
@@ -25,6 +28,45 @@ const TIME: [&str; 16] = [
     "C26", "L95", "D42",
 ];
 
+/// Units of the recommendations 20 and 21 that are one single piece. Everything
+/// else, such as a box or a kilogram, can be any number of pieces.
+const SINGLE: [&str; 6] = ["H87", "C62", "EA", "NAR", "PCE", "XPP"];
+
+fn is_one_of(unit: &str, units: &[&str]) -> bool {
+    let unit = unit.trim();
+    units.iter().any(|known| known.eq_ignore_ascii_case(unit))
+}
+
+/// Another document of the same supplier with the same number. Only a person
+/// knows whether both are right, so nothing is created by itself for either.
+pub(super) async fn twice(
+    connection: &mut PgConnection,
+    source: (i64, i64),
+    timezone: &str,
+) -> Result<Option<String>, Status> {
+    let warnings = received::warnings(connection, SUPERADMIN, source.0, &[source.1]).await?;
+    let other = warnings
+        .into_iter()
+        .find_map(|(_, warning)| match warning.kind? {
+            Kind::SimilarDocument(other) => Some(other),
+            _ => None,
+        });
+    let Some(other) = other else {
+        return Ok(None);
+    };
+    let at = other
+        .received_at
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok());
+    let day = at.and_then(|at| Some(at.in_tz(timezone).ok()?.date().to_string()));
+    Ok(Some(match day {
+        Some(day) => crate::i18n::text_args(
+            "server-checklist-twice",
+            &[("number", other.number), ("date", day)],
+        ),
+        None => crate::i18n::text_args("server-checklist-twice-here", &[("number", other.number)]),
+    }))
+}
+
 /// What the document itself says against creating this item without asking.
 fn doubt(item: &Item) -> Option<String> {
     let amounts = [&item.amount, &item.tax]
@@ -39,20 +81,29 @@ fn doubt(item: &Item) -> Option<String> {
     {
         return Some(crate::i18n::text("server-checklist-negative"));
     }
-    let unit = item.unit.trim();
-    TIME.iter()
-        .any(|time| time.eq_ignore_ascii_case(unit))
-        .then(|| crate::i18n::text("server-checklist-time"))
+    is_one_of(&item.unit, &TIME).then(|| crate::i18n::text("server-checklist-time"))
 }
 
-pub(super) fn open_rows(checked: &Checked, source: (i64, i64)) -> OpenRows {
+/// Its count is not one of single pieces. An hour has nothing packed in it.
+fn packed(item: &Item) -> bool {
+    item.quantity.is_some() && !is_one_of(&item.unit, &SINGLE) && !is_one_of(&item.unit, &TIME)
+}
+
+/// Finished items too, because their records are compared.
+pub(super) fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
+    let items = checked.items.iter().filter(|item| packed(item));
+    items.map(|item| item.row).collect()
+}
+
+pub(super) fn open_rows(checked: &Checked, source: (i64, i64), twice: Option<&String>) -> OpenRows {
     OpenRows {
         source,
         open: checked.open().map(|item| item.row).collect(),
         doubts: checked
             .open()
-            .filter_map(|item| Some((item.row, doubt(item)?)))
+            .filter_map(|item| Some((item.row, twice.cloned().or_else(|| doubt(item))?)))
             .collect(),
+        packed: packed_rows(checked),
     }
 }
 
@@ -105,7 +156,8 @@ async fn attempt(
     let Some(source) = checked.source else {
         return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
     };
-    let rows = open_rows(&checked, source);
+    let twice = twice(connection, source, &person.preferences.timezone).await?;
+    let rows = open_rows(&checked, source, twice.as_ref());
     if rows.open.is_empty() {
         return Ok(Created::Records(Vec::new()));
     }

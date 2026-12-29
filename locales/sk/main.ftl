@@ -3681,6 +3681,14 @@ server-checklist-unmapped = Žiadne prepojenie tohto roka tým nevypĺňa tabuľ
 server-checklist-time = Počíta sa v čase, takže to môže byť práca, a nie tovar. Rozhodnite sami, kam patrí.
 server-checklist-negative = Je to s mínusom, takže iba vy viete, čo to vo vašich tabuľkách znamená.
 server-checklist-other-year = Dátum { $date } patrí do roka { $profile }. Vyberte ten rok alebo vytvorte záznamy tu po jednom.
+server-checklist-pieces = Nepočíta sa po jednotlivých kusoch a { $name } pre tento tovar ešte nikto nezadal. Vytvorte to sami.
+server-checklist-new = Pribudne preň nový tovar v { $name }. Ak ho už máte, vytvorte to sami s existujúcim.
+server-checklist-known = Tento tovar už možno máte ako { $name }. Vytvorte to sami so správnym tovarom.
+server-checklist-left-out = Tento tovar ste už predtým vynechali. Označte ho ako nepotrebný, alebo to vytvorte sami.
+server-checklist-namesake = { $name } už je v adresári, ale na doklade nie je číslo, podľa ktorého by bolo isté, že ide o tú istú firmu. Prepojte ju sami, alebo vytvorte novú.
+server-checklist-no-year = Dátum { $date } je mimo tohto roka. Vytvorte tu záznamy po jednom, alebo najprv založte jeho rok.
+server-checklist-twice = Iný doklad tohto dodávateľa s číslom { $number } prišiel { $date }. Ak sú správne oba, vytvorte záznamy po jednom.
+server-checklist-twice-here = Iný doklad tohto dodávateľa s číslom { $number } tu už je. Ak sú správne oba, vytvorte záznamy po jednom.
 server-checklist-unsettled = Tento doklad ešte neprišiel celý.
 server-checklist-deleted = Tento doklad už nie je v prijatých tabuľkách. Ak chcete prepojiť záznamy, importujte ho znova.
 

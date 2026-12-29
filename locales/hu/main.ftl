@@ -3681,6 +3681,14 @@ server-checklist-unmapped = Ennek az évnek egyetlen kapcsolata sem tölt ki vel
 server-checklist-time = Időben számolják, ezért lehet munka is, nem áru. Döntse el saját maga, hová tartozik.
 server-checklist-negative = Mínusszal szerepel, ezért csak Ön tudja, mit jelent a tábláiban.
 server-checklist-other-year = A dátum ({ $date }) ehhez az évhez tartozik: { $profile }. Válassza azt az évet, vagy hozza létre itt egyenként a rekordokat.
+server-checklist-pieces = Nem darabonként számolják, és ennél az árunál még senki sem adta meg ezt az értéket: { $name }. Hozza létre saját maga.
+server-checklist-new = Új áru kerül ide: { $name }. Ha már megvan, hozza létre saját maga a meglévővel.
+server-checklist-known = Ez az áru talán már megvan így: { $name }. Hozza létre saját maga a megfelelő áruval.
+server-checklist-left-out = Ezt az árut korábban már kihagyták. Jelölje meg, hogy nem szükséges, vagy hozza létre saját maga.
+server-checklist-namesake = { $name } már szerepel a címjegyzékben, de a bizonylaton nincs szám, amely igazolná, hogy ugyanarról a cégről van szó. Kapcsolja össze saját maga, vagy hozzon létre újat.
+server-checklist-no-year = A(z) { $date } dátum ezen az éven kívül esik. Hozza létre itt a rekordokat egyenként, vagy előbb állítsa be az évét.
+server-checklist-twice = Ettől a szállítótól { $number } számmal egy másik bizonylat is érkezett, a dátuma { $date }. Ha mindkettő helyes, hozza létre a rekordokat egyenként.
+server-checklist-twice-here = Ettől a szállítótól { $number } számmal már van itt egy másik bizonylat. Ha mindkettő helyes, hozza létre a rekordokat egyenként.
 server-checklist-unsettled = Ez a bizonylat még nem érkezett meg teljesen.
 server-checklist-deleted = Ez a bizonylat már nincs a fogadott táblákban. A rekordok hozzákapcsolásához importálja újra.
 
