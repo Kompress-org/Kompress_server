@@ -34,6 +34,67 @@ pub(in crate::modules::connect_tables) async fn import(db: &DatabaseContext, pro
     .unwrap();
 }
 
+pub(in crate::modules::connect_tables) async fn import_connections(
+    db: &DatabaseContext,
+    profile: &str,
+    json: String,
+    expected: usize,
+) {
+    let mut tx = db.begin().await.unwrap();
+    let source = api::ConnectionsImportRequest { profile: profile.into(), json };
+    let plan = files::plan(&mut tx, &source).await.unwrap();
+    assert_eq!(plan.items.len(), expected);
+    for item in &plan.items {
+        assert_eq!(item.action, api::ConnectionImportAction::Create as i32, "{item:?}");
+    }
+    files::apply(&mut tx, &api::ApplyConnectionsImportRequest {
+        source: Some(source),
+        digest: plan.digest,
+        create: plan.items.into_iter().map(|item| item.name).collect(),
+        replace: Vec::new(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn blueprint_exports_keep_the_module_without_connections_or_their_dependencies(pool: PgPool) {
+    let (db, writer) = database::setup(&pool, &[]).await;
+    import(&db, "original", include_str!("../review/tests/parcels.json").into(), writer.actor).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let schema = enabled(&mut conn, "original").await.unwrap();
+    let saved = load(&mut conn, schema, "Labels").await.unwrap();
+    let connections = files::export(&mut conn, &api::ExportConnectionsRequest {
+        profile: "original".into(),
+        names: vec![saved.name.clone()],
+    }).await.unwrap();
+    drop(conn);
+
+    for partial in [true, false] {
+        let export = td::export_profile_blueprint(&db, proto::ExportProfileBlueprintRequest {
+            profile_name: "original".into(),
+            table_names: if partial { vec!["labels".into()] } else { Vec::new() },
+        }).await.unwrap();
+        let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+        assert!(file["profile"].get("table_connections").is_none());
+        assert_eq!(file["modules"], serde_json::json!([super::super::ID]));
+        if partial {
+            assert_eq!(file["tables"].as_array().unwrap().len(), 1);
+            assert_eq!(file["tables"][0]["name"], "labels");
+        } else {
+            import(&db, "restored", export.blueprint_json, writer.actor).await;
+        }
+    }
+    let mut conn = pool.acquire().await.unwrap();
+    let restored = enabled(&mut conn, "restored").await.unwrap();
+    assert!(storage::read(&mut conn, restored, None).await.unwrap().is_empty());
+    drop(conn);
+    import_connections(&db, "restored", connections.json, 1).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let rebound = load(&mut conn, restored, "Labels").await.unwrap();
+    assert_ne!(saved.source, rebound.source);
+    assert_eq!(blueprint::portable(saved).unwrap(), blueprint::portable(rebound).unwrap());
+}
+
 fn memory(def: &api::Connection) -> &api::Remember {
     def.groups
         .iter()
@@ -281,8 +342,14 @@ async fn receipt_roundtrip(pool: PgPool) {
     )
     .await
     .unwrap();
-    let portable: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
-    let portable = &portable["profile"]["table_connections"][0];
+    let mut conn = pool.acquire().await.unwrap();
+    let connections = files::export(&mut conn, &api::ExportConnectionsRequest {
+        profile: year.into(),
+        names: vec![current.name.clone()],
+    }).await.unwrap();
+    drop(conn);
+    let portable: serde_json::Value = serde_json::from_str(&connections.json).unwrap();
+    let portable = &portable["table_connections"][0];
     assert_eq!(portable["name"], current.name);
     assert!(portable["source"].get("id").is_none());
     assert!(portable["groups"][1]["link_back"].get("id").is_none());
@@ -292,6 +359,7 @@ async fn receipt_roundtrip(pool: PgPool) {
     assert_eq!(initial["only_when"][0]["column"]["name"], "VAT category");
     assert!(initial["only_when"][0]["column"].get("id").is_none());
     import(&db, "year_import", exported.blueprint_json, writer.actor).await;
+    import_connections(&db, "year_import", connections.json, 1).await;
     td::copy_profile(
         &db,
         proto::CopyProfileRequest {
