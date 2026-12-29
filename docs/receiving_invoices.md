@@ -1,12 +1,12 @@
 # Receiving invoices
 
-Invoices from iPoštár arrive by themselves. Every five minutes the server asks the current [digital postman](einvoicing_providers.md) for changes, page after page until none remain, and waits longer after each failure, up to four hours. Choose **Refresh** to look now, or with a postman that uses SAPI-SK. They land only in the received tables, the archive and the **Received** list. Nothing goes into your own tables without a review.
+Invoices from iPoštár arrive by themselves. Every five minutes the server asks the current [digital postman](einvoicing_providers.md) for changes, page after page until none remain, and waits longer after each failure, up to four hours. Choose **Refresh** to look now, or with a postman that uses SAPI-SK. They land only in the received tables, the archive and the **Received** list. Nothing goes into your own tables until you link it, create it or allow it in a review.
 
 Kompress saves the original XML in `e_inbox` before importing it. An interrupted receive resumes from that copy. The same provider document ID on the same channel reuses the receipt.
 
 The profile's received invoice or credit note mapping writes ordinary rows to `received_invoices` and its linked tables. Choose **Open record** to see the imported invoice or **Original XML** to see what the provider sent. Files inside the invoice are listed with its details, where you can open or save them. The original is automatically archived even if the import fails.
 
-Under **In your tables**, the received list shows which invoices still need review, how many parts are already linked or left out, and a link to the bill when you can open it. If you linked a bill by hand, choose **Finish** to review the remaining rows, including any VAT rows already on that bill. Nothing changes until you allow the review. **Approve** and **Reject** decide about the invoice, and a tick in them says whether the supplier is told too. **Answers to the supplier** on the page of the invoice shows what was communicated. Answers sent from iPoštár’s website stand beside your own, marked as found in its history. Answering does not change your tables.
+The page of an invoice shows what is on it, where you have it in your own tables, and lets you approve it. [The checklist](#the-checklist) says how. **Answers to the supplier** shows what was communicated. Answers sent from iPoštár’s website stand beside your own, marked as found in its history. Answering does not change your tables.
 
 Each new provider ID on a channel gets its own receipt, import and archive entry, even when the XML is identical. Importing the same file by hand also creates a new record.
 
@@ -20,7 +20,37 @@ A document iPoštár lists but Kompress cannot fetch still gets its own line, wi
 
 When receiving stops because of the connection, a pause iPoštár asked for or a refused key, nothing is skipped. **Received** shows since when, why and what to do until the next successful look.
 
-An invoice for another recipient stays in the inbox without being imported. An invoice sent by somebody else than its supplier is imported with a warning. If the mapping rejects the document, the reason appears in the inbox and XML import history. The provider's approval state is informational. Receiving creates no journal entry.
+An invoice for another recipient stays in the inbox without being imported. An invoice sent by somebody else than its supplier is imported with a warning. If the mapping rejects the document, the reason appears in the inbox and XML import history. Receiving creates no journal entry.
+
+## The checklist
+
+One line stands for the whole invoice, one for each VAT row and one for each line. A line is finished when a record links to it or when you marked it as **Not needed**.
+
+- A link counts because of what it points to: any link column of any table of a year whose target is `received_invoices`, `received_vat` or `received_lines`. Nobody has to use this page. A link you made by hand on the page of a record counts the same as one made here. A renamed column, a new column or a new table works at once. Shared tables do not count, and a kind of line that no table of the chosen year can link is not listed.
+- Links in every year count, and each says its year. A link in a table you may not read counts too, without saying where. A deleted record does not count, a retired one does.
+- The program never says that a record is in the wrong table. It tells a difference in count, amount or VAT only when a connection of the year fills the column from the invoice, and it compares without the sign. Several records of one line are added up.
+- **Not needed** is remembered for everybody with the person and the time, and can be taken back. What was left out in the review of a connection counts the same.
+- Without a connection for a type of document everything still works by hand: linking, **Not needed**, **Approve** and **Reject**.
+
+**Create everything missing** is there when a connection of the year takes the document. It writes in one step what is certain:
+
+- A record found by its numbers is linked and never changed. A remembered choice comes first, goods nobody remembers are new.
+- A line stays open with its reason when a value is missing, when several records fit, when the numbers of a found record contradict the document, when two connections could take it, when you may not write to its table, or when the table refuses it. It does not stop the others. A line that needs a record which can not be written waits with it.
+- Lines in a unit of time, lines with a minus and documents of another year are left to you.
+- A supplier without any number is created as a new company. The checklist says so before you click, because you may already have the company.
+- Two people who click at the same time get every record once.
+
+### Approve and Reject
+
+A decision is saved in Kompress first and counts from that moment, for every type of document and every postman. The list and the checklist show it with the person, the time and the note. Approving while something is still open has to be confirmed, rejecting never.
+
+iPoštár is told in the background, right away and then again after one minute, two minutes and so on, up to four hours. A new key starts at once. Nobody waits for it, and until it knows, the decision says so. When iPoštár answers that it will not take the decision, for example because it no longer has the document, it is not asked again and your decision stays.
+
+The supplier is told only when you ask for it. The message goes out once, at the first moment iPoštár can be reached. It is never repeated, also when nobody knows how it ended. A message that can not go out at all is refused before the decision is saved. To tell the supplier later, choose the same decision again with the message.
+
+When somebody approves or rejects at iPoštár, the newer of the two decisions counts and the older one stays in the history. A decision iPoštár tells without its time never replaces yours, and neither does a document that still waits for approval there.
+
+When a record that was linked at the approval is deleted or its link is changed, the invoice stays approved and is marked as changed since the approval. Approving once more starts from what is linked then.
 
 ## What stays when iPoštár deletes it
 
@@ -36,14 +66,14 @@ A saved file is shown without the postman, its key or a connection to the intern
 
 Search finds a part of the supplier’s name, the number or the sender’s participant ID. On a self-billed document the customer wrote the invoice in your name, so the list shows and finds the customer there. Capital letters and accents make no difference, `zeleziarne` finds `Železiarne`. The signs `%` and `_` are ordinary characters. The dates are whole days of receipt in the time zone set in your own profile.
 
-- **To import** holds what still waits in the review of at least one of the connections for received documents, by the same rule and with the same rights as the review itself. A document of a later year counts too, although the review of this year leaves it to the next one. Each document is counted once. Rejected documents are left out.
-- **To approve** holds finished documents whose newest decision is still open.
-- **Rejected** holds documents rejected by the decision or by an answer to the supplier. If your iPoštár account does not use approvals and the supplier can not receive answers, the newest answer you chose is kept in Kompress with the person and the time, and it counts.
-- **Problems** holds documents that were not fetched, not finished or not taken by the received tables.
+Every document is in exactly one of these views:
 
-When iPoštár no longer has a document at all, nobody can decide about it there. **Approve** and **Reject** then keep the decision in Kompress alone, with the person, the time, the reason and the note. It counts like any other, and nothing is sent. This happens only after iPoštár answered that it has no such document, or when it lists only the row of a document whose content it deleted and the account does not use approvals. While it can not be reached, or refuses the key, nothing is kept and you try again. If iPoštár shows the document again, the newer of the two decisions counts and the older one stays in the history. A decision iPoštár tells without its time never replaces yours. A document that is really back and waits for approval there waits here too. If the account does not use approvals, your decision stays in Kompress. You can still change it and tell the supplier. Telling the supplier is no longer offered when iPoštár deleted the content, keeps only the row and once answered that it does not have the document.
+- **Not finished** holds documents with something that is neither linked nor marked as not needed.
+- **To approve** holds documents with nothing open that wait for your decision.
+- **Approved** and **Rejected** hold decided documents, whoever decided and wherever. Without a decision an answer to the supplier stands for it.
+- **Problems** holds documents without a decision that were not fetched, not finished, not taken by the received tables or deleted from them. They can be approved and rejected too.
 
-A document can be in more than one view. For example, an invoice the received tables refused can still wait for approval.
+The first two depend on the tables of the chosen year. The numbers are counted from the links as they are at that moment.
 
 ## Links and importing again
 
