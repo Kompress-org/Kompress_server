@@ -69,7 +69,10 @@ fn kind(document: &XmlElement) -> ReceivedKind {
         document.name.namespace.as_deref(),
         document.name.local.as_str(),
     ) {
-        (Some(INVOICE), "Invoice") => ReceivedKind::Invoice,
+        (Some(INVOICE), "Invoice") => match Node(document).value("InvoiceTypeCode") {
+            Ok("80" | "84" | "383") => ReceivedKind::DebitNote,
+            _ => ReceivedKind::Invoice,
+        },
         (Some(CREDIT_NOTE), "CreditNote") => ReceivedKind::CreditNote,
         _ => ReceivedKind::Unspecified,
     }
