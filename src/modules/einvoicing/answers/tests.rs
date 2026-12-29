@@ -438,7 +438,7 @@ async fn previous_postman_keeps_its_own_answers(pool: PgPool) {
             assert!(open(&db, &other, true).await.is_err());
             decided(&db, &input, actor, api::ProviderApproval::Approved, accepted()).await;
             let result = open(&db, &input, true).await.unwrap();
-            assert_eq!(told(&result), [("88".into(), api::AnswerDelivery::Sent, false)]);
+            assert_eq!(told(&result), [("88".to_string(), api::AnswerDelivery::Sent, false)]);
             assert_eq!(result.allowed, vec![api::AnswerStatus::Paid as i32]);
         })
         .await;
@@ -451,7 +451,7 @@ async fn previous_postman_keeps_its_own_answers(pool: PgPool) {
         .unwrap();
     assert_eq!(saved.state(), State::Forbidden);
     assert!(saved.allowed.is_empty());
-    assert_eq!(told(&saved), [("88".into(), api::AnswerDelivery::Sent, false)]);
+    assert_eq!(told(&saved), [("88".to_string(), api::AnswerDelivery::Sent, false)]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -477,7 +477,7 @@ async fn lost_result_is_durable_and_an_empty_history_does_not_unlock_it(pool: Pg
     // The same answer at the same time may still be another one. A person decides.
     assert_eq!(reconciled.history_read(), HistoryRead::Complete);
     assert_eq!(told(&reconciled), [
-        (String::new(), api::AnswerDelivery::Unknown, false), ("88".into(), api::AnswerDelivery::Sent, true),
+        (String::new(), api::AnswerDelivery::Unknown, false), ("88".to_string(), api::AnswerDelivery::Sent, true),
     ]);
     assert!(reconciled.allowed.is_empty() && reconciled.can_resolve);
 }
@@ -649,7 +649,7 @@ async fn a_new_decision_does_not_consume_or_reverse_supplier_answers(pool: PgPoo
     IPOSTAR_TRANSPORT.scope(reply, decided(&db, &input, actor, api::ProviderApproval::Approved, accepted())).await;
     IPOSTAR_TRANSPORT.scope(deciding::<false>, decided(&db, &input, actor, api::ProviderApproval::Rejected, None)).await;
     let result = IPOSTAR_TRANSPORT.scope(rejected, open(&db, &input, true)).await.unwrap();
-    assert_eq!(told(&result), [("88".into(), api::AnswerDelivery::Sent, false)]);
+    assert_eq!(told(&result), [("88".to_string(), api::AnswerDelivery::Sent, false)]);
     assert_eq!(result.allowed, [api::AnswerStatus::Paid as i32]);
     let decision = result.decision.unwrap();
     assert_eq!((decision.approval(), decision.decided_by.as_str()), (api::ProviderApproval::Rejected, "xml-test"));
@@ -873,7 +873,7 @@ async fn temporary_history_failure_stops_a_message_before_post(pool: PgPool) {
         open(&db, &input, true).await.unwrap()
     }).await;
     assert_eq!(sent.state(), State::Current);
-    assert_eq!(told(&sent), [("88".into(), api::AnswerDelivery::Sent, false)]);
+    assert_eq!(told(&sent), [("88".to_string(), api::AnswerDelivery::Sent, false)]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -889,7 +889,7 @@ async fn missing_history_route_still_allows_a_message(pool: PgPool) {
     }).await;
     assert_eq!(sent.state(), State::LimitedHistory);
     assert_eq!(sent.history_read(), HistoryRead::NotOffered);
-    assert_eq!(told(&sent), [("88".into(), api::AnswerDelivery::Sent, false)]);
+    assert_eq!(told(&sent), [("88".to_string(), api::AnswerDelivery::Sent, false)]);
 }
 
 #[sqlx::test(migrations = false)]

@@ -630,6 +630,7 @@ async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_numb
     .await;
     let lines = json!({"name": "received_lines", "global": true});
     let read = |name: &str| json!({"kind": {"Source": {"table": lines, "name": name}}});
+    let pieces = json!({"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}});
     let definition = json!({
         "profile": YEAR, "name": "goods", "source": {"name": "received_invoices", "global": true},
         "groups": [{
@@ -650,7 +651,7 @@ async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_numb
                         {"column": {"name": "Item"}, "value": {"kind": {"Row": "item"}}},
                         {"column": {"name": "Count"}, "value": {"kind": {"Multiply": {
                             "left": read("Quantity"),
-                            "right": {"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
+                            "right": pieces
                         }}}}
                     ]
                 }

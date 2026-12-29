@@ -114,7 +114,9 @@ pub(super) async fn read(
         let found = connect_tables::held(&mut tx, person, source, &measures, &packed, &linked);
         held = or_nothing(found.await);
         if checked.open().next().is_some() && !asked.year.is_empty() {
-            known = or_nothing(look(&mut tx, person, &checked, source, asked.year).await);
+            // Boxed, because the connections are nested deep already.
+            let look = Box::pin(look(&mut tx, person, &checked, source, asked.year));
+            known = or_nothing(look.await);
         }
     }
     drop(tx);
