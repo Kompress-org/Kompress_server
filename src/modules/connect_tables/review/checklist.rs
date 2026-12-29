@@ -47,6 +47,8 @@ pub(crate) enum Direction {
 /// and row. The doubts name those a person has to do, with the reason.
 pub(crate) struct OpenRows {
     pub source: (i64, i64),
+    /// Every item, including those a person has already finished.
+    pub all: BTreeSet<(i64, i64)>,
     pub open: BTreeSet<(i64, i64)>,
     pub doubts: BTreeMap<(i64, i64), String>,
     /// When no connection takes the record, those for others still say what
@@ -184,17 +186,21 @@ async fn takers(
 ) -> Result<Option<(Record, Vec<Taker>)>> {
     let names: Vec<String> = sqlx::query_scalar(
         r#"SELECT c.name FROM table_connections c JOIN schemas s ON s.id = c.schema_id
-           WHERE s.name = $1 AND c.source_id = $2 AND NOT c.definition @> '{"follow":true}' ORDER BY c.id"#,
+           WHERE s.name = $1 AND c.source_id = $2 AND NOT c.definition @> '{"follow":true}'
+             AND (CASE WHEN c.definition @> '{"form_only":true}' THEN $3::boolean ELSE $4::boolean END)
+           ORDER BY c.id"#,
     )
     .bind(profile)
     .bind(rows.source.0)
+    .bind(rows.form.is_some())
+    .bind(!rows.open.is_empty())
     .fetch_all(&mut *store.db)
     .await
     .map_err(database)?;
     let mut root = None;
     let (mut takers, mut others) = (Vec::new(), Vec::new());
     for name in names {
-        let scope = match Scope::review(store, profile, &name).await {
+        let scope = match Scope::load(store, profile, &name).await {
             Ok(scope) => scope,
             Err(error) => {
                 doubtful(error)?;
@@ -205,22 +211,28 @@ async fn takers(
             root = store.get_by_id(rows.source.0, rows.source.1, false).await?;
         }
         let Some(record) = root.as_ref().filter(|record| scope.matches(record)) else {
-            others.push(scope);
+            if !scope.definition.form_only {
+                others.push(scope);
+            }
             continue;
         };
         match scope.document(store, record, false, None).await {
             Ok(doc) => takers.push(Taker {
-                takes: true,
+                takes: !scope.definition.form_only,
+                doubts: if scope.definition.form_only {
+                    rows.all.iter().map(|row| (*row, String::new())).collect()
+                } else {
+                    rows.doubts.clone()
+                },
                 scope,
                 doc,
-                doubts: rows.doubts.clone(),
             }),
             Err(error) => {
                 doubtful(error)?;
             }
         }
     }
-    if let Some(record) = root.as_ref().filter(|_| takers.is_empty() && rows.form.is_some()) {
+    if let Some(record) = root.as_ref().filter(|_| !takers.iter().any(|taker| taker.takes) && rows.form.is_some()) {
         let by_hand = rows.open.iter().map(|row| (*row, String::new()));
         let by_hand = by_hand.collect::<BTreeMap<_, _>>();
         for scope in others {
@@ -243,6 +255,9 @@ async fn takers(
     let mut seen = BTreeSet::new();
     let mut several = BTreeSet::new();
     for taker in &takers {
+        if !taker.takes {
+            continue;
+        }
         for row in mapped(&taker.scope, &taker.doc, &root) {
             if !seen.insert(row) {
                 several.insert(row);
@@ -250,6 +265,9 @@ async fn takers(
         }
     }
     for taker in &mut takers {
+        if !taker.takes {
+            continue;
+        }
         // Nobody guesses which of them the person means.
         let reason = crate::i18n::text("server-checklist-several");
         taker
@@ -295,7 +313,8 @@ pub(crate) async fn look(
     let mut known = BTreeMap::<_, Known>::new();
     for taker in &takers {
         let wanted = Wanted {
-            open: &rows.open,
+            forms: !taker.takes,
+            open: if taker.scope.definition.form_only { &rows.all } else { &rows.open },
             doubts: &taker.doubts,
             packed: &rows.packed,
             measured: &rows.measured,
@@ -307,13 +326,13 @@ pub(crate) async fn look(
             forget: false,
         };
         let certain = Plan::certain(&mut store, &taker.scope, &root, &taker.doc, &wanted).await?;
-        let reversed = !taker.takes && rows.form == Some(Direction::Reversed);
+        let reversed = !taker.takes && !taker.scope.definition.form_only && rows.form == Some(Direction::Reversed);
         for verdict in certain.verdicts {
             // A credit note takes back what the connection adds. Which sign that has
             // in these tables only a person knows.
             let mut filled = verdict.values;
             filled.retain(|value| !reversed || !value.size);
-            let values = filled.into_iter().map(|value| (value.name, value.value));
+            let values = filled.into_iter().map(|value| (value.name, value.value.to_string()));
             let values = values.collect::<BTreeMap<_, _>>();
             let entry = known.entry(verdict.row).or_default();
             match entry.values.entry(verdict.back) {
@@ -343,10 +362,10 @@ pub(crate) async fn look(
     }
     if takers.iter().any(|taker| taker.takes) {
         for row in &rows.open {
-            known.entry(*row).or_insert_with(|| Known {
-                doubt: Some(crate::i18n::text("server-checklist-unmapped")),
-                ..Default::default()
-            });
+            let item = known.entry(*row).or_default();
+            if !item.certain && item.doubt.is_none() {
+                item.doubt = Some(crate::i18n::text("server-checklist-unmapped"));
+            }
         }
     }
     Ok(Some(known))
@@ -363,9 +382,11 @@ pub(crate) async fn create(
 ) -> Result<Created> {
     let found = {
         let mut store = person.store(batch.connection())?;
-        let found = takers(&mut store, profile, rows).await?;
-        // One that only helps with a form creates nothing.
-        let found = found.filter(|(_, takers)| takers.iter().all(|taker| taker.takes));
+        let mut found = takers(&mut store, profile, rows).await?;
+        if let Some((_, takers)) = &mut found {
+            takers.retain(|taker| taker.takes);
+        }
+        let found = found.filter(|(_, takers)| !takers.is_empty());
         if found.is_some() {
             store.lock(rows.source.0, rows.source.1).await?;
         }
@@ -382,6 +403,7 @@ pub(crate) async fn create(
         let name = &taker.scope.definition.name;
         let nothing = BTreeMap::new();
         let wanted = Wanted {
+            forms: false,
             open: &rows.open,
             doubts: &taker.doubts,
             packed: &rows.packed,

@@ -285,6 +285,7 @@ pub(super) fn open_rows(
     let units = parts.filter_map(|part| Some(part.fields.get(&Field::Unit)?.id));
     OpenRows {
         source,
+        all: checked.items.iter().map(|item| item.row).collect(),
         open: checked.open().map(|item| item.row).collect(),
         doubts: checked
             .open()

@@ -3611,6 +3611,7 @@ server-connect-create = Hozza létre a táblakapcsolatot.
 server-connect-review-invalid = Ellenőrizze a kiválasztott sorokat és a megadott értékeket.
 server-connect-review-missing = Jóváhagyás előtt adja meg a hiányzó értékeket és válassza ki a szükséges sorokat.
 server-connect-review-taken = Ezt a bizonylatot már átvették a következő profilban „{ $profile }“.
+server-connect-forms-only = Ez a kapcsolat csak az űrlapokat tölti ki.
 server-connect-review-condition = Ez a rekord nem felel meg a kapcsolat feltételeinek vagy már nem érhető el.
 server-connect-review-stale = Az adatok megváltoztak. Ellenőrizze az aktuális értékeket és hagyja jóvá őket újra.
 server-connect-review-linked = Ez a sor már össze van kapcsolva. Válasszon másik sort.

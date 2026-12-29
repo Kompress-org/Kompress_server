@@ -120,7 +120,7 @@ pub(super) async fn read(
         let (measures, packed) = (measures(&checked), create::packed_rows(&checked));
         let found = connect_tables::held(&mut tx, person, source, &measures, &packed, &linked);
         held = or_nothing(found.await);
-        if checked.open().next().is_some() && !asked.year.is_empty() {
+        if !checked.items.is_empty() && !asked.year.is_empty() {
             let form = documents.first().and_then(|document| form(document.kind()));
             // Boxed, because the connections are nested deep already.
             let look = Box::pin(look(&mut tx, person, &checked, source, &asked, form));
@@ -136,8 +136,9 @@ pub(super) async fn read(
     summary.done = summary.total - count(checked.open().count());
     // A shortcut that would create nothing is none.
     let certain = |known: &BTreeMap<(i64, i64), Known>| {
-        let mut known = known.iter();
-        known.any(|(row, known)| known.certain && !refused.contains_key(row))
+        checked.open().any(|item| {
+            known.get(&item.row).is_some_and(|known| known.certain) && !refused.contains_key(&item.row)
+        })
     };
     let shown = Shown {
         checked: &checked,
@@ -201,7 +202,11 @@ async fn look(
     asked: &Asked<'_>,
     form: Option<Direction>,
 ) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
-    let against = create::against(connection, person, checked, source, asked.year).await?;
+    let against = if checked.open().next().is_some() {
+        create::against(connection, person, checked, source, asked.year).await?
+    } else {
+        None
+    };
     let unconfirmed = accounts::unconfirmed(connection, asked.inbox).await?;
     let open = create::open_rows(checked, source, against.as_ref(), unconfirmed, form);
     connect_tables::look(connection, person, asked.year, &open).await
@@ -336,10 +341,8 @@ impl Shown<'_> {
                     .unwrap_or_default(),
             });
         }
-        let known = self
-            .known
-            .filter(|_| !item.done())
-            .and_then(|known| known.get(&item.row));
+        let form = self.known.and_then(|known| known.get(&item.row));
+        let known = form.filter(|_| !item.done());
         let differences = held.iter().flat_map(|held| {
             let different = held.different.iter();
             different.map(move |in_tables| difference(held, *in_tables))
@@ -367,7 +370,7 @@ impl Shown<'_> {
             linked_elsewhere,
             not_needed: item.not_needed.clone(),
             differences: differences.collect(),
-            targets: self.targets(item, known),
+            targets: self.targets(item, form),
             not_certain: doubt.cloned().unwrap_or_default(),
             may_be,
         }

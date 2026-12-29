@@ -404,20 +404,14 @@ pub(crate) async fn held(
     .fetch_all(&mut *db)
     .await
     .map_err(database)?;
-    let filled = |column: i64| {
-        definitions
-            .iter()
-            .enumerate()
-            .find_map(|(index, Json(definition))| {
-                let group = definition.groups.iter().find(|group| {
-                    group
-                        .link_back
-                        .as_ref()
-                        .is_some_and(|back| back.id == column)
-                })?;
-                Some((index, definition, group, repeats(group, measures)))
-            })
-    };
+    let mut groups = BTreeMap::new();
+    for (index, Json(definition)) in definitions.iter().enumerate() {
+        for group in &definition.groups {
+            if let Some(back) = &group.link_back {
+                groups.entry(back.id).or_insert((index, definition, group));
+            }
+        }
+    }
     let mut store = person.store(db)?;
     store.set_cache_reads(true);
     let root = match store.get_by_id(source.0, source.1, true).await {
@@ -433,14 +427,29 @@ pub(crate) async fn held(
         read: HashMap::new(),
     };
     for row in rows {
-        let fillings = row
-            .links
-            .iter()
-            .map(|(column, _, _)| filled(*column))
-            .collect::<Option<Vec<_>>>();
-        let Some(fillings) = fillings.filter(|fillings| !fillings.is_empty()) else {
+        if row.links.is_empty() || row.links.iter().any(|link| !groups.contains_key(&link.0)) {
+            continue;
+        }
+        // A delivery and a withdrawal do not add up.
+        let mut ordinary = Vec::new();
+        for &link in &row.links {
+            if !groups[&link.0].1.form_only {
+                ordinary.push(link);
+            }
+        }
+        let selected = LinkedRow { row: row.row, links: ordinary };
+        let row = if !selected.links.is_empty() {
+            &selected
+        } else if row.links.iter().all(|link| link.0 == row.links[0].0) {
+            row
+        } else {
             continue;
         };
+        let mut fillings = Vec::new();
+        for (column, _, _) in &row.links {
+            let (index, definition, group) = groups[column];
+            fillings.push((index, definition, group, repeats(group, measures)));
+        }
         for measure in [Measure::Quantity, Measure::Amount, Measure::Tax] {
             let packed = packed.contains(&row.row);
             match reader.compare(measure, row, packed, &fillings).await {

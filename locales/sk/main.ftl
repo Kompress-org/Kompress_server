@@ -3611,6 +3611,7 @@ server-connect-create = Vytvorte prepojenie tabuliek.
 server-connect-review-invalid = Skontrolujte vybrané riadky a zadané hodnoty.
 server-connect-review-missing = Pred schválením doplňte chýbajúce hodnoty a vyberte potrebné riadky.
 server-connect-review-taken = Tento doklad už bol prevzatý v profile „{ $profile }“.
+server-connect-forms-only = Toto prepojenie iba vypĺňa formuláre.
 server-connect-review-condition = Tento záznam nespĺňa podmienky prepojenia alebo už nie je dostupný.
 server-connect-review-stale = Údaje sa zmenili. Skontrolujte aktuálne hodnoty a znova ich schváľte.
 server-connect-review-linked = Tento riadok už je prepojený. Vyberte iný riadok.

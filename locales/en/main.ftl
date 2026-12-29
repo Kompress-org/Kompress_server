@@ -3611,6 +3611,7 @@ server-connect-create = Create the table connection.
 server-connect-review-invalid = Check the selected rows and the values you entered.
 server-connect-review-missing = Complete the missing values and select the required rows before allowing this review.
 server-connect-review-taken = This document has already been taken in the profile “{ $profile }”.
+server-connect-forms-only = This connection only fills in forms.
 server-connect-review-condition = This record does not meet the conditions of the connection or is no longer available.
 server-connect-review-stale = The review has changed. Check the current values and allow it again.
 server-connect-review-linked = This row is already linked. Select another row.

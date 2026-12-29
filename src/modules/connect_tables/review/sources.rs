@@ -228,6 +228,9 @@ pub(super) async fn conditions(
 impl Scope {
     pub async fn review(store: &mut Store<'_>, profile: &str, name: &str) -> Result<Self> {
         let scope = Self::load(store, profile, name).await?;
+        if scope.definition.form_only {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-forms-only"));
+        }
         if scope.definition.follow {
             return Err(super::taken::change_source(need(&scope.definition.source)?));
         }
@@ -260,6 +263,9 @@ impl Scope {
         let mut tracks = vec![];
         let mut matching_profiles = BTreeMap::new();
         for (owner, same_connection, sqlx::types::Json(connection)) in others {
+            if definition.form_only || connection.form_only {
+                continue;
+            }
             if let Some(id) = same_connection
                 && connection.conditions.len() == definition.conditions.len()
                 && connection.conditions.iter().zip(&definition.conditions).all(|(a, b)| {
@@ -337,6 +343,9 @@ impl Scope {
         let mut mapped = BTreeSet::new();
         for group in groups.iter().filter(|g| g.each_of.is_none()) {
             mapped.insert(doc.load_path(store, root, row_path(group), self.definition.follow, deleting).await?);
+        }
+        if self.definition.form_only {
+            return Ok(doc);
         }
         for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
             mapped.insert(doc.load_path(store, root, track.path.iter(), self.definition.follow, deleting).await?);

@@ -20,7 +20,9 @@ pub(in crate::modules::connect_tables::review) type Place = (String, i64);
 type Numbers = HashMap<i64, (u128, usize)>;
 
 pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
-    /// The rows nobody linked or marked yet, by table and row.
+    /// Only look up existing records for the form, even in a helping group.
+    pub forms: bool,
+    /// The rows to look at, by table and row.
     pub open: &'a BTreeSet<(i64, i64)>,
     /// Of these, the ones a person has to do, with the reason.
     pub doubts: &'a BTreeMap<(i64, i64), String>,
@@ -44,7 +46,7 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
 /// What a new record would get in one column.
 pub(in crate::modules::connect_tables::review) struct Filled {
     pub name: String,
-    pub value: String,
+    pub value: Cell,
     /// A count or an amount of the document. Neither a rate nor the price of one
     /// piece is one.
     pub size: bool,
@@ -801,7 +803,7 @@ impl Look<'_> {
             Some(Filled {
                 name: column.name.clone(),
                 size: told.is_some_and(|told| self.repeats_size(told, &value)),
-                value: value.to_string(),
+                value,
             })
         };
         shown.cells.iter().filter_map(known).collect()
@@ -1070,6 +1072,15 @@ async fn pass(
                 number: wanted.number,
                 unconfirmed: wanted.unconfirmed,
             };
+            if wanted.forms && back.is_none() {
+                let answer = api::Answer::default();
+                let mut eval = look.eval(store, &answer, &mut numbers);
+                match eval.select(scope, group, api::Choice::Unspecified, None, &[], &[]).await {
+                    Ok(_) => earlier = eval.rows,
+                    Err(error) => { doubtful(error)?; }
+                }
+                continue;
+            }
             if state == api::RowState::Linked && group.each.is_none() {
                 let linked = match doc.linked_main(store, group).await? {
                     Some(main) => look.linked(store, &mut numbers, main).await?,

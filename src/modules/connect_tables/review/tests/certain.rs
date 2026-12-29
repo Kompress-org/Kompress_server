@@ -32,6 +32,7 @@ async fn open(f: &Fixture, source: i64, lines: &[i64]) -> OpenRows {
     open.insert((documents, source));
     OpenRows {
         source: (documents, source),
+        all: open.clone(),
         open,
         doubts: BTreeMap::new(),
         form: None,
@@ -991,4 +992,46 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
         created(&f, &rows).await,
         ["review_partners", "review_papers"]
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_form_neither_takes_a_line_nor_allows_a_review(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    fixture::table(&f.api.db, YEAR, "issues", &[("Count", "numeric")]).await;
+    let lines = json!({"name": "review_lines", "global": true});
+    let def = serde_json::from_value(json!({
+        "name": "issue", "profile": YEAR, "form_only": true,
+        "source": {"name": "review_documents", "global": true},
+        "groups": [{
+            "key": "lines", "main": "issue", "link_back": {"name": "Line"},
+            "each": {"table": lines, "name": "Document"},
+            "targets": [{
+                "key": "issue", "table": {"name": "issues"}, "can_create": true,
+                "pairs": [{"column": {"name": "Count"},
+                           "value": {"kind": {"Source": {"table": lines, "name": "Quantity"}}}}]
+            }]
+        }]
+    })).unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    let saved = setup::put(&mut tx, def, "").await.unwrap();
+    tx.commit().await.unwrap();
+    let back = saved.groups[0].link_back.as_ref().unwrap().id;
+    let mut request = f.invoice("380", "A").await;
+    let line = request.answers[0].source_row;
+    let mut rows = open(&f, request.source, &[line]).await;
+    rows.form = Some(checklist::Direction::Same);
+    let key = (table(&f, "review_lines").await, line);
+    let known = look(&f, &rows).await.unwrap();
+    assert!(known[&key].certain);
+    assert_eq!(known[&key].values[&back]["Count"], "5");
+    request.connection = "issue".into();
+    assert_eq!(f.preview(&request).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    f.insert(YEAR, "issues", &[("Count", Cell::Decimal(dec!(1))), ("Line", link(line))]).await;
+    assert!(created(&f, &rows).await.contains(&"review_receipts".to_owned()));
+    assert_eq!(f.records(id_of(&f, "issues").await, 9).await.len(), 1);
+    keep_only(&f, "issue").await;
+    assert!(matches!(create(&f, &rows, &Refusals::default()).await,
+        Err(error) if error.code() == Code::FailedPrecondition));
 }

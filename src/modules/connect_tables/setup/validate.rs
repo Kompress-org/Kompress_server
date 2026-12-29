@@ -18,6 +18,9 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
     }
+    if def.form_only && (def.follow || def.seal_source) {
+        return Err(invalid());
+    }
     if def.follow && def.groups[0].each.is_some() && def.groups[0].each_of.is_none() {
         return Err(invalid());
     }
@@ -101,6 +104,12 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         if def.follow && (!main.can_create || group.can_leave_out || !main.find.is_empty()) {
             return Err(invalid());
         }
+        if def.form_only && (group.can_leave_out
+            || group.link_back.is_some() && !main.can_create
+            || group.link_back.is_none() && group.each.is_some())
+        {
+            return Err(invalid());
+        }
         if let Some(back) = &group.link_back {
             if owner.global || require(&back.table)?.id != owner.id {
                 return Err(problem("server-connect-reference", &back.name));
@@ -182,7 +191,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 {
                     document.insert(target.key.as_str());
                 }
-                if target.can_create
+                if target.can_create && !def.form_only
                     && catalog.required.contains(&c.id)
                     && let Some(Kind::Fixed(v)) = &value.kind
                     && crate::catalog::shared::cell::Cell::from_request(v.clone(), &c.display_name)?
@@ -222,7 +231,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     }
                 }
             }
-            if target.can_create {
+            if target.can_create && !def.form_only {
                 required(catalog, table.id, &written)?;
             }
             scope.rows.insert(target.key.clone(), table.clone());
