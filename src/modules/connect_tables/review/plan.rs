@@ -11,6 +11,9 @@ use crate::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, atomic::AtomicUsize};
+
+pub(super) mod certain;
 
 pub(super) enum Purpose {
     Preview,
@@ -18,6 +21,7 @@ pub(super) enum Purpose {
     Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
 }
 
+#[derive(Clone)]
 pub(super) struct Edit {
     pub table: api::Table,
     pub sources: Vec<InputSource>,
@@ -41,6 +45,10 @@ pub(super) struct Plan {
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
+    /// Only link a row that was found, whatever the source says about it.
+    keep_found: bool,
+    /// How many edits are written, so that a refusal can be told to its row.
+    pub written: Arc<AtomicUsize>,
 }
 
 pub(super) fn change(
@@ -304,17 +312,8 @@ impl Plan {
         if !answers.is_empty() {
             return Err(invalid());
         }
-        for (memory, mut edit) in plan.memories.drain(..) {
-            if memory.retired {
-                continue;
-            }
-            if let Some(old) = memory.old {
-                edit.values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
-            }
-            if edit.row.is_none() || !edit.values.is_empty() {
-                plan.edits.push(edit);
-            }
-        }
+        let memories = plan.changed_memories();
+        plan.edits.extend(memories);
         if allowing {
             for edit in &plan.edits {
                 let action = if edit.row.is_some() {
@@ -435,6 +434,23 @@ impl Plan {
             }
         }
         Ok(())
+    }
+
+    /// The remembered choices that are new or say something else than before.
+    fn changed_memories(&mut self) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        for (memory, mut edit) in self.memories.drain(..) {
+            if memory.retired {
+                continue;
+            }
+            if let Some(old) = memory.old {
+                edit.values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
+            }
+            if edit.row.is_none() || !edit.values.is_empty() {
+                edits.push(edit);
+            }
+        }
+        edits
     }
 
     async fn remember(
@@ -638,6 +654,7 @@ impl Plan {
                     }
                 }
             }
+            let write = write && !(self.keep_found && old.is_some());
             if write && (old.is_some() || !after.is_empty()) {
                 values.insert(column.id, after);
             }

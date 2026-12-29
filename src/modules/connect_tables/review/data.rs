@@ -78,8 +78,6 @@ pub(super) struct Filter {
     pub empty: Option<i64>,
     pub include_retired: bool,
     pub page: Option<(i64, usize)>,
-    /// Read only these columns.
-    pub only: Option<Vec<i64>>,
 }
 
 impl Filter {
@@ -117,13 +115,6 @@ impl Filter {
         }
         for (id, values) in self.tests {
             let column = relation.column(id)?;
-            // One value for any number of linked rows.
-            let links = values.iter().map(Cell::link_id).collect::<Option<Vec<_>>>().unwrap_or_default();
-            if !links.is_empty() && matches!(column.field_type, FieldType::Link(_)) {
-                args.add(links).map_err(crate::error::internal)?;
-                sql.push_str(&format!(" AND r.{} = ANY(${})", quote(&column.physical_name), args.len()));
-                continue;
-            }
             let bound = BoundColumn {
                 label: &column.display_name,
                 storage: Storage::of(&column.field_type).ok_or_else(invalid)?,
@@ -215,7 +206,6 @@ pub(super) struct Store<'a> {
     pub today: jiff::civil::Date,
     relations: HashMap<i64, Arc<Relation>>,
     links: HashMap<i64, Arc<HashMap<i64, RowLink>>>,
-    linked_sources: HashMap<i64, Arc<str>>,
     required: HashMap<i64, Arc<HashSet<i64>>>,
     by_id: HashMap<(i64, bool, i64), Option<Record>>,
     query_cache: HashMap<QueryKey, Vec<Record>>,
@@ -240,7 +230,6 @@ impl<'a> Store<'a> {
             today: jiff::Zoned::now().date(),
             relations,
             links: HashMap::new(),
-            linked_sources: HashMap::new(),
             required: HashMap::new(),
             by_id: HashMap::new(),
             query_cache: HashMap::new(),
@@ -268,16 +257,6 @@ impl<'a> Store<'a> {
         }
         let links = Arc::new(link_paths::row_links(self.db, table).await?);
         self.links.insert(table, links.clone());
-        Ok(links)
-    }
-
-    /// The same links are read for every record of a list.
-    pub async fn linked_sources(&mut self, column: i64) -> Result<Arc<str>> {
-        if let Some(links) = self.linked_sources.get(&column) {
-            return Ok(links.clone());
-        }
-        let links: Arc<str> = super::super::linked_sources(self.db, column).await?.into();
-        self.linked_sources.insert(column, links.clone());
         Ok(links)
     }
 
@@ -453,7 +432,6 @@ impl<'a> Store<'a> {
                 && filter.filled.is_empty()
                 && filter.empty.is_none()
                 && filter.page.is_none()
-                && filter.only.is_none()
         });
         if self.cache_reads
             && let Some(id) = pure_id
@@ -461,7 +439,7 @@ impl<'a> Store<'a> {
         {
             return Ok(hit.clone().into_iter().collect());
         }
-        let cache_key = (self.cache_reads && filter.ids.is_empty() && filter.only.is_none()).then(|| QueryKey {
+        let cache_key = (self.cache_reads && filter.ids.is_empty()).then(|| QueryKey {
             table,
             id: filter.id,
             tests: filter
@@ -481,24 +459,11 @@ impl<'a> Store<'a> {
         }
         let include_retired = filter.include_retired;
         let r = self.relation(table).await?;
-        let narrow = match &filter.only {
-            Some(only) => {
-                let columns = only.iter().map(|&id| r.column(id).cloned()).collect::<Result<Vec<_>>>()?;
-                let fields = columns.iter().map(|c| c.physical_name.clone()).collect::<HashSet<_>>();
-                let select = stored_row_select(self.db, table, &fields, &r.types, &columns, "r.").await?;
-                Some((columns, fields, select))
-            }
-            None => None,
-        };
-        let (columns, fields, select) = match &narrow {
-            Some((columns, fields, select)) => (columns, fields, select),
-            None => (&r.columns, &r.fields, &r.select),
-        };
         let (predicate, args) = filter.sql(&r)?;
         let mut sql = "SELECT r.id".to_string();
-        if !select.is_empty() {
+        if !r.select.is_empty() {
             sql.push_str(", ");
-            sql.push_str(select);
+            sql.push_str(&r.select);
         }
         sql.push_str(&format!(
             " FROM {} r WHERE {predicate}",
@@ -510,11 +475,12 @@ impl<'a> Store<'a> {
             .map_err(database)?
             .into_iter()
             .map(|row| {
-                let values = read_stored_row(&row, fields, &r.types, columns)?;
+                let values = read_stored_row(&row, &r.fields, &r.types, &r.columns)?;
                 Ok(Record {
                     table,
                     id: row.try_get("id").map_err(database)?,
-                    cells: columns
+                    cells: r
+                        .columns
                         .iter()
                         .filter_map(|c| values.get(&c.physical_name).map(|v| (c.id, v.clone())))
                         .collect(),
@@ -560,8 +526,15 @@ impl<'a> Store<'a> {
     }
 
     pub async fn label(&mut self, table: i64, id: i64) -> Result<String> {
-        if let Some(label) = self.labels.get(&(table, id)) {
-            return Ok(label.clone());
+        self.load_labels(table, &[id]).await?;
+        self.labels.get(&(table, id)).cloned().ok_or_else(missing)
+    }
+
+    /// Reads the names of several records of one table at once.
+    pub async fn load_labels(&mut self, table: i64, ids: &[i64]) -> Result<()> {
+        let wanted: Vec<_> = ids.iter().filter(|id| !self.labels.contains_key(&(table, **id))).map(|id| (*id, 0)).collect();
+        if wanted.is_empty() {
+            return Ok(());
         }
         if !self.checked_labels.contains(&table) {
             let mut pending = vec![table];
@@ -590,20 +563,22 @@ impl<'a> Store<'a> {
         let mut labels = link_paths::label_rows(
             self.db,
             table,
-            &[(id, 0)],
+            &wanted,
             Some(&relation.display),
             link_paths::MAX_DEPTH,
             InstantText::Canonical,
         )
         .await?;
-        let label = link_paths::joined(&labels.remove(&(id, 0)).unwrap_or_default());
-        let label = if label.is_empty() {
-            format!("#{id}")
-        } else {
-            label
-        };
-        self.labels.insert((table, id), label.clone());
-        Ok(label)
+        for (id, _) in wanted {
+            let label = link_paths::joined(&labels.remove(&(id, 0)).unwrap_or_default());
+            let label = if label.is_empty() {
+                format!("#{id}")
+            } else {
+                label
+            };
+            self.labels.insert((table, id), label);
+        }
+        Ok(())
     }
 
     pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {

@@ -12,6 +12,7 @@ pub(super) struct Selection {
     pub memory: Option<Memory>,
 }
 
+#[derive(Clone)]
 pub(super) struct Memory {
     pub keys: Values,
     pub old: Option<Record>,
@@ -39,7 +40,7 @@ fn requested(
 }
 
 impl Eval<'_, '_> {
-    async fn remember(&mut self, remember: &api::Remember) -> Result<Memory> {
+    pub(super) async fn remember(&mut self, remember: &api::Remember) -> Result<Memory> {
         let keys = self.pairs(&remember.keys).await?;
         let table = need(&remember.table)?.id;
         let old = if usable(&keys) {

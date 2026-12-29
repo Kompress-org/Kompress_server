@@ -1,0 +1,479 @@
+//! What the program writes without asking, and what it leaves to the person.
+
+use super::register::{city, registered, with_companies};
+use super::*;
+use crate::auth::rbac;
+use crate::modules::connect_tables::setup;
+use crate::tables_data::grpc::load_user_table_preferences;
+use crate::tables_data::operations::row_batch::RowBatch;
+use checklist::{Created, Known, OpenRows, Person, Refusals};
+use common::proto::kompress::table_definition as td;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+type Rows = BTreeMap<(i64, i64), Known>;
+
+/// The table of these rows of the shared profile.
+async fn table(f: &Fixture, name: &str) -> i64 {
+    sqlx::query_scalar("SELECT t.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE s.name = 'global' AND t.table_name = $1")
+        .bind(name)
+        .fetch_one(&f.api.db)
+        .await
+        .unwrap()
+}
+
+async fn open(f: &Fixture, source: i64, lines: &[i64]) -> OpenRows {
+    let documents = table(f, "review_documents").await;
+    let each = table(f, "review_lines").await;
+    let mut open = lines
+        .iter()
+        .map(|line| (each, *line))
+        .collect::<std::collections::BTreeSet<_>>();
+    open.insert((documents, source));
+    OpenRows {
+        source: (documents, source),
+        open,
+        doubts: BTreeMap::new(),
+    }
+}
+
+async fn look(f: &Fixture, rows: &OpenRows) -> Option<Rows> {
+    let preferences = load_user_table_preferences(&f.api.db, f.actor)
+        .await
+        .unwrap();
+    let person = Person {
+        role: "accountant",
+        actor: f.actor,
+        preferences: &preferences,
+    };
+    let mut tx = f.api.db.begin().await.unwrap();
+    checklist::look(&mut tx, &person, YEAR, rows).await.unwrap()
+}
+
+async fn create(f: &Fixture, rows: &OpenRows, refusals: &Refusals) -> Result<Created> {
+    let preferences = load_user_table_preferences(&f.api.db, f.actor).await?;
+    let person = Person {
+        role: "accountant",
+        actor: f.actor,
+        preferences: &preferences,
+    };
+    let options = crate::capabilities::RowOptions::new(Default::default(), vec![]);
+    let mut batch = RowBatch::begin(&f.api.db, &f.api.indexer, options).await?;
+    let created = checklist::create(&mut batch, &person, YEAR, rows, refusals).await?;
+    if matches!(created, Created::Records(_)) {
+        batch.commit().await?;
+    }
+    Ok(created)
+}
+
+/// The tables of the new records, in the order they were written.
+async fn created(f: &Fixture, rows: &OpenRows) -> Vec<String> {
+    let Created::Records(records) = create(f, rows, &Refusals::default()).await.unwrap() else {
+        panic!("a table refused a row")
+    };
+    records
+        .into_iter()
+        .map(|record| record.table.unwrap().name)
+        .collect()
+}
+
+async fn document(f: &Fixture, codes: &[&str]) -> (i64, Vec<i64>) {
+    let first = f.invoice("380", codes[0]).await;
+    let mut lines = vec![first.answers[0].source_row];
+    for code in &codes[1..] {
+        let cells = [
+            ("Document", link(first.source)),
+            ("Code", text(code)),
+            ("Quantity", Cell::Decimal(dec!(2))),
+        ];
+        lines.push(f.insert("global", "review_lines", &cells).await);
+    }
+    (first.source, lines)
+}
+
+fn doubt(rows: &Rows, row: (i64, i64)) -> Option<&str> {
+    rows[&row].doubt.as_deref()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_line_that_is_not_certain_does_not_stop_the_others(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (source, lines) = document(&f, &["A", "B", "C"]).await;
+    let hours = lines[1];
+    let mut rows = open(&f, source, &lines).await;
+    let each = table(&f, "review_lines").await;
+    rows.doubts.insert((each, hours), "Hours".into());
+
+    let known = look(&f, &rows).await.unwrap();
+    let reasons = lines
+        .iter()
+        .map(|line| doubt(&known, (each, *line)))
+        .collect::<Vec<_>>();
+    assert_eq!(reasons, [None, Some("Hours"), None]);
+    // A person who creates it by hand still gets everything that is known. The
+    // card does not exist yet, so nothing is said about it.
+    for (line, quantity) in [(lines[0], "5"), (hours, "2")] {
+        let values = known[&(each, line)].values.values().next().unwrap();
+        let values = values
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(values, [("Quantity", quantity), ("Rate", "1.13")]);
+    }
+    // Looking writes nothing, however often.
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM connect_tables_left_out")
+            .fetch_one(&f.api.db)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let names = [
+        "review_firms",
+        "review_items",
+        "review_cards",
+        "review_receipts",
+        "review_items",
+        "review_cards",
+        "review_receipts",
+    ];
+    assert_eq!(created(&f, &rows).await, names);
+    // Everything certain is written, and the rest makes no second supplier.
+    let rows = OpenRows {
+        open: [(each, hours)].into(),
+        ..rows
+    };
+    assert!(created(&f, &rows).await.is_empty());
+    let count = async |name: &str| {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM \"{YEAR}\".\"{name}\""
+        )))
+        .fetch_one(&f.api.db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        (count("review_firms").await, count("review_receipts").await),
+        (1, 2)
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn remembered_goods_come_first_and_open_deliveries_are_left_to_the_person(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (first, lines) = document(&f, &["A"]).await;
+    created(&f, &open(&f, first, &lines).await).await;
+    // The same goods again: their item and the supplier are only linked.
+    let (second, lines) = document(&f, &["A"]).await;
+    assert_eq!(
+        created(&f, &open(&f, second, &lines).await).await,
+        ["review_cards", "review_receipts"]
+    );
+
+    let item = f.records(id_of(&f, "review_items").await, 9).await[0].id;
+    let firm = f.records(id_of(&f, "review_firms").await, 9).await[0].id;
+    let delivery = f.delivery(item, firm, "77", 5).await;
+    let (third, lines) = document(&f, &["A", "new"]).await;
+    let rows = open(&f, third, &lines).await;
+    let known = look(&f, &rows).await.unwrap();
+    let each = table(&f, "review_lines").await;
+    // It can be this delivery. Only the person knows.
+    assert!(
+        doubt(&known, (each, lines[0]))
+            .unwrap()
+            .contains("review_receipts")
+    );
+    assert_eq!(doubt(&known, (each, lines[1])), None);
+    created(&f, &rows).await;
+    assert_eq!(
+        f.receipt(delivery)
+            .await
+            .data
+            .get("Line")
+            .map(String::as_str)
+            .unwrap_or_default(),
+        ""
+    );
+}
+
+async fn id_of(f: &Fixture, name: &str) -> i64 {
+    sqlx::query_scalar("SELECT t.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE s.name = $1 AND t.table_name = $2")
+        .bind(YEAR)
+        .bind(name)
+        .fetch_one(&f.api.db)
+        .await
+        .unwrap()
+}
+
+/// Finds the supplier by two numbers. The document tells them as Tax and Type.
+async fn two_numbers(f: &Fixture) {
+    let mut tx = f.api.db.begin().await.unwrap();
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, YEAR)
+        .await
+        .unwrap();
+    let mut def = setup::load(&mut tx, schema, "bills").await.unwrap();
+    let source = json!({"name": "review_documents", "global": true});
+    def.groups[0].targets[0].find.push(serde_json::from_value(json!({"pairs": [{
+        "column": {"name": "registration_number"}, "value": {"kind": {"Source": {"table": source, "name": "Type"}}}
+    }]})).unwrap());
+    setup::put(&mut tx, def, "").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn company(f: &Fixture, tax: &str, number: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO company_directory (schema_id, name, country_code, tax_id, registration_number)
+         SELECT id, 'Company', 'SK', $1, $2 FROM schemas WHERE name = 'global' RETURNING id",
+    )
+    .bind(tax)
+    .bind(number)
+    .fetch_one(&f.api.db)
+    .await
+    .unwrap()
+}
+
+async fn bill(f: &Fixture, tax: &str) -> i64 {
+    f.insert(
+        "global",
+        "review_documents",
+        &[("Type", text("380")), ("Tax", text(tax))],
+    )
+    .await
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_supplier_that_fits_only_in_part_is_not_certain(pool: PgPool) {
+    let f = with_companies(pool).await;
+    two_numbers(&f).await;
+    let doubts = async |tax: &str| {
+        let source = bill(&f, tax).await;
+        let rows = open(&f, source, &[]).await;
+        let known = look(&f, &rows).await.unwrap();
+        doubt(&known, rows.source).map(str::to_owned)
+    };
+    // One number fits, the other one is not filled in. That is enough.
+    company(&f, "100", "").await;
+    assert_eq!(doubts("100").await, None);
+    // One number fits and the other one says somebody else.
+    company(&f, "200", "999").await;
+    assert!(doubts("200").await.unwrap().contains("fits only in part"));
+    // Each number finds another company.
+    company(&f, "300", "").await;
+    company(&f, "301", "380").await;
+    assert!(doubts("300").await.unwrap().starts_with("Choose"));
+    let source = bill(&f, "200").await;
+    assert!(created(&f, &open(&f, source, &[]).await).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_supplier_without_any_number_is_created_but_not_silently(pool: PgPool) {
+    let f = with_companies(pool).await;
+    let source = bill(&f, "").await;
+    let rows = open(&f, source, &[]).await;
+    let known = look(&f, &rows).await.unwrap();
+    let known = known.values().next().unwrap();
+    assert_eq!(known.doubt, None);
+    assert!(known.notice.as_ref().unwrap().contains("no number"));
+    assert_eq!(
+        created(&f, &rows).await,
+        ["company_directory", "review_bills"]
+    );
+    // With a number nothing is said, whether the supplier is known or not.
+    company(&f, "100", "").await;
+    for tax in ["100", "555"] {
+        let source = bill(&f, tax).await;
+        let known = look(&f, &open(&f, source, &[]).await).await.unwrap();
+        assert!(known.values().next().unwrap().notice.is_none());
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_found_record_is_linked_and_never_changed(pool: PgPool) {
+    let f = with_companies(pool).await;
+    let register = registered(&f).await;
+    let by_hand = company(&f, "100", "").await;
+    for (tax, supplier) in [("123", register), ("100", by_hand)] {
+        let source = bill(&f, tax).await;
+        assert_eq!(
+            created(&f, &open(&f, source, &[]).await).await,
+            ["review_bills"]
+        );
+        assert_eq!(city(&f, supplier).await, (String::new(), 1), "{tax}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_right_that_is_missing_holds_only_its_own_rows(pool: PgPool) {
+    let f = with_companies(pool).await;
+    let (source, lines) = document(&f, &["A"]).await;
+    let rows = open(&f, source, &lines).await;
+    let line = (table(&f, "review_lines").await, lines[0]);
+    // Both connections take the document, each its own rows of it.
+    let known = look(&f, &rows).await.unwrap();
+    assert_eq!(
+        (doubt(&known, rows.source), doubt(&known, line)),
+        (None, None)
+    );
+    let forbid = async |action: &str, change: &str| {
+        let sql = format!(
+            "{change} role_permissions {}",
+            if change == "DELETE FROM" {
+                "WHERE role = 'accountant' AND object = $1 AND action = $2"
+            } else {
+                "(role, object, action) VALUES ('accountant', $1, $2)"
+            }
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(rbac::table_object(YEAR, "review_cards"))
+            .bind(action)
+            .execute(&f.api.db)
+            .await
+            .unwrap();
+        rbac::reload(&f.api.db).await.unwrap();
+    };
+    forbid(rbac::action::DENY_INSERT, "INSERT INTO").await;
+    let known = look(&f, &rows).await.unwrap();
+    let names = created(&f, &rows).await;
+    forbid(rbac::action::DENY_INSERT, "DELETE FROM").await;
+    assert_eq!(doubt(&known, rows.source), None);
+    assert!(doubt(&known, line).unwrap().contains("review_cards"));
+    assert_eq!(names, ["company_directory", "review_bills"]);
+}
+
+/// Every line gets an entry of its own. The code may be there only once, which
+/// no connection knows.
+async fn with_entries(f: &Fixture) {
+    let db = &f.api.db;
+    crate::table_definition::post_table_definition(
+        db,
+        td::PostTableDefinitionRequest {
+            profile_name: YEAR.into(),
+            table_name: "review_entries".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Code".into(),
+                field_type: "text".into(),
+                unique: true,
+                ..Default::default()
+            }],
+            row_display_columns: vec!["Code".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let source = json!({"name": "review_documents", "global": true});
+    let lines = json!({"name": "review_lines", "global": true});
+    let definition = serde_json::from_value(json!({
+        "profile": YEAR, "name": "entries", "source": source,
+        "groups": [{
+            "key": "lines", "main": "entry", "link_back": {"name": "Line"}, "each": {"table": lines, "name": "Document"},
+            "targets": [{
+                "key": "entry", "table": {"name": "review_entries"}, "can_create": true,
+                "pairs": [{"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": lines, "name": "Code"}}}}]
+            }]
+        }]
+    }))
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    setup::put(&mut tx, definition, "").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Only the connections named here stay.
+async fn keep_only(f: &Fixture, name: &str) {
+    sqlx::query("DELETE FROM table_connections WHERE name <> $1")
+        .bind(name)
+        .execute(&f.api.db)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_row_its_table_refuses_is_left_out_of_the_next_try(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    with_entries(&f).await;
+    keep_only(&f, "entries").await;
+    f.insert(YEAR, "review_entries", &[("Code", text("A"))])
+        .await;
+    let (source, lines) = document(&f, &["A", "B"]).await;
+    let rows = open(&f, source, &lines).await;
+    let Created::Refused(refusals) = create(&f, &rows, &Refusals::default()).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        refusals
+            .rows
+            .keys()
+            .map(|(_, row)| *row)
+            .collect::<Vec<_>>(),
+        [lines[0]]
+    );
+    let Created::Records(records) = create(&f, &rows, &refusals).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(records.len(), 1);
+    let codes = f.records(id_of(&f, "review_entries").await, 9).await;
+    assert_eq!(codes.len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nobody_guesses_between_two_connections_or_two_years(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    with_entries(&f).await;
+    let (source, lines) = document(&f, &["A"]).await;
+    let rows = open(&f, source, &lines).await;
+    let known = look(&f, &rows).await.unwrap();
+    let each = table(&f, "review_lines").await;
+    assert!(
+        doubt(&known, (each, lines[0]))
+            .unwrap()
+            .starts_with("Several connections")
+    );
+    // Each of them can be chosen by hand, with what its connection knows.
+    assert_eq!(known[&(each, lines[0])].values.len(), 2);
+    assert!(created(&f, &rows).await.is_empty());
+
+    keep_only(&f, "receive").await;
+    let years = [(YEAR, "2026-01-01"), (OTHER, "2027-01-01")];
+    fixture::years(&f.api.db, &years).await;
+    let later = [
+        ("Type", text("380")),
+        ("Tax", text("123")),
+        ("Delivered", Cell::Temporal("2027-02-03".into())),
+    ];
+    let later = f.insert("global", "review_documents", &later).await;
+    let cells = [
+        ("Document", link(later)),
+        ("Code", text("A")),
+        ("Quantity", Cell::Decimal(dec!(1))),
+    ];
+    let line = f.insert("global", "review_lines", &cells).await;
+    let known = look(&f, &open(&f, later, &[line]).await).await.unwrap();
+    let reason = doubt(&known, (each, line)).unwrap();
+    assert!(
+        reason.contains("2027-02-03") && reason.contains(OTHER),
+        "{reason}"
+    );
+
+    // A document that no connection takes has nothing to be certain about.
+    let credit = f.invoice("381", "A").await;
+    let rows = open(&f, credit.source, &[credit.answers[0].source_row]).await;
+    assert!(look(&f, &rows).await.is_none());
+    assert_eq!(
+        create(&f, &rows, &Refusals::default())
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Code::FailedPrecondition
+    );
+}

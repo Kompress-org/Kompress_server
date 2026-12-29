@@ -49,7 +49,7 @@ pub(super) async fn with_companies(pool: PgPool) -> Fixture {
                     "key": "company", "table": {"name": "company_directory", "global": true}, "can_create": true,
                     "find": [{"pairs": [{"column": {"name": "tax_id"}, "value": read("Tax")}]}],
                     "pairs": [
-                        {"column": {"name": "name"}, "value": read("Tax")},
+                        {"column": {"name": "name"}, "value": read("Type")},
                         {"column": {"name": "country_code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "SK"}}}}},
                         {"column": {"name": "tax_id"}, "value": read("Tax")},
                         {"column": {"name": "city"}, "value": read("Type")}
