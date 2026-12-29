@@ -409,6 +409,7 @@ pub(super) async fn save_channel_if_current(
     .map_err(crate::error::internal)?;
     if key_changed {
         super::received_files::ask_again(connection, id).await?;
+        super::checklist::telling::ask_again(connection, id).await?;
     }
     if let Some(verified) = verified && protocol == Protocol::Ipostar {
         super::postman::pin_environment(connection, schema_id, id, verified.environment).await?;
@@ -1935,7 +1936,17 @@ fn received_document(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocumen
         due_date: String::new(),
         ibans: Vec::new(),
         copies: Vec::new(),
+        checklist: None,
     })
+}
+
+/// An open list and an open checklist read again without Refresh.
+pub(super) async fn announce_received(connection: &mut PgConnection, schema: i64) -> Result<(), Status> {
+    let table = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, super::RECEIVED_TABLE)
+        .await.map_err(crate::error::database)?;
+    sqlx::query("SELECT public.notify_record_change($1, 0) WHERE $1 IS NOT NULL")
+        .bind(table).execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
 }
 
 // A deleted invoice keeps its import history. Check all ids for a table

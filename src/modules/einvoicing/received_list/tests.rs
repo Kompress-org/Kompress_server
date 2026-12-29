@@ -1,8 +1,7 @@
-//! What a person finds in the inbox. What waits for import is tested with
-//! Connect tables, in connect_tables/review/tests/inbox.rs.
+//! What a person finds in the inbox. What the tables of a year still miss is
+//! tested with the checklist, in checklist/tests.
 
 use super::*;
-use crate::auth::rbac::SUPERADMIN;
 use crate::modules::einvoicing::postman::inbox::checkpoint;
 use crate::modules::einvoicing::tests::database::ipostar::{PROFILE, configure, profile};
 use crate::modules::einvoicing::tests::database::{CHANNEL, FULL_INVOICE};
@@ -56,16 +55,7 @@ async fn read(
     timezone: &str,
     request: &api::ListReceivedDocumentsRequest,
 ) -> (Vec<String>, api::ListReceivedDocumentsResponse) {
-    let page = page(
-        db,
-        &Reader {
-            role: SUPERADMIN,
-            timezone,
-        },
-        request,
-    )
-    .await
-    .unwrap();
+    let page = page(db, timezone, request).await.unwrap();
     (
         page.documents
             .iter()
@@ -149,8 +139,10 @@ async fn a_filter_holds_on_every_page_and_only_the_first_one_counts(pool: PgPool
     assert_eq!(first, ["9", "7"]);
     assert_eq!(
         page.counts,
+        // None of them was taken into the received tables.
         Some(api::InboxCounts {
             all: 4,
+            problem: 4,
             ..Default::default()
         })
     );
@@ -244,24 +236,24 @@ async fn a_wrong_filter_is_refused_with_its_own_message(pool: PgPool) {
             },
             "server-inbox-view",
         ),
+        // Nobody can say what is missing without a year.
         (
             api::ListReceivedDocumentsRequest {
-                view: InboxView::ToImport.into(),
+                view: InboxView::NotFinished.into(),
                 ..asked()
             },
-            "server-inbox-review",
+            "server-inbox-year",
+        ),
+        (
+            api::ListReceivedDocumentsRequest {
+                view: InboxView::ToApprove.into(),
+                year: "  ".into(),
+                ..asked()
+            },
+            "server-inbox-year",
         ),
     ] {
-        let error = page(
-            &db,
-            &Reader {
-                role: SUPERADMIN,
-                timezone: "UTC",
-            },
-            &request,
-        )
-        .await
-        .unwrap_err();
+        let error = page(&db, "UTC", &request).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), key);
     }
@@ -320,11 +312,12 @@ async fn every_view_holds_as_many_documents_as_it_counts(pool: PgPool) {
         .await
         .unwrap();
     }
+    // 1 waits for approval at the postman, but it is not in the received tables.
     let views: [(InboxView, &[&str]); 4] = [
         (InboxView::Unspecified, &["7", "6", "5", "4", "3", "2", "1"]),
-        (InboxView::ToApprove, &["7", "1"]),
+        (InboxView::Approved, &["4"]),
         (InboxView::Rejected, &["3", "2"]),
-        (InboxView::Problem, &["7", "6", "5"]),
+        (InboxView::Problem, &["7", "6", "5", "1"]),
     ];
     for (view, expected) in views {
         let (found, page) = read(
@@ -342,15 +335,24 @@ async fn every_view_holds_as_many_documents_as_it_counts(pool: PgPool) {
             page.counts,
             Some(api::InboxCounts {
                 all: 7,
-                to_approve: 2,
+                approved: 1,
                 rejected: 2,
-                problem: 3,
-                to_import: None
+                problem: 4,
+                to_approve: None,
+                not_finished: None
             })
         );
-        // There is nothing to copy of a document that was never fetched.
         for document in page.documents {
+            // There is nothing to copy of a document that was never fetched.
             assert_eq!(document.copies.is_empty(), document.not_fetched);
+            // The desktop goes by this decision alone.
+            let decided = document.checklist.unwrap().decision.map(|decision| decision.approval());
+            let expected = match document.provider_document_id.as_str() {
+                "4" => Some(api::ProviderApproval::Approved),
+                "3" | "2" => Some(api::ProviderApproval::Rejected),
+                _ => None,
+            };
+            assert_eq!(decided, expected);
         }
     }
 }

@@ -1,0 +1,157 @@
+//! Creates what is missing and certain, by the connections of the year. What is
+//! not certain stays open for the person and does not stop the rest.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::proto::kompress::{connect_tables as connected, einvoicing as api};
+use futures::future::BoxFuture;
+use tokio::sync::mpsc;
+use tonic::{Code, Status};
+
+use super::super::storage;
+use super::items::{self, Checked, Item};
+use crate::capabilities::RowOptions;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::db::DatabaseContext;
+use crate::modules::connect_tables::{self, Created, OpenRows, Person, Refusals};
+use crate::search::IndexCommand;
+use crate::tables_data::operations::row_batch::RowBatch;
+use crate::tables_data::write_transaction;
+
+/// Units of UN/ECE recommendation 20 that measure time. Work is no goods, and
+/// only the person knows where it belongs.
+const TIME: [&str; 16] = [
+    "SEC", "MIN", "HUR", "DAY", "WEE", "MON", "ANN", "LH", "E49", "DAD", "QAN", "SAN", "M36",
+    "C26", "L95", "D42",
+];
+
+/// What the document itself says against creating this item without asking.
+fn doubt(item: &Item) -> Option<String> {
+    let amounts = [&item.amount, &item.tax]
+        .into_iter()
+        .flatten()
+        .map(|money| *money.amount());
+    if item
+        .quantity
+        .into_iter()
+        .chain(amounts)
+        .any(|value| value.is_sign_negative() && !value.is_zero())
+    {
+        return Some(crate::i18n::text("server-checklist-negative"));
+    }
+    let unit = item.unit.trim();
+    TIME.iter()
+        .any(|time| time.eq_ignore_ascii_case(unit))
+        .then(|| crate::i18n::text("server-checklist-time"))
+}
+
+pub(super) fn open_rows(checked: &Checked, source: (i64, i64)) -> OpenRows {
+    OpenRows {
+        source,
+        open: checked.open().map(|item| item.row).collect(),
+        doubts: checked
+            .open()
+            .filter_map(|item| Some((item.row, doubt(item)?)))
+            .collect(),
+    }
+}
+
+/// The new records, and what tables refused, with the reason.
+pub(in crate::modules::einvoicing) type Written =
+    (Vec<connected::Written>, BTreeMap<(i64, i64), String>);
+
+pub(in crate::modules::einvoicing) async fn create(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    person: &Person<'_>,
+    request: &api::ChecklistRequest,
+) -> Result<Written, Status> {
+    let mut refusals = Refusals::default();
+    loop {
+        // Every refusal takes one more row out, so this ends.
+        let created = write_transaction::retry(|| {
+            // Boxed, or the writers below are nested too deep for the compiler.
+            let running: BoxFuture<'_, Result<Created, Status>> =
+                Box::pin(attempt(db, indexer, person, request, &refusals));
+            running
+        })
+        .await?;
+        match created {
+            Created::Records(records) => return Ok((records, refusals.rows)),
+            Created::Refused(next) => refusals = next,
+        }
+    }
+}
+
+/// One transaction for everything. Of two people the second one has to start
+/// again after the first, and then nothing is missing any more.
+async fn attempt(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    person: &Person<'_>,
+    request: &api::ChecklistRequest,
+    refusals: &Refusals,
+) -> Result<Created, Status> {
+    let options = RowOptions::new(Default::default(), vec![]);
+    let mut batch = RowBatch::begin(db, indexer, options).await?;
+    let connection = batch.connection();
+    let asked = super::asked(connection, Some(request)).await?;
+    sqlx::query("UPDATE e_inbox SET settled_at = settled_at WHERE id = $1")
+        .bind(asked.inbox)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::error::database)?;
+    let checked = items::read(connection, asked.inbox, asked.year).await?;
+    let Some(source) = checked.source else {
+        return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
+    };
+    let rows = open_rows(&checked, source);
+    if rows.open.is_empty() {
+        return Ok(Created::Records(Vec::new()));
+    }
+    let created = connect_tables::create(&mut batch, person, asked.year, &rows, refusals).await?;
+    if matches!(created, Created::Records(_)) {
+        storage::announce_received(batch.connection(), asked.schema).await?;
+        batch.commit().await?;
+    }
+    Ok(created)
+}
+
+/// The new records as the person reads them. A shared one belongs to no year.
+pub(in crate::modules::einvoicing) async fn named(
+    db: &DatabaseContext,
+    role: &str,
+    year: &str,
+    records: Vec<connected::Written>,
+) -> Result<Vec<api::ChecklistLink>, Status> {
+    let mut tables = BTreeMap::<i64, BTreeSet<i64>>::new();
+    for record in &records {
+        let table = record
+            .table
+            .as_ref()
+            .map(|table| table.id)
+            .unwrap_or_default();
+        tables.entry(table).or_default().insert(record.row);
+    }
+    let mut connection = db.acquire().await.map_err(crate::error::database)?;
+    let labels = connect_tables::labels(&mut connection, role, &tables).await?;
+    let named = records.into_iter().filter_map(|record| {
+        let table = record.table?;
+        Some(api::ChecklistLink {
+            profile: if table.global {
+                GLOBAL_SCHEMA_NAME
+            } else {
+                year.trim()
+            }
+            .to_owned(),
+            display: labels
+                .get(&(table.id, record.row))
+                .cloned()
+                .unwrap_or_default(),
+            table: table.name,
+            record: record.row,
+            quantity: String::new(),
+        })
+    });
+    Ok(named.collect())
+}

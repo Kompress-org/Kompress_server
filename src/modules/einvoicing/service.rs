@@ -1025,8 +1025,7 @@ pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let reader = super::received_list::Reader { role: crate::auth::rbac::SUPERADMIN, timezone: "UTC" };
-    super::received_list::page(db, &reader, request).await
+    super::received_list::page(db, "UTC", request).await
 }
 
 /// Use the original submission even when there is no archive entry (e.g. sandbox).
