@@ -1787,7 +1787,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     assert_eq!(metadata["version_number"], 1);
     assert_eq!(metadata["draft_version"], 2);
     assert!(
-        sqlx::query("UPDATE legal_archive SET content = $1 WHERE id = $2")
+        sqlx::query("UPDATE legal_archive_pending SET content = $1 WHERE id = $2")
             .bind(b"changed".as_slice())
             .bind(archive_id)
             .execute(&pool)

@@ -34,7 +34,7 @@ pub async fn list_databases(
     .map_err(crate::error::internal)?;
     let names = names
         .into_iter()
-        .filter(|name| *name != crate::data_db::name());
+        .filter(|name| db::is_valid_managed_database_name(name));
 
     let mut databases = Vec::new();
     for name in names {
@@ -59,26 +59,34 @@ pub async fn list_databases(
     })
 }
 
+async fn ensure_names_available(pool: &PgPool, name: &str, archive: &str) -> Result<(), Status> {
+    let existing = sqlx::query_scalar::<_, String>(
+        "SELECT datname FROM pg_database WHERE datname IN ($1, $2) LIMIT 1",
+    )
+    .bind(name)
+    .bind(archive)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::error::internal)?;
+    if let Some(existing) = existing {
+        return Err(crate::i18n::status_args(
+            tonic::Code::AlreadyExists,
+            "server-template-19ad2229f4a4",
+            &[("v0", existing)],
+        ));
+    }
+    Ok(())
+}
+
 pub async fn create_database(
     current_pool: &PgPool,
     config: &DatabaseConfig,
     name: &str,
 ) -> Result<DatabaseInfo, Status> {
     let name = validate_database_name(name)?;
-    let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)",
-    )
-    .bind(name)
-    .fetch_one(current_pool)
-    .await
-    .map_err(crate::error::internal)?;
-    if exists {
-        return Err(crate::i18n::status_args(
-            tonic::Code::AlreadyExists,
-            "server-template-19ad2229f4a4",
-            &[("v0", format!("{}", name))],
-        ));
-    }
+    let archive = db::archive_name(&config.for_database(name.to_string()))
+        .map_err(crate::error::internal)?;
+    ensure_names_available(current_pool, name, &archive).await?;
 
     let statement = format!("CREATE DATABASE \"{name}\"");
     // The identifier is restricted by validate_database_name before it reaches
@@ -140,9 +148,10 @@ pub async fn run_migrations(
         ));
     }
 
-    MIGRATOR.run(&pool).await.map_err(|error| {
-        crate::error::internal(format!("SQLx migrations failed for '{name}': {error}"))
+    let archive = db::migrate_with_archive(&pool, &candidate_config).await.map_err(|error| {
+        crate::error::internal(format!("Database migrations failed for '{name}': {error}"))
     })?;
+    archive.close().await;
     let result = inspect_database(&pool, name.to_string(), name == config.database_name).await;
     pool.close().await;
     result
@@ -345,7 +354,7 @@ async fn database_has_objects(pool: &PgPool) -> Result<bool, Status> {
     .map_err(crate::error::internal)
 }
 
-async fn database_has_application_objects(pool: &PgPool) -> Result<bool, Status> {
+pub(crate) async fn database_has_application_objects(pool: &PgPool) -> Result<bool, Status> {
     sqlx::query_scalar(
         r#"SELECT EXISTS (
                SELECT 1
@@ -374,5 +383,23 @@ fn unavailable_database(name: String, active: bool, status: &str) -> DatabaseInf
         application_database: false,
         status: status.to_string(),
         empty: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn create_refuses_an_existing_accounting_or_archive_name(pool: PgPool) {
+        let existing: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&pool).await.unwrap();
+        let unused = format!("company_{}", uuid::Uuid::new_v4().simple());
+        let archive = format!("{unused}_archive");
+        ensure_names_available(&pool, &unused, &archive).await.unwrap();
+        for (name, companion) in [(&existing, &archive), (&unused, &existing)] {
+            let status = ensure_names_available(&pool, name, companion).await.unwrap_err();
+            assert_eq!(status.code(), tonic::Code::AlreadyExists);
+        }
     }
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct DatabaseContext {
     pool: PgPool,
+    archive: Option<PgPool>,
     pub(crate) read_plans: Arc<DatabaseReadPlans>,
     pub(crate) record_changes: Arc<crate::tables_data::record_sync::RecordChanges>,
 }
@@ -18,6 +19,7 @@ impl DatabaseContext {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            archive: None,
             record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(true)),
         }
@@ -27,6 +29,7 @@ impl DatabaseContext {
     pub fn uncached(pool: PgPool) -> Self {
         Self {
             pool,
+            archive: None,
             record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(false)),
         }
@@ -35,6 +38,31 @@ impl DatabaseContext {
     /// The same context on other connections, see [`background_pool`](super::background_pool).
     pub(crate) fn on(&self, pool: PgPool) -> Self {
         Self { pool, ..self.clone() }
+    }
+
+    pub fn with_archive(mut self, archive: PgPool) -> Self {
+        self.archive = Some(archive);
+        self
+    }
+
+    pub fn archive_pool(&self) -> Option<&PgPool> {
+        self.archive.as_ref()
+    }
+
+    /// The copier holds both connections while moving a file. Keep the two
+    /// slots separate from requests, archive readers and other background jobs.
+    pub(crate) fn for_archive_replication(&self) -> Self {
+        fn dedicated(pool: &PgPool) -> PgPool {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(super::CONNECTION_WAIT)
+                .connect_lazy_with((*pool.connect_options()).clone())
+        }
+        Self {
+            pool: dedicated(&self.pool),
+            archive: self.archive.as_ref().map(dedicated),
+            ..self.clone()
+        }
     }
 
     pub fn pool(&self) -> &PgPool {

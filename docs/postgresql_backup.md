@@ -1,6 +1,9 @@
 # PostgreSQL backup
 
-This project uses pgBackRest only to create and inspect PostgreSQL backups. The application does not expose or execute restoration.
+Use pgBackRest for physical backups of the entire PostgreSQL cluster. A database
+administrator performs physical recovery outside Kompress. The server can also
+create and restore a [logical dump](#logical-dumps) of one accounting database
+and its legal archive.
 
 pgBackRest provides:
 
@@ -128,7 +131,9 @@ Available RPCs:
 
 - `StartBackup(StartBackupRequest)`: starts a full, differential, or incremental backup.
 - `StartCheck(Empty)`: runs `pgbackrest check`.
-- `StartDump(Empty)`: writes one verified logical dump of the application database. See Logical Dumps.
+- `StartDump(Empty)` writes one verified logical dump of the accounting database and its legal archive.
+- `ListDatabaseDumps(Empty)` lists server-side `.dump` files in `PG_DUMP_DIR`.
+- `RestoreDatabase(RestoreDatabaseRequest)` restores a named server-side dump into an inactive pair.
 - `GetBackupInfo(Empty)`: returns health information and `pgbackrest_enabled`; runs `pgbackrest info` and returns its output only when enabled.
 - `DisablePgBackRest(Empty)`: disables pgBackRest immediately and persists the change; requires superadmin and no running backup operation.
 - `StartPgBackRestSetup(PgBackRestSettings)`: saves settings and starts setup; enables pgBackRest only after the archive check succeeds.
@@ -136,40 +141,115 @@ Available RPCs:
 
 `StartBackup` returns immediately with an `operation_id`. The frontend should poll `GetOperationStatus` until the status becomes `SUCCEEDED` or `FAILED`.
 
-Only one backup/check/dump operation can run at a time. If another operation is running, the API returns `failed_precondition`.
+The server runs one backup, check, dump or restore operation at a time.
+Concurrent requests receive `failed_precondition`. A restore runs to completion
+even if its RPC client disconnects. Check the server log and the target
+databases before retrying.
 
-There is no restore RPC because replacing database objects while the server is
-using its connection pool is unsafe. Restore a logical dump while the API is
-stopped with `RUST_DB_NAME=<target> server restore <file.dump>`. The target must
-be empty. The command uses the bundled `pg_restore` in embedded mode and removes
-archive ownership, privileges, and tablespace assignments so PostgreSQL roles
-and storage paths from the source machine are not required.
+## Legal archive storage
+
+The server derives the archive name by appending `_archive` to `RUST_DB_NAME`.
+Use a lowercase accounting name of at most 55 characters. The PostgreSQL user
+needs permission to create the companion database or must own an empty
+companion created by the administrator. Both databases use the same host,
+port and login. Startup requires a matching pair.
+
+The accounting transaction saves a searchable record and queues its bytes.
+The server copies the complete record into the immutable archive, checks the
+digest and commits there before removing the queued bytes. The queue survives
+a restart. Reads work while a transfer is pending. A conflict keeps the bytes
+and delays later entries for the same profile.
+
+In Server health, backup administrators can see the archive name, the number
+of waiting records, the oldest wait and the last outstanding error. If the
+queue stops draining, inspect the server log for the affected profile and
+record. Keep the queue intact while correcting the cause. The worker retries
+automatically.
+
+This preproduction schema expects a fresh installation. Preserve existing
+single-database installations and backups separately. The new migrations
+do not convert them or move their records automatically.
 
 ## Logical Dumps
 
-pgBackRest copies the whole cluster at disk level. A logical dump copies one database as data, which covers what a physical backup cannot: moving a database to another machine, loading it into a newer PostgreSQL major version, and reading the contents to confirm what a backup actually holds.
+Each accounting database has a companion on the same PostgreSQL server. For
+example, `kompress` pairs with `kompress_archive`. A logical backup contains
+both databases in **one** `.dump` file. It excludes the shared company registers
+(`RUST_DATA_DB_NAME`, normally `kompress_data`) and cluster-wide login roles.
+Application users and password hashes are included.
 
-The procedure lives in `src/dump`, separate from the service that exposes it. `StartDump` authorizes the caller and tracks the operation; `dump::run` decides what a valid dump is. There is no dump script and no Makefile dump target, so the guarantees below hold however a dump is triggered.
+Run `StartDump` as superadmin or run the same procedure locally without gRPC.
 
-With local access to the server host, the same procedure is available offline
-without starting gRPC: `RUST_DB_NAME=<source> server dump`. Local process access
-replaces gRPC authentication; the resulting archive has the same verification,
-permissions, checksum, and publication guarantees.
+```sh
+RUST_DB_NAME=kompress server dump
+```
 
-The dump connects with the server's effective database credentials and writes to `PG_DUMP_DIR` (default `dumps/`) in pg_dump's custom format, so it is loaded with `pg_restore`, not `psql`. An embedded build uses its bundled `pg_dump` and `pg_restore`; `PG_DUMP_BIN` and `PG_RESTORE_BIN` override those paths. An external-only build finds the tools through `PATH` unless the overrides are set.
+The server uses the configured connection credentials. Embedded installations
+use the bundled PostgreSQL tools. External installations find them on `PATH`.
+Set `PG_DUMP_BIN` or `PG_RESTORE_BIN` to override either executable. The
+password reaches the tools through their environment. The default destination
+is `dumps/`, relative to the server's working directory. Set `PG_DUMP_DIR` to
+choose a different directory.
 
-What the procedure guarantees:
+The dump waits for the current archive transfer to finish and holds an exclusive
+transaction advisory lock in the accounting database across both captures. The
+worker skips transfers during this interval. Business writes can continue.
+The accounting snapshot includes the queued payloads that still need transfer.
+The server validates the pair under the lock and releases the lock before
+reading the dump files back.
 
-- A file under its final name is always a complete, readable dump. The dump is written under a `.partial` name, fully read back through `pg_restore` without connecting to a database, and renamed only after it verifies. An ordinary failure removes partial files. A `.partial` file is never a dump.
-- Every dump is written alongside a `.sha256` file, so a stored dump can be checked for bit rot with `sha256sum -c`.
-- The dump file is created with mode `0600` before pg_dump opens it, and the dump directory with `0700`. A dump contains every row in the database, including password hashes.
-- The database password is passed to pg_dump in its environment, never in its arguments, which any user on the host can read.
+The package is a ZIP containing exactly `accounting.dump` and `archive.dump`.
+Both are PostgreSQL custom-format dumps. The server reads both through
+`pg_restore` without executing SQL, packages them without further compression
+and checks both ZIP entries and their CRCs. It publishes the SHA-256 sidecar
+first and renames the verified package last. Ordinary failures remove temporary
+files. The dump directory has mode `0700` and the files have mode `0600`.
 
-A succeeded dump reports where it went. `GetOperationStatus` returns `artifact_path` and `artifact_sha256` on the operation, so the caller does not have to read them out of `output`. The path is absolute and on the server host, not on the caller's machine; a relative `PG_DUMP_DIR` is resolved before it is reported. Both fields are empty for operations that produce no file.
+`GetOperationStatus` reports the absolute server path in `artifact_path` and
+the digest of the whole package in `artifact_sha256`. Keep the matching
+`.dump.sha256` file when copying the package. Run `sha256sum -c <file.dump.sha256>`
+in that directory to check for storage or transfer errors. Arrange off-site
+copies, scheduling and retention separately.
 
-The dump is one database, not the cluster. PostgreSQL login roles live at cluster level and are not included; application users are rows in `users` and are included.
+## Restoring a logical dump
 
-Retention, copying dumps off the machine, and scheduling are deliberately not handled here. A dump produces one verified file and nothing else.
+Use a trusted Kompress package. The outer file is a ZIP, so pass it to
+`server restore` or `RestoreDatabase`. A single PostgreSQL custom-format dump
+cannot restore the pair. Allow enough space in the server's temporary directory
+to extract both members.
+
+1. Choose an empty, offline accounting database owned by the configured
+   PostgreSQL user. The name must leave room for the `_archive` suffix.
+   For RPC restore, create the target with `CreateDatabase` and leave it
+   unmigrated. For the CLI, create it first on external PostgreSQL.
+2. Keep both targets free of other connections. The server creates a missing
+   archive, which requires `CREATEDB`. An existing archive must be empty and
+   owned by the same user. The running server's pair and the register database
+   cannot be RPC targets.
+3. Select the server-side file and target in `RestoreDatabase`, or run the
+   following command with the target application stopped.
+
+```sh
+RUST_DB_NAME=restored server restore /path/to/backup.dump
+```
+
+The server verifies both members before changing either database. It restores
+`archive.dump` into `restored_archive` first and `accounting.dump` into
+`restored` second. Each restore uses its own transaction and omits the original
+owners, privileges and tablespaces. The server verifies the database roles,
+shared identity, document counts and chain heads before reporting success.
+Only then start the application on the restored pair.
+
+### Recovery after a failure
+
+PostgreSQL commits the databases separately. If the second restore fails, the
+server removes the archive only when this attempt created it, its identity and
+owner still match, and accounting is still empty and idle. It never drops a
+pre-existing database or forces a disconnect. If cleanup is unsafe or fails,
+the error identifies the retained targets. A process or machine crash can also
+leave one restored database. Keep both targets offline, inspect them and retry
+the complete package with a fresh pair. Restore refuses to overwrite a
+populated target.
 
 ## Recovery Model
 

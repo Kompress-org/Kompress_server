@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::service::{
     Store, require_enabled, resolve_retention, store_with_retention_on, stored,
 };
-use super::{EntryKind, text};
+use super::{EntryKind, storage, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
 use crate::tables_data::write_transaction;
@@ -54,9 +54,11 @@ async fn store_document_attempt(
                 "server-1fe5dd8501d2",
             ));
         }
-        let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;
+        let entry = storage::get(&mut tx, schema_id, existing_id)
+            .await?
+            .ok_or_else(|| crate::error::data_loss("Archived document missing from the index"))?;
         tx.commit().await.map_err(crate::error::internal)?;
-        return Ok(entry);
+        return entry.with_content(&request.profile_name, db.archive_pool()).await;
     }
     let title = match request.title.trim() {
         "" => format!(

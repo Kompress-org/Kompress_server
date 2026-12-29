@@ -1,7 +1,7 @@
 // src/dump/runner.rs
 
-use super::config::DumpConfig;
-use crate::db::DatabaseConfig;
+use super::{ARCHIVE, WORKING, config::DumpConfig};
+use crate::db::{self, DatabaseConfig};
 use crate::dump::process;
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,51 +62,53 @@ pub async fn run(config: &DumpConfig, database: &DatabaseConfig) -> Result<DumpR
     };
 
     let file_name = format!("dump-{}-{}.dump", jiff::Timestamp::now(), Uuid::new_v4());
-    dump_into(&config, database, &file_name).await
+    let archive_name = db::archive_name(database).map_err(|error| error.to_string())?;
+    let archive = database.for_database(archive_name);
+    let work_pool = db::create_pool(database).await.map_err(|error| error.to_string())?;
+    let archive_pool = db::create_pool(&archive).await.map_err(|error| error.to_string())?;
+    let mut pause = pause_transfers(&work_pool).await.map_err(|error| error.to_string())?;
+    db::validate_archive_on(&mut *pause, &archive_pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let dir = capture_pair(&config, database, &archive).await?;
+    // A dropped connection would have released the lock during capture.
+    pause.commit().await.map_err(|error| error.to_string())?;
+    publish(&config, dir, &file_name).await
 }
 
-async fn dump_into(
+async fn pause_transfers(
+    pool: &sqlx::PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut pause = pool.begin().await?;
+    // Wait for an in-flight transfer even if it exceeds the normal request
+    // timeout. New business writes can still enter the accounting queue.
+    sqlx::query("SET LOCAL lock_timeout = 0").execute(&mut *pause).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal_archive_dump', 0))")
+        .execute(&mut *pause)
+        .await?;
+    Ok(pause)
+}
+
+async fn capture_pair(
     config: &DumpConfig,
     database: &DatabaseConfig,
-    file_name: &str,
-) -> Result<DumpReport, String> {
-    let final_path = config.dump_dir.join(file_name);
-    let partial_path = config.dump_dir.join(format!("{file_name}.partial"));
-    let checksum_path = final_path.with_extension("dump.sha256");
-    let partial_checksum_path = final_path.with_extension("dump.sha256.partial");
-
-    // Create the file before pg_dump opens it, so its contents are never
-    // readable by other users even for the duration of the dump. A dump holds
-    // every row in the database, password hashes included.
-    create_private_file(&partial_path).await?;
-
-    let result = dump_and_verify(
-        config,
-        database,
-        &partial_path,
-        &final_path,
-        &partial_checksum_path,
-        &checksum_path,
-        file_name,
-    )
-    .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&partial_path).await;
-        let _ = fs::remove_file(&partial_checksum_path).await;
-        let _ = fs::remove_file(&checksum_path).await;
+    archive: &DatabaseConfig,
+) -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::tempdir_in(&config.dump_dir).map_err(|error| error.to_string())?;
+    for (name, source) in [(WORKING, database), (ARCHIVE, archive)] {
+        dump_member(config, source, &dir.path().join(name))
+            .await
+            .map_err(|error| format!("{name}: {error}"))?;
     }
-    result
+    Ok(dir)
 }
 
-async fn dump_and_verify(
+async fn dump_member(
     config: &DumpConfig,
     database: &DatabaseConfig,
     partial_path: &Path,
-    final_path: &Path,
-    partial_checksum_path: &Path,
-    checksum_path: &Path,
-    file_name: &str,
-) -> Result<DumpReport, String> {
+) -> Result<(), String> {
+    create_private_file(partial_path).await?;
     // The password travels in the environment, never in the argument list:
     // every user on this host can read another process's arguments.
     let dump = process::run(
@@ -126,7 +128,16 @@ async fn dump_and_verify(
     if !dump.success {
         return Err(describe_failure(&config.dump_binary, &dump.combined_output));
     }
+    Ok(())
+}
 
+pub(super) async fn verify_member(config: &DumpConfig, path: &Path) -> Result<(), String> {
+    let path = path.to_str().ok_or_else(|| {
+        crate::i18n::text_args(
+            "server-detail-abaaa6598ed2",
+            &[("v0", format!("{}", path.display()))],
+        )
+    })?;
     // Read every archived object back into a discarded SQL script. Unlike
     // `--list`, this traverses the data payload as well as the catalogue without
     // connecting to a database or executing anything from the archive.
@@ -134,7 +145,8 @@ async fn dump_and_verify(
         &config.restore_binary,
         vec![
             "--file=/dev/null".to_string(),
-            partial_path.display().to_string(),
+            "--format=custom".to_string(),
+            path.to_string(),
         ],
         &[],
     )
@@ -152,12 +164,56 @@ async fn dump_and_verify(
         ));
     }
 
-    let sha256 = sha256_file(partial_path).await?;
+    Ok(())
+}
+
+fn pack(dir: &Path, destination: &Path) -> anyhow::Result<()> {
+    use std::{fs::File, io};
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let mut bundle = ZipWriter::new(File::options().write(true).open(destination)?);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .unix_permissions(0o600)
+        .large_file(true);
+    for name in [WORKING, ARCHIVE] {
+        bundle.start_file(name, options)?;
+        io::copy(&mut File::open(dir.join(name))?, &mut bundle)?;
+    }
+    bundle.finish()?.sync_all()?;
+    super::read_bundle(destination, None)
+}
+
+async fn publish(
+    config: &DumpConfig,
+    dir: tempfile::TempDir,
+    file_name: &str,
+) -> Result<DumpReport, String> {
+    for name in [WORKING, ARCHIVE] {
+        verify_member(config, &dir.path().join(name))
+            .await
+            .map_err(|error| format!("{name}: {error}"))?;
+    }
+
+    let final_path = config.dump_dir.join(file_name);
+    let checksum_path = final_path.with_extension("dump.sha256");
+    let partial_path = dir.path().join("package.partial");
+    let partial_checksum_path = dir.path().join("checksum.partial");
+    create_private_file(&partial_path).await?;
+    let destination = partial_path.clone();
+    let _dir = tokio::task::spawn_blocking(move || {
+        pack(dir.path(), &destination)?;
+        Ok::<_, anyhow::Error>(dir)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    let sha256 = sha256_file(&partial_path).await?;
 
     // Publish the checksum first. The dump rename below is the commit point, so
     // a file under its final dump name always has its final checksum beside it.
-    create_private_file(partial_checksum_path).await?;
-    fs::write(partial_checksum_path, format!("{sha256}  {file_name}\n"))
+    create_private_file(&partial_checksum_path).await?;
+    fs::write(&partial_checksum_path, format!("{sha256}  {file_name}\n"))
         .await
         .map_err(|error| {
             crate::i18n::text_args(
@@ -168,7 +224,7 @@ async fn dump_and_verify(
                 ],
             )
         })?;
-    fs::rename(partial_checksum_path, checksum_path)
+    fs::rename(&partial_checksum_path, &checksum_path)
         .await
         .map_err(|error| {
             crate::i18n::text_args(
@@ -180,20 +236,19 @@ async fn dump_and_verify(
             )
         })?;
 
-    fs::rename(partial_path, final_path)
-        .await
-        .map_err(|error| {
-            crate::i18n::text_args(
-                "server-detail-bebef5b71661",
-                &[
-                    ("v0", format!("{}", final_path.display())),
-                    ("detail1", format!("{}", error)),
-                ],
-            )
-        })?;
+    if let Err(error) = fs::rename(&partial_path, &final_path).await {
+        let _ = fs::remove_file(&checksum_path).await;
+        return Err(crate::i18n::text_args(
+            "server-detail-bebef5b71661",
+            &[
+                ("v0", format!("{}", final_path.display())),
+                ("detail1", format!("{}", error)),
+            ],
+        ));
+    }
 
     Ok(DumpReport {
-        path: final_path.to_path_buf(),
+        path: final_path,
         sha256,
     })
 }
@@ -214,8 +269,7 @@ fn describe_failure(binary: &str, output: &str) -> String {
 async fn create_private_file(path: &Path) -> Result<(), String> {
     fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
         .await
@@ -317,7 +371,7 @@ mod tests {
     async fn failed_dump_leaves_no_file_behind() {
         let (dir, config) = dump_dir().await;
 
-        let error = dump_into(&config, &test_database(), "dump-failing.dump")
+        let error = capture_pair(&config, &test_database(), &test_database())
             .await
             .expect_err("dump fails");
 
@@ -331,14 +385,70 @@ mod tests {
     async fn unreadable_archive_is_rejected_and_removed() {
         let (dir, mut config) = dump_dir().await;
         // Succeeds without writing a valid archive, leaving the empty file that
-        // dump_into pre-created.
+        // dump_member pre-created.
         config.dump_binary = "true".to_string();
 
-        let error = dump_into(&config, &test_database(), "dump-empty.dump")
+        let members = capture_pair(&config, &test_database(), &test_database()).await.unwrap();
+        let error = publish(&config, members, "dump-empty.dump")
             .await
             .expect_err("dump fails");
 
         assert!(error.contains("could not be read back"), "{error}");
         assert!(entries(&dir).await.is_empty(), "{:?}", entries(&dir).await);
+    }
+
+    #[tokio::test]
+    async fn paired_dump_round_trips_both_members_and_one_checksum() {
+        let (dir, mut config) = dump_dir().await;
+        config.restore_binary = "true".into();
+        let members = tempfile::tempdir_in(&dir).unwrap();
+        fs::write(members.path().join(WORKING), b"accounting payload").await.unwrap();
+        fs::write(members.path().join(ARCHIVE), b"archive payload").await.unwrap();
+        let report = publish(&config, members, "pair.dump").await.unwrap();
+        assert_eq!(entries(&dir).await, ["pair.dump", "pair.dump.sha256"]);
+        assert_eq!(sha256_file(&report.path).await.unwrap(), report.sha256);
+        assert_eq!(
+            fs::read_to_string(dir.join("pair.dump.sha256")).await.unwrap(),
+            format!("{}  pair.dump\n", report.sha256)
+        );
+        let target = tempfile::tempdir().unwrap();
+        crate::dump::read_bundle(&report.path, Some(target.path())).unwrap();
+        for (name, value) in [(WORKING, "accounting payload"), (ARCHIVE, "archive payload")] {
+            let file = target.path().join(name);
+            assert_eq!(fs::read_to_string(&file).await.unwrap(), value);
+            assert_eq!(fs::metadata(file).await.unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let mut bytes = fs::read(&report.path).await.unwrap();
+        let payload = b"archive payload";
+        let position = bytes.windows(payload.len()).position(|window| window == payload).unwrap();
+        bytes[position] ^= 1;
+        fs::write(&report.path, bytes).await.unwrap();
+        assert!(crate::dump::read_bundle(&report.path, None).is_err());
+        fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_archive_member_prevents_publication() {
+        let (dir, mut config) = dump_dir().await;
+        config.restore_binary = "true".into();
+        let members = tempfile::tempdir_in(&dir).unwrap();
+        fs::write(members.path().join(WORKING), b"accounting").await.unwrap();
+        fs::write(members.path().join(ARCHIVE), b"").await.unwrap();
+        assert!(publish(&config, members, "incomplete.dump").await.is_err());
+        assert!(entries(&dir).await.is_empty());
+        fs::remove_dir(dir).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn dump_lock_pauses_transfers_until_commit(pool: sqlx::PgPool) {
+        let mut pause = pause_transfers(&pool).await.unwrap();
+        let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+            .fetch_one(&mut *pause).await.unwrap();
+        assert_eq!(timeout, "0");
+        let transfer = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('legal_archive_dump', 0))";
+        assert!(!sqlx::query_scalar::<_, bool>(transfer).fetch_one(&pool).await.unwrap());
+        pause.commit().await.unwrap();
+        assert!(sqlx::query_scalar::<_, bool>(transfer).fetch_one(&pool).await.unwrap());
     }
 }

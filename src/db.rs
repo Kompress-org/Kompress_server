@@ -1,7 +1,10 @@
 pub use sqlx::postgres::PgPool;
+mod archive;
 mod context;
 mod migrations;
 mod profile_migrations;
+pub use archive::{archive_name, is_valid_managed_database_name, migrate_with_archive};
+pub(crate) use archive::validate_archive_on;
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;
 pub(crate) use profile_migrations::migrate_profile_module;
@@ -142,16 +145,10 @@ impl DatabaseConfig {
     }
 }
 
-/// Accounting databases the admin may list, create, switch to or restore onto; the data
-/// database is never one of them.
-pub fn is_valid_managed_database_name(name: &str) -> bool {
-    !RESERVED_DATABASES.contains(&name)
-        && name != crate::data_db::name()
-        && is_valid_database_identifier(name)
-}
+const MAX_DATABASE_NAME: usize = 63;
 
 pub fn is_valid_database_identifier(name: &str) -> bool {
-    if name.is_empty() || name.len() > 63 {
+    if name.is_empty() || name.len() > MAX_DATABASE_NAME {
         return false;
     }
     let mut characters = name.chars();
@@ -172,10 +169,17 @@ pub struct DatabaseRuntime {
 }
 
 impl DatabaseRuntime {
+    pub async fn migrate(&self) -> anyhow::Result<()> {
+        let archive = migrate_with_archive(&self.pool, &self.config).await?;
+        archive.close().await;
+        Ok(())
+    }
+
     pub async fn start(mode: DatabaseMode) -> Result<Self, Box<dyn std::error::Error>> {
         match mode {
             DatabaseMode::External => {
                 let config = DatabaseConfig::from_env()?;
+                archive_name(&config)?;
                 let pool = create_pool(&config).await?;
                 Ok(Self {
                     pool,
@@ -201,6 +205,7 @@ impl DatabaseRuntime {
     #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
     async fn start_embedded() -> Result<Self, Box<dyn std::error::Error>> {
         let (settings, database_name, max_connections) = embedded_settings()?;
+        let archive = archive::archive_for(&database_name, &crate::data_db::name())?;
         let mut postgresql = PostgreSQL::new(settings);
         #[cfg(feature = "portable-postgres")]
         install_portable_postgres(&postgresql.settings().installation_dir)?;
@@ -225,6 +230,9 @@ impl DatabaseRuntime {
         postgresql.setup().await?;
         postgresql.start().await?;
         if !postgresql.database_exists(&database_name).await? {
+            if postgresql.database_exists(&archive).await? {
+                return Err(format!("Cannot create '{database_name}'. Its archive '{archive}' already exists").into());
+            }
             postgresql.create_database(&database_name).await?;
         }
 

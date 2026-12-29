@@ -242,7 +242,7 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
     assert_eq!(prior["previous_closed_at"], first_close.closed_at);
     assert_eq!(prior["previous_closed_by"], actor.to_string());
     assert_eq!(prior["reopened_child_period_ids"], serde_json::json!([]));
-    assert_eq!(verify_chain_on(&mut conn, schema_id).await.unwrap(), 1);
+    assert_eq!(verify_chain_on(&mut conn, schema_id, None).await.unwrap(), 1);
     let (title, retained): (String, bool) = sqlx::query_as(
         "SELECT title, retain_until IS NOT DISTINCT FROM (CURRENT_DATE + INTERVAL '10 years')::DATE
          FROM legal_archive WHERE schema_id = $1",
@@ -344,6 +344,7 @@ async fn approval_given_before_the_archive_is_archived_once_on_request() {
     type ArchivedCertificate = (String, serde_json::Value, Vec<u8>, Option<Uuid>);
     let (title, metadata, content, archived_by): ArchivedCertificate = sqlx::query_as(
         "SELECT title, metadata, content, archived_by FROM legal_archive
+         JOIN legal_archive_pending USING (id)
          WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema_id)
@@ -361,7 +362,7 @@ async fn approval_given_before_the_archive_is_archived_once_on_request() {
     assert_eq!(certificate["approved_at"], approval.approved_at);
     assert_eq!(certificate["approval"]["approved_by"], approver.to_string());
     assert_eq!(certificate["approval"]["closed_period_count"], 1);
-    assert_eq!(verify_chain_on(&mut conn, schema_id).await.unwrap(), 1);
+    assert_eq!(verify_chain_on(&mut conn, schema_id, None).await.unwrap(), 1);
 
     let repeated = archive_profile_approval(&fixture.pool, &fixture.profile, archivist)
         .await

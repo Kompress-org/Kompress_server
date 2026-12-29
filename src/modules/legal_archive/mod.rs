@@ -1,14 +1,14 @@
 //! Legal archive: immutable records a profile keeps by law.
 //!
-//! One table for every kind of record (issued documents, exchanged XML,
-//! files), owned by a profile through `schema_id` and searchable as the
-//! `legal_archive` catalog table. Other modules call [`service::store_on`] to keep
-//! finalized artifacts in the same transaction.
+//! The working database owns the searchable index and queues each file in
+//! the transaction that finalizes it. The paired archive database keeps the
+//! full immutable records for all profiles.
 
 mod capability;
 pub mod chain;
 pub(crate) mod documents;
 pub mod grpc;
+mod replication;
 mod retention;
 pub mod service;
 pub mod storage;
@@ -18,6 +18,7 @@ use common::proto::kompress::legal_archive as api;
 use tonic::Status;
 
 pub(crate) use capability::LegalArchiveCapability;
+pub(crate) use replication::{start_replication, transfer_status};
 
 pub(crate) const ID: &str = "legal_archive";
 pub(crate) const TABLE: &str = "legal_archive";

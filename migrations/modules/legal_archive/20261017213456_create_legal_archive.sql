@@ -1,5 +1,4 @@
--- Records a profile keeps by law. Accepted and received eFaktúry are archived
--- automatically. The trigger keeps all records immutable.
+-- Immutable searchable index. The transaction also queues the bytes for the archive database.
 -- No cascade from schemas: a profile with archived records stays.
 CREATE TABLE legal_archive (
     id BIGSERIAL PRIMARY KEY,
@@ -7,7 +6,6 @@ CREATE TABLE legal_archive (
     kind TEXT NOT NULL,
     title TEXT NOT NULL,
     media_type TEXT NOT NULL,
-    content BYTEA NOT NULL,
     content_sha256 TEXT NOT NULL,
     prev_entry_sha256 TEXT,
     chain_sha256 TEXT NOT NULL,
@@ -30,7 +28,7 @@ CREATE TABLE legal_archive (
     CONSTRAINT legal_archive_media_type_valid
         CHECK (strpos(media_type, '/') > 1 AND strpos(media_type, '/') < char_length(media_type)),
     CONSTRAINT legal_archive_byte_size_matches
-        CHECK (byte_size > 0 AND byte_size = octet_length(content)),
+        CHECK (byte_size > 0),
     CONSTRAINT legal_archive_content_sha256_valid CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_chain_sha256_valid CHECK (chain_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_chain_version_valid CHECK (chain_version = 1),
@@ -73,3 +71,37 @@ FOR EACH ROW EXECUTE FUNCTION reject_legal_archive_mutation();
 CREATE TRIGGER legal_archive_no_truncate
 BEFORE TRUNCATE ON legal_archive
 FOR EACH STATEMENT EXECUTE FUNCTION reject_legal_archive_mutation();
+
+CREATE TABLE legal_archive_pair (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    identity_id UUID NOT NULL
+);
+INSERT INTO legal_archive_pair (identity_id) VALUES (gen_random_uuid());
+
+CREATE TRIGGER legal_archive_pair_immutable
+BEFORE UPDATE OR DELETE ON legal_archive_pair
+FOR EACH ROW EXECUTE FUNCTION reject_legal_archive_mutation();
+
+CREATE TRIGGER legal_archive_pair_no_truncate
+BEFORE TRUNCATE ON legal_archive_pair
+FOR EACH STATEMENT EXECUTE FUNCTION reject_legal_archive_mutation();
+
+CREATE TABLE legal_archive_pending (
+    id BIGINT PRIMARY KEY REFERENCES legal_archive(id),
+    content BYTEA NOT NULL
+);
+
+CREATE TRIGGER legal_archive_pending_immutable
+BEFORE UPDATE ON legal_archive_pending
+FOR EACH ROW EXECUTE FUNCTION reject_legal_archive_mutation();
+
+CREATE TRIGGER legal_archive_pending_no_truncate
+BEFORE TRUNCATE ON legal_archive_pending
+FOR EACH STATEMENT EXECUTE FUNCTION reject_legal_archive_mutation();
+
+-- A failed head delays only its own profile. Successful delivery clears its error.
+CREATE TABLE legal_archive_transfer_error (
+    id BIGINT PRIMARY KEY REFERENCES legal_archive_pending(id) ON DELETE CASCADE,
+    failed_at TIMESTAMPTZ NOT NULL,
+    detail TEXT NOT NULL
+);

@@ -37,7 +37,7 @@ pub struct BackupServiceImpl {
 struct BackupState {
     operations: Mutex<HashMap<String, BackupOperationResponse>>,
     running_operation: Mutex<Option<String>>,
-    database_admin_operation: Mutex<()>,
+    database_admin_operation: Arc<Mutex<()>>,
     config: Mutex<PgBackRestConfig>,
     dump_config: DumpConfig,
     /// The credentials this server's pool was built from. A dump has to target
@@ -91,7 +91,7 @@ impl BackupServiceImpl {
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
-                database_admin_operation: Mutex::new(()),
+                database_admin_operation: Arc::new(Mutex::new(())),
                 config: Mutex::new(PgBackRestConfig::from_env(postgres_binary_dir)?),
                 dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
@@ -266,7 +266,7 @@ impl BackupService for BackupServiceImpl {
         Ok(Response::new(operation))
     }
 
-    /// Writes one verified logical dump of the application database. pgBackRest
+    /// Writes one verified logical dump of the accounting and archive pair. pgBackRest
     /// copies the cluster at disk level; a dump is the same data in a form that
     /// can be moved to another machine or loaded into a newer PostgreSQL.
     async fn start_dump(
@@ -366,7 +366,20 @@ impl BackupService for BackupServiceImpl {
                 None
             }
         };
+        let archive_transfers = if can_manage_backup {
+            let name = crate::db::archive_name(&self.state.database).map_err(crate::error::internal)?;
+            match crate::modules::legal_archive::transfer_status(&self.db_pool, name).await {
+                Ok(status) => Some(status),
+                Err(error) => {
+                    tracing::error!(%error, "Failed to read the legal archive queue");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Response::new(BackupInfoResponse {
+            archive_transfers,
             pgbackrest_enabled: config.settings.enabled,
             pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
             success,
@@ -570,7 +583,7 @@ impl BackupService for BackupServiceImpl {
         request: Request<RestoreDatabaseRequest>,
     ) -> Result<Response<DatabaseInfo>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
-        let _database_admin_operation = self.state.database_admin_operation.lock().await;
+        let admin = self.state.database_admin_operation.clone().lock_owned().await;
         let payload = request.into_inner();
         let database_name =
             crate::database_admin::validate_database_name(&payload.database_name)?.to_string();
@@ -587,14 +600,25 @@ impl BackupService for BackupServiceImpl {
             *running = Some(reservation.clone());
         }
 
-        let result = self
-            .restore_from_server_dump(&database_name, &payload.dump_file_name)
-            .await;
-        let mut running = self.state.running_operation.lock().await;
-        if running.as_deref() == Some(reservation.as_str()) {
-            *running = None;
-        }
-        result.map(Response::new)
+        // A disconnected client must not abandon the second restore, cleanup
+        // or the operation reservation while pg_restore is still running.
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _admin = admin;
+            let result = service
+                .restore_from_server_dump(&database_name, &payload.dump_file_name)
+                .await;
+            if let Err(error) = &result {
+                tracing::error!(%database_name, %error, "Paired restore failed");
+            }
+            let mut running = service.state.running_operation.lock().await;
+            if running.as_deref() == Some(reservation.as_str()) {
+                *running = None;
+            }
+            result.map(Response::new)
+        })
+        .await
+        .map_err(crate::error::internal)?
     }
 }
 
@@ -613,6 +637,18 @@ impl BackupServiceImpl {
             database_name,
         )
         .await?;
+        let active = &self.state.database;
+        let active_archive = crate::db::archive_name(active).map_err(crate::error::internal)?;
+        let target_archive = crate::db::archive_name(&target)
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        let live = [&active.database_name, &active_archive];
+        if live.contains(&&target.database_name) || live.contains(&&target_archive) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-d8a3b8671519",
+                &[("v0", database_name.to_string())],
+            ));
+        }
         let pool = crate::db::create_pool(&target).await.map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,

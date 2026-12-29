@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use server::db::{self, DatabaseMode, DatabaseRuntime};
+use server::db::{DatabaseMode, DatabaseRuntime};
 use server::dump::{self, DumpConfig};
 use server::modules::exchange_rates::ecb::{
     EcbImporter, ecb_history_start, latest_verifiable_date,
@@ -43,7 +43,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     match command {
         cli::Command::Server => {
             let database = DatabaseRuntime::start(mode).await?;
-            db::migrate(&database.pool).await?;
             run_server(
                 database.pool.clone(),
                 &database.config,
@@ -54,7 +53,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         cli::Command::Migrate => {
             let database = DatabaseRuntime::start(mode).await?;
-            db::migrate(&database.pool).await?;
+            database.migrate().await?;
             info!("database migrations completed");
         }
         cli::Command::Psql(arguments) => {
@@ -63,7 +62,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         cli::Command::ResetServerIdentity(expected) => {
             let database = DatabaseRuntime::start(mode).await?;
-            db::migrate(&database.pool).await?;
+            database.migrate().await?;
             let id = server::connection_management::maintenance::reset_identity(
                 &database.pool,
                 expected,
@@ -89,13 +88,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         cli::Command::SyncEcb => {
             let database = DatabaseRuntime::start(mode).await?;
-            db::migrate(&database.pool).await?;
+            database.migrate().await?;
             let outcome = EcbImporter::new(database.pool)?.sync_catch_up().await?;
             info!(?outcome, "ECB reference-rate synchronization completed");
         }
         cli::Command::BackfillEcb => {
             let database = DatabaseRuntime::start(mode).await?;
-            db::migrate(&database.pool).await?;
+            database.migrate().await?;
             let through = latest_verifiable_date()?;
             let outcome = EcbImporter::new(database.pool)?
                 .import_range(ecb_history_start(), through)

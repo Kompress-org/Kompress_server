@@ -86,22 +86,22 @@ fn clap_command() -> ClapCommand {
         )
         .subcommand(
             ClapCommand::new("dump")
-                .about("Write a verified dump of the configured database")
+                .about("Back up the accounting database and its legal archive")
                 .long_about(
-                    "Write a verified custom-format dump of the database selected by \
-                     RUST_DB_NAME. The archive and its SHA-256 file are written to PG_DUMP_DIR.",
+                    "Write one verified .dump file for the accounting database selected by \
+                     RUST_DB_NAME and its legal archive. PG_DUMP_DIR also receives a SHA-256 checksum.",
                 ),
         )
         .subcommand(
             ClapCommand::new("restore")
-                .about("Restore a pg_dump archive into the configured empty database")
+                .about("Restore the accounting database and its legal archive")
                 .long_about(
-                    "Restore a custom-format pg_dump archive into the database selected by \
-                     RUST_DB_NAME. The archive is verified first and a non-empty target is refused.",
+                    "Restore a Kompress backup into the empty database selected by \
+                     RUST_DB_NAME and its companion ending in _archive. Both must be empty.",
                 )
                 .arg(
                     Arg::new("file")
-                        .help("Custom-format .dump archive to restore")
+                        .help("Paired Kompress .dump file to restore")
                         .required(true)
                         .value_parser(clap::value_parser!(PathBuf)),
                 ),

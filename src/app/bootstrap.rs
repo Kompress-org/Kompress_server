@@ -69,8 +69,9 @@ pub async fn run_server(
     postgres_binary_dir: Option<&Path>,
     database_mode: DatabaseMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let archive = crate::db::migrate_with_archive(&db_pool, db_config).await?;
     super::install_exchange_rate_sources()?;
-    let database = crate::db::DatabaseContext::new(db_pool.clone());
+    let database = crate::db::DatabaseContext::new(db_pool.clone()).with_archive(archive);
     let background = crate::db::background_pool(db_config);
     let data_pool = crate::data_db::connect(db_config)?;
     // Unreachable or broken data must not stop the server; its readers report it.
@@ -181,6 +182,8 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(background.clone())?)
     };
+    let archive_replication =
+        crate::modules::legal_archive::start_replication(&database.for_archive_replication());
     let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.on(background.clone()), indexer_tx.clone());
     let company_updates = companies_service.start_reconciliation(background.clone());
     let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
@@ -294,6 +297,8 @@ pub async fn run_server(
         .serve_with_shutdown(addr, shutdown_signal())
         .await;
 
+    archive_replication.abort();
+    let _ = archive_replication.await;
     invoice_tracking.abort();
     company_updates.abort();
     drop(indexer_tx);

@@ -1,7 +1,7 @@
 use common::proto::kompress::legal_archive as api;
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, Row};
+use sqlx::{FromRow, PgConnection, PgPool};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -103,18 +103,21 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
         },
     );
     sqlx::query_scalar(
-        "INSERT INTO legal_archive
-             (schema_id, kind, title, media_type, content, content_sha256, byte_size, search_text,
-              source_table_id, source_record_id, metadata, archived_by,
-              prev_entry_sha256, chain_sha256, retain_until, chain_version, archived_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        "WITH indexed AS (
+             INSERT INTO legal_archive
+                 (schema_id, kind, title, media_type, content_sha256, byte_size, search_text,
+                  source_table_id, source_record_id, metadata, archived_by,
+                  prev_entry_sha256, chain_sha256, retain_until, chain_version, archived_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             RETURNING id
+         )
+         INSERT INTO legal_archive_pending (id, content) SELECT id, $17 FROM indexed
          RETURNING id",
     )
     .bind(entry.schema_id)
     .bind(kind)
     .bind(title)
     .bind(&media_type)
-    .bind(&entry.content)
     .bind(content_sha256)
     .bind(byte_size)
     .bind(&entry.search_text)
@@ -127,6 +130,7 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     .bind(entry.retain_until.to_sqlx())
     .bind(chain::CURRENT.as_i16())
     .bind(entry.archived_at.to_sqlx())
+    .bind(&entry.content)
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
@@ -189,32 +193,71 @@ macro_rules! decode {
     };
 }
 
-pub(crate) async fn get(
+#[derive(FromRow)]
+pub(super) struct IndexedEntry {
+    #[sqlx(flatten)]
+    row: EntryRow,
+    schema_id: i64,
+    chain_sha256: String,
+    pending: Option<Vec<u8>>,
+}
+
+pub(super) async fn get(
     connection: &mut PgConnection,
     schema_id: i64,
-    profile: &str,
     id: i64,
-) -> Result<Option<api::Entry>, Status> {
-    let Some(found) = sqlx::query(
-        "SELECT entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
+) -> Result<Option<IndexedEntry>, Status> {
+    sqlx::query_as(
+        "SELECT entry.id, entry.schema_id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
                 entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata,
                 entry.archived_by, entry.archived_at, entry.retain_until,
-                source.table_name AS source_table_name, entry.content
+                source.table_name AS source_table_name, pending.content AS pending, entry.chain_sha256
          FROM legal_archive entry
+         LEFT JOIN legal_archive_pending pending ON pending.id = entry.id
          LEFT JOIN table_definitions source ON source.id = entry.source_table_id
          WHERE entry.schema_id = $1 AND entry.id = $2",
     )
     .bind(schema_id)
     .bind(id)
-    .fetch_optional(&mut *connection)
+    .fetch_optional(connection)
     .await
-    .map_err(crate::error::internal)?
-    else {
-        return Ok(None);
-    };
-    let content: Vec<u8> = found.try_get("content").map_err(crate::error::internal)?;
-    let row = EntryRow::from_row(&found).map_err(crate::error::internal)?;
-    decode!(row, profile, content).map(Some)
+    .map_err(crate::error::internal)
+}
+
+impl IndexedEntry {
+    /// The worker removes the pending bytes only after the archive commit.
+    /// Readers can release the working connection before fetching the copy.
+    pub(super) async fn with_content(
+        self,
+        profile: &str,
+        archive: Option<&PgPool>,
+    ) -> Result<api::Entry, Status> {
+        let row = self.row;
+        let content = match self.pending {
+            Some(content) => content,
+            None => {
+                let pool = archive.ok_or_else(|| crate::error::unavailable("Archive database unavailable"))?;
+                sqlx::query_scalar::<_, Vec<u8>>(
+                    "SELECT content FROM legal_archive
+                     WHERE schema_id = $1 AND id = $2 AND chain_sha256 = $3 AND content_sha256 = $4",
+                )
+                .bind(self.schema_id)
+                .bind(row.id)
+                .bind(self.chain_sha256)
+                .bind(&row.content_sha256)
+                .fetch_optional(pool)
+                .await
+                .map_err(crate::error::internal)?
+                .ok_or_else(|| crate::error::data_loss("Archived record missing or inconsistent with the index"))?
+            }
+        };
+        if usize::try_from(row.byte_size).ok() != Some(content.len())
+            || crate::digest::sha256_hex(&content) != row.content_sha256
+        {
+            return Err(crate::error::data_loss("Archived content does not match its index"));
+        }
+        decode!(row, profile, content)
+    }
 }
 
 pub(crate) struct Filter {

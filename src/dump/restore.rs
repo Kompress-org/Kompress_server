@@ -1,6 +1,7 @@
-use super::{config::DumpConfig, process};
-use crate::db::DatabaseConfig;
-use sqlx::PgPool;
+use super::{ARCHIVE, WORKING, config::DumpConfig, process, runner};
+use crate::db::{self, DatabaseConfig};
+use anyhow::{Context, ensure};
+use sqlx::{PgConnection, PgPool};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -136,11 +137,8 @@ pub async fn resolve_archive(config: &DumpConfig, file_name: &str) -> Result<Pat
     Ok(archive)
 }
 
-/// Restores one custom-format archive into an empty application database.
-///
-/// Keeping this offline avoids replacing objects while gRPC handlers are using
-/// the pool. The archive is read once without connecting before the target is
-/// inspected or changed, and the actual restore is one transaction.
+/// The CLI supplies an offline target. The RPC also excludes the serving pair
+/// before opening the target pool. Both paths check the actual connections.
 pub async fn restore(
     config: &DumpConfig,
     database: &DatabaseConfig,
@@ -162,68 +160,174 @@ pub async fn restore(
             &[("v0", format!("{}", archive.display()))],
         ));
     }
-    let archive = archive.to_str().ok_or_else(|| {
-        crate::i18n::text_args(
-            "server-detail-abaaa6598ed2",
-            &[("v0", format!("{}", archive.display()))],
-        )
-    })?;
-
-    let verify = process::run(
-        &config.restore_binary,
-        vec!["--file=/dev/null".to_string(), archive.to_string()],
-        &[],
-    )
-    .await?;
-    if !verify.success {
-        return Err(describe_failure(
-            &config.restore_binary,
-            "dump could not be read",
-            &verify.combined_output,
-        ));
-    }
-
-    let has_objects: bool = sqlx::query_scalar(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM pg_catalog.pg_class AS class
-            JOIN pg_catalog.pg_namespace AS namespace
-              ON namespace.oid = class.relnamespace
-            WHERE namespace.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND namespace.nspname NOT LIKE 'pg_toast%'
-              AND class.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-        )
-        "#,
-    )
-    .fetch_one(pool)
+    let archive_name = db::archive_name(database).map_err(|error| error.to_string())?;
+    let archive_db = database.for_database(archive_name);
+    let path = archive.to_owned();
+    let dir = tokio::task::spawn_blocking(move || {
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        super::read_bundle(&path, Some(dir.path()))?;
+        Ok::<_, anyhow::Error>(dir)
+    })
     .await
-    .map_err(|error| {
-        crate::i18n::text_args(
-            "server-detail-1965df83817b",
-            &[("detail0", format!("{}", error))],
-        )
-    })?;
-    if has_objects {
-        return Err(crate::i18n::text_args(
-            "server-template-cd11b6e910fc",
-            &[("v0", format!("{}", database.database_name))],
-        ));
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    for name in [WORKING, ARCHIVE] {
+        runner::verify_member(config, &dir.path().join(name))
+            .await
+            .map_err(|error| format!("{name}: {error}"))?;
     }
 
+    restore_pair(config, database, &archive_db, pool, dir.path())
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+async fn restore_pair(
+    config: &DumpConfig,
+    database: &DatabaseConfig,
+    archive_db: &DatabaseConfig,
+    pool: &PgPool,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    // Pin both targets during pg_restore. A second restore sees the open
+    // connection, and PostgreSQL won't rename or drop a connected database.
+    let mut work = pool.acquire().await?;
+    let accounting = &database.database_name;
+    let archive = &archive_db.database_name;
+    preflight(&mut work, accounting).await?;
+
+    // Unlike startup we must distinguish our own CREATE from a concurrent one.
+    // Only archive_name's validated identifier can reach these DDL statements.
+    let existing = archive_oid(&mut work, archive).await?;
+    let oid = match existing {
+        Some(oid) => oid,
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{archive}\" TEMPLATE template0")))
+                .execute(&mut *work)
+                .await
+                .with_context(|| format!("Cannot confirm creation of '{archive}'. Inspect it before retrying"))?;
+            archive_oid(&mut work, archive)
+                .await
+                .and_then(|oid| oid.context("Missing archive database"))
+                .with_context(|| format!("Created '{archive}' but could not identify it. Inspect it before retrying"))?
+        }
+    };
+
+    let result = async {
+        let archive_pool = db::create_pool(archive_db).await?;
+        let restored = async {
+            let mut connection = archive_pool.acquire().await?;
+            ensure!(preflight(&mut connection, archive).await? == oid, "Archive target changed");
+            restore_member(config, archive_db, &dir.join(ARCHIVE)).await?;
+            // A large archive may take hours. Check the working target again.
+            preflight(&mut work, accounting).await?;
+            restore_member(config, database, &dir.join(WORKING)).await?;
+            drop(connection);
+            db::validate_archive_on(&mut work, &archive_pool).await
+        }
+        .await;
+        archive_pool.close().await;
+        restored
+    }
+    .await;
+
+    if let Err(error) = result {
+        let retained = format!(
+            "Inspect '{accounting}' and '{archive}' before use. Retry with a fresh pair"
+        );
+        if existing.is_some() {
+            return Err(error.context(format!("Pre-existing archive retained. {retained}")));
+        }
+        // A failed client can have lost the acknowledgement of a successful
+        // COMMIT. Never separate a populated working database from its archive.
+        let cleanup = async {
+            preflight(&mut work, accounting).await?;
+            ensure!(archive_oid(&mut work, archive).await? == Some(oid), "Archive target changed");
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{archive}\"")))
+                .execute(&mut *work)
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(reason) = cleanup {
+            return Err(error.context(format!("Cannot remove '{archive}' safely ({reason}). {retained}")));
+        }
+        return Err(error.context(format!("Restore failed. Removed newly created archive '{archive}'")));
+    }
+    Ok(())
+}
+
+async fn archive_oid(work: &mut PgConnection, name: &str) -> anyhow::Result<Option<i64>> {
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT oid::bigint, datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
+         FROM pg_database WHERE datname = $1 AND NOT datistemplate",
+    )
+    .bind(name)
+    .fetch_optional(work)
+    .await?;
+    match row {
+        Some((_, false)) => anyhow::bail!("Archive '{name}' belongs to another user"),
+        Some((oid, true)) => Ok(Some(oid)),
+        None => Ok(None),
+    }
+}
+
+async fn preflight(connection: &mut PgConnection, name: &str) -> anyhow::Result<i64> {
+    let (oid, owned, busy): (i64, bool, bool) = sqlx::query_as(
+        "SELECT d.oid::bigint, d.datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user),
+                EXISTS (SELECT 1 FROM pg_stat_activity WHERE datid = d.oid AND pid <> pg_backend_pid())
+         FROM pg_database d
+         WHERE d.datname = current_database() AND d.datname = $1 AND NOT d.datistemplate",
+    )
+    .bind(name)
+    .fetch_one(&mut *connection)
+    .await
+    .with_context(|| format!("Cannot confirm restore target '{name}'"))?;
+    ensure!(owned, "Restore target '{name}' belongs to another user");
+    ensure!(!busy, "Restore target '{name}' is in use");
+    let has_objects: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_namespace n
+             WHERE n.nspname <> 'information_schema' AND NOT starts_with(n.nspname, 'pg_')
+               AND (n.nspname <> 'public'
+                    OR EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = n.oid)
+                    OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE pronamespace = n.oid)
+                    OR EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace = n.oid))
+         ) OR EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)",
+    )
+    .fetch_one(connection)
+    .await?;
+    ensure!(
+        !has_objects,
+        "{}",
+        crate::i18n::text_args("server-template-cd11b6e910fc", &[("v0", name.to_string())])
+    );
+    Ok(oid)
+}
+
+async fn restore_member(
+    config: &DumpConfig,
+    database: &DatabaseConfig,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let archive = path.to_str().context("Invalid dump member path")?;
     let restored = process::run(
         &config.restore_binary,
         restore_args(database, archive),
         &[("PGPASSWORD", database.password.as_str())],
     )
-    .await?;
-    if !restored.success {
-        return Err(describe_failure(
+    .await
+    .map_err(anyhow::Error::msg)?;
+    ensure!(
+        restored.success,
+        "{}",
+        describe_failure(
             &config.restore_binary,
-            "restore failed",
+            &format!("Restore into '{}' failed", database.database_name),
             &restored.combined_output,
-        ));
-    }
+        )
+    );
 
     Ok(())
 }
@@ -235,6 +339,7 @@ fn restore_args(database: &DatabaseConfig, archive: &str) -> Vec<String> {
         format!("--username={}", database.username),
         format!("--dbname={}", database.database_name),
         "--no-password".to_string(),
+        "--format=custom".to_string(),
         "--exit-on-error".to_string(),
         "--single-transaction".to_string(),
         "--no-owner".to_string(),
@@ -276,11 +381,94 @@ mod tests {
         let args = restore_args(&database, "/tmp/source.dump");
 
         assert!(args.contains(&"--dbname=restored".to_string()));
+        assert!(args.contains(&"--format=custom".to_string()));
+        assert!(args.contains(&"--exit-on-error".to_string()));
         assert!(args.contains(&"--single-transaction".to_string()));
         assert!(args.contains(&"--no-owner".to_string()));
         assert!(args.contains(&"--no-privileges".to_string()));
         assert!(args.contains(&"--no-tablespaces".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("/tmp/source.dump"));
         assert!(!args.iter().any(|argument| argument.contains("secret")));
+    }
+
+    #[test]
+    fn restore_rejects_unpaired_or_unexpected_members() {
+        use std::{fs::File, io::Write};
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.dump");
+        std::fs::write(&path, b"PGDMP").unwrap();
+        assert!(crate::dump::read_bundle(&path, None).is_err());
+        for names in [vec![WORKING], vec![WORKING, "../archive.dump"], vec![WORKING, ARCHIVE, "extra"]] {
+            let mut bundle = ZipWriter::new(File::create(&path).unwrap());
+            for name in names {
+                let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                bundle.start_file(name, options).unwrap();
+                bundle.write_all(b"payload").unwrap();
+            }
+            bundle.finish().unwrap();
+            assert!(crate::dump::read_bundle(&path, None).is_err());
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn restore_preflight_requires_the_expected_idle_empty_database(pool: PgPool) {
+        let mut connection = pool.acquire().await.unwrap();
+        let name: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&mut *connection).await.unwrap();
+        preflight(&mut connection, &name).await.unwrap();
+        assert!(preflight(&mut connection, "wrong_target").await.is_err());
+        sqlx::query("CREATE TABLE unrelated (id integer)").execute(&mut *connection).await.unwrap();
+        assert!(preflight(&mut connection, &name).await.is_err());
+        sqlx::query("DROP TABLE unrelated").execute(&mut *connection).await.unwrap();
+        let _other = pool.acquire().await.unwrap();
+        assert!(preflight(&mut connection, &name).await.is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn second_restore_failure_only_removes_a_new_archive(pool: PgPool) {
+        let url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+        let work = DatabaseConfig {
+            username: url.username().into(),
+            password: url.password().unwrap_or_default().into(),
+            host: url.host_str().unwrap().into(),
+            port: url.port().unwrap_or(5432),
+            database_name: sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap(),
+            max_connections: 1,
+        };
+        let name = format!("restore_{}_archive", uuid::Uuid::new_v4().simple());
+        let archive = work.for_database(name.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("pg_restore");
+        std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in
+        --dbname=*) echo "$arg" >> "$0.targets" ;;
+        */accounting.dump) exit 1 ;;
+    esac
+done
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = DumpConfig {
+            dump_binary: "unused".into(),
+            restore_binary: binary.display().to_string(),
+            dump_dir: dir.path().to_owned(),
+        };
+        let order = format!("--dbname={name}\n--dbname={}\n", work.database_name);
+        let targets = dir.path().join("pg_restore.targets");
+        let first = restore_pair(&config, &work, &archive, &pool, dir.path()).await.unwrap_err();
+        assert!(first.to_string().contains("Removed newly created archive"), "{first:#}");
+        assert_eq!(std::fs::read_to_string(&targets).unwrap(), order);
+
+        // A second CREATE succeeds only if the failed attempt cleaned up.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\" TEMPLATE template0")))
+            .execute(&pool).await.unwrap();
+        let second = restore_pair(&config, &work, &archive, &pool, dir.path()).await.unwrap_err();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+            .execute(&pool).await.unwrap();
+        assert!(second.to_string().contains("Pre-existing archive retained"), "{second:#}");
+        assert_eq!(std::fs::read_to_string(targets).unwrap(), order.repeat(2));
     }
 }

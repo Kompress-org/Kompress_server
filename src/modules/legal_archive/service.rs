@@ -1,5 +1,5 @@
 //! The archive's API. Other modules store through [`store_on`] inside their
-//! own transaction, so a record and what it documents commit together.
+//! own transaction, so the index and queued bytes commit with the business record.
 
 use common::proto::kompress::legal_archive as api;
 use serde_json::{Value, json};
@@ -129,15 +129,18 @@ fn metadata(json: &str) -> Result<Value, Status> {
     serde_json::from_str(json).map_err(|error| invalid_entry(format!("metadata: {error}")))
 }
 
-pub(crate) async fn stored(
+/// A new record must be readable from the queue in its own transaction.
+pub(super) async fn stored(
     connection: &mut PgConnection,
     schema_id: i64,
     profile: &str,
     id: i64,
 ) -> Result<api::Entry, Status> {
-    storage::get(connection, schema_id, profile, id)
+    storage::get(connection, schema_id, id)
         .await?
-        .ok_or_else(|| crate::error::internal("the stored record is missing"))
+        .ok_or_else(|| crate::error::internal("the stored record is missing"))?
+        .with_content(profile, None)
+        .await
 }
 
 pub async fn store_file(
@@ -241,9 +244,10 @@ async fn store_xml_attempt(
 pub async fn get_entry(db: &DatabaseContext, profile: &str, id: i64) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
-    let found = storage::get(&mut tx, schema_id, profile, id).await?;
+    let found = storage::get(&mut tx, schema_id, id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e8b1d7f2c64"))
+    let entry = found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e8b1d7f2c64"))?;
+    entry.with_content(profile, db.archive_pool()).await
 }
 
 pub async fn list_entries(
@@ -292,8 +296,13 @@ pub async fn verify_chain(
     profile: &str,
 ) -> Result<api::VerifyChainResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    // A follow-up lookup for a concurrent append needs a fresh snapshot.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
-    let report = super::chain::inspect_chain_on(&mut tx, schema_id).await?;
+    let report = super::chain::inspect_chain_on(&mut tx, schema_id, db.archive_pool()).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(api::VerifyChainResponse {
         valid: report.valid,

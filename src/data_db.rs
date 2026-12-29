@@ -1,7 +1,7 @@
 //! The data database: big downloaded data (the Slovak and Czech company registers) kept beside the
 //! accounting database, on the same PostgreSQL server and with the same user. Dumps and
-//! restores work on the accounting database only, so they never carry this data; it is
-//! downloaded again when missing.
+//! restores cover the accounting database and legal archive. Downloaded registers
+//! are fetched again when missing.
 
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;

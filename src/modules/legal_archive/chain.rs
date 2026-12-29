@@ -92,37 +92,43 @@ pub struct ChainReport {
     pub detail: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct ChainRow {
-    id: i64,
-    chain_version: i16,
-    kind: String,
-    title: String,
-    media_type: String,
-    content: Vec<u8>,
-    content_sha256: String,
-    byte_size: i64,
-    source_table_id: Option<i64>,
-    source_record_id: Option<i64>,
-    metadata: Value,
-    archived_by: Option<Uuid>,
-    archived_at: jiff_sqlx::Timestamp,
-    retain_until: Option<jiff_sqlx::Date>,
-    prev_entry_sha256: Option<String>,
-    chain_sha256: String,
+#[derive(sqlx::FromRow, PartialEq)]
+pub(super) struct ChainRow {
+    pub(super) id: i64,
+    pub(super) schema_id: i64,
+    pub(super) chain_version: i16,
+    pub(super) kind: String,
+    pub(super) title: String,
+    pub(super) media_type: String,
+    pub(super) content: Option<Vec<u8>>,
+    pub(super) content_sha256: String,
+    pub(super) byte_size: i64,
+    pub(super) search_text: String,
+    pub(super) source_table_id: Option<i64>,
+    pub(super) source_record_id: Option<i64>,
+    pub(super) metadata: Value,
+    pub(super) metadata_text: String,
+    pub(super) archived_by: Option<Uuid>,
+    pub(super) archived_at: jiff_sqlx::Timestamp,
+    pub(super) retain_until: Option<jiff_sqlx::Date>,
+    pub(super) prev_entry_sha256: Option<String>,
+    pub(super) chain_sha256: String,
 }
 
 impl ChainRow {
     /// Why this record does not continue the chain after `previous`.
-    fn problem(&self, previous: Option<&str>) -> Option<String> {
+    pub(super) fn problem(&self, previous: Option<&str>) -> Option<String> {
         let version = match ChainVersion::parse(self.chain_version) {
             Ok(version) => version,
             Err(detail) => return Some(detail),
         };
-        if sha256_hex(&self.content) != self.content_sha256 {
+        let Some(content) = &self.content else {
+            return Some("record is missing from both the archive and the queue".into());
+        };
+        if sha256_hex(content) != self.content_sha256 {
             return Some("content does not match its digest".into());
         }
-        if usize::try_from(self.byte_size).ok() != Some(self.content.len()) {
+        if usize::try_from(self.byte_size).ok() != Some(content.len()) {
             return Some("byte size does not match the content".into());
         }
         if self.prev_entry_sha256.as_deref() != previous {
@@ -149,34 +155,91 @@ impl ChainRow {
     }
 }
 
-/// Checks every record of a profile in order and reports the first broken one.
+impl ChainReport {
+    fn broken(verified_count: usize, id: i64, detail: impl Into<String>) -> Self {
+        Self {
+            valid: false,
+            verified_count,
+            broken_entry_id: Some(id),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Read the index snapshot first. Each row either has pending bytes there or
+/// already had a committed archive copy when the index query began. Both can
+/// exist while a transfer is finishing. Compare the two ordered streams so
+/// verification keeps only one pair of records in memory. Use READ COMMITTED
+/// so the last lookup can see appends that reached the archive in the meantime.
 pub async fn inspect_chain_on(
     conn: &mut PgConnection,
     schema_id: i64,
+    archive: Option<&sqlx::PgPool>,
 ) -> Result<ChainReport, Status> {
-    use futures::TryStreamExt;
+    use futures::{StreamExt, TryStreamExt};
 
     let mut entries = sqlx::query_as::<_, ChainRow>(
-        "SELECT id, chain_version, kind, title, media_type, content, content_sha256, byte_size,
-                source_table_id, source_record_id, metadata, archived_by, archived_at,
-                retain_until, prev_entry_sha256, chain_sha256
-         FROM legal_archive WHERE schema_id = $1 ORDER BY id ASC",
+        "SELECT entry.*, entry.metadata::text AS metadata_text, pending.content
+         FROM legal_archive entry
+         LEFT JOIN legal_archive_pending pending ON pending.id = entry.id
+         WHERE entry.schema_id = $1 ORDER BY entry.id",
     )
     .bind(schema_id)
-    .fetch(conn);
+    .fetch(&mut *conn);
+    // Both streams are lazy. Poll the index first even when it is empty.
+    let mut copies = match archive {
+        Some(pool) => sqlx::query_as::<_, ChainRow>(
+            "SELECT *, metadata::text AS metadata_text FROM legal_archive
+             WHERE schema_id = $1 ORDER BY id",
+        )
+        .bind(schema_id)
+        .fetch(pool),
+        None => futures::stream::empty().boxed(),
+    }
+    .fuse();
     let mut previous: Option<String> = None;
     let mut count = 0;
-    while let Some(entry) = entries.try_next().await.map_err(crate::error::internal)? {
+    while let Some(mut entry) = entries.try_next().await.map_err(crate::error::internal)? {
+        if let Some(mut copy) = copies.try_next().await.map_err(crate::error::internal)? {
+            if copy.id != entry.id {
+                return Ok(ChainReport::broken(
+                    count,
+                    copy.id.min(entry.id),
+                    "archive and index are out of sequence",
+                ));
+            }
+            let content = copy.content.take();
+            let pending = entry.content.take();
+            if copy != entry || (pending.is_some() && pending != content) {
+                return Ok(ChainReport::broken(count, entry.id, "archive and index disagree"));
+            }
+            entry.content = content;
+        }
         if let Some(detail) = entry.problem(previous.as_deref()) {
-            return Ok(ChainReport {
-                valid: false,
-                verified_count: count,
-                broken_entry_id: Some(entry.id),
-                detail,
-            });
+            return Ok(ChainReport::broken(count, entry.id, detail));
         }
         previous = Some(entry.chain_sha256);
         count += 1;
+    }
+    drop(entries);
+    if let Some(first) = copies.try_next().await.map_err(crate::error::internal)? {
+        // Check every late copy against a fresh snapshot. Only the original
+        // index snapshot contributes to the verified count.
+        let mut appended = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, chain_sha256 FROM legal_archive
+             WHERE schema_id = $1 AND id >= $2 ORDER BY id",
+        )
+        .bind(schema_id)
+        .bind(first.id)
+        .fetch(conn);
+        let mut next = Some(first);
+        while let Some(extra) = next {
+            let indexed = appended.try_next().await.map_err(crate::error::internal)?;
+            if indexed != Some((extra.id, extra.chain_sha256)) {
+                return Ok(ChainReport::broken(count, extra.id, "archive record missing from index"));
+            }
+            next = copies.try_next().await.map_err(crate::error::internal)?;
+        }
     }
     Ok(ChainReport {
         valid: true,
@@ -188,8 +251,12 @@ pub async fn inspect_chain_on(
 
 /// The number of records in a valid chain, or `DataLoss` naming the first
 /// broken record.
-pub async fn verify_chain_on(conn: &mut PgConnection, schema_id: i64) -> Result<usize, Status> {
-    let report = inspect_chain_on(conn, schema_id).await?;
+pub async fn verify_chain_on(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    archive: Option<&sqlx::PgPool>,
+) -> Result<usize, Status> {
+    let report = inspect_chain_on(conn, schema_id, archive).await?;
     if report.valid {
         return Ok(report.verified_count);
     }

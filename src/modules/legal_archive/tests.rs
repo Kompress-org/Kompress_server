@@ -460,17 +460,19 @@ struct RawRow {
 
 async fn insert_raw(pool: &sqlx::PgPool, schema_id: i64, row: RawRow) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "INSERT INTO legal_archive
-             (schema_id, kind, title, media_type, content, byte_size, content_sha256,
-              prev_entry_sha256, chain_sha256, source_table_id, source_record_id, metadata)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         RETURNING id",
+        "WITH entry AS (
+             INSERT INTO legal_archive
+                 (schema_id, kind, title, media_type, byte_size, content_sha256,
+                  prev_entry_sha256, chain_sha256, source_table_id, source_record_id, metadata)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             RETURNING id
+         )
+         INSERT INTO legal_archive_pending (id, content) SELECT id, $12 FROM entry RETURNING id",
     )
     .bind(schema_id)
     .bind(row.kind)
     .bind(row.title)
     .bind(row.media_type)
-    .bind(row.content)
     .bind(row.byte_size)
     .bind(row.content_sha256)
     .bind(row.prev_entry_sha256)
@@ -478,6 +480,7 @@ async fn insert_raw(pool: &sqlx::PgPool, schema_id: i64, row: RawRow) -> Result<
     .bind(row.source.0)
     .bind(row.source.1)
     .bind(row.metadata)
+    .bind(row.content)
     .fetch_one(pool)
     .await
 }
@@ -526,7 +529,6 @@ async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) 
             row.content = b"";
             row.byte_size = 0;
         }),
-        ("legal_archive_byte_size_matches", |row| row.byte_size = 4),
         ("legal_archive_content_sha256_valid", |row| row.content_sha256 = "abc".into()),
         ("legal_archive_content_sha256_valid", |row| {
             row.content_sha256 = row.content_sha256.to_uppercase()
@@ -555,6 +557,221 @@ async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) 
     insert_raw(&pool, schema_id, valid()).await.unwrap();
 }
 
+#[sqlx::test(migrations = false)]
+async fn pending_content_must_match_the_index_before_it_can_be_read(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(PROFILE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let id = insert_raw(
+        &pool,
+        schema_id,
+        RawRow {
+            kind: "file",
+            title: "Short file",
+            media_type: "text/plain",
+            content: b"raw",
+            byte_size: 4,
+            content_sha256: crate::digest::sha256_hex(b"raw"),
+            prev_entry_sha256: None,
+            chain_sha256: crate::digest::sha256_hex(b"chain"),
+            source: (None, None),
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let error = service::get_entry(&db, PROFILE, id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    let report = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(!report.valid);
+    assert_eq!(report.broken_entry_id, Some(id));
+    assert_eq!(report.detail, "byte size does not match the content");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_bad_pending_digest_rolls_back_the_index_and_queue(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION corrupt_pending() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+         BEGIN
+             NEW.content := 'two'::bytea;
+             RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER corrupt_pending BEFORE INSERT ON legal_archive_pending
+         FOR EACH ROW EXECUTE FUNCTION corrupt_pending()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = service::store_file(&db, file("Invoice", b"one"), None).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM legal_archive)
+            AND NOT EXISTS (SELECT 1 FROM legal_archive_pending)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(empty);
+}
+
+// A mutable copy in the SQLx test database lets us simulate damaged archive
+// records without weakening the immutability triggers on either real table.
+async fn archive_copy(
+    pool: &sqlx::PgPool,
+    options: sqlx::postgres::PgPoolOptions,
+) -> sqlx::PgPool {
+    sqlx::raw_sql(
+        "CREATE SCHEMA archive_copy;
+         CREATE TABLE archive_copy.legal_archive AS
+         SELECT entry.*, pending.content FROM legal_archive entry
+         JOIN legal_archive_pending pending USING (id)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let connection = (*pool.connect_options()).clone().options([("search_path", "archive_copy")]);
+    options.max_connections(1).connect_lazy_with(connection)
+}
+
+#[sqlx::test(migrations = false)]
+async fn reads_prefer_pending_bytes_and_reject_corrupt_archive_content(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let original = service::store_file(&db, file("Invoice", b"one"), None).await.unwrap();
+    let archive = archive_copy(&pool, sqlx::postgres::PgPoolOptions::new()).await;
+    let db = db.with_archive(archive.clone());
+    sqlx::query("UPDATE archive_copy.legal_archive SET content = $1")
+        .bind(&b"two"[..])
+        .execute(&archive)
+        .await
+        .unwrap();
+    assert_eq!(service::get_entry(&db, PROFILE, original.id).await.unwrap(), original);
+    let overlap = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(!overlap.valid);
+    assert_eq!(overlap.broken_entry_id, Some(original.id));
+
+    sqlx::query("DELETE FROM legal_archive_pending WHERE id = $1")
+        .bind(original.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = service::get_entry(&db, PROFILE, original.id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    let corrupt = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert_eq!(corrupt.broken_entry_id, Some(original.id));
+    assert_eq!(corrupt.detail, "content does not match its digest");
+
+    sqlx::query("DELETE FROM legal_archive").execute(&archive).await.unwrap();
+    let error = service::get_entry(&db, PROFILE, original.id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    let missing = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(!missing.valid);
+    assert_eq!(missing.broken_entry_id, Some(original.id));
+    assert_eq!(ids(&page(&db, 1, 0, "").await), [original.id]);
+    archive.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn verification_requires_an_exact_archive_prefix_and_all_pending_successors(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let first = service::store_file(&db, file("First", b"one"), None).await.unwrap();
+    let second = service::store_file(
+        &db,
+        api::StoreFileRequest {
+            metadata_json: r#"{"value":1.5}"#.into(),
+            ..file("Second", b"two")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let archive = archive_copy(&pool, sqlx::postgres::PgPoolOptions::new()).await;
+    let db = db.with_archive(archive.clone());
+    let third = service::store_file(&db, file("Third", b"three"), None).await.unwrap();
+    sqlx::query("DELETE FROM legal_archive_pending WHERE id = $1")
+        .bind(first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let valid = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(valid.valid);
+    assert_eq!(valid.verified_count, 3);
+
+    // Both JSON values decode to the same number in Rust.
+    sqlx::query(r#"UPDATE legal_archive SET metadata = '{"value":1.50}' WHERE id = $1"#)
+        .bind(second.id)
+        .execute(&archive)
+        .await
+        .unwrap();
+    let changed = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert_eq!(changed.verified_count, 1);
+    assert_eq!(changed.broken_entry_id, Some(second.id));
+
+    sqlx::query("DELETE FROM legal_archive WHERE id = $1")
+        .bind(second.id)
+        .execute(&archive)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM legal_archive_pending WHERE id = $1")
+        .bind(third.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let gap = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert_eq!(gap.verified_count, 2);
+    assert_eq!(gap.broken_entry_id, Some(third.id));
+    archive.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn verification_distinguishes_concurrent_appends_from_unindexed_records(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    service::store_file(&db, file("First", b"one"), None).await.unwrap();
+    // The lazy pool connects after the index snapshot, before the archive SELECT.
+    let writer = db.clone();
+    let options = sqlx::postgres::PgPoolOptions::new().after_connect(move |conn, _| {
+        let writer = writer.clone();
+        Box::pin(async move {
+            let late = service::store_file(&writer, file("Second", b"two"), None).await.unwrap();
+            service::store_file(&writer, file("Third", b"three"), None).await.unwrap();
+            sqlx::query(
+                "INSERT INTO legal_archive
+                 SELECT entry.*, pending.content FROM public.legal_archive entry
+                 JOIN public.legal_archive_pending pending USING (id) WHERE entry.id >= $1",
+            )
+            .bind(late.id)
+            .execute(conn)
+            .await?;
+            Ok(())
+        })
+    });
+    let archive = archive_copy(&pool, options).await;
+    let db = db.with_archive(archive.clone());
+    let snapshot = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(snapshot.valid);
+    assert_eq!(snapshot.verified_count, 1);
+    let current = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert!(current.valid);
+    assert_eq!(current.verified_count, 3);
+
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE extra AS SELECT * FROM legal_archive LIMIT 1;
+         UPDATE extra SET id = 9999;
+         INSERT INTO legal_archive SELECT * FROM extra",
+    )
+    .execute(&archive)
+    .await
+    .unwrap();
+    let extra = service::verify_chain(&db, PROFILE).await.unwrap();
+    assert_eq!(extra.verified_count, 3);
+    assert_eq!(extra.broken_entry_id, Some(9999));
+    archive.close().await;
+}
+
 /// Every record links to the one before it, so a changed record breaks the
 /// chain right where it was changed, and the table cannot be emptied.
 #[sqlx::test(migrations = false)]
@@ -573,7 +790,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
         .await
         .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    assert_eq!(storage::verify_chain_on(&mut conn, schema_id).await.unwrap(), 3);
+    assert_eq!(storage::verify_chain_on(&mut conn, schema_id, None).await.unwrap(), 3);
 
     // A profile without records has an empty, valid chain.
     let other: i64 =
@@ -581,7 +798,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 0);
+    assert_eq!(storage::verify_chain_on(&mut conn, other, None).await.unwrap(), 0);
 
     // Records are kept for ten years from the day they were archived.
     let retained = sqlx::query_scalar::<_, bool>(
@@ -594,16 +811,18 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
     assert!(retained);
 
     // Nor can the whole table be emptied at once.
-    let error = sqlx::query("TRUNCATE TABLE legal_archive")
-        .execute(&pool)
-        .await
-        .unwrap_err();
+    let error = sqlx::query(
+        "TRUNCATE TABLE legal_archive, legal_archive_pending, legal_archive_transfer_error",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
     assert_eq!(
         error.as_database_error().map(|database| database.message()),
         Some("Archived records are immutable"),
         "{error}"
     );
-    assert_eq!(storage::verify_chain_on(&mut conn, schema_id).await.unwrap(), 3);
+    assert_eq!(storage::verify_chain_on(&mut conn, schema_id, None).await.unwrap(), 3);
 
     // Content that does not match its digest breaks the chain at that record.
     let tip: String = sqlx::query_scalar("SELECT chain_sha256 FROM legal_archive WHERE id = $1")
@@ -630,7 +849,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
     )
     .await
     .unwrap();
-    let error = storage::verify_chain_on(&mut conn, schema_id).await.unwrap_err();
+    let error = storage::verify_chain_on(&mut conn, schema_id, None).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::DataLoss);
     assert_eq!(
         error.message(),
@@ -674,7 +893,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
     )
     .await
     .unwrap();
-    let error = storage::verify_chain_on(&mut conn, other).await.unwrap_err();
+    let error = storage::verify_chain_on(&mut conn, other, None).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::DataLoss);
     assert_eq!(
         error.message(),
@@ -715,14 +934,16 @@ async fn insert_chain_row(
         },
     );
     sqlx::query_scalar(
-        "INSERT INTO legal_archive
-             (schema_id, kind, title, media_type, content, byte_size, content_sha256,
-              prev_entry_sha256, chain_sha256, chain_version, metadata, archived_at, retain_until)
-         VALUES ($1, 'file', 'Raw', 'text/plain', $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id",
+        "WITH entry AS (
+             INSERT INTO legal_archive
+                 (schema_id, kind, title, media_type, byte_size, content_sha256,
+                  prev_entry_sha256, chain_sha256, chain_version, metadata, archived_at, retain_until)
+             VALUES ($1, 'file', 'Raw', 'text/plain', $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING id
+         )
+         INSERT INTO legal_archive_pending (id, content) SELECT id, $10 FROM entry RETURNING id",
     )
     .bind(schema_id)
-    .bind(content)
     .bind(content.len() as i64)
     .bind(content_sha256)
     .bind(previous)
@@ -731,6 +952,7 @@ async fn insert_chain_row(
     .bind(stored.0)
     .bind(archived_at.to_sqlx())
     .bind(stored.1.to_sqlx())
+    .bind(content)
     .fetch_one(pool)
     .await
 }
@@ -763,7 +985,7 @@ async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
             .await
             .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id, None).await.unwrap();
     assert_eq!(
         report,
         chain::ChainReport {
@@ -806,12 +1028,12 @@ async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id, None).await.unwrap();
     assert!(!report.valid);
     assert_eq!(report.verified_count, 2);
     assert_eq!(report.broken_entry_id, Some(tampered));
     assert!(!report.detail.is_empty());
-    let error = storage::verify_chain_on(&mut conn, schema_id).await.unwrap_err();
+    let error = storage::verify_chain_on(&mut conn, schema_id, None).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::DataLoss);
     assert_eq!(
         error.message(),
@@ -835,7 +1057,7 @@ async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 1);
+    assert_eq!(storage::verify_chain_on(&mut conn, other, None).await.unwrap(), 1);
 
     // Retention changed after hashing.
     let genesis_sha256: String =
@@ -854,7 +1076,7 @@ async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    let report = chain::inspect_chain_on(&mut conn, other).await.unwrap();
+    let report = chain::inspect_chain_on(&mut conn, other, None).await.unwrap();
     assert!(!report.valid);
     assert_eq!(report.verified_count, 1);
     assert_eq!(report.broken_entry_id, Some(shortened));
