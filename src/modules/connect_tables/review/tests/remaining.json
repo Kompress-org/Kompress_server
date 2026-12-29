@@ -1,0 +1,70 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "warehouse",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [{
+      "name": "Outstanding",
+      "source": {"name": "goods"},
+      "follow": true,
+      "conditions": [{"column": {"name": "State"}, "values": ["open", "delivering"]}],
+      "groups": [{
+        "key": "reservation", "main": "held",
+        "targets": [{
+          "key": "held", "table": {"name": "holds"}, "can_create": true,
+          "pairs": [
+            {"column": {"name": "Line"}, "value": {"kind": {"ThisRecord": {}}}},
+            {"column": {"name": "Card"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Card"}}}},
+            {"column": {"name": "Quantity"}, "value": {"kind": {"Remaining": {
+              "owner": {"name": "Order"}, "item": {"name": "Card"}, "amount": {"name": "Ordered"},
+              "via": {"table": {"name": "issues"}, "name": "Customer order"},
+              "used_item": {"name": "From card"}, "used_amount": {"name": "Issued"}
+            }}}}
+          ]
+        }]
+      }]
+    }]
+  },
+  "tables": [
+    {"name": "orders", "columns": [{"name": "State", "field_type": "text"}]},
+    {"name": "cards", "lifecycle_policy": {"nonnegative_ledger_columns": ["Stock", "Held", "Free"]}, "columns": [
+      {"name": "Name", "field_type": "text"},
+      {"name": "Stock", "field_type": "numeric", "quantity_ledger": true},
+      {"name": "Held", "field_type": "numeric", "quantity_ledger": true},
+      {"name": "Free", "field_type": "numeric", "quantity_ledger": true}
+    ]},
+    {"name": "receipts", "columns": [
+      {"name": "Card", "field_type": "link(cards)"},
+      {"name": "Received", "field_type": "numeric", "ledger_postings": [
+        {"link_column": "Card", "target_column": "Stock"},
+        {"link_column": "Card", "target_column": "Free"}
+      ]}
+    ]},
+    {"name": "goods", "root_table": "orders", "lifecycle_policy": {"owner_link_column": "Order"}, "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Card", "field_type": "link(cards)", "required": true},
+      {"name": "Ordered", "field_type": "numeric"},
+      {"name": "State", "linked_value": {"link_column": "Order", "source_column": "State"}}
+    ]},
+    {"name": "holds", "columns": [
+      {"name": "Line", "field_type": "link(goods)", "required": true, "unique": true},
+      {"name": "Card", "field_type": "link(cards)", "required": true},
+      {"name": "Quantity", "field_type": "numeric", "ledger_postings": [
+        {"link_column": "Card", "target_column": "Held"},
+        {"link_column": "Card", "target_column": "Free", "direction": "subtract"}
+      ]}
+    ]},
+    {"name": "issues", "columns": [
+      {"name": "Customer order", "field_type": "link(orders)"},
+      {"name": "From card", "field_type": "link(cards)", "link_mode": "Copied"},
+      {"name": "Issued", "field_type": "numeric", "ledger_postings": [
+        {"link_column": "From card", "target_column": "Stock", "direction": "subtract"},
+        {"link_column": "From card", "target_column": "Free", "direction": "subtract"}
+      ]}
+    ]}
+  ]
+}

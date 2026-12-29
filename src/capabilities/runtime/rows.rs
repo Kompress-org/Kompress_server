@@ -212,6 +212,19 @@ impl CapabilityRegistry {
         })
     }
 
+    pub(crate) async fn follows_import(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+    ) -> Result<bool, Status> {
+        for entry in &self.entries {
+            if entry.follows_import(connection, table).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

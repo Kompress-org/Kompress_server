@@ -77,6 +77,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         sources.extend(path);
     }
     let mut groups = HashSet::new();
+    let mut has_remaining = false;
     let mut keys = HashSet::new();
     let mut document = HashSet::from([def.groups[0].main.as_str()]);
     for group in &def.groups {
@@ -176,7 +177,34 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 if pair.lock_empty && !(def.follow && target.can_create && matches!(value.kind, Some(Kind::Source(_)))) {
                     return Err(invalid());
                 }
-                scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                if let Some(Kind::Remaining(rule)) = &value.kind {
+                    if has_remaining || !def.follow || def.groups.len() != 1 || group.targets.len() != 1
+                        || group.each.is_some() || !value.only_when.is_empty() || source.global || table.global
+                    {
+                        return Err(invalid());
+                    }
+                    has_remaining = true;
+                    let via = require(&rule.via)?;
+                    let usage = require(&via.table)?;
+                    if usage.global || usage.id == source.id || usage.id == table.id {
+                        return Err(problem("server-connect-reference", &usage.name));
+                    }
+                    let owner = catalog.column(require(&rule.owner)?, source.id)?;
+                    let item = catalog.column(require(&rule.item)?, source.id)?;
+                    let used_item = catalog.column(require(&rule.used_item)?, usage.id)?;
+                    if owner.id == item.id || via.id == used_item.id
+                        || owner.linked_table_id.is_none() || item.linked_table_id.is_none()
+                        || owner.linked_table_id != catalog.column(via, usage.id)?.linked_table_id
+                        || item.linked_table_id != used_item.linked_table_id
+                        || catalog.column(require(&rule.amount)?, source.id)?.field_type != FieldType::Numeric
+                        || catalog.column(require(&rule.used_amount)?, usage.id)?.field_type != FieldType::Numeric
+                        || c.field_type != FieldType::Numeric
+                    {
+                        return Err(problem("server-connect-type", &c.display_name));
+                    }
+                } else {
+                    scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                }
                 if target.can_create && catalog.owner_links.contains(&c.id)
                     && points_into(value, &document)
                 {

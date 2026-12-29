@@ -128,6 +128,19 @@ impl Capability for ConnectTablesCapability {
         super::review::lock_inputs(db, lock).await
     }
 
+    async fn follows_import(&self, db: &mut PgConnection, table: i64) -> Result<bool, Status> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT 1 FROM table_connection_tables t JOIN table_connections c ON c.id = t.connection_id
+               WHERE t.table_id = $1 AND c.definition @? '$.groups[*].targets[*].pairs[*].value.kind.Remaining'
+             )",
+        )
+        .bind(table)
+        .fetch_one(db)
+        .await
+        .map_err(internal)
+    }
+
     async fn record_inputs(
         &self,
         db: &mut PgConnection,
@@ -148,6 +161,7 @@ impl Capability for ConnectTablesCapability {
                        (g #>> '{each,table,id}')::bigint = t.table_id
                        OR EXISTS (SELECT 1 FROM jsonb_array_elements(g->'through') p WHERE (p #>> '{table,id}')::bigint = t.table_id)
                        OR jsonb_path_exists(g, '$.targets[*].**.Child.via.table.id ? (@ == $table)', jsonb_build_object('table', t.table_id))
+                       OR jsonb_path_exists(g, '$.targets[*].pairs[*].value.kind.Remaining.via.table.id ? (@ == $table)', jsonb_build_object('table', t.table_id))
                    )
                ))",
         )

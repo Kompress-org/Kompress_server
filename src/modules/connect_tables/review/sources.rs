@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Scope {
     pub schema: i64,
     pub definition: api::Connection,
+    pub remaining: BTreeMap<i64, rust_decimal::Decimal>,
     conditions: Vec<(i64, Vec<Cell>)>,
     filled: Vec<i64>,
     tracks: Vec<Track>,
@@ -284,6 +285,7 @@ impl Scope {
         Ok(Self {
             schema,
             definition,
+            remaining: BTreeMap::new(),
             conditions,
             filled,
             tracks,

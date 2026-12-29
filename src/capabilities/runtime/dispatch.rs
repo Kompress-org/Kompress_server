@@ -2960,6 +2960,35 @@ impl Module {
         }
     }
 
+    pub(crate) async fn follows_import(
+        &self,
+        connection: &mut PgConnection,
+        table: i64,
+    ) -> Result<bool, Status> {
+        match self {
+            Self::Accounting(module) => module.follows_import(connection, table).await,
+            Self::ExchangeRates(module) => module.follows_import(connection, table).await,
+            Self::DocumentsTypst(module) => module.follows_import(connection, table).await,
+            Self::DocumentsText(module) => module.follows_import(connection, table).await,
+            Self::FinancialReports(module) => module.follows_import(connection, table).await,
+            Self::PostingTemplates(module) => module.follows_import(connection, table).await,
+            Self::CarryManual(module) => module.follows_import(connection, table).await,
+            Self::CarryAccounts(module) => module.follows_import(connection, table).await,
+            Self::LegalArchive(module) => module.follows_import(connection, table).await,
+            Self::ConnectTables(module) => module.follows_import(connection, table).await,
+            Self::Xml(module) => module.follows_import(connection, table).await,
+            Self::Einvoicing(module) => module.follows_import(connection, table).await,
+            Self::Eshop(module) => module.follows_import(connection, table).await,
+            Self::BankReconciliation(module) => module.follows_import(connection, table).await,
+            Self::SingleEntryAccounting(module) => module.follows_import(connection, table).await,
+            Self::Sales(module) => module.follows_import(connection, table).await,
+            Self::Companies(module) => module.follows_import(connection, table).await,
+            Self::CompanyDirectory(module) => module.follows_import(connection, table).await,
+            Self::InventoryValuation(module) => module.follows_import(connection, table).await,
+            Self::Pricing(module) => module.follows_import(connection, table).await,
+        }
+    }
+
     pub(crate) async fn record_inputs(
         &self,
         connection: &mut PgConnection,

@@ -395,7 +395,7 @@ impl Plan {
                         let line = taken.rows.last_mut().ok_or_else(invalid)?;
                         let back = if main { group.link_back.as_ref() } else { None };
                         let next = self.edits.len();
-                        if let Some((values, sources)) = line.values(eval, group, target, pick.row.as_ref(),
+                        if let Some((values, sources)) = line.values(eval, scope, group, target, pick.row.as_ref(),
                             self.prior.as_ref(), back, self.refresh_dates).await?
                         {
                             let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);

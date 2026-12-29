@@ -438,6 +438,8 @@ impl Eval<'_, '_> {
                     .map_or(Cell::Empty, |row| link(row.id)),
                 Share(spec) => super::reduced::share(spec, self.path.root, self.path.rows, self.source)?,
                 Reduced(spec) => self.reduced(spec).await?,
+                // Computed for all matching source rows together by the follow writer.
+                Remaining(_) => return Err(invalid()),
                 Child(child) => {
                     let via = need(&child.via)?;
                     let rows = self
@@ -477,6 +479,7 @@ impl Eval<'_, '_> {
                 let column = match need(&expr.kind)? {
                     Source(column) => column,
                     Reduced(spec) => need(&spec.amount)?,
+                    Remaining(spec) => need(&spec.amount)?,
                     Share(spec) => need(&spec.amount)?,
                     Child(child) => need(&child.column)?,
                     First(list) => {

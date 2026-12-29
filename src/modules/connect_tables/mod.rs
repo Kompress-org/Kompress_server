@@ -25,6 +25,15 @@ fn starts(def: &api::Connection) -> impl Iterator<Item = &api::Table> {
     std::iter::once(&def.source).chain(rows.chain(children).map(|column| &column.table)).flatten()
 }
 
+fn remaining(def: &api::Connection) -> Option<&api::Remaining> {
+    def.groups.first()?.targets.first()?.pairs.iter().find_map(|pair| {
+        match pair.value.as_ref()?.kind.as_ref()? {
+            api::value::Kind::Remaining(rule) => Some(rule),
+            _ => None,
+        }
+    })
+}
+
 // Ownership survives retirement. Only read the link, even when its table
 // belongs to a profile the reviewer cannot open.
 async fn linked_sources(db: &mut sqlx::PgConnection, column_id: i64) -> Result<String, tonic::Status> {
