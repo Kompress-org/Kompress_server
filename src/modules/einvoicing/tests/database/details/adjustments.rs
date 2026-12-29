@@ -1,6 +1,6 @@
 #[sqlx::test(migrations = false)]
-async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: sqlx::PgPool) {
-    use super::super::{MAPPING, PROFILE, build_preset, fill_invoice, insert, setup, values};
+async fn exports_supplied_line_and_document_adjustments_with_their_vat_rates(pool: sqlx::PgPool) {
+    use super::super::{MAPPING, PROFILE, build_preset, fill_invoice, insert, setup, type_over, values};
     use crate::modules::xml::service;
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
@@ -21,10 +21,8 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
         )
         .await;
     }
-    assert_eq!(
-        values(&db, PROFILE, "einvoice_lines", 1, &["Line amount"]).await,
-        ["117.00"]
-    );
+    assert_eq!(values(&db, PROFILE, "einvoice_lines", 1, &["Line amount"]).await, ["120.00"]);
+    type_over(&db, "einvoice_lines", 1, &[("Line amount", "117.00")]).await;
     for (charge, reason, amount) in [("false", "Discount", "10.00"), ("true", "Freight", "2.00")] {
         insert(
             &db,
@@ -40,12 +38,17 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
         )
         .await;
     }
+    assert_eq!(values(&db, PROFILE, "einvoice_vat", 1, &["Taxable amount", "Tax amount"]).await, ["150.00", "34.50"]);
+    type_over(&db, "einvoice_vat", 1, &[("Taxable amount", "139.00"), ("Tax amount", "31.97")]).await;
     // A second tax bucket has no adjustments.
     let vat = insert(
         &db,
         PROFILE,
         "einvoice_vat",
-        &[("Invoice", &id), ("VAT category", "S"), ("VAT rate", "19")],
+        &[
+            ("Invoice", &id), ("VAT category", "S"), ("VAT rate", "19"),
+            ("Taxable amount", "10.00"), ("Tax amount", "1.90"),
+        ],
     )
     .await;
     insert(
@@ -59,9 +62,15 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
             ("Item", "Other"),
             ("Unit price", "10.00"),
             ("Quantity", "1"),
+            ("Line amount", "10.00"),
         ],
     )
     .await;
+    type_over(&db, "einvoices", invoice, &[
+        ("Line total", "157.00"), ("Discount total", "10.00"), ("Charge total", "2.00"),
+        ("Tax exclusive total", "149.00"), ("Tax total", "33.87"),
+        ("Tax inclusive total", "182.87"), ("Payable amount", "182.87"),
+    ]).await;
     assert_eq!(
         values(
             &db,
@@ -106,6 +115,7 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
     let xml = service::export(&db, PROFILE, &template, invoice)
         .await
         .unwrap();
+    assert!(xml.contains(r#"<cbc:LineExtensionAmount currencyID="EUR">117.00</cbc:LineExtensionAmount>"#));
     assert_eq!(xml.matches("<cac:AllowanceCharge>").count(), 4);
     assert_eq!(
         xml.matches("<cbc:ChargeIndicator>true</cbc:ChargeIndicator>")
@@ -122,8 +132,8 @@ async fn applies_line_and_document_adjustments_once_to_the_right_vat_rate(pool: 
 }
 
 #[sqlx::test(migrations = false)]
-async fn credit_adjustments_affect_the_refund_without_altering_the_invoice(pool: sqlx::PgPool) {
-    use super::super::{CREDIT_NOTE_MAPPING, PROFILE, TOTALS, build_preset, fill_credit_note, insert, setup, values};
+async fn credit_adjustments_keep_the_supplied_refund_and_original_invoice(pool: sqlx::PgPool) {
+    use super::super::{CREDIT_NOTE_MAPPING, PROFILE, TOTALS, build_preset, fill_credit_note, insert, setup, type_over, values};
     use crate::modules::xml::service;
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
@@ -138,7 +148,13 @@ async fn credit_adjustments_affect_the_refund_without_altering_the_invoice(pool:
         ("Invoice", &id), ("VAT row", "2"), ("Charge", "true"),
         ("Reason", "Freight"), ("Amount", "1.00"),
     ]).await;
-    assert_eq!(values(&db, PROFILE, "einvoices", note, &TOTALS).await, ["19.00", "4.37", "23.37"]);
+    assert_eq!(values(&db, PROFILE, "einvoices", note, &TOTALS).await, ["20.00", "4.60", "24.60"]);
+    type_over(&db, "einvoice_lines", line, &[("Line amount", "18.00")]).await;
+    type_over(&db, "einvoice_vat", 2, &[("Taxable amount", "19.00"), ("Tax amount", "4.37")]).await;
+    type_over(&db, "einvoices", note, &[
+        ("Line total", "18.00"), ("Charge total", "1.00"), ("Tax exclusive total", "19.00"),
+        ("Tax total", "4.37"), ("Tax inclusive total", "23.37"), ("Payable amount", "23.37"),
+    ]).await;
     assert_eq!(values(&db, PROFILE, "einvoices", invoice, &TOTALS).await, original);
     let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
     let xml = service::export(&db, PROFILE, &template, note).await.unwrap();

@@ -137,7 +137,7 @@ async fn outgoing_follow(pool: PgPool) {
 async fn exercise(pool: PgPool) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    // Keep the invoice header for CheckDocument and the real line, VAT and total scripts.
+    // Keep the invoice header for CheckDocument and the amounts supplied by the year.
     let mut global = setup::tests::invoice_preset("Peppol invoice");
     let profile = &mut global["profile"];
     profile["einvoicing"]["channels"][0]["name"] = POSTMAN.into();
@@ -169,7 +169,7 @@ async fn exercise(pool: PgPool) {
     global["tables"].as_array_mut().unwrap().retain_mut(|t| {
         let keep: &[&str] = match t["name"].as_str().unwrap() {
             "einvoice_adresar" => &[fields["company"], fields["account"], "Currency code"],
-            "einvoice_accounts" => &["Invoice", "IBAN"],
+            "einvoice_accounts" => &["Invoice", "IBAN", "Payment means"],
             "einvoices" => &[
                 "Number",
                 "Issue date",
@@ -178,9 +178,11 @@ async fn exercise(pool: PgPool) {
                 "Type code",
                 "Seller",
                 "Buyer",
+                "Line total",
                 "Tax exclusive total",
                 "Tax total",
                 "Tax inclusive total",
+                "Payable amount",
             ],
             "einvoice_lines" => &[
                 "Invoice",
@@ -206,11 +208,7 @@ async fn exercise(pool: PgPool) {
             "einvoice_vat" => return true,
             _ => return false,
         };
-        for (key, name) in [
-            ("columns", "name"),
-            ("scripts", "column"),
-            ("validations", "column"),
-        ] {
+        for (key, name) in [("columns", "name"), ("validations", "column")] {
             if let Some(items) = t.get_mut(key).and_then(serde_json::Value::as_array_mut) {
                 items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
             }
@@ -236,6 +234,37 @@ async fn exercise(pool: PgPool) {
             .map(|t| fields[t])
             .into();
     setup::tests::only_tables(&mut year, &tables);
+    // This reduced sales profile has one VAT rate of 23% for the whole order.
+    let from = |column: &str, table: &str, name: &str| serde_json::json!({
+        "column": {"name": column},
+        "value": {"kind": {"Source": {"table": {"name": table}, "name": name}}}
+    });
+    for target in connections[0]["groups"].as_array_mut().unwrap().iter_mut()
+        .flat_map(|group| group["targets"].as_array_mut().unwrap())
+    {
+        let pairs = match target["key"].as_str().unwrap() {
+            "invoice" => vec![
+                from("Line total", fields["order"], "Net"),
+                from("Tax exclusive total", fields["order"], "Net"),
+                from("Tax total", fields["order"], "VAT"),
+                from("Tax inclusive total", fields["order"], "Gross"),
+                from("Payable amount", fields["order"], "Gross"),
+            ],
+            "vat" => vec![
+                from("Taxable amount", fields["order"], "Net"),
+                from("Tax amount", fields["order"], "VAT"),
+            ],
+            "line" => vec![
+                from("Line amount", fields["line"], fields["line_amount"]),
+                serde_json::json!({"column": {"name": "Price base quantity"}, "value": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}),
+            ],
+            "account" => vec![
+                serde_json::json!({"column": {"name": "Payment means"}, "value": {"kind": {"Fixed": {"kind": {"Text": "30"}}}}}),
+            ],
+            _ => continue,
+        };
+        target["pairs"].as_array_mut().unwrap().extend(pairs);
+    }
     // Both the reference and the letter reach the mapping through the line.
     let line = connections[0]["groups"][1]["targets"].as_array_mut().unwrap().iter_mut()
         .find(|t| t["key"] == "line").unwrap();
@@ -271,7 +300,25 @@ async fn exercise(pool: PgPool) {
             .as_array_mut()
             .unwrap()
             .retain(|c| fields.values().any(|name| c["name"] == *name));
+        if table["name"] == fields["order"] {
+            for name in ["Net", "VAT", "Gross"] {
+                table["columns"].as_array_mut().unwrap().push(serde_json::json!({
+                    "name": name, "field_type": "money", "currency": "EUR", "rounding": "half_up"
+                }));
+            }
+            let net = format!(r#"(steel_related_aggregate "sum" "{line}" "{}" "{line}")"#,
+                fields["line_amount"], line = fields["line"]);
+            table.insert("scripts".into(), serde_json::json!([
+                {"column": "Net", "script": net, "description": "Order subtotal"},
+                {"column": "VAT", "script": r#"(money-mul (steel_get_column "Net") (decimal "0.23"))"#, "description": "VAT at 23 percent"},
+                {"column": "Gross", "script": r#"(money-add (steel_get_column "Net") (steel_get_column "VAT"))"#, "description": "Order total"}
+            ]));
+        }
         if table["name"] == fields["line"] {
+            table.insert("scripts".into(), serde_json::json!([{
+                "column": fields["line_amount"], "description": "Order line before VAT",
+                "script": format!(r#"(money-mul (steel_get_column "{}") (steel_get_column "{}"))"#, fields["unit_price"], fields["quantity"])
+            }]));
             table["columns"].as_array_mut().unwrap().push(serde_json::json!({
                 "name": "Reference",
                 "linked_value": {"link_column": fields["order_number"], "source_column": fields["order_number"]}
@@ -438,7 +485,7 @@ async fn exercise(pool: PgPool) {
         .bind(crate::modules::connect_tables::ID).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(locks, 0);
     tx.rollback().await.unwrap();
-    let add = async |source: i64, name: &str, rate: i64| {
+    let add = async |source: i64, name: &str| {
         let item = f
             .insert(YEAR, fields["item_table"], &[(fields["item"], text(name))])
             .await;
@@ -450,7 +497,7 @@ async fn exercise(pool: PgPool) {
                     (fields["item_link"], link(item)),
                     (fields["card_link"], text(name)),
                     (fields["price"], money("2.00")),
-                    (fields["rate"], Cell::Decimal(rate.into())),
+                    (fields["rate"], Cell::Decimal(dec!(23))),
                 ],
             )
             .await;
@@ -485,8 +532,8 @@ async fn exercise(pool: PgPool) {
         assert_eq!(current.data[fields["state"]], "k");
         response.inserted_id
     };
-    let first = add(source, "Pero", 23).await;
-    let second = add(source, "Papier", 23).await;
+    let first = add(source, "Pero").await;
+    let second = add(source, "Papier").await;
     let draft = tracked(source).await;
     assert_eq!(draft.rows[1].targets["vat"], draft.rows[2].targets["vat"]);
     let line = draft.rows[1].targets["line"];
@@ -546,6 +593,11 @@ async fn exercise(pool: PgPool) {
     let header = get(&f, "einvoices", invoice).await.data;
     assert_eq!(header["Due date"], "2027-01-02");
     assert_eq!(header["Tax inclusive total"], "9.84");
+    assert_eq!(header["Payable amount"], "9.84");
+    assert_eq!(get(&f, "einvoice_lines", line).await.data["Line amount"], "4.00");
+    let vat = get(&f, "einvoice_vat", draft.rows[1].targets["vat"]).await.data;
+    assert_eq!(vat["Taxable amount"], "8.00");
+    assert_eq!(vat["Tax amount"], "1.84");
     delete(&f, fields["line"], second).await.unwrap();
     assert_eq!(tracked(source).await.rows.len(), 2);
     assert_eq!(
@@ -637,6 +689,7 @@ async fn exercise(pool: PgPool) {
         ("Charge", Cell::Boolean(false)),
         ("Amount", money("1.00")),
     ]).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Payable amount"], "4.92");
     letter("e").await.unwrap();
     let discounts = crate::catalog::shared::table_resolution::resolve_visible_table(
         &f.api.db, "global", "einvoice_discounts",

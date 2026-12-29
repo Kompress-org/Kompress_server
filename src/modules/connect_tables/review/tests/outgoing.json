@@ -4,5 +4,6 @@
   "order": "Zakazka", "order_number": "C.Zakazky", "date": "Datum", "number": "C.Faktury",
   "item_table": "Sk_Osnova", "item": "Tovar", "item_link": "C.Tovaru",
   "card": "Skladova_karta", "card_link": "C.Karty", "price": "PC",
-  "posting": "Fakturacia", "line": "Tovar", "state": "Stav", "quantity": "PocetMJ", "unit_price": "JPC", "rate": "DPH %"
+  "posting": "Fakturacia", "line": "Tovar", "state": "Stav", "quantity": "PocetMJ", "unit_price": "JPC", "rate": "DPH %",
+  "line_amount": "PC"
 }

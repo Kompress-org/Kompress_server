@@ -13,6 +13,7 @@ async fn price_per_hundred_and_item_details_are_exported(pool: sqlx::PgPool) {
         1,
         &[
             ("Price base quantity", "100"),
+            ("Line amount", "1.20"),
             ("Seller item ID", "SKU"),
             ("Description", "A long name"),
             ("EAN", "4006381333931"),
@@ -20,6 +21,11 @@ async fn price_per_hundred_and_item_details_are_exported(pool: sqlx::PgPool) {
         ],
     )
     .await;
+    type_over(&db, "einvoice_vat", 1, &[("Taxable amount", "31.20"), ("Tax amount", "7.18")]).await;
+    type_over(&db, "einvoices", invoice, &[
+        ("Line total", "31.20"), ("Tax exclusive total", "31.20"), ("Tax total", "7.18"),
+        ("Tax inclusive total", "38.38"), ("Payable amount", "38.38"),
+    ]).await;
     assert_eq!(
         values(&db, PROFILE, "einvoice_lines", 1, &["Line amount"]).await,
         ["1.20"]

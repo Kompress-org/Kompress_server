@@ -72,6 +72,8 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
     // The order changes between Check and Send. Nothing goes out.
     try_type_over(&db, SALES, "orders", order, &[("Customer", &customer)]).await.unwrap();
     try_type_over(&db, SALES, "order_lines", line, &[("Quantity", "3")]).await.unwrap();
+    assert_eq!(values(&db, SALES, "order_lines", line, &["Amount"]).await, ["30.00"]);
+    assert_eq!(values(&db, SALES, "orders", order, &["Net", "VAT", "Gross"]).await, ["30.00", "6.90", "36.90"]);
     let changed = send(&first.xml_sha256, refused).await.unwrap_err();
     assert_eq!(changed.code(), tonic::Code::Aborted);
     assert_eq!(changed.metadata().get("kompress-message-key").unwrap(), "server-invoice-provider-changed");
@@ -83,7 +85,15 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
     assert_eq!((&sent.number, &sent.document_sha256), (&draft.number, &second.xml_sha256));
     let xml: String = sqlx::query_scalar("SELECT xml FROM einvoicing_deliveries").fetch_one(&pool).await.unwrap();
     assert_eq!(xml, second.xml);
-    assert!(xml.contains(">36.90<") && xml.contains(">Customer<"));
+    assert!(xml.contains(">Customer<"));
+    assert_eq!(xml.matches(r#"<cbc:LineExtensionAmount currencyID="EUR">30.00</cbc:LineExtensionAmount>"#).count(), 2);
+    assert_eq!(xml.matches(r#"<cbc:TaxAmount currencyID="EUR">6.90</cbc:TaxAmount>"#).count(), 2);
+    assert!(xml.contains(r#"<cbc:TaxableAmount currencyID="EUR">30.00</cbc:TaxableAmount>"#));
+    for tag in ["AllowanceTotalAmount", "ChargeTotalAmount", "PrepaidAmount", "PayableRoundingAmount"] {
+        assert!(xml.contains(&format!(r#"<cbc:{tag} currencyID="EUR">0.00</cbc:{tag}>"#)));
+    }
+    assert!(xml.contains(r#"<cbc:PayableAmount currencyID="EUR">36.90</cbc:PayableAmount>"#));
+    assert!(xml.contains(r#"<cbc:BaseQuantity unitCode="H87">1</cbc:BaseQuantity>"#));
     assert!(listed().await.is_empty());
 
     // The handed over invoice no longer changes with its order.

@@ -92,6 +92,7 @@ async fn synthetic_party(
         &[
             ("Nazov", name),
             ("ICO", "12345679"),
+            ("Registration ID scheme", "0158"),
             ("DIC", dic),
             ("IC DPH", &format!("SK{dic}")),
             ("Ulica", street),
