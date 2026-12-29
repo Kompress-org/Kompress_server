@@ -181,6 +181,7 @@ impl Work {
         self, db: &DatabaseContext, schema: i64, channel: &Channel, problem: Option<&api::PostmanProblem>,
     ) -> Result<Option<api::PostmanProblem>, Status> {
         let column = self.column();
+        let _step = db.setup_pause.step().await;
         let mut tx = db.begin().await.map_err(crate::error::database)?;
         let saved = sqlx::query_scalar::<_, Option<sqlx::types::Json<Standing>>>(sqlx::AssertSqlSafe(format!(
             "SELECT {column} FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 FOR UPDATE"

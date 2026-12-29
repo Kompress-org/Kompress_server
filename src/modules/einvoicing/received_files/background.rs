@@ -62,6 +62,7 @@ pub(in crate::modules::einvoicing) async fn copy(
     db: &DatabaseContext,
     failures: &mut Failures,
 ) -> sqlx::Result<()> {
+    let step = db.setup_pause.step().await;
     let connections = sqlx::query_as::<_, (String, String, i64, jiff_sqlx::Timestamp)>(
         "SELECT s.name, c.name, c.id, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON s.id = c.schema_id
@@ -72,6 +73,7 @@ pub(in crate::modules::einvoicing) async fn copy(
     )
     .bind([ID, xml::ID]).bind(2_i64)
     .fetch_all(db.pool()).await?;
+    drop(step);
     failures.0.retain(|(id, _), last| {
         connections
             .iter()
@@ -129,8 +131,10 @@ async fn round(
     revision: Timestamp,
     kinds: &[CopyKind],
 ) -> Result<Round, Status> {
+    let step = db.setup_pause.step().await;
     let (schema, channel) = service::load_channel(db, profile, channel).await?;
     let missing = missing(db, &channel, kinds).await?;
+    drop(step);
     let mut round = Round::default();
     if missing.is_empty() {
         return Ok(round);
@@ -146,6 +150,7 @@ async fn round(
                 .await
             {
                 Ok(file) => {
+                    let _step = db.setup_pause.step().await;
                     super::store(db, id, File::Pdf(PdfSource::Auto, &file.bytes)).await?;
                     round.copied.push(kind);
                     continue;
@@ -154,6 +159,7 @@ async fn round(
             },
             _ => match provider.received_envelope(&remote).await {
                 Ok(xml) => {
+                    let _step = db.setup_pause.step().await;
                     super::store(db, id, File::Envelope(&xml)).await?;
                     round.copied.push(kind);
                     continue;
@@ -175,6 +181,7 @@ async fn round(
                 410 => Refusal::Gone,
                 _ => Refusal::Passing,
             };
+            let _step = db.setup_pause.step().await;
             super::note_failure(db, id, kind, &failure.message, refusal, revision).await?;
         }
         match problem {
@@ -198,6 +205,7 @@ async fn round(
         }
     }
     if !round.copied.is_empty() {
+        let _step = db.setup_pause.step().await;
         show(db, schema).await?;
     }
     Ok(round)

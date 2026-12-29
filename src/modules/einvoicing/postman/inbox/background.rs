@@ -44,6 +44,7 @@ pub(in crate::modules::einvoicing) async fn collect(
     indexer: &mpsc::Sender<IndexCommand>,
     failures: &mut Failures,
 ) -> sqlx::Result<()> {
+    let step = db.setup_pause.step().await;
     let connections = sqlx::query_as::<_, (String, String, i64, String, jiff_sqlx::Timestamp)>(
         "SELECT s.name, c.name, c.id, c.protocol, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON s.id = c.schema_id
@@ -53,6 +54,7 @@ pub(in crate::modules::einvoicing) async fn collect(
     )
     .bind([ID, xml::ID, legal_archive::ID]).bind(3_i64)
     .fetch_all(db.pool()).await?;
+    drop(step);
     let mut previous = std::mem::take(&mut failures.0);
     for (profile, channel, id, protocol, revision) in connections {
         // Without a durable cursor a listing holds only what still waits to be
@@ -87,5 +89,6 @@ async fn receive(
     channel: String,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let request = api::ReceiveDocumentsRequest { profile_name, channel };
+    // A receive can span many pages. Each transaction takes its own step.
     service::receive_documents(db, indexer, &xml::Writer::system(), &request).await
 }

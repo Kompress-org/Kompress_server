@@ -160,6 +160,7 @@ pub(in crate::modules::einvoicing::postman) const UNSETTLED: &str = "NOT c.activ
 pub(super) async fn collect(
     db: &DatabaseContext, profiles: &[String], failures: &mut Accounts,
 ) -> sqlx::Result<()> {
+    let step = db.setup_pause.step().await;
     let accounts = sqlx::query_as::<_, (String, String, i64, Option<String>, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
         "SELECT s.name, c.name, c.id, c.outgoing_cursor, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON c.schema_id = s.id
@@ -169,6 +170,7 @@ pub(super) async fn collect(
     .bind(Protocol::Ipostar.as_str())
     .fetch_all(db.pool())
     .await?;
+    drop(step);
     let mut previous = std::mem::take(&mut failures.0);
     for (profile, name, id, cursor, revision) in accounts {
         let revision = revision.to_jiff();
@@ -195,7 +197,9 @@ async fn refresh(
     cursor: Option<String>,
 ) -> Result<(), (Stage, Status)> {
     let account = |error| (Stage::Account, error);
+    let step = db.setup_pause.step().await;
     let (schema, channel) = service::load_channel(db, profile, name).await.map_err(account)?;
+    drop(step);
     if channel.id != id || !channel.protocol.postman().capabilities().outgoing_status {
         return Err(account(changed()));
     }
@@ -300,6 +304,7 @@ async fn checkpoint(
     next: Option<&str>,
     changes: BTreeMap<String, Change>,
 ) -> Result<(), Status> {
+    let _step = db.setup_pause.step().await;
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let advanced = sqlx::query(
         "UPDATE einvoicing_channels SET outgoing_cursor = $4

@@ -184,11 +184,13 @@ pub(in crate::modules::einvoicing) async fn receive(
         inbox.current().await?;
         let mut response = api::ReceiveDocumentsResponse::default();
         if provider.capabilities().durable_cursor {
+            let step = db.setup_pause.step().await;
             let cursor = sqlx::query_scalar::<_, Option<String>>(
                 "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
             )
             .bind(schema_id).bind(channel.id)
             .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
+            drop(step);
             if !seen.insert(cursor.clone()) {
                 total.has_more = true;
                 return Ok(total);
@@ -320,6 +322,7 @@ async fn checkpoint_attempt<'a>(
     finished: bool,
     actor: Option<uuid::Uuid>,
 ) -> Result<(bool, Vec<Decision<'a>>), Status> {
+    let _step = db.setup_pause.step().await;
     let mut tx = write_transaction::begin(db).await?;
     sqlx::query(
         "SELECT id FROM einvoicing_channels
@@ -446,6 +449,7 @@ struct Inbox<'a> {
 
 impl Inbox<'_> {
     async fn current(&self) -> Result<(), Status> {
+        let _step = self.db.setup_pause.step().await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
         if service::require_enabled(&mut tx, self.profile).await? != self.schema_id {
             return Err(changed());
@@ -495,6 +499,7 @@ impl Inbox<'_> {
     }
 
     async fn progress(&self, id: &str) -> Result<Progress, Status> {
+        let _step = self.db.setup_pause.step().await;
         let mut connection = self.db.acquire().await.map_err(crate::error::internal)?;
         storage::received_progress(&mut connection, self.channel.id, id).await
     }
@@ -586,6 +591,7 @@ impl Inbox<'_> {
 
     async fn keep_unfetched(&self, id: &str, metadata: &serde_json::Value, reason: &str) -> Result<Taken, Refused> {
         let kept = write_transaction::retry(|| async {
+            let _step = self.db.setup_pause.step().await;
             let mut tx = write_transaction::begin(self.db).await?;
             storage::lock_receiver(&mut tx, self.schema_id, self.channel).await?;
             let Some(kept) = storage::keep_unfetched(&mut tx, self.document(id, metadata, ""), reason).await? else {
@@ -617,6 +623,7 @@ impl Inbox<'_> {
         metadata: &serde_json::Value,
         xml: &str,
     ) -> Result<(), Status> {
+        let _step = self.db.setup_pause.step().await;
         let mut tx = write_transaction::begin(self.db).await?;
         storage::lock_receiver(&mut tx, self.schema_id, self.channel).await?;
         if self.provider.kind() == Kind::Ipostar {
@@ -691,6 +698,7 @@ impl Settlement<'_> {
         id: i64,
     ) -> Result<Option<(api::ReceivedDocument, Option<xml::service::PendingImport>)>, Status> {
         let channel = self.channel;
+        let _step = self.db.setup_pause.step().await;
         let mut tx = write_transaction::begin(self.db).await?;
         let schema_id = legal_archive::service::require_enabled(&mut tx, self.profile).await
             .inspect_err(|error| tracing::warn!(id, code = ?error.code(), "Receipt archive unavailable"))?;

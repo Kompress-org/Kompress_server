@@ -122,6 +122,7 @@ pub(in crate::modules::einvoicing) async fn note_receipt(
 
 /// Documents kept before there were details. Nobody is asked about them.
 pub(in crate::modules::einvoicing) async fn fill(db: &DatabaseContext) -> Result<(), Status> {
+    let step = db.setup_pause.step().await;
     let missing = sqlx::query_scalar::<_, i64>(
         "SELECT inbox.id FROM e_inbox inbox
          WHERE inbox.settled_at IS NOT NULL
@@ -131,7 +132,9 @@ pub(in crate::modules::einvoicing) async fn fill(db: &DatabaseContext) -> Result
     .fetch_all(db.pool())
     .await
     .map_err(crate::error::database)?;
+    drop(step);
     for id in missing {
+        let _step = db.setup_pause.step().await;
         // One document that can not be read must not hold the others.
         if let Err(error) = fill_one(db, id).await {
             tracing::warn!(id, code = ?error.code(), "Could not read the details of a received document");

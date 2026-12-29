@@ -965,12 +965,14 @@ pub(crate) async fn receive_documents(
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
+    let step = db.setup_pause.step().await;
     storage::retry_pending(db, profile).await;
     let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
     {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         storage::require_current(&mut connection, &channel).await?;
     }
+    drop(step);
     if channel.participant_id.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-id"));
     }

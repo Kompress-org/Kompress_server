@@ -455,6 +455,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     profile: &str,
     delivery: i64,
 ) -> Result<api::Delivery, Status> {
+    let step = db.setup_pause.step().await;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
@@ -471,6 +472,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     .ok_or_else(||crate::i18n::status(Code::FailedPrecondition, "server-postman-track"))?;
     let channel = storage::load_channel(&mut tx, schema, &target.channel).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
+    drop(step);
     if sha256_hex(target.xml.as_bytes()) != target.document_sha256 {
         return Err(damaged());
     }
@@ -486,6 +488,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     )
     .await?;
 
+    let _step = db.setup_pause.step().await;
     if let Some(status) = apply_report(
         db, profile, delivery, schema, &channel, target.previous, target.pending_change.as_deref(), report,
     ).await? {

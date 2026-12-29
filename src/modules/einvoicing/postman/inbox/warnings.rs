@@ -94,6 +94,7 @@ pub(in crate::modules::einvoicing) async fn collect(
     db: &DatabaseContext,
     failures: &mut Failures,
 ) -> sqlx::Result<()> {
+    let step = db.setup_pause.step().await;
     let connections = sqlx::query_as::<_, (String, String, i64, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
         "SELECT s.name, c.name, c.id, c.updated_at
          FROM einvoicing_channels c JOIN schemas s ON s.id = c.schema_id
@@ -106,6 +107,7 @@ pub(in crate::modules::einvoicing) async fn collect(
     .bind(3_i64)
     .fetch_all(db.pool())
     .await?;
+    drop(step);
     let mut previous = std::mem::take(&mut failures.0);
     for (profile, name, id, revision) in connections {
         let revision = revision.to_jiff();
@@ -131,8 +133,11 @@ pub(in crate::modules::einvoicing) async fn collect(
 }
 
 async fn round(db: &DatabaseContext, profile: &str, name: &str) -> Result<(), Status> {
+    let step = db.setup_pause.step().await;
     let (schema, channel) = service::load_channel(db, profile, name).await?;
+    drop(step);
     let (provider, _) = authenticate(db, profile, schema, &channel).await?;
+    let step = db.setup_pause.step().await;
     let waiting =
         sqlx::query_as::<_, (i64, String, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
             "SELECT id, provider_document_id, settled_at FROM e_inbox
@@ -144,6 +149,7 @@ async fn round(db: &DatabaseContext, profile: &str, name: &str) -> Result<(), St
         .fetch_all(db.pool())
         .await
         .map_err(crate::error::database)?;
+    drop(step);
     for (index, (id, remote, settled)) in waiting.into_iter().enumerate() {
         if index > 0 {
             tokio::time::sleep(PAUSE).await;
@@ -189,6 +195,7 @@ async fn save(
     due: Option<Timestamp>,
 ) -> Result<(), Status> {
     write_transaction::retry(|| async {
+        let _step = db.setup_pause.step().await;
         let mut tx = write_transaction::begin(db).await?;
         if let Some(told) = told {
             storage::add_warnings(&mut tx, channel, remote, told).await?;

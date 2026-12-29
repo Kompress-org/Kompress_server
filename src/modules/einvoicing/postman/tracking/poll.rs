@@ -134,6 +134,7 @@ pub(in crate::modules::einvoicing) async fn poll(
     schedule: &mut Schedule,
     retry: bool,
 ) -> sqlx::Result<()> {
+    let step = db.setup_pause.step().await;
     let profiles = sqlx::query_scalar::<_, String>(
         "SELECT s.name FROM schemas s
          JOIN profile_modules m ON m.scope_name = s.name AND m.module_id = $1
@@ -143,12 +144,15 @@ pub(in crate::modules::einvoicing) async fn poll(
     .bind(xml::ID)
     .fetch_all(db.pool())
     .await?;
+    drop(step);
     if retry {
         for profile in &profiles {
+            let _step = db.setup_pause.step().await;
             storage::retry_pending(db, profile).await;
         }
         super::changes::collect(db, &profiles, &mut schedule.accounts).await?;
     }
+    let step = db.setup_pause.step().await;
     let candidates = sqlx::query_as::<_, Candidate>(
         "SELECT s.name AS profile, d.id, d.channel_id, c.updated_at AS revision,
                 d.status, d.created_at, d.pending_change IS NOT NULL AS changed,
@@ -161,8 +165,10 @@ pub(in crate::modules::einvoicing) async fn poll(
            AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
                 AND (d.pending_change IS NOT NULL OR d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours')))",
     ).bind(&profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
+    drop(step);
     for (profile, id, revision) in due(candidates, schedule, Timestamp::now()) {
         let previous = schedule.deliveries.remove(&id);
+        // Each delivery and change page releases its step during provider calls.
         if let Err(error) = sync(db, &profile, id).await {
             let retry = Backoff::failed(previous, revision, Timestamp::now());
             schedule.deliveries.insert(id, retry);

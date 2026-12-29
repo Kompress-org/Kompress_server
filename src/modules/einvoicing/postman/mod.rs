@@ -299,6 +299,7 @@ async fn verify_account(
     {
         return Err(wrong_account());
     }
+    let _step = db.setup_pause.step().await;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if service::require_enabled(&mut tx, profile).await? != schema {
         return Err(changed());
