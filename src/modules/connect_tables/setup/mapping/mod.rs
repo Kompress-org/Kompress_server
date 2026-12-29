@@ -133,6 +133,11 @@ impl Year {
         })
     }
 
+    /// One of the values that can be picked again. Everything else is only kept.
+    fn offered(&self, link: &Link, value: &api::Value) -> Option<i64> {
+        plain(value).filter(|id| self.source(link, *id))
+    }
+
     fn destination(&self, link: &Link, id: i64, mapped: bool) -> bool {
         id != link.back
             && !self.catalog.read_only.contains(&id)
@@ -158,7 +163,7 @@ impl Year {
             for pair in &main(&def.groups[group])?.pairs {
                 let column = require(&pair.column)?;
                 let value = require(&pair.value)?;
-                if let Some(id) = plain(value) {
+                if let Some(id) = self.offered(link, value) {
                     assigned.insert(column.id, format!("source:{id}"));
                     continue;
                 }
@@ -268,14 +273,30 @@ fn label(def: &api::Connection, value: &api::Value) -> Option<String> {
             } else {
                 "÷"
             };
-            let left = label(def, op.left.as_deref()?)?;
-            let right = label(def, op.right.as_deref()?)?;
+            let left = operand(def, op.left.as_deref()?)?;
+            let right = operand(def, op.right.as_deref()?)?;
             format!("{left} {sign} {right}")
         }
         Kind::Fixed(value) => Cell::from_request(value.clone(), "").ok()?.to_string(),
-        Kind::Reduced(reduced) => reduced.label.clone(),
+        Kind::Reduced(reduced) => {
+            let amount = &reduced.amount.as_ref()?.name;
+            if reduced.label.is_empty() {
+                amount.clone()
+            } else {
+                format!("{amount} − {}", reduced.label)
+            }
+        }
         Kind::Share(share) => share.amount.as_ref()?.name.clone(),
         Kind::Today(_) | Kind::ThisRecord(_) | Kind::SourceRecord(_) => return None,
+    })
+}
+
+/// A calculation inside of another one stands in brackets.
+fn operand(def: &api::Connection, value: &api::Value) -> Option<String> {
+    let text = label(def, value)?;
+    Some(match &value.kind {
+        Some(Kind::Multiply(_) | Kind::Divide(_) | Kind::Reduced(_)) => format!("({text})"),
+        _ => text,
     })
 }
 

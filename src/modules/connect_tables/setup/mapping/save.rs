@@ -215,7 +215,7 @@ impl Year {
                     let from = self.catalog.by_name(link.table, name)?;
                     let value = before(from.id)
                         .and_then(|pair| pair.value.as_ref())
-                        .filter(|value| plain(value).is_none())
+                        .filter(|value| self.offered(link, value).is_none())
                         .ok_or_else(different)?;
                     Type::from(from).fits(&Type::from(to), &to.display_name)?;
                     original.kept.insert(
