@@ -6,11 +6,12 @@ use super::{CapabilityRegistry, registry};
 pub(in crate::capabilities) const SELECTION_LOCK: i64 = 20_260_907_001;
 
 /// Keeps the module selection as it is until the transaction ends. A setup of
-/// tables has the lock for all of its work, so only a transaction that saves rows
-/// waits for it. Those are serializable, see `tables_data::write_transaction`.
-/// Everything else goes on with the selection committed last.
+/// tables has the lock for all of its work, so only a serializable transaction
+/// waits for it, see `tables_data::write_transaction`. That is one that saves rows,
+/// and a few that only look at what a save would do, such as the preview of a copy
+/// or the review of connected tables. Everything else goes on with the selection
+/// committed last.
 pub(super) async fn hold_selection(connection: &mut PgConnection) -> Result<(), Status> {
-    let failed = |error: sqlx::Error| crate::error::internal(format!("Failed to lock module selection: {error}"));
     let settled: bool = sqlx::query_scalar(
         "SELECT CASE WHEN pg_try_advisory_xact_lock_shared($1) THEN TRUE
                      ELSE current_setting('transaction_isolation') <> 'serializable' END",
@@ -18,14 +19,18 @@ pub(super) async fn hold_selection(connection: &mut PgConnection) -> Result<(), 
     .bind(SELECTION_LOCK)
     .fetch_one(&mut *connection)
     .await
-    .map_err(failed)?;
-    if !settled {
-        sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-            .bind(SELECTION_LOCK)
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
-    }
+    .map_err(|error| crate::error::internal(format!("Failed to lock module selection: {error}")))?;
+    if settled { Ok(()) } else { wait_for_selection(connection).await }
+}
+
+/// For a setting that must not stay behind in a module just being switched off,
+/// saved in a transaction that is not serializable.
+pub(crate) async fn wait_for_selection(connection: &mut PgConnection) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SELECTION_LOCK)
+        .execute(connection)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock module selection: {error}")))?;
     Ok(())
 }
 

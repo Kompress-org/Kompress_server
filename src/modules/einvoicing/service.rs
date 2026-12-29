@@ -258,6 +258,8 @@ pub(super) async fn connect_channel<'a>(
         }
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    // The accounts are read again after their lock, so the transaction can not be serializable.
+    crate::capabilities::runtime::selection::wait_for_selection(&mut tx).await?;
     storage::lock_accounts(&mut tx).await?;
     if require_enabled(&mut tx, &input.profile_name).await? != schema
         || selection.snapshot(&mut tx, schema).await? != channels
