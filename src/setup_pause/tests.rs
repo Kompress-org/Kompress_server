@@ -207,3 +207,112 @@ fn only_setup_notices_sign_in_sessions_and_health_pass() {
         assert!(!layer::passes(path), "{path}");
     }
 }
+
+#[tokio::test]
+async fn record_stream_starts_with_the_current_pause_and_resyncs_afterwards() {
+    use crate::tables_data::record_sync::pause_message;
+    use common::proto::kompress::tables_data::{
+        RecordChangeKind::{Paused, Resync},
+        record_timestamp,
+    };
+
+    let pause = SetupPause::default();
+    let session = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let mut open = pause.subscribe();
+    let first = pause_message(open.borrow_and_update().clone(), Some(other), None).unwrap();
+    assert_eq!(first.kind(), Resync);
+    let working = pause
+        .begin(StartedBy {
+            administrator: Some("Alice".into()),
+            session: Some(session),
+        })
+        .await
+        .unwrap();
+    open.changed().await.unwrap();
+    let current = open.borrow().clone();
+    let event = pause_message(current.clone(), Some(other), Some(Resync)).unwrap();
+    assert_eq!(event.kind(), Paused);
+    let reconnected = pause_message(pause.subscribe().borrow().clone(), Some(other), None).unwrap();
+    assert_eq!(reconnected, event);
+    let info = event.pause.unwrap();
+    assert_eq!(info.administrator.as_deref(), Some("Alice"));
+    assert_eq!(
+        info.since,
+        Some(record_timestamp(current.as_ref().unwrap().since))
+    );
+    assert!(pause_message(current.clone(), Some(session), Some(Resync)).is_none());
+    for previous in [None, Some(Paused)] {
+        assert_eq!(
+            pause_message(current.clone(), Some(session), previous)
+                .unwrap()
+                .kind(),
+            Resync
+        );
+    }
+    drop(working);
+    open.changed().await.unwrap();
+    assert_eq!(
+        pause_message(open.borrow().clone(), Some(other), Some(Paused))
+            .unwrap()
+            .kind(),
+        Resync
+    );
+    let _working = pause.begin(StartedBy::default()).await.unwrap();
+    assert_eq!(
+        pause_message(open.borrow().clone(), None, None)
+            .unwrap()
+            .kind(),
+        Paused
+    );
+}
+
+#[tokio::test]
+async fn a_window_without_a_profile_receives_the_pause_and_must_reauthenticate() {
+    use crate::auth::jwt::Claims;
+    use crate::connection_management::SessionId;
+    use crate::tables_data::record_sync::watch;
+    use common::proto::kompress::tables_data::{
+        RecordChangeKind::{Paused, Resync},
+        WatchRecordChangesRequest,
+    };
+    use tokio_stream::StreamExt;
+
+    let db = crate::db::DatabaseContext::new(
+        sqlx::PgPool::connect_lazy("postgres://localhost/pause_test").unwrap(),
+    );
+    let window = |session| {
+        let mut request = tonic::Request::new(WatchRecordChangesRequest::default());
+        request.extensions_mut().insert(Claims {
+            sub: Uuid::nil(),
+            exp: 0,
+            iat: 0,
+            epoch: 0,
+        });
+        request.extensions_mut().insert(SessionId(session));
+        request
+    };
+    let admin = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let mut open = watch(&db, window(other)).await.unwrap();
+    assert_eq!(open.next().await.unwrap().unwrap().kind(), Resync);
+    let working = db
+        .setup_pause
+        .begin(StartedBy {
+            session: Some(admin),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(open.next().await.unwrap().unwrap().kind(), Paused);
+    let mut reconnected = watch(&db, window(other)).await.unwrap();
+    assert_eq!(reconnected.next().await.unwrap().unwrap().kind(), Paused);
+    let mut own = watch(&db, window(admin)).await.unwrap();
+    assert_eq!(own.next().await.unwrap().unwrap().kind(), Resync);
+    drop(working);
+    // No bearer token. No resync may pass until the session is verified again.
+    assert_eq!(
+        open.next().await.unwrap().unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+}

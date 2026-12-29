@@ -2,7 +2,7 @@
 //! listener. Each stream filters them by active profile, actor and read grant.
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
-    RecordChange, RecordChangeKind, WatchRecordChangesRequest,
+    RecordChange, RecordChangeKind, SetupPause, WatchRecordChangesRequest, record_timestamp,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgListener, PgPoolOptions};
@@ -18,6 +18,7 @@ use crate::auth::{middleware, rbac};
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::db::DatabaseContext;
 use crate::error::internal;
+use crate::setup_pause::Announcement;
 
 const CHANNEL: &str = "kompress_record_change";
 const CAPACITY: usize = 512;
@@ -271,6 +272,7 @@ async fn batch(
                 kind: kind.into(),
                 table_name: table_name.clone(),
                 row_id,
+                pause: None,
             });
         }
         if change.menu {
@@ -278,50 +280,122 @@ async fn batch(
                 kind: RecordChangeKind::DataMenu.into(),
                 table_name,
                 row_id: None,
+                pause: None,
             });
         }
     }
     Ok(visible)
 }
 
-pub(super) async fn watch(
+// A watch can go straight from one setup to the next without showing the gap.
+pub(crate) fn pause_message(
+    current: Option<Announcement>,
+    session: Option<Uuid>,
+    previous: Option<RecordChangeKind>,
+) -> Option<RecordChange> {
+    let Some(announcement) = current else { return Some(resync()) };
+    if session.is_some() && session == announcement.by.session {
+        // This window shows its own progress.
+        return (previous != Some(RecordChangeKind::Resync)).then(resync);
+    }
+    Some(RecordChange {
+        kind: RecordChangeKind::Paused.into(),
+        pause: Some(SetupPause {
+            administrator: announcement.by.administrator,
+            since: Some(record_timestamp(announcement.since)),
+        }),
+        ..Default::default()
+    })
+}
+
+pub(crate) async fn watch(
     db: &DatabaseContext,
     mut request: Request<WatchRecordChangesRequest>,
 ) -> Result<ReceiverStream<Result<RecordChange, Status>>, Status> {
     rbac::claims(&request)?;
-    let profile = require_data_scope(db.pool(), &request.get_ref().profile_name).await?;
-    let mut changes = db.record_changes.subscribe(db.pool()).await?;
+    let session = request.extensions().get::<crate::connection_management::SessionId>().map(|id| id.0);
+    let mut pause = db.setup_pause.subscribe();
+    let mut records = if request.get_ref().profile_name.is_empty() {
+        None
+    } else {
+        let profile = require_data_scope(db.pool(), &request.get_ref().profile_name).await?;
+        Some((profile, db.record_changes.subscribe(db.pool()).await?))
+    };
     let pool = db.pool().clone();
     let (sender, receiver) = mpsc::channel(16);
     tokio::spawn(async move {
-        if sender.send(Ok(resync())).await.is_err() {
-            return;
-        }
+        let mut previous = None;
         loop {
-            let first = tokio::select! {
-                _ = sender.closed() => return,
-                result = changes.recv() => match result {
-                    Ok(notice) => notice,
-                    Err(broadcast::error::RecvError::Lagged(_)) => Notice::Resync,
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
-            };
-            match batch(&pool, &mut request, profile, &mut changes, first).await {
-                Ok(events) => {
-                    for event in events {
-                        if sender.send(Ok(event)).await.is_err() {
-                            return;
-                        }
-                    }
+            let current = pause.borrow_and_update().clone();
+            let paused = current.is_some();
+            let message = pause_message(current, session, previous);
+            if !paused && previous.is_some() {
+                if let Some((_, changes)) = &mut records {
+                    *changes = changes.resubscribe();
                 }
-                Err(error) => {
+                if let Err(error) = middleware::authenticate(&pool, &mut request).await {
                     let _ = sender.send(Err(error)).await;
                     return;
                 }
             }
+            if let Some(event) = message {
+                let slot = tokio::select! {
+                    biased;
+                    changed = pause.changed() => {
+                        if changed.is_err() { return }
+                        continue;
+                    }
+                    slot = sender.reserve() => match slot {
+                        Ok(slot) => slot,
+                        Err(_) => return,
+                    },
+                };
+                previous = Some(event.kind());
+                slot.send(Ok(event));
+            }
+            // A pause interrupts even a batch in progress. Resync covers missed notices.
+            tokio::select! {
+                biased;
+                _ = sender.closed() => return,
+                changed = pause.changed() => if changed.is_err() { return },
+                _ = async {
+                    if let Some((profile, changes)) = &mut records {
+                        send_records(&pool, &mut request, *profile, changes, &sender).await;
+                    }
+                }, if !paused && records.is_some() => return,
+            }
         }
     });
     Ok(ReceiverStream::new(receiver))
+}
+
+async fn send_records(
+    pool: &PgPool,
+    request: &mut Request<WatchRecordChangesRequest>,
+    profile: i64,
+    changes: &mut broadcast::Receiver<Notice>,
+    sender: &mpsc::Sender<Result<RecordChange, Status>>,
+) {
+    loop {
+        let first = match changes.recv().await {
+            Ok(notice) => notice,
+            Err(broadcast::error::RecvError::Lagged(_)) => Notice::Resync,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        match batch(pool, request, profile, changes, first).await {
+            Ok(events) => {
+                for event in events {
+                    if sender.send(Ok(event)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = sender.send(Err(error)).await;
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
