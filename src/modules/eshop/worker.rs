@@ -170,7 +170,7 @@ async fn run(
                         }
                     }
                 }
-                Err((profile, error)) if error.code() == tonic::Code::Unavailable => {
+                Err((profile, error)) if sync::passes(&error) => {
                     let pending = pending(&db, schema).await;
                     if let Some(pause) = RETRY_AFTER.get(attempts) {
                         due.insert(schema, (attempts + 1, Instant::now() + *pause));
