@@ -321,9 +321,27 @@ async fn a_rejected_double_does_not_hold_up_the_right_one(pool: PgPool) {
             .created
             .is_empty()
     );
+    // Somebody took the wrong one into the tables before.
+    let checklist = case.read(wrong).await;
+    let row = |kind| text(of(&checklist, kind)[0].row);
+    let (document, line) = (row(Kind::Document), row(Kind::Line));
+    let cells = [("Number", "INV-7"), ("Document", document.as_str())];
+    let bill = case.insert(YEAR, "Bills", &cells).await;
+    let cells = [("Name", "Chair"), ("Line", line.as_str())];
+    let goods = case.insert(YEAR, "Goods", &cells).await;
     case.decide(case.decision(wrong, Approval::Rejected))
         .await
         .unwrap();
+    // Rejecting deletes neither of them, so the right one would be there twice.
+    for (table, record, name) in [("Bills", bill, "INV-7 in Bills"), ("Goods", goods, "Chair in Goods")] {
+        let checklist = case.read(right).await;
+        assert!(checklist.items.iter().all(|item| {
+            item.not_certain.contains("was rejected") && item.not_certain.contains(name)
+        }));
+        let created = case.create(case.anna, right).await.unwrap();
+        assert!(created.created.is_empty());
+        case.delete(table, record).await;
+    }
     let checklist = case.read(right).await;
     assert!(
         checklist

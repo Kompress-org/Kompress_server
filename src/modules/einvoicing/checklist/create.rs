@@ -13,8 +13,10 @@ use tonic::{Code, Status};
 
 use super::super::{received, storage};
 use super::items::{self, Checked, Item};
+use super::links::Link;
 use super::tables::Field;
 use crate::auth::rbac::SUPERADMIN;
+use crate::auth::rbac::guard::readable_table_definitions;
 use crate::capabilities::RowOptions;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
@@ -43,8 +45,10 @@ fn is_one_of(unit: &str, units: &[&str]) -> bool {
 /// knows whether both are right, so nothing is created by itself for either.
 pub(super) async fn twice(
     connection: &mut PgConnection,
+    person: &Person<'_>,
+    checked: &Checked,
     source: (i64, i64),
-    timezone: &str,
+    year: &str,
 ) -> Result<Option<String>, Status> {
     let table = source.0;
     let warnings = received::warnings(&mut *connection, SUPERADMIN, table, &[source.1]).await?;
@@ -63,18 +67,38 @@ pub(super) async fn twice(
         .iter()
         .map(|other| other.record_id)
         .collect::<Vec<_>>();
-    let warnings = received::warnings(connection, SUPERADMIN, table, &ids).await?;
+    let warnings = received::warnings(&mut *connection, SUPERADMIN, table, &ids).await?;
     let rejected = warnings
         .into_iter()
         .filter(|(_, warning)| matches!(warning.kind, Some(Kind::RejectedDocument(_))))
         .map(|(id, _)| id)
         .collect::<BTreeSet<_>>();
-    let Some(other) = others
-        .into_iter()
-        .find(|other| !rejected.contains(&other.record_id))
-    else {
+    // Rejecting deletes nothing. While records of the rejected one are in the
+    // tables, those of the right one would be there a second time.
+    let ids = rejected.iter().copied().collect::<Vec<_>>();
+    let mut kept = BTreeMap::<i64, Vec<Link>>::new();
+    for (record, link) in items::links_of(connection, checked, &ids).await? {
+        kept.entry(record).or_default().push(link);
+    }
+    let Some(other) = others.into_iter().find(|other| {
+        !rejected.contains(&other.record_id) || kept.contains_key(&other.record_id)
+    }) else {
         return Ok(None);
     };
+    if let Some(links) = kept.remove(&other.record_id) {
+        let record = first_named(connection, person, checked, links, year).await?;
+        return Ok(Some(match record {
+            Some((name, table)) => crate::i18n::text_args(
+                "server-checklist-twice-rejected",
+                &[("number", other.number), ("name", name), ("table", table)],
+            ),
+            None => crate::i18n::text_args(
+                "server-checklist-twice-rejected-here",
+                &[("number", other.number)],
+            ),
+        }));
+    }
+    let timezone = &person.preferences.timezone;
     let at = other
         .received_at
         .and_then(|at| at.parse::<jiff::Timestamp>().ok());
@@ -85,6 +109,49 @@ pub(super) async fn twice(
             &[("number", other.number), ("date", day)],
         ),
         None => crate::i18n::text_args("server-checklist-twice-here", &[("number", other.number)]),
+    }))
+}
+
+/// One of these records that this person can find by its name, with its table.
+/// The record of the whole document comes before those of its rows. The table of
+/// another year says which one.
+async fn first_named(
+    connection: &mut PgConnection,
+    person: &Person<'_>,
+    checked: &Checked,
+    mut links: Vec<Link>,
+    year: &str,
+) -> Result<Option<(String, String)>, Status> {
+    let document = checked.source.map(|(table, _)| table);
+    links.sort_by_key(|link| Some(link.table_id) != document);
+    let tables = links
+        .iter()
+        .filter_map(|link| Some(checked.column(link)?.table))
+        .collect::<BTreeSet<_>>();
+    let tables = tables.into_iter().collect::<Vec<_>>();
+    let readable = readable_table_definitions(&mut *connection, person.role, &tables).await?;
+    let mut records = BTreeMap::<i64, BTreeSet<i64>>::new();
+    let mut seen = Vec::new();
+    for link in &links {
+        if let Some(column) = checked.column(link)
+            && readable.contains(&column.table)
+        {
+            records
+                .entry(column.table)
+                .or_default()
+                .insert(link.record_id);
+            seen.push((column, link.record_id));
+        }
+    }
+    let names = connect_tables::labels(connection, person.role, &records).await?;
+    Ok(seen.into_iter().find_map(|(column, record)| {
+        let name = names.get(&(column.table, record))?;
+        let table = if column.profile == year {
+            column.table_name.clone()
+        } else {
+            format!("{} ({})", column.table_name, column.profile)
+        };
+        (!name.is_empty()).then(|| (name.clone(), table))
     }))
 }
 
@@ -188,7 +255,7 @@ async fn attempt(
     let Some(source) = checked.source else {
         return Err(Status::new(Code::FailedPrecondition, checked.unavailable));
     };
-    let twice = twice(connection, source, &person.preferences.timezone).await?;
+    let twice = twice(connection, person, &checked, source, asked.year).await?;
     let rows = open_rows(&checked, source, twice.as_ref());
     if rows.open.is_empty() {
         return Ok(Created::Records(Vec::new()));

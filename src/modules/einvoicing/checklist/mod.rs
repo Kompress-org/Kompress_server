@@ -175,7 +175,7 @@ async fn look(
     source: (i64, i64),
     year: &str,
 ) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
-    let twice = create::twice(connection, source, &person.preferences.timezone).await?;
+    let twice = create::twice(connection, person, checked, source, year).await?;
     let open = create::open_rows(checked, source, twice.as_ref());
     connect_tables::look(connection, person, year, &open).await
 }
