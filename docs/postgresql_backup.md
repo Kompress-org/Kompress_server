@@ -160,7 +160,7 @@ digest and commits there before removing the queued bytes. The queue survives
 a restart. Reads work while a transfer is pending. A conflict keeps the bytes
 and delays later entries for the same profile.
 
-In Server health, backup administrators can see the archive name, the number
+In Server health, backup administrators can see archive availability, the name, the number
 of waiting records, the oldest wait and the last outstanding error. If the
 queue stops draining, inspect the server log for the affected profile and
 record. Keep the queue intact while correcting the cause. The worker retries
@@ -191,9 +191,10 @@ password reaches the tools through their environment. The default destination
 is `dumps/`, relative to the server's working directory. Set `PG_DUMP_DIR` to
 choose a different directory.
 
-The dump waits for the current archive transfer to finish and holds an exclusive
-transaction advisory lock in the accounting database across both captures. The
-worker skips transfers during this interval. Business writes can continue.
+The dump waits for the current archive transfer to finish. A shared lock pauses
+transfers across both captures. Startup validation can use the same lock while
+a backup is in progress. A separate lock serializes dumps. Business writes can
+continue.
 The accounting snapshot includes the queued payloads that still need transfer.
 The server validates the pair under the lock and releases the lock before
 reading the dump files back.
@@ -242,14 +243,33 @@ Only then start the application on the restored pair.
 
 ### Recovery after a failure
 
-PostgreSQL commits the databases separately. If the second restore fails, the
-server removes the archive only when this attempt created it, its identity and
+PostgreSQL commits the databases separately. The server allows up to 15 seconds
+for a client connection to close at each idle check. If the second restore fails,
+the server removes the archive only when this attempt created it, its identity and
 owner still match, and accounting is still empty and idle. It never drops a
 pre-existing database or forces a disconnect. If cleanup is unsafe or fails,
 the error identifies the retained targets. A process or machine crash can also
 leave one restored database. Keep both targets offline, inspect them and retry
 the complete package with a fresh pair. Restore refuses to overwrite a
 populated target.
+
+### If the archive is missing or damaged
+
+Kompress refuses to start or publish a normal backup when the pair fails
+validation. Stop all writers. Before attempting repairs, save a separate raw
+dump of each accessible database in a new private directory using the same
+PostgreSQL host, port and login as the server. With those connection settings
+and `RUST_DB_NAME` set in the shell, run each command independently.
+
+```sh
+umask 077
+pg_dump --format=custom --dbname="$RUST_DB_NAME" --file=accounting-recovery.dump
+pg_dump --format=custom --dbname="${RUST_DB_NAME}_archive" --file=archive-recovery.dump
+```
+
+Preserve these files and any errors even if only one dump succeeds. These
+are recovery copies for a database administrator. Keep the last good paired
+backup intact and restore it to fresh targets for comparison.
 
 ## Recovery Model
 

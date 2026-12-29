@@ -74,19 +74,14 @@ pub(crate) fn start_replication(db: &DatabaseContext) -> tokio::task::JoinHandle
     })
 }
 
-/// The shared lock covers both commits. A dump can pause us between records.
-/// A second worker may wait for this row, but must never skip a predecessor.
+/// Hold the transfer lock across both commits. Backups and validation can
+/// pause us between records. Only one server can transfer at a time.
 async fn transfer(work: &PgPool, archive: &PgPool) -> Result<bool> {
     let mut tx = work.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
-    let available: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('legal_archive_dump', 0))",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if !available {
+    if !crate::db::try_begin_archive_transfer(&mut tx).await? {
         tx.rollback().await?;
         return Ok(false);
     }
@@ -377,10 +372,7 @@ mod tests {
         let (db, archive, _) = fixture(&pool).await;
         let first = store(&db, "First").await;
         let mut dump = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal_archive_dump', 0))")
-            .execute(&mut *dump)
-            .await
-            .unwrap();
+        crate::db::pause_archive_transfers(&mut dump).await.unwrap();
         assert!(!transfer(&pool, &archive).await.unwrap());
         dump.rollback().await.unwrap();
         sqlx::query(

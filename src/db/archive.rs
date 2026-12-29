@@ -248,16 +248,30 @@ impl IndexedChain {
     }
 }
 
+/// Validation and dumps can share a stable archive. Only the worker needs
+/// exclusive access, for the duration of a single transfer.
+pub(crate) async fn pause_archive_transfers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> sqlx::Result<()> {
+    // Allow time for the worker's two-minute copy deadline and queue cleanup.
+    sqlx::query("SET LOCAL lock_timeout = '130s'").execute(&mut **tx).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('legal_archive_transfer', 0))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn try_begin_archive_transfer(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended('legal_archive_transfer', 0))")
+        .fetch_one(&mut **tx)
+        .await
+}
+
 async fn validate_archive(accounting: &PgPool, archive: &PgPool) -> anyhow::Result<()> {
-    // Another running server may be copying an entry. Stop it between entries,
-    // just as for a dump, without taking a second accounting connection.
     let mut tx = accounting.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout = 0")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal_archive_dump', 0))")
-        .execute(&mut *tx)
-        .await?;
+    pause_archive_transfers(&mut tx).await?;
     validate_archive_on(&mut tx, archive).await?;
     tx.commit().await?;
     Ok(())

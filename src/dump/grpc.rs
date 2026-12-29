@@ -524,6 +524,8 @@ impl BackupService for BackupServiceImpl {
         request: Request<Empty>,
     ) -> Result<Response<ListDatabasesResponse>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
+        // Listing opens each candidate database, including a restore target.
+        let _database_admin_operation = self.state.database_admin_operation.lock().await;
         Ok(Response::new(
             crate::database_admin::list_databases(
                 &self.db_pool,

@@ -80,12 +80,11 @@ async fn pause_transfers(
     pool: &sqlx::PgPool,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
     let mut pause = pool.begin().await?;
-    // Wait for an in-flight transfer even if it exceeds the normal request
-    // timeout. New business writes can still enter the accounting queue.
-    sqlx::query("SET LOCAL lock_timeout = 0").execute(&mut *pause).await?;
+    // Serialize dumps separately so startup can validate during a long backup.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal_archive_dump', 0))")
         .execute(&mut *pause)
         .await?;
+    db::pause_archive_transfers(&mut pause).await?;
     Ok(pause)
 }
 
@@ -442,13 +441,20 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn dump_lock_pauses_transfers_until_commit(pool: sqlx::PgPool) {
-        let mut pause = pause_transfers(&pool).await.unwrap();
-        let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
-            .fetch_one(&mut *pause).await.unwrap();
-        assert_eq!(timeout, "0");
-        let transfer = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('legal_archive_dump', 0))";
-        assert!(!sqlx::query_scalar::<_, bool>(transfer).fetch_one(&pool).await.unwrap());
-        pause.commit().await.unwrap();
-        assert!(sqlx::query_scalar::<_, bool>(transfer).fetch_one(&pool).await.unwrap());
+        let dump = pause_transfers(&pool).await.unwrap();
+        let mut validation = pool.begin().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), db::pause_archive_transfers(&mut validation))
+            .await.unwrap().unwrap();
+        let competing_dump: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('legal_archive_dump', 0))",
+        )
+        .fetch_one(&mut *validation).await.unwrap();
+        assert!(!competing_dump);
+        let mut worker = pool.begin().await.unwrap();
+        assert!(!db::try_begin_archive_transfer(&mut worker).await.unwrap());
+        dump.commit().await.unwrap();
+        assert!(!db::try_begin_archive_transfer(&mut worker).await.unwrap());
+        validation.commit().await.unwrap();
+        assert!(db::try_begin_archive_transfer(&mut worker).await.unwrap());
     }
 }

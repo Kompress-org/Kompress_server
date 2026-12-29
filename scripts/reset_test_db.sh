@@ -31,16 +31,51 @@ echo "Resetting test DB $DB_NAME"
 ADMIN_URL="${BASE_URL%/*}/postgres${DATABASE_URL#"$BASE_URL"}"
 ARCHIVE_URL="${BASE_URL%/*}/${DB_NAME}_archive${DATABASE_URL#"$BASE_URL"}"
 
-# Only reset an archive proven to belong to this test database.
+# Startup can leave an empty companion before creating either pair row. Reuse
+# it on the next startup. Only drop an archive whose pair matches the test DB.
 HAS_ARCHIVE=$(psql "$ADMIN_URL" -XAt -c "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}_archive')")
 if [[ "$HAS_ARCHIVE" == t ]]; then
-    PAIR=$(psql "$DATABASE_URL" -XAt -c "SELECT identity_id FROM public.legal_archive_pair WHERE current_database() = '$DB_NAME'")
-    ARCHIVE_PAIR=$(psql "$ARCHIVE_URL" -XAt -c "SELECT identity_id FROM public.legal_archive_pair WHERE current_database() = '${DB_NAME}_archive'")
-    if [[ -z "$PAIR" || "$PAIR" != "$ARCHIVE_PAIR" ]]; then
-        echo "Refusing to reset mismatched test databases $DB_NAME and ${DB_NAME}_archive" >&2
-        exit 1
+    ARCHIVE_STATE=$(psql "$ARCHIVE_URL" -XqAt -v ON_ERROR_STOP=1 -v expected="${DB_NAME}_archive" <<'SQL'
+SELECT current_database() = :'expected' AS selected,
+       to_regclass('public.legal_archive_pair') IS NOT NULL
+       AND to_regclass('public.legal_archive') IS NOT NULL
+       AND to_regclass('public.legal_archive_pending') IS NULL AS installed
+\gset
+\if :selected
+    \if :installed
+        SELECT CASE
+            WHEN EXISTS (SELECT 1 FROM public.legal_archive_pair) THEN
+                (SELECT identity_id::text FROM public.legal_archive_pair)
+            WHEN NOT EXISTS (SELECT 1 FROM public.legal_archive) THEN 'empty'
+        END;
+    \else
+        SELECT 'empty' WHERE NOT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname <> 'information_schema' AND NOT starts_with(n.nspname, 'pg_')
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+              AND NOT (n.nspname = 'public' AND c.relname = '_sqlx_migrations')
+        );
+    \endif
+\endif
+SQL
+)
+    if [[ "$ARCHIVE_STATE" == empty ]]; then
+        echo "Keeping empty, unpaired ${DB_NAME}_archive for the next startup"
+    else
+        PAIR=$(psql "$DATABASE_URL" -XqAt -v ON_ERROR_STOP=1 -v expected="$DB_NAME" <<'SQL'
+SELECT current_database() = :'expected' AND to_regclass('public.legal_archive_pair') IS NOT NULL AS installed
+\gset
+\if :installed
+    SELECT identity_id FROM public.legal_archive_pair;
+\endif
+SQL
+)
+        if [[ -z "$PAIR" || "$PAIR" != "$ARCHIVE_STATE" ]]; then
+            echo "Refusing to reset mismatched test databases $DB_NAME and ${DB_NAME}_archive" >&2
+            exit 1
+        fi
+        psql "$ADMIN_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE \"${DB_NAME}_archive\";"
     fi
-    psql "$ADMIN_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE \"${DB_NAME}_archive\" WITH (FORCE);"
 fi
 
 # Check database owner (optional info)

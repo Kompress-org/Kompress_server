@@ -4,7 +4,7 @@ mod context;
 mod migrations;
 mod profile_migrations;
 pub use archive::{archive_name, is_valid_managed_database_name, migrate_with_archive};
-pub(crate) use archive::validate_archive_on;
+pub(crate) use archive::{pause_archive_transfers, try_begin_archive_transfer, validate_archive_on};
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;
 pub(crate) use profile_migrations::migrate_profile_module;

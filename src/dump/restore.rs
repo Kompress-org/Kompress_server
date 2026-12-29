@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use sqlx::{PgConnection, PgPool};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct DumpArchive {
@@ -242,6 +243,7 @@ async fn restore_pair(
         // A failed client can have lost the acknowledgement of a successful
         // COMMIT. Never separate a populated working database from its archive.
         let cleanup = async {
+            wait_for_clients(&mut work, oid, archive, CLIENT_EXIT_GRACE).await?;
             preflight(&mut work, accounting).await?;
             ensure!(archive_oid(&mut work, archive).await? == Some(oid), "Archive target changed");
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{archive}\"")))
@@ -273,10 +275,38 @@ async fn archive_oid(work: &mut PgConnection, name: &str) -> anyhow::Result<Opti
     }
 }
 
+const CLIENT_EXIT_GRACE: Duration = Duration::from_secs(15);
+
+/// pg_restore can exit before PostgreSQL finishes rolling back the transaction.
+/// Poll outside a transaction so each pass sees fresh activity statistics.
+async fn wait_for_clients(
+    connection: &mut PgConnection,
+    oid: i64,
+    name: &str,
+    grace: Duration,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + grace;
+    loop {
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE datid = $1::bigint::oid AND pid <> pg_backend_pid()
+                   AND (backend_type = 'client backend' OR backend_type IS NULL)
+             )",
+        )
+        .bind(oid)
+        .fetch_one(&mut *connection).await?;
+        if !busy {
+            return Ok(());
+        }
+        ensure!(tokio::time::Instant::now() < deadline, "Restore target '{name}' is in use");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 async fn preflight(connection: &mut PgConnection, name: &str) -> anyhow::Result<i64> {
-    let (oid, owned, busy): (i64, bool, bool) = sqlx::query_as(
-        "SELECT d.oid::bigint, d.datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user),
-                EXISTS (SELECT 1 FROM pg_stat_activity WHERE datid = d.oid AND pid <> pg_backend_pid())
+    let (oid, owned): (i64, bool) = sqlx::query_as(
+        "SELECT d.oid::bigint, d.datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
          FROM pg_database d
          WHERE d.datname = current_database() AND d.datname = $1 AND NOT d.datistemplate",
     )
@@ -285,7 +315,7 @@ async fn preflight(connection: &mut PgConnection, name: &str) -> anyhow::Result<
     .await
     .with_context(|| format!("Cannot confirm restore target '{name}'"))?;
     ensure!(owned, "Restore target '{name}' belongs to another user");
-    ensure!(!busy, "Restore target '{name}' is in use");
+    wait_for_clients(connection, oid, name, CLIENT_EXIT_GRACE).await?;
     let has_objects: bool = sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM pg_catalog.pg_namespace n
@@ -422,8 +452,15 @@ mod tests {
         sqlx::query("CREATE TABLE unrelated (id integer)").execute(&mut *connection).await.unwrap();
         assert!(preflight(&mut connection, &name).await.is_err());
         sqlx::query("DROP TABLE unrelated").execute(&mut *connection).await.unwrap();
-        let _other = pool.acquire().await.unwrap();
-        assert!(preflight(&mut connection, &name).await.is_err());
+        let oid = preflight(&mut connection, &name).await.unwrap();
+        let other = pool.acquire().await.unwrap();
+        assert!(wait_for_clients(&mut connection, oid, &name, Duration::ZERO).await.is_err());
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            other.close().await.unwrap();
+        };
+        let (target, ()) = tokio::join!(preflight(&mut connection, &name), release);
+        assert_eq!(target.unwrap(), oid);
     }
 
     #[sqlx::test(migrations = false)]
