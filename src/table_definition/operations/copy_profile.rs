@@ -113,8 +113,8 @@ async fn copy_profile_attempt(
         ));
     }
 
-    let setup = crate::catalog::shared::read_plan_cache::begin_setup(db_pool).await;
-    let mut tx = write_transaction::begin(db_pool).await?;
+    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db_pool).await;
+    let mut tx = setup.transaction().await?;
 
     match execute_copy_profile(
         &mut tx,

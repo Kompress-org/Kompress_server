@@ -1,6 +1,6 @@
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::get_table_data::TableReadPlan;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -207,18 +207,29 @@ const READERS_PAUSE: Duration = Duration::from_secs(15);
 pub(crate) struct Setup {
     cache: Arc<DatabaseReadPlans>,
     alone: OwnedRwLockWriteGuard<()>,
+    running: Running,
 }
 
 pub(crate) async fn begin_setup(database: &DatabaseContext) -> Setup {
     let cache = database.read_plans.clone();
     let alone = cache.setups.clone().write_owned().await;
-    Setup { cache, alone }
+    Setup { cache, alone, running: Running { pool: database.pool().clone(), transaction: None } }
 }
 
 impl Setup {
+    pub(crate) async fn transaction(&mut self) -> Result<Transaction<'static, Postgres>, Status> {
+        let mut tx = crate::tables_data::write_transaction::begin(&self.running.pool).await?;
+        let id = sqlx::query_scalar("SELECT pg_current_xact_id()::xid::text")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::database)?;
+        self.running.transaction = Some(id);
+        Ok(tx)
+    }
+
     /// Stops the readers for the commit. One of them can go on for minutes. The work
     /// is not lost for that, and nobody else stands longer than a round.
-    pub(crate) async fn finish(self) -> Result<SchemaChange, Status> {
+    pub(crate) async fn finish(mut self) -> Result<SchemaChange, Status> {
         let began = tokio::time::Instant::now();
         let guard = loop {
             match tokio::time::timeout(READERS_ROUND, self.cache.gate.clone().write_owned()).await {
@@ -229,12 +240,40 @@ impl Setup {
                 Err(_) => tokio::time::sleep(READERS_PAUSE).await,
             }
         };
+        // From here on the commit finishes, whatever happens to the request.
+        self.running.transaction = None;
         Ok(SchemaChange {
             cache: self.cache,
             _guard: guard,
             _setups: self.alone.downgrade(),
             uncertain_commit: false,
         })
+    }
+}
+
+/// The transaction of a setup. When the request ends before it, because the person
+/// closed the application, PostgreSQL does not notice. The statement would go on, or
+/// wait for a lock until `db::SETUP_WAIT`, and nobody could save meanwhile.
+struct Running {
+    pool: PgPool,
+    transaction: Option<String>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let Some(transaction) = self.transaction.take() else { return };
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            // After an ordinary refusal the rollback is done by now and nothing is found.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let cancelled = sqlx::query("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE backend_xid::text = $1")
+                .bind(transaction)
+                .execute(&pool)
+                .await;
+            if let Err(error) = cancelled {
+                tracing::warn!(%error, "Could not cancel an abandoned setup of tables");
+            }
+        });
     }
 }
 

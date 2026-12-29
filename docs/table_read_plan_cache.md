@@ -49,7 +49,8 @@ Every transaction that changes plan metadata must:
 A setup of many tables, such as a blueprint import or a profile copy, can take
 minutes, so rows stay readable while it works:
 
-1. `begin_setup(&pool)` before its SQL transaction.
+1. `begin_setup(&pool)`, then `setup.transaction()` for its SQL transaction. If the
+   request ends early, the transaction is cancelled also in PostgreSQL.
 2. `write_transaction::wait_long_for_locks` before the first table is made. Until
    then a setup gives up after the ordinary 5 seconds, because it has nothing to lose.
 3. `write_transaction::commit_setup` excludes the readers for the commit. It tries

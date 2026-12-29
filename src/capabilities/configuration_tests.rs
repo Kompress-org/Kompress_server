@@ -648,6 +648,32 @@ async fn a_setup_keeps_its_work_while_somebody_saves_in_a_shared_table(
     assert!(imported.unwrap().success);
 }
 
+/// PostgreSQL does not notice that the person closed the application.
+#[sqlx::test(migrations = false)]
+async fn a_cancelled_setup_does_not_keep_others_from_saving(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    let blueprint = notes_blueprint(&db, &[]).await;
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(20260903, hashtext('second'))").execute(&mut *busy).await.unwrap();
+    let importing = tokio::spawn({
+        let db = db.clone();
+        async move { crate::table_definition::import_profile_blueprint(&db, blueprint, uuid::Uuid::nil()).await }
+    });
+    tokio::time::timeout(Duration::from_secs(20), setup_works(&pool)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    importing.abort();
+    let free = async {
+        while !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock_shared($1)")
+            .bind(SELECTION_LOCK).fetch_one(&pool).await.unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), free).await.expect("the cancelled setup still waits");
+    busy.rollback().await.unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool: sqlx::PgPool) {
     setup(&pool).await;

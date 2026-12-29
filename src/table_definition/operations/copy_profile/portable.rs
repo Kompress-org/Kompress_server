@@ -240,8 +240,8 @@ async fn import_attempt(
     target: &str,
     blueprint: &Blueprint,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let setup = crate::catalog::shared::read_plan_cache::begin_setup(db).await;
-    let mut tx = write_transaction::begin(db).await?;
+    let mut setup = crate::catalog::shared::read_plan_cache::begin_setup(db).await;
+    let mut tx = setup.transaction().await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
