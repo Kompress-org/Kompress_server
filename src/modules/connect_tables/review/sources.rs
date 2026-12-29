@@ -76,6 +76,11 @@ pub(super) async fn ancestor(
 }
 
 impl Document {
+    pub fn for_example(&mut self) {
+        self.states.clear();
+        self.root_links.clear();
+    }
+
     // Cache common prefixes from the root down. A pending delete is still
     // visible in storage, so exclude it before looking for its children.
     pub(super) async fn load_path<'a>(
@@ -250,22 +255,19 @@ impl Scope {
         // Even a connection awaiting a setup edit still has live links.
         // Their stored table and column ids are protected by the setup FKs.
         let others: Vec<(String, Option<i64>, sqlx::types::Json<api::Connection>)> = sqlx::query_as(
-            "SELECT s.name, CASE WHEN lower(c.name) = lower($2) THEN c.schema_id END, c.definition
-             FROM table_connections c
-             JOIN schemas s ON s.id = c.schema_id
-             WHERE c.source_id = $1 ORDER BY c.id",
+            r#"SELECT s.name, CASE WHEN lower(c.name) = lower($2) THEN c.schema_id END, c.definition
+               FROM table_connections c JOIN schemas s ON s.id = c.schema_id
+               WHERE c.source_id = $1 AND NOT $3 AND NOT c.definition @> '{"form_only":true}' ORDER BY c.id"#,
         )
         .bind(source)
         .bind(&definition.name)
+        .bind(definition.form_only)
         .fetch_all(&mut *store.db)
         .await
         .map_err(database)?;
         let mut tracks = vec![];
         let mut matching_profiles = BTreeMap::new();
         for (owner, same_connection, sqlx::types::Json(connection)) in others {
-            if definition.form_only || connection.form_only {
-                continue;
-            }
             if let Some(id) = same_connection
                 && connection.conditions.len() == definition.conditions.len()
                 && connection.conditions.iter().zip(&definition.conditions).all(|(a, b)| {

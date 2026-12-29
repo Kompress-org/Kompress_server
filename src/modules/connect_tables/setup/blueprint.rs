@@ -28,14 +28,21 @@ const FIELD: &str = "table_connections";
 fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
     def.profile.clear();
     def.revision = 0;
-    references::visit(&mut def, &mut |mut reference, _| {
-        reference.table()?.id = 0;
-        if let Reference::Column(c) = reference {
-            c.id = 0;
-        }
-        Ok(())
-    })?;
+    references::visit(&mut def, &mut clear_ids)?;
     Ok(def)
+}
+
+fn clear_ids(mut reference: Reference<'_>, _: references::Role) -> Result<(), Status> {
+    reference.table()?.id = 0;
+    if let Reference::Column(c) = reference {
+        c.id = 0;
+    }
+    Ok(())
+}
+
+pub(super) fn portable_value(mut value: api::Value, source: &api::Table) -> Result<api::Value, Status> {
+    references::value(&mut value, source, &mut clear_ids)?;
+    Ok(value)
 }
 
 fn omit_defaults(value: &mut Value) {

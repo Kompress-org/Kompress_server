@@ -129,7 +129,7 @@ fn pairs(
     Ok(())
 }
 
-fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Result<(), Status> {
+pub(super) fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Result<(), Status> {
     conditions(&mut expr.only_when, source, f)?;
     match expr.kind.as_mut().ok_or_else(invalid)? {
         Kind::Source(column) => f(Reference::Column(column), Role::Input)?,

@@ -1,6 +1,7 @@
 mod checklist;
 mod data;
 mod evaluate;
+mod examples;
 pub(crate) mod grpc;
 mod made;
 mod plan;
@@ -11,6 +12,8 @@ mod sources;
 mod taken;
 mod write;
 
+pub(super) use examples::Examples;
+pub(super) use plan::certain::values as group_values;
 pub(super) use made::made_rows;
 pub(super) use taken::{lock_inputs, lock_owner, record_event};
 pub(crate) use checklist::{Created, Direction, Known, OpenRows, Person, Refusals, create, labels, look};

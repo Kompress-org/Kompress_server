@@ -27,7 +27,7 @@ pub(super) struct Catalog {
     pub read_only: HashSet<i64>,
     pub owner_links: HashSet<i64>,
     pub unique: HashMap<i64, Vec<HashSet<i64>>>,
-    tables: HashMap<i64, api::Table>,
+    pub tables: HashMap<i64, api::Table>,
     names: HashMap<i64, ColumnNames>,
 }
 
@@ -53,6 +53,31 @@ impl Catalog {
             }
             Ok(())
         })?;
+        let mut catalog = Self::load(connection, schema, &ids, &names).await?;
+        references::visit(def, &mut |reference, role| {
+            catalog.bind(reference, role, mode)
+        })?;
+        let mut targets = HashSet::new();
+        for target in def.groups.iter().flat_map(|group| &group.targets) {
+            if let Some(table) = &target.table {
+                targets.insert(table.id);
+            }
+            if let Some(table) = target.remember.as_ref().and_then(|r| r.table.as_ref()) {
+                targets.insert(table.id);
+            }
+        }
+        catalog
+            .read_targets(connection, &Vec::from_iter(targets))
+            .await?;
+        Ok(catalog)
+    }
+
+    pub async fn load(
+        connection: &mut PgConnection,
+        schema: i64,
+        ids: &[i64],
+        names: &[String],
+    ) -> Result<Self, Status> {
         let mut catalog = Self::default();
         let tables: Vec<(i64, String, bool)> = sqlx::query_as(
             "SELECT id, table_name, is_global FROM active_table_definitions
@@ -97,25 +122,10 @@ impl Catalog {
                 catalog.required.insert(id);
             }
         }
-        references::visit(def, &mut |reference, role| {
-            catalog.bind(reference, role, mode)
-        })?;
-        let mut targets = HashSet::new();
-        for target in def.groups.iter().flat_map(|group| &group.targets) {
-            if let Some(table) = &target.table {
-                targets.insert(table.id);
-            }
-            if let Some(table) = target.remember.as_ref().and_then(|r| r.table.as_ref()) {
-                targets.insert(table.id);
-            }
-        }
-        catalog
-            .read_targets(connection, &Vec::from_iter(targets))
-            .await?;
         Ok(catalog)
     }
 
-    async fn read_targets(
+    pub async fn read_targets(
         &mut self,
         connection: &mut PgConnection,
         ids: &[i64],
@@ -152,7 +162,7 @@ impl Catalog {
         Ok(())
     }
 
-    fn by_name(&self, owner: i64, name: &str) -> Result<&StoredColumn, Status> {
+    pub fn by_name(&self, owner: i64, name: &str) -> Result<&StoredColumn, Status> {
         let physical = self.names[&owner]
             .physical(name)
             .map_err(|_| missing(name))?;

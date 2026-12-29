@@ -1,5 +1,6 @@
 pub(super) mod blueprint;
 mod catalog;
+pub(crate) mod mapping;
 mod provision;
 mod references;
 mod storage;
@@ -100,6 +101,27 @@ pub(super) async fn put(
     storage::save(tx, schema, existing.map(|(id, _)| id), def).await
 }
 
+async fn hidden_tables(
+    connection: &mut PgConnection,
+    role: &str,
+    manager: bool,
+    def: &mut api::Connection,
+) -> Result<BTreeSet<i64>, Status> {
+    let mut hidden = BTreeSet::new();
+    if !manager {
+        let tables = storage::identities(def)?.0;
+        for table in tables {
+            match rbac::authorize_catalogue_read_on(connection, role, table).await {
+                Err(error) if error.code() == Code::PermissionDenied => {
+                    hidden.insert(table);
+                }
+                other => other?,
+            }
+        }
+    }
+    Ok(hidden)
+}
+
 #[tonic::async_trait]
 impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
     async fn list_connections(
@@ -113,17 +135,7 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         let mut connections = Vec::new();
         let mut hidden_starts = Vec::new();
         for mut def in storage::read(&mut tx, schema, None).await? {
-            let mut hidden = BTreeSet::new();
-            if !manager {
-                for table in storage::identities(&mut def)?.0 {
-                    match rbac::authorize_catalogue_read_on(&mut tx, &role, table).await {
-                        Err(error) if error.code() == Code::PermissionDenied => {
-                            hidden.insert(table);
-                        }
-                        other => other?,
-                    }
-                }
-            }
+            let hidden = hidden_tables(&mut tx, &role, manager, &mut def).await?;
             if hidden.is_empty() {
                 connections.push(def);
             } else if def.follow {

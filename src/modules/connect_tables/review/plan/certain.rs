@@ -45,8 +45,10 @@ pub(in crate::modules::connect_tables::review) struct Wanted<'a> {
 
 /// What a new record would get in one column.
 pub(in crate::modules::connect_tables::review) struct Filled {
+    pub column: i64,
     pub name: String,
     pub value: Cell,
+    pub display: String,
     /// A count or an amount of the document. Neither a rate nor the price of one
     /// piece is one.
     pub size: bool,
@@ -106,7 +108,7 @@ fn label(target: &api::Target) -> &str {
 }
 
 /// Every value the rows of this group are made with.
-fn values(group: &api::Group) -> Vec<&api::Value> {
+pub(in crate::modules::connect_tables) fn values(group: &api::Group) -> Vec<&api::Value> {
     let mut values = Vec::new();
     for target in &group.targets {
         let remembered = target.remember.iter().flat_map(|remember| &remember.keys);
@@ -801,6 +803,8 @@ impl Look<'_> {
             let pair = pairs.find(|pair| pair.column.as_ref().is_some_and(|own| own.id == column.id));
             let told = pair.and_then(|pair| pair.value.as_ref());
             Some(Filled {
+                column: column.id,
+                display: cell.after_display.clone(),
                 name: column.name.clone(),
                 size: told.is_some_and(|told| self.repeats_size(told, &value)),
                 value,
@@ -1041,12 +1045,10 @@ async fn pass(
     let mut helpers = Vec::new();
     let mut used = BTreeSet::<&str>::new();
     let mut notice = None;
-    for group in scope
-        .definition
-        .groups
-        .iter()
-        .filter(|group| group.each_of.is_none())
-    {
+    for group in &scope.definition.groups {
+        if group.each_of.is_some() {
+            continue;
+        }
         let back = group.link_back.as_ref();
         // Nothing would tell that such a row was made before.
         if back.is_none() && (group.each.is_some() || unused.contains(&group.key)) {

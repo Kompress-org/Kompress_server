@@ -10,7 +10,7 @@ pub(crate) use review::{
     Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,
     look,
 };
-pub(crate) use setup::SetupService;
+pub(crate) use setup::{SetupService, mapping};
 
 pub(crate) const ID: &str = "connect_tables";
 

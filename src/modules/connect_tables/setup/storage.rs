@@ -12,7 +12,7 @@ use super::{
     require, validate,
 };
 
-fn stale() -> Status {
+pub(super) fn stale() -> Status {
     crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-connect-stale"))
 }
 
