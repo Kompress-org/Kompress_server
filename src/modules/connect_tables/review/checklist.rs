@@ -3,8 +3,8 @@
 //! write that. The rows go the same way as those a person allows.
 
 use super::data::{Record, Store};
-use super::plan::Plan;
 use super::plan::certain::{Place, Wanted, doubtful};
+use super::plan::{Edit, Plan};
 use super::sources::{Document, Scope};
 use super::*;
 use crate::catalog::shared::link_paths;
@@ -71,6 +71,46 @@ pub(crate) enum Created {
     Records(Vec<api::Written>),
     /// A table refused one row. The transaction may not be committed.
     Refused(Refusals),
+}
+
+/// The table of an edit and the dates it writes there.
+#[derive(PartialEq)]
+struct Dates {
+    table: i64,
+    written: Vec<Cell>,
+}
+
+impl Dates {
+    fn of(edit: &Edit) -> Self {
+        let written = edit.values.values();
+        Self {
+            table: edit.table.id,
+            written: written
+                .filter(|value| matches!(value, Cell::Temporal(_)))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// What surely holds for more than the row that was refused.
+#[derive(Clone, Copy)]
+enum Closed {
+    /// Nothing in the table can change any more, whatever its date.
+    Year,
+    /// The same for every row with the same dates.
+    Period,
+}
+
+impl Closed {
+    fn of(error: &Status) -> Option<Self> {
+        let key = error.metadata().get("kompress-message-key")?;
+        match key.to_str().ok()? {
+            "server-period-row-year-closed" => Some(Self::Year),
+            "server-period-row-closed" => Some(Self::Period),
+            _ => None,
+        }
+    }
 }
 
 /// A connection that takes the record.
@@ -255,6 +295,7 @@ pub(crate) async fn create(
             continue;
         }
         let written = certain.plan.written.clone();
+        let dates = certain.plan.edits.iter().map(Dates::of).collect::<Vec<_>>();
         let definition = &taker.scope.definition;
         let apply = certain.plan.apply(
             &mut *batch,
@@ -288,6 +329,7 @@ pub(crate) async fn create(
         let Some(place) = place.filter(|_| !is_retryable_transaction_failure(&error)) else {
             return Err(error);
         };
+        let closed = Closed::of(&error);
         let reason = doubtful(error)?;
         let mut refusals = refusals.clone();
         let Some(place) = place else {
@@ -301,17 +343,16 @@ pub(crate) async fn create(
             None => rows.source.0,
         };
         let known = refusals.places.entry(name.clone()).or_default();
-        // The table says the same about the second row, such as that the month is
-        // closed, so nobody has to wait until it said it about each of them.
-        let again = known
-            .iter()
-            .any(|(other, told)| other.0 == place.0 && *told == reason);
-        let rest = certain
-            .places
-            .iter()
-            .skip(written)
-            .flatten()
-            .filter(|other| again && other.0 == place.0);
+        // Nobody has to wait until the table said about each row that the period is
+        // closed. Every other reason can be about the values of this row alone.
+        let rest = certain.places.iter().zip(&dates).skip(written + 1);
+        let rest = rest.filter_map(|(other, theirs)| {
+            let same = match closed? {
+                Closed::Year => theirs.table == dates[written].table,
+                Closed::Period => *theirs == dates[written],
+            };
+            other.as_ref().filter(|other| same && other.0 == place.0)
+        });
         for place in rest.chain([place]) {
             known.insert(place.clone(), reason.clone());
             refusals.rows.insert((table, place.1), reason.clone());

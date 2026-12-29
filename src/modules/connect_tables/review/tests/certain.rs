@@ -362,12 +362,19 @@ async fn with_entries(f: &Fixture) {
         td::PostTableDefinitionRequest {
             profile_name: YEAR.into(),
             table_name: "review_entries".into(),
-            columns: vec![td::ColumnDefinition {
-                name: "Code".into(),
-                field_type: "text".into(),
-                unique: true,
-                ..Default::default()
-            }],
+            columns: vec![
+                td::ColumnDefinition {
+                    name: "Code".into(),
+                    field_type: "text".into(),
+                    unique: true,
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Day".into(),
+                    field_type: "date".into(),
+                    ..Default::default()
+                },
+            ],
             row_display_columns: vec!["Code".into()],
             ..Default::default()
         },
@@ -382,7 +389,10 @@ async fn with_entries(f: &Fixture) {
             "key": "lines", "main": "entry", "link_back": {"name": "Line"}, "each": {"table": lines, "name": "Document"},
             "targets": [{
                 "key": "entry", "table": {"name": "review_entries"}, "can_create": true,
-                "pairs": [{"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": lines, "name": "Code"}}}}]
+                "pairs": [
+                    {"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": lines, "name": "Code"}}}},
+                    {"column": {"name": "Day"}, "value": {"kind": {"Source": {"table": source, "name": "Delivered"}}}}
+                ]
             }]
         }]
     }))
@@ -790,27 +800,80 @@ async fn a_supplier_without_a_number_is_new_only_when_nobody_has_the_name(pool: 
     );
 }
 
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn the_second_refusal_for_the_same_reason_is_enough(pool: PgPool) {
-    let f = Fixture::new(pool).await;
-    with_entries(&f).await;
-    keep_only(&f, "entries").await;
-    f.insert(YEAR, "review_entries", &[("Code", text("A"))])
-        .await;
-    let (source, lines) = document(&f, &["B", "A", "A", "A", "A"]).await;
-    let rows = open(&f, source, &lines).await;
+/// Creates until no table refuses anything any more. How many rows were refused
+/// after each try, and the records.
+async fn until_done(f: &Fixture, rows: &OpenRows) -> (Refusals, Vec<usize>, Vec<api::Written>) {
     let mut refusals = Refusals::default();
     let mut refused = Vec::new();
-    let records = loop {
-        match create(&f, &rows, &refusals).await.unwrap() {
-            Created::Records(records) => break records,
+    loop {
+        match create(f, rows, &refusals).await.unwrap() {
+            Created::Records(records) => return (refusals, refused, records),
             Created::Refused(next) => refusals = next,
         }
         refused.push(refusals.rows.len());
-    };
-    // One, and then all the others. Each of them still says why.
-    assert_eq!(refused, [1, 4]);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_a_closed_period_is_told_to_all_rows_at_once(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    with_entries(&f).await;
+    keep_only(&f, "entries").await;
+    // Both have the same sentence, and it is about their own value.
+    f.insert(YEAR, "review_entries", &[("Code", text("A"))])
+        .await;
+    let (source, lines) = document(&f, &["A", "A", "B"]).await;
+    let rows = open(&f, source, &lines).await;
+    let (_, refused, records) = until_done(&f, &rows).await;
+    assert_eq!(refused, [1, 2]);
     assert_eq!(records.len(), 1);
-    assert!(refusals.rows.values().all(|reason| !reason.is_empty()));
+    assert_eq!(newest(&f, "review_entries").await.1["Code"], "B");
+
+    // A closed month holds for every row with its date.
+    let db = &f.api.db;
+    fixture::years(db, &[(YEAR, "2026-01-01")]).await;
+    sqlx::query(
+        "INSERT INTO periods (schema_id, financial_year_id, period_start, period_end, period_type, status, closed_at, closed_by)
+         SELECT schema_id, id, DATE '2026-01-01', DATE '2026-01-31', 'month', 'closed', CURRENT_TIMESTAMP, $2 FROM periods
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND financial_year_id IS NULL",
+    )
+    .bind(YEAR)
+    .bind(f.actor)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE table_definitions definition
+         SET lifecycle_policy = COALESCE(lifecycle_policy, '{}') || jsonb_build_object('closed_period_date_column', col.physical_name)
+         FROM table_definition_columns col
+         WHERE definition.id = $1 AND col.table_definition_id = definition.id AND col.display_name = 'Day'",
+    )
+    .bind(id_of(&f, "review_entries").await)
+    .execute(db)
+    .await
+    .unwrap();
+    let january = ("Delivered", Cell::Temporal("2026-01-28".into()));
+    let source = f
+        .insert(
+            "global",
+            "review_documents",
+            &[("Type", text("380")), january],
+        )
+        .await;
+    let mut lines = Vec::new();
+    for code in ["C", "D", "E"] {
+        let cells = [("Document", link(source)), ("Code", text(code))];
+        lines.push(f.insert("global", "review_lines", &cells).await);
+    }
+    let rows = open(&f, source, &lines).await;
+    let (refusals, refused, records) = until_done(&f, &rows).await;
+    assert_eq!(refused, [3]);
+    assert!(records.is_empty());
+    assert!(
+        refusals
+            .rows
+            .values()
+            .all(|reason| reason.contains("2026-01-31 is closed"))
+    );
 }
