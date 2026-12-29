@@ -85,17 +85,18 @@ impl Column {
 }
 
 /// One table with rows to tick.
-pub(super) struct Part {
+pub(in crate::modules::einvoicing) struct Part {
     pub kind: Kind,
     pub table: i64,
     relation: String,
     /// The links from a row up to the document, each with the table it is in.
     path: Vec<(String, String)>,
-    pub fields: BTreeMap<Field, Column>,
+    pub links: Vec<(i64, i64)>,
+    pub(super) fields: BTreeMap<Field, Column>,
 }
 
 /// The tables of one kind of received documents.
-pub(super) struct Received {
+pub(in crate::modules::einvoicing) struct Received {
     pub document: i64,
     pub parts: Vec<Part>,
     /// Every table the mappings write. What they link among each other is a
@@ -127,7 +128,7 @@ impl Node {
 }
 
 /// Loads the tables behind these tables of whole documents.
-pub(super) async fn load(
+pub(in crate::modules::einvoicing) async fn load(
     connection: &mut PgConnection,
     documents: &[i64],
 ) -> Result<Vec<Received>, Status> {
@@ -210,6 +211,7 @@ fn read(document: i64, nodes: &[Node], relations: &BTreeMap<i64, String>) -> Opt
         table: document,
         relation: relation.clone(),
         path: Vec::new(),
+        links: Vec::new(),
         fields: fields(&nodes, "", &DOCUMENT),
     }];
     let mappings = nodes
@@ -239,11 +241,13 @@ fn read(document: i64, nodes: &[Node], relations: &BTreeMap<i64, String>) -> Opt
             }
             // Every repeated place above it has a table of its own.
             let mut path = Vec::new();
+            let mut links = Vec::new();
             let mut above = Some(place);
             while let Some(place) = above {
                 if let Some(node) = repeated(place) {
                     let table = relations.get(&node.repeat?)?;
                     path.push((table.clone(), node.physical.clone()));
+                    links.push((node.repeat?, node.column_id));
                 }
                 above = place.rsplit_once('/').map(|(above, _)| above);
             }
@@ -252,6 +256,7 @@ fn read(document: i64, nodes: &[Node], relations: &BTreeMap<i64, String>) -> Opt
                 table,
                 relation: relations.get(&table)?.clone(),
                 path,
+                links,
                 fields,
             });
         }
@@ -408,6 +413,7 @@ mod tests {
         assert_eq!(ids(document), [(Field::Title, 10), (Field::Payable, 11)]);
         assert_eq!((vat.kind, vat.table), (Kind::Vat, 3));
         assert_eq!(ids(vat), [(Field::Tax, 31)]);
+        assert_eq!(vat.links, [(3, 30), (2, 20)]);
         assert_eq!((line.kind, line.table), (Kind::Line, 4));
         // The discount of a line is no field of the line itself.
         assert_eq!(ids(line), [(Field::Quantity, 41), (Field::Unit, 42)]);

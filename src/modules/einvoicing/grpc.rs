@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{answers, archive, checklist, local_validation, postman, presets, printed, providers, received, received_list, service, storage};
+use super::{answers, archive, checklist, local_validation, mapping, postman, presets, printed, providers, received, received_list, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::modules::connect_tables::Person;
@@ -630,6 +630,32 @@ impl Einvoicing for EinvoicingService {
         let input = Some(request.get_ref());
         self.authorize_checklist(&request, input, action::READ).await?;
         Ok(Response::new(self.checklist(&request, input, &Default::default()).await?))
+    }
+
+    async fn get_invoice_mapping(
+        &self,
+        request: Request<InvoiceMappingRequest>,
+    ) -> Result<Response<InvoiceMapping>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let person = Person { role: &role, actor, preferences: &preferences };
+        Ok(Response::new(mapping::read(&self.db_pool, &person, input).await?))
+    }
+
+    async fn save_invoice_mapping(
+        &self,
+        request: Request<SaveInvoiceMappingRequest>,
+    ) -> Result<Response<SaveInvoiceMappingResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let input = request.get_ref();
+        let mapping = input.mapping.as_ref().ok_or_else(postman::changed)?;
+        let actor = self.authorize_inbox(&request, &mapping.profile_name, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let person = Person { role: &role, actor, preferences: &preferences };
+        Ok(Response::new(mapping::save(&self.db_pool, &person, mapping, &input.changes).await?))
     }
 
     async fn set_checklist_item_needed(

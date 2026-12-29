@@ -18,6 +18,7 @@ mod checklist;
 mod format;
 pub mod grpc;
 mod local_validation;
+mod mapping;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;

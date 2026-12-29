@@ -1277,6 +1277,23 @@ pub(crate) async fn resolve_accounting_period(
     lookup_accounting_period(tx, schema_id, date).await
 }
 
+pub(crate) async fn year_closed(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+) -> Result<bool, Status> {
+    if !crate::capabilities::for_schema_on(tx, schema).await?.contains("accounting") {
+        return Ok(false);
+    }
+    let year = sqlx::query_scalar::<_, PeriodStatus>(
+        "SELECT status FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+    )
+    .bind(schema)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(period_row_error)?;
+    Ok(year == Some(PeriodStatus::Closed) || load_profile_approval(tx, schema).await?.is_some())
+}
+
 /// A date outside this profile's open year may belong to another profile.
 /// Return its schema (if configured) and whether it is later. No advice is
 /// possible without an annual period. Months only affect journal posting.

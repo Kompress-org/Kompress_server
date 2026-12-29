@@ -8,12 +8,12 @@ mod accounts;
 mod create;
 mod decision;
 mod items;
-mod links;
+pub(super) mod links;
 pub(super) mod state;
-mod tables;
+pub(super) mod tables;
 pub(super) mod telling;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -155,6 +155,19 @@ pub(super) async fn read(
         can_create_missing: CREATES_EVERYTHING && known.as_ref().is_some_and(certain),
         unavailable: checked.unavailable.clone(),
     })
+}
+
+pub(super) async fn example_rows(
+    connection: &mut PgConnection,
+    inbox: i64,
+    year: &str,
+) -> Result<Option<connect_tables::OpenRows>, Status> {
+    let checked = items::read(connection, inbox, year).await?;
+    let Some(source) = checked.source else {
+        return Ok(None);
+    };
+    let unconfirmed = accounts::unconfirmed(connection, inbox).await?;
+    Ok(Some(create::open_rows(&checked, source, None, unconfirmed, None)))
 }
 
 /// Which of these lines are counted in packages, or in anything else than single

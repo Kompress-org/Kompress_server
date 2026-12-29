@@ -10,7 +10,7 @@ use crate::catalog::shared::schema_qualifier::qualified_table_name;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::catalog::shared::table_source::{self, quote};
 
-pub(super) struct LinkColumn {
+pub(in crate::modules::einvoicing) struct LinkColumn {
     pub id: i64,
     pub name: String,
     pub table: i64,
@@ -25,7 +25,7 @@ pub(super) struct LinkColumn {
 /// Every year counts, because whoever may read the inbox sees every year in the
 /// list of profiles. Shared tables never do. A column that only shows the link
 /// of another record is left out, because that record counts itself.
-pub(super) async fn columns(
+pub(in crate::modules::einvoicing) async fn columns(
     connection: &mut PgConnection,
     received: &[Received],
 ) -> Result<Vec<LinkColumn>, Status> {
