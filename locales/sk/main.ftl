@@ -3761,3 +3761,16 @@ server-postman-checksum = Kontrolný súčet faktúry sa nezhoduje
 server-postman-account-mismatch = Účet digitálneho poštára nezodpovedá účastníkovi tohto pripojenia
 server-postman-input-limit = Súbor nie je platný alebo presahuje povolenú veľkosť v službe iPoštár
 server-postman-validation-rejected = Poskytovateľ pri overení zamietol faktúru.
+
+server-dispatch-invalid = Skontrolujte prepojenie zákazky, výdaja a skladových kariet v nastaveniach výdaja.
+server-dispatch-posting = Stav výdaja nastaví program pri výdaji tovaru. Automatický prepočet ho nemôže zrušiť.
+server-dispatch-line = V tabuľke { $table } skontrolujte riadok { $row }. Vyberte skladovú kartu a zadajte množstvo väčšie ako nula.
+server-dispatch-not-ready = Zákazka nie je v stave, v ktorom možno vydať tovar.
+server-dispatch-stale = Zákazka sa zmenila. Otvorte ju znova a pred výdajom skontrolujte položky.
+server-dispatch-empty = Najprv pridajte tovar do zákazky.
+server-dispatch-card = Niektorá skladová karta už nie je aktívna. Skontrolujte karty na položkách zákazky.
+server-dispatch-writer = Skontrolujte fakturačné údaje. Zákazka musí mať práve jeden platný záznam fakturácie. Výdaj sa neuložil.
+server-dispatch-in-use = Túto položku používa výdaj zo skladu. Najprv upravte nastavenia výdaja.
+server-dispatch-reuse = Použiť existujúce nastavenia výdaja zo skladu.
+server-dispatch-conflict = Nastavenia výdaja zo skladu sa líšia.
+server-dispatch-create = Nastaviť výdaj zo skladu.

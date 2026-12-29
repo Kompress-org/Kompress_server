@@ -78,7 +78,7 @@ async fn configuration(
             .map_err(crate::error::internal)?,
     };
     let available = |id: &str| {
-        id != crate::modules::connect_tables::ID
+        !matches!(id, crate::modules::connect_tables::ID | crate::modules::warehouse_dispatch::ID)
             || !matches!(scope, ModuleScope::Profile(name) if name == GLOBAL_SCHEMA_NAME)
     };
     Ok(ModuleConfiguration {

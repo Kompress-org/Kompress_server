@@ -21,7 +21,7 @@ use std::sync::Arc;
 const LEGAL_FORM: &str = " (spol s ?r ?o|s ?r ?o|a ?s|k ?s|v ?o ?s|j ?s ?a|s ?a|s ?e|o ?z|n ?o|gmbh( co kg)?|ag|kg|ohg|ug|kft|bt|zrt|nyrt|rt|sp z ?o ?o|d ?o ?o|ltd|llc|inc|plc|srl|spa|sarl|bv|nv)$";
 
 #[derive(Clone, Debug)]
-pub(super) struct Record {
+pub(in crate::modules) struct Record {
     pub table: i64,
     pub id: i64,
     pub cells: BTreeMap<i64, Cell>,
@@ -36,7 +36,7 @@ impl Record {
     }
 }
 
-pub(super) struct Relation {
+pub(in crate::modules) struct Relation {
     pub source: TableSource,
     pub columns: Vec<TableColumnMapping>,
     display: Vec<String>,
@@ -74,7 +74,7 @@ impl Relation {
 // One conjunction of typed column tests. The alternatives of each test
 // are ORed, so even a multi-column match is evaluated in the database.
 #[derive(Default)]
-pub(super) struct Filter {
+pub(in crate::modules) struct Filter {
     pub id: Option<i64>,
     pub ids: Vec<i64>,
     pub tests: Vec<(i64, Vec<Cell>)>,
@@ -215,7 +215,7 @@ struct QueryKey {
     loose: bool,
 }
 
-pub(super) struct Store<'a> {
+pub(in crate::modules) struct Store<'a> {
     pub db: &'a mut PgConnection,
     pub role: &'a str,
     pub today: jiff::civil::Date,

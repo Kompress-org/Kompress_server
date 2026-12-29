@@ -29,6 +29,7 @@ use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::connect_tables::ConnectTablesCapability;
+use crate::modules::warehouse_dispatch::WarehouseDispatchCapability;
 use crate::modules::xml::XmlCapability;
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,7 @@ pub(crate) enum Module {
     CarryAccounts(CarryAccountsCapability),
     LegalArchive(LegalArchiveCapability),
     ConnectTables(ConnectTablesCapability),
+    WarehouseDispatch(WarehouseDispatchCapability),
     Xml(XmlCapability),
     Einvoicing(EinvoicingCapability),
     Eshop(EshopCapability),
@@ -93,6 +95,9 @@ impl Module {
             Self::ConnectTables(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
+            Self::WarehouseDispatch(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
             Self::Xml(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
@@ -138,6 +143,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::guards_closed_periods(module),
             Self::LegalArchive(module) => Capability::guards_closed_periods(module),
             Self::ConnectTables(module) => Capability::guards_closed_periods(module),
+            Self::WarehouseDispatch(module) => Capability::guards_closed_periods(module),
             Self::Xml(module) => Capability::guards_closed_periods(module),
             Self::Einvoicing(module) => Capability::guards_closed_periods(module),
             Self::Eshop(module) => Capability::guards_closed_periods(module),
@@ -170,6 +176,7 @@ impl Module {
             Self::CarryAccounts(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::LegalArchive(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::ConnectTables(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::WarehouseDispatch(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::Xml(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::Einvoicing(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::Eshop(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
@@ -197,6 +204,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::supports_inventory_accounting(module),
             Self::LegalArchive(module) => Capability::supports_inventory_accounting(module),
             Self::ConnectTables(module) => Capability::supports_inventory_accounting(module),
+            Self::WarehouseDispatch(module) => Capability::supports_inventory_accounting(module),
             Self::Xml(module) => Capability::supports_inventory_accounting(module),
             Self::Einvoicing(module) => Capability::supports_inventory_accounting(module),
             Self::Eshop(module) => Capability::supports_inventory_accounting(module),
@@ -246,6 +254,9 @@ impl Module {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::ConnectTables(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::WarehouseDispatch(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::Xml(module) => {
@@ -317,6 +328,9 @@ impl Module {
             Self::ConnectTables(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
+            Self::WarehouseDispatch(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
             Self::Xml(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
@@ -386,6 +400,9 @@ impl Module {
             Self::ConnectTables(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
+            Self::WarehouseDispatch(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
             Self::Xml(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
@@ -433,6 +450,7 @@ impl Module {
             Self::CarryAccounts(module) => module.exclusive_roles(),
             Self::LegalArchive(module) => module.exclusive_roles(),
             Self::ConnectTables(module) => module.exclusive_roles(),
+            Self::WarehouseDispatch(module) => module.exclusive_roles(),
             Self::Xml(module) => module.exclusive_roles(),
             Self::Einvoicing(module) => module.exclusive_roles(),
             Self::Eshop(module) => module.exclusive_roles(),
@@ -458,6 +476,7 @@ impl Module {
             Self::CarryAccounts(module) => module.table_group(),
             Self::LegalArchive(module) => module.table_group(),
             Self::ConnectTables(module) => module.table_group(),
+            Self::WarehouseDispatch(module) => module.table_group(),
             Self::Xml(module) => module.table_group(),
             Self::Einvoicing(module) => module.table_group(),
             Self::Eshop(module) => module.table_group(),
@@ -483,6 +502,7 @@ impl Module {
             Self::CarryAccounts(module) => module.exposed_data(),
             Self::LegalArchive(module) => module.exposed_data(),
             Self::ConnectTables(module) => module.exposed_data(),
+            Self::WarehouseDispatch(module) => module.exposed_data(),
             Self::Xml(module) => module.exposed_data(),
             Self::Einvoicing(module) => module.exposed_data(),
             Self::Eshop(module) => module.exposed_data(),
@@ -508,6 +528,7 @@ impl Module {
             Self::CarryAccounts(module) => module.required_modules(),
             Self::LegalArchive(module) => module.required_modules(),
             Self::ConnectTables(module) => module.required_modules(),
+            Self::WarehouseDispatch(module) => module.required_modules(),
             Self::Xml(module) => module.required_modules(),
             Self::Einvoicing(module) => module.required_modules(),
             Self::Eshop(module) => module.required_modules(),
@@ -533,6 +554,7 @@ impl Module {
             Self::CarryAccounts(module) => module.requested_data(),
             Self::LegalArchive(module) => module.requested_data(),
             Self::ConnectTables(module) => module.requested_data(),
+            Self::WarehouseDispatch(module) => module.requested_data(),
             Self::Xml(module) => module.requested_data(),
             Self::Einvoicing(module) => module.requested_data(),
             Self::Eshop(module) => module.requested_data(),
@@ -558,6 +580,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::tables(module),
             Self::LegalArchive(module) => Capability::tables(module),
             Self::ConnectTables(module) => Capability::tables(module),
+            Self::WarehouseDispatch(module) => Capability::tables(module),
             Self::Xml(module) => Capability::tables(module),
             Self::Einvoicing(module) => Capability::tables(module),
             Self::Eshop(module) => Capability::tables(module),
@@ -585,6 +608,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::global_tables(module),
             Self::LegalArchive(module) => Capability::global_tables(module),
             Self::ConnectTables(module) => Capability::global_tables(module),
+            Self::WarehouseDispatch(module) => Capability::global_tables(module),
             Self::Xml(module) => Capability::global_tables(module),
             Self::Einvoicing(module) => Capability::global_tables(module),
             Self::Eshop(module) => Capability::global_tables(module),
@@ -655,6 +679,7 @@ impl Module {
             Self::CarryAccounts(_) => None,
             Self::LegalArchive(_) => None,
             Self::ConnectTables(_) => None,
+            Self::WarehouseDispatch(_) => None,
             Self::Xml(_) => None,
             Self::Einvoicing(_) => None,
             Self::Eshop(_) => None,
@@ -685,6 +710,7 @@ impl Module {
             | Self::Pricing(_)
             | Self::Einvoicing(_)
             | Self::ConnectTables(_)
+            | Self::WarehouseDispatch(_)
             | Self::Xml(_)
             | Self::LegalArchive(_)
             | Self::PostingTemplates(_)
@@ -705,6 +731,7 @@ impl Module {
             Self::CarryAccounts(_) => None,
             Self::LegalArchive(_) => None,
             Self::ConnectTables(_) => None,
+            Self::WarehouseDispatch(_) => None,
             Self::Xml(_) => None,
             Self::Einvoicing(_) => None,
             Self::Eshop(_) => None,
@@ -730,6 +757,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::id(module),
             Self::LegalArchive(module) => Capability::id(module),
             Self::ConnectTables(module) => Capability::id(module),
+            Self::WarehouseDispatch(module) => Capability::id(module),
             Self::Xml(module) => Capability::id(module),
             Self::Einvoicing(module) => Capability::id(module),
             Self::Eshop(module) => Capability::id(module),
@@ -755,6 +783,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::migrations(module),
             Self::LegalArchive(module) => Capability::migrations(module),
             Self::ConnectTables(module) => Capability::migrations(module),
+            Self::WarehouseDispatch(module) => Capability::migrations(module),
             Self::Xml(module) => Capability::migrations(module),
             Self::Einvoicing(module) => Capability::migrations(module),
             Self::Eshop(module) => Capability::migrations(module),
@@ -780,6 +809,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::profile_migrations(module),
             Self::LegalArchive(module) => Capability::profile_migrations(module),
             Self::ConnectTables(module) => Capability::profile_migrations(module),
+            Self::WarehouseDispatch(module) => Capability::profile_migrations(module),
             Self::Xml(module) => Capability::profile_migrations(module),
             Self::Einvoicing(module) => Capability::profile_migrations(module),
             Self::Eshop(module) => Capability::profile_migrations(module),
@@ -823,6 +853,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::activate(module, tx, context).await,
             Self::LegalArchive(module) => Capability::activate(module, tx, context).await,
             Self::ConnectTables(module) => Capability::activate(module, tx, context).await,
+            Self::WarehouseDispatch(module) => Capability::activate(module, tx, context).await,
             Self::Xml(module) => Capability::activate(module, tx, context).await,
             Self::Einvoicing(module) => Capability::activate(module, tx, context).await,
             Self::Eshop(module) => Capability::activate(module, tx, context).await,
@@ -853,6 +884,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::enabled(module, tx, context).await,
             Self::LegalArchive(module) => Capability::enabled(module, tx, context).await,
             Self::ConnectTables(module) => Capability::enabled(module, tx, context).await,
+            Self::WarehouseDispatch(module) => Capability::enabled(module, tx, context).await,
             Self::Xml(module) => Capability::enabled(module, tx, context).await,
             Self::Einvoicing(module) => Capability::enabled(module, tx, context).await,
             Self::Eshop(module) => Capability::enabled(module, tx, context).await,
@@ -900,6 +932,7 @@ impl Module {
                 Capability::validate_deactivation(module, tx, context).await
             }
             Self::ConnectTables(module) => Capability::validate_deactivation(module, tx, context).await,
+            Self::WarehouseDispatch(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::Xml(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::Einvoicing(module) => {
                 Capability::validate_deactivation(module, tx, context).await
@@ -941,6 +974,7 @@ impl Module {
             Self::CarryAccounts(_) => None,
             Self::LegalArchive(_) => None,
             Self::ConnectTables(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::ConnectTables),
+            Self::WarehouseDispatch(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::WarehouseDispatch),
             Self::Xml(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Xml),
             Self::Einvoicing(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::Einvoicing)
@@ -974,6 +1008,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::column_roles(module),
             Self::LegalArchive(module) => Capability::column_roles(module),
             Self::ConnectTables(module) => Capability::column_roles(module),
+            Self::WarehouseDispatch(module) => Capability::column_roles(module),
             Self::Xml(module) => Capability::column_roles(module),
             Self::Einvoicing(module) => Capability::column_roles(module),
             Self::Eshop(module) => Capability::column_roles(module),
@@ -1017,6 +1052,7 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::ConnectTables(module) => Capability::allows_system_column_alias(module, canonical_alias),
+            Self::WarehouseDispatch(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Xml(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Einvoicing(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
@@ -1081,6 +1117,9 @@ impl Module {
             Self::ConnectTables(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::WarehouseDispatch(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
             Self::Xml(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
@@ -1126,6 +1165,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::operations(module),
             Self::LegalArchive(module) => Capability::operations(module),
             Self::ConnectTables(module) => Capability::operations(module),
+            Self::WarehouseDispatch(module) => Capability::operations(module),
             Self::Xml(module) => Capability::operations(module),
             Self::Einvoicing(module) => Capability::operations(module),
             Self::Eshop(module) => Capability::operations(module),
@@ -1151,6 +1191,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::column_types(module),
             Self::LegalArchive(module) => Capability::column_types(module),
             Self::ConnectTables(module) => Capability::column_types(module),
+            Self::WarehouseDispatch(module) => Capability::column_types(module),
             Self::Xml(module) => Capability::column_types(module),
             Self::Einvoicing(module) => Capability::column_types(module),
             Self::Eshop(module) => Capability::column_types(module),
@@ -1176,6 +1217,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::storage_type(module, field_type),
             Self::LegalArchive(module) => Capability::storage_type(module, field_type),
             Self::ConnectTables(module) => Capability::storage_type(module, field_type),
+            Self::WarehouseDispatch(module) => Capability::storage_type(module, field_type),
             Self::Xml(module) => Capability::storage_type(module, field_type),
             Self::Einvoicing(module) => Capability::storage_type(module, field_type),
             Self::Eshop(module) => Capability::storage_type(module, field_type),
@@ -1201,6 +1243,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::validation_type(module, field_type),
             Self::LegalArchive(module) => Capability::validation_type(module, field_type),
             Self::ConnectTables(module) => Capability::validation_type(module, field_type),
+            Self::WarehouseDispatch(module) => Capability::validation_type(module, field_type),
             Self::Xml(module) => Capability::validation_type(module, field_type),
             Self::Einvoicing(module) => Capability::validation_type(module, field_type),
             Self::Eshop(module) => Capability::validation_type(module, field_type),
@@ -1226,6 +1269,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::intrinsic_options(module, field_type),
             Self::LegalArchive(module) => Capability::intrinsic_options(module, field_type),
             Self::ConnectTables(module) => Capability::intrinsic_options(module, field_type),
+            Self::WarehouseDispatch(module) => Capability::intrinsic_options(module, field_type),
             Self::Xml(module) => Capability::intrinsic_options(module, field_type),
             Self::Einvoicing(module) => Capability::intrinsic_options(module, field_type),
             Self::Eshop(module) => Capability::intrinsic_options(module, field_type),
@@ -1253,6 +1297,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::validate_declarations(module, columns),
             Self::LegalArchive(module) => Capability::validate_declarations(module, columns),
             Self::ConnectTables(module) => Capability::validate_declarations(module, columns),
+            Self::WarehouseDispatch(module) => Capability::validate_declarations(module, columns),
             Self::Xml(module) => Capability::validate_declarations(module, columns),
             Self::Einvoicing(module) => Capability::validate_declarations(module, columns),
             Self::Eshop(module) => Capability::validate_declarations(module, columns),
@@ -1284,6 +1329,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::expand_column(module, column, context),
             Self::LegalArchive(module) => Capability::expand_column(module, column, context),
             Self::ConnectTables(module) => Capability::expand_column(module, column, context),
+            Self::WarehouseDispatch(module) => Capability::expand_column(module, column, context),
             Self::Xml(module) => Capability::expand_column(module, column, context),
             Self::Einvoicing(module) => Capability::expand_column(module, column, context),
             Self::Eshop(module) => Capability::expand_column(module, column, context),
@@ -1311,6 +1357,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::indexes(module, context),
             Self::LegalArchive(module) => Capability::indexes(module, context),
             Self::ConnectTables(module) => Capability::indexes(module, context),
+            Self::WarehouseDispatch(module) => Capability::indexes(module, context),
             Self::Xml(module) => Capability::indexes(module, context),
             Self::Einvoicing(module) => Capability::indexes(module, context),
             Self::Eshop(module) => Capability::indexes(module, context),
@@ -1336,6 +1383,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::reserved_tables(module),
             Self::LegalArchive(module) => Capability::reserved_tables(module),
             Self::ConnectTables(module) => Capability::reserved_tables(module),
+            Self::WarehouseDispatch(module) => Capability::reserved_tables(module),
             Self::Xml(module) => Capability::reserved_tables(module),
             Self::Einvoicing(module) => Capability::reserved_tables(module),
             Self::Eshop(module) => Capability::reserved_tables(module),
@@ -1361,6 +1409,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::row_write_tables(module),
             Self::LegalArchive(module) => Capability::row_write_tables(module),
             Self::ConnectTables(module) => Capability::row_write_tables(module),
+            Self::WarehouseDispatch(module) => Capability::row_write_tables(module),
             Self::Xml(module) => Capability::row_write_tables(module),
             Self::Einvoicing(module) => Capability::row_write_tables(module),
             Self::Eshop(module) => Capability::row_write_tables(module),
@@ -1386,6 +1435,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::system_tables(module),
             Self::LegalArchive(module) => Capability::system_tables(module),
             Self::ConnectTables(module) => Capability::system_tables(module),
+            Self::WarehouseDispatch(module) => Capability::system_tables(module),
             Self::Xml(module) => Capability::system_tables(module),
             Self::Einvoicing(module) => Capability::system_tables(module),
             Self::Eshop(module) => Capability::system_tables(module),
@@ -1414,6 +1464,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::column_presentation(module, context),
             Self::LegalArchive(module) => Capability::column_presentation(module, context),
             Self::ConnectTables(module) => Capability::column_presentation(module, context),
+            Self::WarehouseDispatch(module) => Capability::column_presentation(module, context),
             Self::Xml(module) => Capability::column_presentation(module, context),
             Self::Einvoicing(module) => Capability::column_presentation(module, context),
             Self::Eshop(module) => Capability::column_presentation(module, context),
@@ -1461,6 +1512,9 @@ impl Module {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::ConnectTables(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::WarehouseDispatch(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::Xml(module) => {
@@ -1530,6 +1584,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::ConnectTables(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::WarehouseDispatch(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::Xml(module) => {
@@ -1602,6 +1659,9 @@ impl Module {
             Self::ConnectTables(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::WarehouseDispatch(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
             Self::Xml(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
@@ -1647,6 +1707,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::validate_table_rename(module, new_name),
             Self::LegalArchive(module) => Capability::validate_table_rename(module, new_name),
             Self::ConnectTables(module) => Capability::validate_table_rename(module, new_name),
+            Self::WarehouseDispatch(module) => Capability::validate_table_rename(module, new_name),
             Self::Xml(module) => Capability::validate_table_rename(module, new_name),
             Self::Einvoicing(module) => Capability::validate_table_rename(module, new_name),
             Self::Eshop(module) => Capability::validate_table_rename(module, new_name),
@@ -1674,6 +1735,7 @@ impl Module {
             Self::CarryAccounts(module) => module.uses_definition(request),
             Self::LegalArchive(module) => module.uses_definition(request),
             Self::ConnectTables(module) => module.uses_definition(request),
+            Self::WarehouseDispatch(module) => module.uses_definition(request),
             Self::Xml(module) => module.uses_definition(request),
             Self::Einvoicing(module) => module.uses_definition(request),
             Self::Eshop(module) => module.uses_definition(request),
@@ -1721,6 +1783,8 @@ impl Module {
                 .map(|state| ModuleDefinition::LegalArchive(*module, state)),
             Self::ConnectTables(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::ConnectTables(*module, state)),
+            Self::WarehouseDispatch(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::WarehouseDispatch(*module, state)),
             Self::Xml(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::Xml(*module, state)),
             Self::Einvoicing(module) => Capability::prepare_definition(module, request, global)
@@ -1773,6 +1837,7 @@ impl Module {
             }
             Self::LegalArchive(module) => Capability::validate_public_definition(module, request),
             Self::ConnectTables(module) => Capability::validate_public_definition(module, request),
+            Self::WarehouseDispatch(module) => Capability::validate_public_definition(module, request),
             Self::Xml(module) => Capability::validate_public_definition(module, request),
             Self::Einvoicing(module) => Capability::validate_public_definition(module, request),
             Self::Eshop(module) => Capability::validate_public_definition(module, request),
@@ -1804,6 +1869,7 @@ impl Module {
             Self::CarryAccounts(module) => ModuleDefinition::CarryAccounts(*module, None),
             Self::LegalArchive(module) => ModuleDefinition::LegalArchive(*module, None),
             Self::ConnectTables(module) => ModuleDefinition::ConnectTables(*module, None),
+            Self::WarehouseDispatch(module) => ModuleDefinition::WarehouseDispatch(*module, None),
             Self::Xml(module) => ModuleDefinition::Xml(*module, None),
             Self::Einvoicing(module) => ModuleDefinition::Einvoicing(*module, None),
             Self::Eshop(module) => ModuleDefinition::Eshop(*module, None),
@@ -1918,6 +1984,16 @@ impl Module {
                 .await
             }
             Self::ConnectTables(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
+            Self::WarehouseDispatch(module) => {
                 Capability::authorize_structured_search(
                     module,
                     pool,
@@ -2060,6 +2136,7 @@ impl Module {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::ConnectTables(module) => Capability::search_text_column(module, canonical_table_name),
+            Self::WarehouseDispatch(module) => Capability::search_text_column(module, canonical_table_name),
             Self::Xml(module) => Capability::search_text_column(module, canonical_table_name),
             Self::Einvoicing(module) => {
                 Capability::search_text_column(module, canonical_table_name)
@@ -2150,6 +2227,11 @@ impl Module {
                 .await?
                 .into_iter()
                 .map(ModulePublicProjection::ConnectTables)
+                .collect()),
+            Self::WarehouseDispatch(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::WarehouseDispatch)
                 .collect()),
             Self::Xml(module) => Ok(Capability::public_projections(module, pool, context)
                 .await?
@@ -2308,6 +2390,16 @@ impl Module {
             .await?
             .into_iter()
             .map(ModuleIndexProjection::ConnectTables)
+            .collect()),
+            Self::WarehouseDispatch(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::WarehouseDispatch)
             .collect()),
             Self::Xml(module) => Ok(Capability::index_projections(
                 module,
@@ -2490,6 +2582,15 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::WarehouseDispatch(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::WarehouseDispatch)
+                        .collect(),
+                )
+            }
             Self::Xml(module) => {
                 Ok(
                     Capability::value_bindings(module, connection, table_definition_id)
@@ -2614,6 +2715,7 @@ impl Module {
                 Capability::profile_copy(module, tx, phase, context).await
             }
             Self::ConnectTables(module) => Capability::profile_copy(module, tx, phase, context).await,
+            Self::WarehouseDispatch(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Xml(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Einvoicing(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Eshop(module) => Capability::profile_copy(module, tx, phase, context).await,
@@ -2665,6 +2767,7 @@ impl Module {
             Self::CarryAccounts(module) => Capability::bootstrap(module, tx, context).await,
             Self::LegalArchive(module) => Capability::bootstrap(module, tx, context).await,
             Self::ConnectTables(module) => Capability::bootstrap(module, tx, context).await,
+            Self::WarehouseDispatch(module) => Capability::bootstrap(module, tx, context).await,
             Self::Xml(module) => Capability::bootstrap(module, tx, context).await,
             Self::Einvoicing(module) => Capability::bootstrap(module, tx, context).await,
             Self::Eshop(module) => Capability::bootstrap(module, tx, context).await,
@@ -2703,6 +2806,7 @@ impl Module {
             }
             Self::LegalArchive(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::ConnectTables(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::WarehouseDispatch(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Xml(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Einvoicing(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Eshop(module) => Capability::delete_profile(module, tx, schema_id).await,
@@ -2738,6 +2842,7 @@ impl Module {
             Self::CarryAccounts(module) => module.reserved_postings(connection, schema).await,
             Self::LegalArchive(module) => module.reserved_postings(connection, schema).await,
             Self::ConnectTables(module) => module.reserved_postings(connection, schema).await,
+            Self::WarehouseDispatch(module) => module.reserved_postings(connection, schema).await,
             Self::Xml(module) => module.reserved_postings(connection, schema).await,
             Self::Einvoicing(module) => module.reserved_postings(connection, schema).await,
             Self::Eshop(module) => module.reserved_postings(connection, schema).await,
@@ -2767,6 +2872,7 @@ impl Module {
             Self::CarryAccounts(module) => module.column_lock_source(connection, lock).await,
             Self::LegalArchive(module) => module.column_lock_source(connection, lock).await,
             Self::ConnectTables(module) => module.column_lock_source(connection, lock).await,
+            Self::WarehouseDispatch(module) => module.column_lock_source(connection, lock).await,
             Self::Xml(module) => module.column_lock_source(connection, lock).await,
             Self::Einvoicing(module) => module.column_lock_source(connection, lock).await,
             Self::Eshop(module) => module.column_lock_source(connection, lock).await,
@@ -2796,6 +2902,7 @@ impl Module {
             Self::CarryAccounts(module) => module.column_lock_inputs(connection, lock).await,
             Self::LegalArchive(module) => module.column_lock_inputs(connection, lock).await,
             Self::ConnectTables(module) => module.column_lock_inputs(connection, lock).await,
+            Self::WarehouseDispatch(module) => module.column_lock_inputs(connection, lock).await,
             Self::Xml(module) => module.column_lock_inputs(connection, lock).await,
             Self::Einvoicing(module) => module.column_lock_inputs(connection, lock).await,
             Self::Eshop(module) => module.column_lock_inputs(connection, lock).await,
@@ -2825,6 +2932,7 @@ impl Module {
             Self::CarryAccounts(module) => module.review_display_columns(connection, table).await,
             Self::LegalArchive(module) => module.review_display_columns(connection, table).await,
             Self::ConnectTables(module) => module.review_display_columns(connection, table).await,
+            Self::WarehouseDispatch(module) => module.review_display_columns(connection, table).await,
             Self::Xml(module) => module.review_display_columns(connection, table).await,
             Self::Einvoicing(module) => module.review_display_columns(connection, table).await,
             Self::Eshop(module) => module.review_display_columns(connection, table).await,
@@ -2855,6 +2963,7 @@ impl Module {
             Self::CarryAccounts(module) => module.packed_rows(connection, table, ids).await,
             Self::LegalArchive(module) => module.packed_rows(connection, table, ids).await,
             Self::ConnectTables(module) => module.packed_rows(connection, table, ids).await,
+            Self::WarehouseDispatch(module) => module.packed_rows(connection, table, ids).await,
             Self::Xml(module) => module.packed_rows(connection, table, ids).await,
             Self::Einvoicing(module) => module.packed_rows(connection, table, ids).await,
             Self::Eshop(module) => module.packed_rows(connection, table, ids).await,
@@ -2885,6 +2994,7 @@ impl Module {
             Self::CarryAccounts(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::LegalArchive(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::ConnectTables(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::WarehouseDispatch(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::Xml(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::Einvoicing(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::Eshop(module) => module.unchangeable_rows(connection, table, ids).await,
@@ -2916,6 +3026,7 @@ impl Module {
             Self::CarryAccounts(module) => module.record_warnings(connection, role, table, ids).await,
             Self::LegalArchive(module) => module.record_warnings(connection, role, table, ids).await,
             Self::ConnectTables(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::WarehouseDispatch(module) => module.record_warnings(connection, role, table, ids).await,
             Self::Xml(module) => module.record_warnings(connection, role, table, ids).await,
             Self::Einvoicing(module) => module.record_warnings(connection, role, table, ids).await,
             Self::Eshop(module) => module.record_warnings(connection, role, table, ids).await,
@@ -2947,6 +3058,7 @@ impl Module {
             Self::CarryAccounts(module) => module.recheck_warnings(db, role, table, id).await,
             Self::LegalArchive(module) => module.recheck_warnings(db, role, table, id).await,
             Self::ConnectTables(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::WarehouseDispatch(module) => module.recheck_warnings(db, role, table, id).await,
             Self::Xml(module) => module.recheck_warnings(db, role, table, id).await,
             Self::Einvoicing(module) => module.recheck_warnings(db, role, table, id).await,
             Self::Eshop(module) => module.recheck_warnings(db, role, table, id).await,
@@ -2976,6 +3088,7 @@ impl Module {
             Self::CarryAccounts(module) => module.follows_import(connection, table).await,
             Self::LegalArchive(module) => module.follows_import(connection, table).await,
             Self::ConnectTables(module) => module.follows_import(connection, table).await,
+            Self::WarehouseDispatch(module) => module.follows_import(connection, table).await,
             Self::Xml(module) => module.follows_import(connection, table).await,
             Self::Einvoicing(module) => module.follows_import(connection, table).await,
             Self::Eshop(module) => module.follows_import(connection, table).await,
@@ -3005,6 +3118,7 @@ impl Module {
             Self::CarryAccounts(module) => module.record_inputs(connection, columns).await,
             Self::LegalArchive(module) => module.record_inputs(connection, columns).await,
             Self::ConnectTables(module) => module.record_inputs(connection, columns).await,
+            Self::WarehouseDispatch(module) => module.record_inputs(connection, columns).await,
             Self::Xml(module) => module.record_inputs(connection, columns).await,
             Self::Einvoicing(module) => module.record_inputs(connection, columns).await,
             Self::Eshop(module) => module.record_inputs(connection, columns).await,
@@ -3035,6 +3149,7 @@ impl Module {
             Self::CarryAccounts(module) => module.made_rows(connection, table, rows).await,
             Self::LegalArchive(module) => module.made_rows(connection, table, rows).await,
             Self::ConnectTables(module) => module.made_rows(connection, table, rows).await,
+            Self::WarehouseDispatch(module) => module.made_rows(connection, table, rows).await,
             Self::Xml(module) => module.made_rows(connection, table, rows).await,
             Self::Einvoicing(module) => module.made_rows(connection, table, rows).await,
             Self::Eshop(module) => module.made_rows(connection, table, rows).await,
@@ -3060,6 +3175,7 @@ impl Module {
             Self::CarryAccounts(module) => module.issued_tables(connection).await,
             Self::LegalArchive(module) => module.issued_tables(connection).await,
             Self::ConnectTables(module) => module.issued_tables(connection).await,
+            Self::WarehouseDispatch(module) => module.issued_tables(connection).await,
             Self::Xml(module) => module.issued_tables(connection).await,
             Self::Einvoicing(module) => module.issued_tables(connection).await,
             Self::Eshop(module) => module.issued_tables(connection).await,
@@ -3091,6 +3207,7 @@ impl Module {
             Self::CarryAccounts(module) => module.record_event(tx, table, row, event).await,
             Self::LegalArchive(module) => module.record_event(tx, table, row, event).await,
             Self::ConnectTables(module) => module.record_event(tx, table, row, event).await,
+            Self::WarehouseDispatch(module) => module.record_event(tx, table, row, event).await,
             Self::Xml(module) => module.record_event(tx, table, row, event).await,
             Self::Einvoicing(module) => module.record_event(tx, table, row, event).await,
             Self::Eshop(module) => module.record_event(tx, table, row, event).await,
@@ -3133,6 +3250,7 @@ impl Module {
             }
             Self::LegalArchive(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::ConnectTables(module) => Capability::held_rows(module, tx, table, ids).await,
+            Self::WarehouseDispatch(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::Xml(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::Einvoicing(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::Eshop(module) => Capability::held_rows(module, tx, table, ids).await,
@@ -3208,6 +3326,11 @@ impl Module {
                 Capability::row_input(module, connection, &mut input).await
             }
             Self::ConnectTables(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, connection, &mut input).await
+            }
+            Self::WarehouseDispatch(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, connection, &mut input).await
@@ -3361,6 +3484,13 @@ impl Module {
                 Capability::row(module, tx, phase, &context)
                     .await
                     .map(|output| output.map(|output| ModuleWriteOutput::ConnectTables(*module, output)))
+            }
+            Self::WarehouseDispatch(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| output.map(|output| ModuleWriteOutput::WarehouseDispatch(*module, output)))
             }
             Self::Xml(module) => {
                 let options = None;
@@ -3530,6 +3660,13 @@ impl Module {
                     .await
                     .map(|state| ModuleWriteState::ConnectTables(*module, state))
             }
+            Self::WarehouseDispatch(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
+                    .map(|state| ModuleWriteState::WarehouseDispatch(*module, state))
+            }
             Self::Xml(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
@@ -3639,6 +3776,7 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::ConnectTables(module) => Capability::execute(module, tx, context, operation, input).await,
+            Self::WarehouseDispatch(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Xml(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Einvoicing(module) => {
                 Capability::execute(module, tx, context, operation, input).await

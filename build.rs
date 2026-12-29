@@ -24,6 +24,7 @@ const MODULE_MIGRATION_ORDER: &[&str] = &[
     "carry_accounts",
     "carry_manual",
     "connect_tables",
+    "warehouse_dispatch",
     "xml",
     "einvoicing",
 ];

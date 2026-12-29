@@ -26,6 +26,7 @@ use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::connect_tables::ConnectTablesCapability;
+use crate::modules::warehouse_dispatch::WarehouseDispatchCapability;
 use crate::modules::xml::XmlCapability;
 
 use std::sync::Arc;
@@ -98,6 +99,10 @@ pub(crate) enum ModuleDefinition {
         ConnectTablesCapability,
         Option<<ConnectTablesCapability as Capability>::DefinitionState>,
     ),
+    WarehouseDispatch(
+        WarehouseDispatchCapability,
+        Option<<WarehouseDispatchCapability as Capability>::DefinitionState>,
+    ),
     Xml(
         XmlCapability,
         Option<<XmlCapability as Capability>::DefinitionState>,
@@ -153,6 +158,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::ConnectTables(_, _) => formatter.write_str("ConnectTables"),
+            Self::WarehouseDispatch(_, _) => formatter.write_str("WarehouseDispatch"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
@@ -207,6 +213,10 @@ pub(crate) enum ModuleWriteState {
     ConnectTables(
         ConnectTablesCapability,
         Option<<ConnectTablesCapability as Capability>::WriteState>,
+    ),
+    WarehouseDispatch(
+        WarehouseDispatchCapability,
+        Option<<WarehouseDispatchCapability as Capability>::WriteState>,
     ),
     Xml(
         XmlCapability,
@@ -263,6 +273,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::ConnectTables(_, _) => formatter.write_str("ConnectTables"),
+            Self::WarehouseDispatch(_, _) => formatter.write_str("WarehouseDispatch"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
@@ -312,6 +323,7 @@ pub(crate) enum ModuleWriteOutput {
         <LegalArchiveCapability as Capability>::WriteOutput,
     ),
     ConnectTables(ConnectTablesCapability, <ConnectTablesCapability as Capability>::WriteOutput),
+    WarehouseDispatch(WarehouseDispatchCapability, <WarehouseDispatchCapability as Capability>::WriteOutput),
     Xml(XmlCapability, <XmlCapability as Capability>::WriteOutput),
     Einvoicing(
         EinvoicingCapability,
@@ -364,6 +376,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::ConnectTables(_, _) => formatter.write_str("ConnectTables"),
+            Self::WarehouseDispatch(_, _) => formatter.write_str("WarehouseDispatch"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
@@ -391,6 +404,7 @@ impl ModuleDefinition {
             Self::CarryAccounts(module, _) => module.id(),
             Self::LegalArchive(module, _) => module.id(),
             Self::ConnectTables(module, _) => module.id(),
+            Self::WarehouseDispatch(module, _) => module.id(),
             Self::Xml(module, _) => module.id(),
             Self::Einvoicing(module, _) => module.id(),
             Self::Eshop(module, _) => module.id(),
@@ -434,6 +448,9 @@ impl ModuleDefinition {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::ConnectTables(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::WarehouseDispatch(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::Xml(module, state) => {
@@ -499,6 +516,7 @@ impl ModuleDefinition {
                 Capability::column_policy(module, column, state.as_ref())
             }
             Self::ConnectTables(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::WarehouseDispatch(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Xml(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Einvoicing(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
@@ -562,6 +580,9 @@ impl ModuleDefinition {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
             Self::ConnectTables(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::WarehouseDispatch(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
             Self::Xml(module, state) => {
@@ -629,6 +650,7 @@ impl ModuleWriteState {
                 Capability::storage_error(module, error, state.as_ref())
             }
             Self::ConnectTables(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::WarehouseDispatch(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Xml(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Einvoicing(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
@@ -688,6 +710,7 @@ impl ModuleWriteOutput {
                 Capability::decorate_response(module, state, response)
             }
             Self::ConnectTables(module, state) => Capability::decorate_response(module, state, response),
+            Self::WarehouseDispatch(module, state) => Capability::decorate_response(module, state, response),
             Self::Xml(module, state) => Capability::decorate_response(module, state, response),
             Self::Einvoicing(module, state) => {
                 Capability::decorate_response(module, state, response)

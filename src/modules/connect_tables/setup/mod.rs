@@ -45,6 +45,29 @@ pub(super) fn group_inputs(source: &api::Table, group: &api::Group) -> Result<Ve
     Ok(inputs)
 }
 
+/// Resolve an embedded transfer and the other columns its owner uses together.
+/// No review configuration or automatic connection is installed.
+pub(in crate::modules) async fn resolve_transfer(
+    db: &mut PgConnection,
+    schema: i64,
+    def: &mut api::Connection,
+    extra: &mut [&mut api::Column],
+) -> Result<std::collections::HashMap<i64, crate::catalog::repo::columns::StoredColumn>, Status> {
+    let catalog = Catalog::resolve_columns(db, schema, def, Mode::Existing, extra).await?;
+    validate::check(def, &catalog)?;
+    Ok(catalog.columns)
+}
+
+pub(in crate::modules) fn visit_transfer(
+    def: &mut api::Connection,
+    mut visit: impl FnMut(&mut api::Table, Option<&mut i64>) -> Result<(), Status>,
+) -> Result<(), Status> {
+    references::visit(def, &mut |reference, _| match reference {
+        references::Reference::Table(table) => visit(table, None),
+        references::Reference::Column(c) => visit(c.table.as_mut().ok_or_else(invalid)?, Some(&mut c.id)),
+    })
+}
+
 fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-connect-invalid")
 }

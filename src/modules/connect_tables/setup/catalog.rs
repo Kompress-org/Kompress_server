@@ -42,17 +42,32 @@ impl Catalog {
         def: &mut api::Connection,
         mode: Mode,
     ) -> Result<Self, Status> {
+        Self::resolve_columns(connection, schema, def, mode, &mut []).await
+    }
+
+    pub async fn resolve_columns(
+        connection: &mut PgConnection,
+        schema: i64,
+        def: &mut api::Connection,
+        mode: Mode,
+        extra: &mut [&mut api::Column],
+    ) -> Result<Self, Status> {
         let mut ids = Vec::new();
         let mut names = Vec::new();
-        references::visit(def, &mut |mut reference, _| {
-            let t = reference.table()?;
+        let mut collect = |t: &api::Table| {
             if t.id == 0 {
                 names.push(canonical_table_name(&t.name));
             } else {
                 ids.push(t.id);
             }
+        };
+        references::visit(def, &mut |mut reference, _| {
+            collect(reference.table()?);
             Ok(())
         })?;
+        for c in extra.iter() {
+            collect(c.table.as_ref().ok_or_else(invalid)?);
+        }
         let mut catalog = Self::default();
         let tables: Vec<(i64, String, bool)> = sqlx::query_as(
             "SELECT id, table_name, is_global FROM active_table_definitions
@@ -100,6 +115,9 @@ impl Catalog {
         references::visit(def, &mut |reference, role| {
             catalog.bind(reference, role, mode)
         })?;
+        for c in extra {
+            catalog.bind(Reference::Column(c), Role::Existing, mode)?;
+        }
         let mut targets = HashSet::new();
         for target in def.groups.iter().flat_map(|group| &group.targets) {
             if let Some(table) = &target.table {

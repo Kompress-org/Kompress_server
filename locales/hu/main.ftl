@@ -3761,3 +3761,16 @@ server-postman-checksum = A számla ellenőrző összege nem egyezik
 server-postman-account-mismatch = A digitális postás fiókja nem egyezik a kapcsolat résztvevőjével
 server-postman-input-limit = A fájl érvénytelen, vagy meghaladja az iPoštár által engedélyezett méretet
 server-postman-validation-rejected = A szolgáltató az ellenőrzés során elutasította a számlát.
+
+server-dispatch-invalid = Ellenőrizze a rendelés, a kiadás és a készletkartonok kapcsolatát a kiadás beállításaiban.
+server-dispatch-posting = A program az áru kiadásakor állítja be a kiadás állapotát. Az automatikus újraszámítás ezt nem vonhatja vissza.
+server-dispatch-line = Ellenőrizze a(z) { $table } tábla következő sorát: { $row }. Válasszon készletkartont és adjon meg nullánál nagyobb mennyiséget.
+server-dispatch-not-ready = A rendelés jelenlegi állapotában nem lehet kiadni az árut.
+server-dispatch-stale = A rendelés megváltozott. Nyissa meg újra, és a kiadás előtt ellenőrizze a tételeket.
+server-dispatch-empty = Előbb adjon hozzá árut a rendeléshez.
+server-dispatch-card = Egy készletkarton már nem aktív. Ellenőrizze a rendelési tételek készletkartonjait.
+server-dispatch-writer = Ellenőrizze a számlázási adatokat. A rendeléshez pontosan egy érvényes számlázási rekord szükséges. A kiadást nem mentettük.
+server-dispatch-in-use = A raktári kiadás használja ezt az elemet. Előbb módosítsa a kiadás beállításait.
+server-dispatch-reuse = A meglévő raktári kiadási beállítások használata.
+server-dispatch-conflict = A raktári kiadás beállításai eltérnek.
+server-dispatch-create = A raktári kiadás beállítása.

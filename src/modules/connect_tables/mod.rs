@@ -11,6 +11,8 @@ pub(crate) use review::{
     look,
 };
 pub(crate) use setup::SetupService;
+pub(in crate::modules) use review::transfer;
+pub(in crate::modules) use setup::blueprint::omit_defaults;
 
 pub(crate) const ID: &str = "connect_tables";
 

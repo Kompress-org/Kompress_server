@@ -10,6 +10,7 @@ mod repeats;
 mod select;
 mod sources;
 mod taken;
+pub(in crate::modules) mod transfer;
 mod write;
 
 pub(super) use made::made_rows;

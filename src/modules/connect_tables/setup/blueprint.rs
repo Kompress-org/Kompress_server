@@ -38,7 +38,7 @@ fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
     Ok(def)
 }
 
-fn omit_defaults(value: &mut Value) {
+pub(in crate::modules) fn omit_defaults(value: &mut Value) {
     match value {
         Value::Array(values) => values.iter_mut().for_each(omit_defaults),
         Value::Object(object) => {

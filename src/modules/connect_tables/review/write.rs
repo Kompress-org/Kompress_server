@@ -195,7 +195,7 @@ impl Plan {
     }
 }
 
-pub(super) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -> Result<Option<i64>> {
+pub(in crate::modules) async fn revision(db: &mut sqlx::PgConnection, table: i64, id: i64) -> Result<Option<i64>> {
     revision_with(db, table, id, None).await
 }
 

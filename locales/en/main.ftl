@@ -3761,3 +3761,16 @@ server-postman-checksum = Invoice checksum mismatch
 server-postman-account-mismatch = The provider account does not match the channel participant
 server-postman-input-limit = Invalid XML input or size exceeds iPoštár limit
 server-postman-validation-rejected = The provider rejected the invoice during validation.
+
+server-dispatch-invalid = Check how the order, issue and stock cards are linked in the dispatch settings.
+server-dispatch-posting = The program sets the dispatch status when goods are issued. Automatic recalculation cannot undo it.
+server-dispatch-line = Check row { $row } in { $table }. Choose a stock card and enter a quantity greater than zero.
+server-dispatch-not-ready = The order’s current state does not allow dispatch.
+server-dispatch-stale = The order has changed. Reopen it and check the lines before dispatching.
+server-dispatch-empty = Add goods to the order first.
+server-dispatch-card = A stock card is no longer active. Check the stock cards on the order lines.
+server-dispatch-writer = Check the billing details. The order needs exactly one valid billing record. The dispatch was not saved.
+server-dispatch-in-use = Warehouse dispatch uses this item. Change the dispatch settings first.
+server-dispatch-reuse = Use existing warehouse dispatch settings.
+server-dispatch-conflict = The warehouse dispatch settings differ.
+server-dispatch-create = Set up warehouse dispatch.

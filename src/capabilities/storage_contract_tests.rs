@@ -184,6 +184,7 @@ module_storage_contract_tests!(
     carry_basic,
     carry_exact,
     connect_tables,
+    warehouse_dispatch,
     xml,
     einvoicing,
     legal_archive
@@ -210,6 +211,7 @@ module_storage_contract_tests!(
     carry_basic,
     carry_exact,
     connect_tables,
+    warehouse_dispatch,
     xml,
     einvoicing,
     legal_archive

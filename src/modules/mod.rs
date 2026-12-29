@@ -17,6 +17,7 @@ pub mod legal_archive;
 pub mod posting_templates;
 pub mod pricing;
 pub mod single_entry_accounting;
+pub mod warehouse_dispatch;
 pub mod xml;
 
 pub mod sales;

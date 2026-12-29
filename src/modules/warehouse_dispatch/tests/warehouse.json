@@ -1,0 +1,92 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "warehouse",
+  "modules": ["connect_tables", "warehouse_dispatch"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [{
+      "name": "Order dates", "source": {"name": "orders"}, "follow": true,
+      "groups": [{"key": "dates", "main": "entry", "targets": [{
+        "key": "entry", "table": {"name": "billing"}, "can_create": true,
+        "pairs": [
+          {"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}},
+          {"column": {"name": "Day"}, "value": {"kind": {"Ask": {"key": "day", "label": "Day", "initial": {"kind": {"Today": {}}}}}}},
+          {"column": {"name": "Delivery"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Delivery"}}}, "lock_empty": true}
+        ]
+      }]}]
+    }],
+    "warehouse_dispatch": {
+      "ready_state": "k", "issued_state": "os",
+      "state": {"table": {"name": "orders"}, "name": "State"},
+      "posting": {"table": {"name": "billing"}, "name": "State"},
+      "posting_order": {"table": {"name": "billing"}, "name": "Order"},
+      "issue_order": {"table": {"name": "issues"}, "name": "Order"},
+      "issue_card": {"table": {"name": "issues"}, "name": "Card"},
+      "issue_quantity": {"table": {"name": "issues"}, "name": "Quantity"},
+      "card_stock": {"table": {"name": "cards"}, "name": "Stock"},
+      "card_number": {"table": {"name": "cards"}, "name": "Number"},
+      "card_product": {"table": {"name": "cards"}, "name": "Product"},
+      "transfer": {
+        "name": "Dispatch", "source": {"name": "orders"},
+        "groups": [{"key": "lines", "main": "issue", "each": {"table": {"name": "goods"}, "name": "Order"}, "targets": [{
+          "key": "issue", "table": {"name": "issues"}, "can_create": true,
+          "pairs": [
+            {"column": {"name": "Day"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Delivery"}}}},
+            {"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Issue number"}}}},
+            {"column": {"name": "Order"}, "value": {"kind": {"SourceRecord": {}}}},
+            {"column": {"name": "Card"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Card"}}}},
+            {"column": {"name": "Quantity"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Quantity"}}}},
+            {"column": {"name": "Batch"}, "value": {"kind": {"Source": {"table": {"name": "goods"}, "name": "Batch"}}}}
+          ]
+        }]}]
+      }
+    }
+  },
+  "tables": [
+    {"name": "orders", "columns": [
+      {"name": "Number", "field_type": "text", "required": true},
+      {"name": "Issue number", "field_type": "text"},
+      {"name": "Delivery", "field_type": "date"},
+      {"name": "State", "field_type": "enum_ledger(e, k, os, s, fs!, fv!)"}
+    ], "scripts": [
+      {"column": "Issue number", "script": "(string-append \"V\" (steel_get_column \"Number\"))"}
+    ]},
+    {"name": "billing", "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true, "unique": true},
+      {"name": "Day", "field_type": "date", "required": true},
+      {"name": "Delivery", "field_type": "date"},
+      {"name": "State", "field_type": "text", "ledger_postings": [{"link_column": "Order", "target_column": "State", "date_column": "Day"}]}
+    ], "scripts": [
+      {"column": "State", "enforcement": "overridable", "script": "(if (has-var? \"Delivery\") \"k\" \"e\")"}
+    ]},
+    {"name": "products", "columns": [{"name": "Name", "field_type": "text"}]},
+    {"name": "cards", "lifecycle_policy": {"nonnegative_ledger_columns": ["Stock"]}, "columns": [
+      {"name": "Number", "field_type": "text"},
+      {"name": "Item", "field_type": "link(products)"},
+      {"name": "Product", "linked_value": {"link_column": "Item", "source_column": "Name"}},
+      {"name": "Batch", "field_type": "text"},
+      {"name": "Stock", "field_type": "numeric", "quantity_ledger": true}
+    ]},
+    {"name": "receipts", "columns": [
+      {"name": "Card", "field_type": "link(cards)"},
+      {"name": "Quantity", "field_type": "numeric", "ledger_postings": [{"link_column": "Card", "target_column": "Stock"}]}
+    ]},
+    {"name": "goods", "root_table": "orders", "lifecycle_policy": {"owner_link_column": "Order"}, "columns": [
+      {"name": "Order", "field_type": "link(orders)", "required": true},
+      {"name": "Card", "field_type": "link(cards)", "required": true},
+      {"name": "Batch", "field_type": "text"},
+      {"name": "Quantity", "field_type": "numeric"}
+    ]},
+    {"name": "issues", "columns": [
+      {"name": "Order", "field_type": "link(orders)"},
+      {"name": "Day", "field_type": "date"},
+      {"name": "Number", "field_type": "text"},
+      {"name": "Card", "field_type": "link(cards)", "link_mode": "Copied"},
+      {"name": "Batch", "linked_value": {"link_column": "Card", "source_column": "Batch", "mode": "Copied", "overridable": true}},
+      {"name": "Quantity", "field_type": "numeric", "ledger_postings": [{"link_column": "Card", "target_column": "Stock", "direction": "subtract"}]}
+    ]}
+  ]
+}
