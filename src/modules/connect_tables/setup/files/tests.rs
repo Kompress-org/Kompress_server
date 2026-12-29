@@ -111,6 +111,38 @@ async fn connection_files_require_management_and_explicit_replacement(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
+async fn connection_files_preserve_links_added_after_review(pool: PgPool) {
+    let (db, _) = database::setup(&pool, &[ID]).await;
+    database::create_table(&db, "documents", &[("Number", "text")]).await;
+    database::create_table(&db, "entries", &[("Reference", "text"), ("Document", "link(documents)")]).await;
+    let mut linked = rule("Linked");
+    linked["groups"][0]["link_back"] = json!({"name": "Document"});
+    let initial = source(vec![linked]);
+    crate::modules::connect_tables::setup::tests::import_connections(&db, PROFILE, initial.json, 1).await;
+
+    let change = source(vec![rule("New"), rule("Linked")]);
+    let mut tx = db.begin().await.unwrap();
+    let preview = plan(&mut tx, &change).await.unwrap();
+    assert_eq!(preview.items[1].action(), Action::Replace);
+    tx.commit().await.unwrap();
+
+    let id = database::insert(&db, "documents", &[("Number", "A")]).await;
+    database::insert(&db, "entries", &[("Reference", "A"), ("Document", &id.to_string())]).await;
+    let mut tx = db.begin().await.unwrap();
+    let blocked = plan(&mut tx, &change).await.unwrap();
+    assert_eq!(blocked.items[1].action(), Action::Invalid);
+    let result = apply(&mut tx, &api::ApplyConnectionsImportRequest {
+        source: Some(change), digest: preview.digest,
+        create: vec!["New".into()], replace: vec!["Linked".into()],
+    }).await.unwrap_err();
+    assert_eq!(result.code(), Code::FailedPrecondition);
+    let schema = enabled(&mut tx, PROFILE).await.unwrap();
+    let saved = storage::read(&mut tx, schema, None).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].groups[0].link_back.is_some());
+}
+
+#[sqlx::test(migrations = false)]
 async fn connection_files_validate_names_and_references_before_writing(pool: PgPool) {
     let (db, _) = database::setup(&pool, &[ID]).await;
     database::create_table(&db, "documents", &[("Number", "text")]).await;

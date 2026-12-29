@@ -47,12 +47,23 @@ pub(in crate::modules::connect_tables) async fn import_connections(
     for item in &plan.items {
         assert_eq!(item.action, api::ConnectionImportAction::Create as i32, "{item:?}");
     }
+    let names: Vec<_> = plan.items.into_iter().map(|item| item.name).collect();
     files::apply(&mut tx, &api::ApplyConnectionsImportRequest {
         source: Some(source),
         digest: plan.digest,
-        create: plan.items.into_iter().map(|item| item.name).collect(),
+        create: names.clone(),
         replace: Vec::new(),
     }).await.unwrap();
+    let file = files::export(&mut tx, &api::ExportConnectionsRequest {
+        profile: profile.into(), names,
+    }).await.unwrap();
+    let again = files::plan(&mut tx, &api::ConnectionsImportRequest {
+        profile: profile.into(), json: file.json,
+    }).await.unwrap();
+    assert_eq!(again.items.len(), expected);
+    for item in again.items {
+        assert_eq!(item.action(), api::ConnectionImportAction::Unchanged, "{item:?}");
+    }
     tx.commit().await.unwrap();
 }
 
