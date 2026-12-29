@@ -466,7 +466,7 @@ pub(in crate::modules::connect_tables) async fn lock_inputs(
                 continue;
             };
             if group.each_of.is_none() {
-                document.load_path(&mut store, &root, row_path(group), true, None).await?;
+                document.load_path(&mut store, &root, row_path(group), true, &BTreeSet::new()).await?;
             } else if document.load_linked(&mut store, &root, group).await.is_err() {
                 continue;
             }
@@ -501,7 +501,7 @@ async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connect
     .bind(connection).bind(table).bind(row)
     .fetch_optional(db).await.map_err(database)?;
     if let Some(owner) = owner
-        && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
+        && !FOLLOWING.try_with(|path| path.connections.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
     {
         return Err(change_source(need(&def.source)?));
     }
@@ -623,17 +623,51 @@ fn event_paths(def: &api::Connection, table: i64) -> Result<Vec<EventPath<'_>>> 
     Ok(paths)
 }
 
-// A child can also receive the final posting. Only its lookup inputs start a refresh.
+// Whether the lookup can take its value from this row. Only filters with a fixed value
+// are compared here. The refresh itself answers all the others.
+fn counted(child: &api::Child, relation: &Relation, read: impl Fn(&api::Column) -> Result<Cell>) -> Result<bool> {
+    if read(need(&child.column)?)?.is_empty() {
+        return Ok(false);
+    }
+    let mut counted = child.find.is_empty();
+    for test in &child.find {
+        let mut fits = true;
+        for pair in &test.pairs {
+            let column = need(&pair.column)?;
+            let expr = need(&pair.value)?;
+            if let Kind::Fixed(value) = need(&expr.kind)? && expr.only_when.is_empty() {
+                let mapping = relation.column(column.id)?;
+                fits &= fit(input(value, Some(mapping))?, mapping)?.same_value(&read(column)?);
+            }
+        }
+        counted |= fits;
+    }
+    Ok(counted)
+}
+
+// A child can also receive the final posting, and a total is saved before anything is
+// summed up in it. Only a row that the lookup counts now or did before starts a refresh.
 fn child_changed(
     child: &api::Child,
     relation: &Relation,
     current: &Record,
-    previous: &PhysicalRow<Cell>,
+    previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<bool> {
+    let now = counted(child, relation, |column| current.read(column))?;
+    // A new row, or one that is about to go.
+    let Some(previous) = previous else { return Ok(now) };
+    let before = |column: &api::Column| -> Result<Cell> {
+        match previous.get(&relation.column(column.id)?.physical_name) {
+            Some(old) => Ok(old.clone()),
+            None => current.read(column),
+        }
+    };
+    if !now && !counted(child, relation, before)? {
+        return Ok(false);
+    }
     let filters = child.find.iter().flat_map(|test| &test.pairs).filter_map(|pair| pair.column.as_ref());
     for column in child.via.iter().chain(&child.column).chain(filters) {
-        let name = &relation.column(column.id)?.physical_name;
-        if let Some(old) = previous.get(name) && !old.same_value(&current.read(column)?) {
+        if !before(column)?.same_value(&current.read(column)?) {
             return Ok(true);
         }
     }
@@ -676,9 +710,14 @@ pub(in crate::modules::connect_tables) fn record_event(
                ))
              ORDER BY c.id FOR SHARE OF c",
         ).bind(table).bind(changed).fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
+        // Rows that are about to go can still be read. Whatever is refreshed meanwhile leaves them out.
+        let deleting = *mutation == RowMutation::Delete;
+        let mut pending = FOLLOWING.try_with(|path| path.deleting.clone()).unwrap_or_default();
+        if deleting {
+            pending.insert((table, row));
+        }
         for (connection, profile, Json(def)) in definitions {
             let tx = transaction.as_mut();
-            let deleting = (*mutation == RowMutation::Delete).then_some((table, row));
             let mut sources = BTreeSet::new();
             if need(&def.source)?.id == table {
                 sources.insert(row);
@@ -689,9 +728,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 for EventPath { column, through, child } in event_paths(&def, table)? {
                     let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
                     let relation = store.relation(table).await?;
-                    if let (Some(child), Some(old)) = (child, *previous)
-                        && !child_changed(child, &relation, &current, old)?
-                    {
+                    if let Some(child) = child && !child_changed(child, &relation, &current, *previous)? {
                         continue;
                     }
                     let name = &relation.column(column.id)?.physical_name;
@@ -708,7 +745,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 store.into_relations()
             };
             if sources.is_empty() {
-                if deleting.is_some() {
+                if deleting {
                     guard_review(tx, connection, &def, table, row).await?;
                 } else if matches!(origin, SaveOrigin::Direct) {
                     guard_added(tx, connection, &def, table, row, *previous).await?;
@@ -841,7 +878,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let direct = matches!(origin, SaveOrigin::Direct) && need(&def.source)?.id == table
                     && FOLLOWING.try_with(|_| ()).is_err();
                 relations = sync(
-                    transaction, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
+                    transaction, pool, indexer, &scope, connection, source, taken, actor, pending.clone(), None,
                     direct, relations,
                 )
                 .await?;
@@ -909,7 +946,7 @@ async fn prepare_or_seal(
                 taken.source,
                 taken,
                 actor,
-                None,
+                BTreeSet::new(),
                 Some(*today),
                 false,
                 relations,
@@ -961,7 +998,7 @@ async fn prepare_or_seal(
                         values.insert(c.id, Cell::Temporal(date.to_string()));
                     }
                     let lookup = if !target.can_create && group.each_of.is_none() {
-                        document.load_path(&mut store, &root, row_path(group), true, None).await?;
+                        document.load_path(&mut store, &root, row_path(group), true, &BTreeSet::new()).await?;
                         Some(document.source_path(&root, group))
                     } else {
                         None
@@ -1052,8 +1089,17 @@ pub(super) struct Following {
 /// Grows while the connection writes, because a version can be saved between two of its writes.
 pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
 
+/// What the present writes are a part of.
+#[derive(Clone, Default)]
+pub(super) struct Path {
+    pub connections: BTreeMap<i64, Following>,
+    /// Table and row of every delete that waits for these writes. It belongs to that one
+    /// attempt, because a row that turns out to be in use stays after all.
+    pub deleting: BTreeSet<(i64, i64)>,
+}
+
 tokio::task_local! {
-    pub(super) static FOLLOWING: BTreeMap<i64, Following>;
+    pub(super) static FOLLOWING: Path;
 }
 
 async fn sync(
@@ -1065,7 +1111,7 @@ async fn sync(
     source: i64,
     previous: Taken,
     mut actor: uuid::Uuid,
-    deleting: Option<(i64, i64)>,
+    deleting: BTreeSet<(i64, i64)>,
     today: Option<jiff::civil::Date>,
     direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
@@ -1087,7 +1133,7 @@ async fn sync(
     let created = Made::new(previous.created.clone().into());
     let purpose = plan::Purpose::Follow {
         previous,
-        deleting,
+        deleting: deleting.clone(),
         refresh_dates: today.is_some(),
         direct,
     };
@@ -1099,11 +1145,12 @@ async fn sync(
     plan.made = created.clone();
     // A cycle of inserts can produce a fresh row id on every visit.
     let mut path = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    if path.insert(connection, Following { source, created }).is_some() {
+    if path.connections.insert(connection, Following { source, created }).is_some() {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition, "server-connect-cycle", &[("name", scope.definition.name.clone())],
         ));
     }
+    path.deleting = deleting;
     unlock(tx, connection, source).await?;
     for (&(table, row), (key, locks)) in &plan.shared {
         let next: Option<Json<Taken>> = sqlx::query_scalar(

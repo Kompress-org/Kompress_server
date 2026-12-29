@@ -18,7 +18,7 @@ pub(super) mod certain;
 pub(super) enum Purpose {
     Preview,
     Allow,
-    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
+    Follow { previous: Taken, deleting: BTreeSet<(i64, i64)>, refresh_dates: bool, direct: bool },
 }
 
 #[derive(Clone)]
@@ -140,7 +140,7 @@ impl Plan {
         let allowing = matches!(purpose, Purpose::Allow);
         let mut plan = Plan::default();
         let mut previous = Taken::default();
-        let mut omitted = None;
+        let mut omitted = BTreeSet::new();
         let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates, direct } = purpose {
             previous = saved;
             omitted = deleting;
@@ -148,7 +148,7 @@ impl Plan {
             plan.direct = direct;
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
-            if deleting == Some((table, root.id)) || !scope.matches(&root) {
+            if omitted.contains(&(table, root.id)) || !scope.matches(&root) {
                 plan.removals = previous.removals(&Taken::default(), &scope.definition, &mut plan.shared)?;
                 return Ok(plan);
             }
@@ -157,7 +157,7 @@ impl Plan {
         } else {
             scope.root(store, request.source, allowing).await?
         };
-        let mut doc = scope.document(store, &root, plan.taken.is_none(), omitted).await?;
+        let mut doc = scope.document(store, &root, plan.taken.is_none(), &omitted).await?;
         doc.check_owner()?;
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();

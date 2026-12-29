@@ -94,7 +94,7 @@ pub(in crate::modules::connect_tables) async fn made_rows(
         .map(|(connection, record, Json(taken))| (connection, record, Arc::new(taken.created)))
         .collect::<Vec<_>>();
     let following = FOLLOWING.try_with(Clone::clone).unwrap_or_default();
-    reviews.extend(following.into_iter().map(|(connection, now)| {
+    reviews.extend(following.connections.into_iter().map(|(connection, now)| {
         let created = now.created.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         (connection, now.source, Arc::new(created))
     }));

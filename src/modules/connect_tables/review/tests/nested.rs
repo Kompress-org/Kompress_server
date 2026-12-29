@@ -470,6 +470,52 @@ async fn child_lookup_follows_filters_projected_parent_moves_and_deletion(pool: 
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_row_the_lookup_does_not_count_starts_no_refresh(pool: PgPool) {
+    let (f, _) = fixture(pool).await;
+    fixture::table(&f.api.db, "global", "review_notes", &[
+        ("Code", "text"), ("Role", "text"), ("Document", "link(review_documents)"),
+    ]).await;
+    let read = |name: &str| json!({"kind": {"Source": {"table": {"name": "review_documents", "global": true}, "name": name}}});
+    let fixed = |value: &str| json!({"kind": {"Fixed": {"kind": {"Text": value}}}});
+    // The connection adds a note of its own to the table where it looks for the note of a person.
+    let saved = save(&f, serde_json::from_value(json!({
+        "name": "notes", "profile": YEAR, "source": {"name": "review_documents", "global": true}, "follow": true,
+        "groups": [{"key": "header", "main": "entry", "targets": [
+            {"key": "entry", "table": {"name": "review_entries"}, "can_create": true, "pairs": [
+                {"column": {"name": "Code"}, "value": {"kind": {"First": {"values": [
+                    {"kind": {"Child": {
+                        "via": {"table": {"name": "review_notes", "global": true}, "name": "Document"},
+                        "column": {"name": "Code"},
+                        "find": [{"pairs": [{"column": {"name": "Role"}, "value": fixed("main")}]}]
+                    }}},
+                    read("Tax")
+                ]}}}},
+                {"column": {"name": "Type"}, "value": read("Type")}
+            ]},
+            {"key": "note", "table": {"name": "review_notes", "global": true}, "can_create": true, "pairs": [
+                {"column": {"name": "Document"}, "value": {"kind": {"ThisRecord": {}}}},
+                {"column": {"name": "Role"}, "value": fixed("copy")},
+                {"column": {"name": "Code"}, "value": read("Type")}
+            ]}
+        ]}]
+    })).unwrap()).await.unwrap();
+    let expect = async |code: &str, kind: &str| {
+        assert_eq!(entries(&f, &saved.groups[0].targets[0]).await, [(text(code), text(kind))]);
+    };
+    let document = f.insert("global", "review_documents", &[("Type", text("380")), ("Tax", text("123"))]).await;
+    expect("123", "380").await;
+    edit(&f, "review_documents", document, "Type", text("381")).await;
+    expect("123", "381").await;
+    let note = f.insert("global", "review_notes", &[
+        ("Document", link(document)), ("Role", text("main")), ("Code", text("one")),
+    ]).await;
+    expect("one", "381").await;
+    edit(&f, "review_notes", note, "Code", Cell::Empty).await;
+    expect("123", "381").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn nested_lookup(pool: PgPool) {
     tokio::time::timeout(std::time::Duration::from_secs(58), lookup(pool))
         .await

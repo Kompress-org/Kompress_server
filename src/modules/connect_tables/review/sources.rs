@@ -23,7 +23,7 @@ struct Track {
 #[derive(Default)]
 pub(super) struct Document {
     pub summary: api::Source,
-    deleting: Option<(i64, i64)>,
+    deleting: BTreeSet<(i64, i64)>,
     waits_in_later_year: bool,
     // (row, table) to the link columns of this connection that point at the root.
     root_links: BTreeMap<(i64, i64), BTreeSet<i64>>,
@@ -35,7 +35,7 @@ pub(super) struct Document {
 pub(super) struct SourcePath<'a> {
     pub root: &'a Record,
     pub rows: &'a [Record],
-    pub deleting: Option<(i64, i64)>,
+    pub deleting: &'a BTreeSet<(i64, i64)>,
     parents: Vec<(&'a api::Column, &'a [Record])>,
 }
 
@@ -86,7 +86,7 @@ impl Document {
         root: &Record,
         path: impl DoubleEndedIterator<Item = &'a api::Column>,
         include_retired: bool,
-        deleting: Option<(i64, i64)>,
+        deleting: &BTreeSet<(i64, i64)>,
     ) -> Result<Vec<i64>> {
         let mut key = Vec::new();
         for column in path.rev() {
@@ -106,7 +106,7 @@ impl Document {
                 ..Default::default()
             };
             let mut rows = store.rows(table, filter).await?;
-            rows.retain(|row| deleting != Some((table, row.id)));
+            rows.retain(|row| !deleting.contains(&(table, row.id)));
             self.children.insert(key.clone(), rows);
         }
         Ok(key)
@@ -127,14 +127,14 @@ impl Document {
 
     pub fn source_path<'a>(&'a self, root: &'a Record, group: &'a api::Group) -> SourcePath<'a> {
         if group.each_of.is_some() {
-            return SourcePath { root, rows: &self.linked, deleting: self.deleting, parents: vec![] };
+            return SourcePath { root, rows: &self.linked, deleting: &self.deleting, parents: vec![] };
         }
         let rows = self.path_rows(root, row_path(group));
         // Each link leads to the rows loaded by the remaining path to the root.
         let parents = row_path(group).take(group.through.len()).enumerate()
             .map(|(i, link)| (link, self.path_rows(root, group.through[i..].iter())))
             .collect();
-        SourcePath { root, rows, deleting: self.deleting, parents }
+        SourcePath { root, rows, deleting: &self.deleting, parents }
     }
 
     fn path_rows<'a, 'b>(&'a self, root: &'a Record, path: impl DoubleEndedIterator<Item = &'b api::Column>) -> &'a [Record] {
@@ -328,9 +328,9 @@ impl Scope {
         store: &mut Store<'_>,
         root: &Record,
         include_display: bool,
-        deleting: Option<(i64, i64)>,
+        deleting: &BTreeSet<(i64, i64)>,
     ) -> Result<Document> {
-        let mut doc = Document { deleting, ..Default::default() };
+        let mut doc = Document { deleting: deleting.clone(), ..Default::default() };
         doc.summary.id = root.id;
         if include_display {
             doc.summary.display = store.label(root.table, root.id).await?;
@@ -506,7 +506,7 @@ impl Scope {
                 .await?;
             for root in &page {
                 before = root.id;
-                let mut doc = self.document(store, root, true, None).await?;
+                let mut doc = self.document(store, root, true, &BTreeSet::new()).await?;
                 if by_id {
                     doc.list_records(store).await?;
                     out.sources.push(doc.summary);
@@ -552,7 +552,7 @@ impl Scope {
             (need(&self.definition.source)?.id, request.source_row)
         };
         let root = self.root(store, root, true).await?;
-        self.document(store, &root, true, None).await?.check_owner()?;
+        self.document(store, &root, true, &BTreeSet::new()).await?.check_owner()?;
         let main = group
             .targets
             .iter()

@@ -208,7 +208,7 @@ async fn takers(
             others.push(scope);
             continue;
         };
-        match scope.document(store, record, false, None).await {
+        match scope.document(store, record, false, &BTreeSet::new()).await {
             Ok(doc) => takers.push(Taker {
                 takes: true,
                 scope,
@@ -224,7 +224,7 @@ async fn takers(
         let by_hand = rows.open.iter().map(|row| (*row, String::new()));
         let by_hand = by_hand.collect::<BTreeMap<_, _>>();
         for scope in others {
-            match scope.document(store, record, false, None).await {
+            match scope.document(store, record, false, &BTreeSet::new()).await {
                 Ok(doc) => takers.push(Taker {
                     takes: false,
                     scope,

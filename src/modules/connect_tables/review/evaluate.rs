@@ -364,9 +364,7 @@ impl Eval<'_, '_> {
                 result.rows.insert(row.id, row);
             }
         }
-        if via.is_some() && let Some((owner, id)) = self.path.deleting && owner == table {
-            result.rows.remove(&id);
-        }
+        result.rows.retain(|id, _| !self.path.deleting.contains(&(table, *id)));
         Ok(result)
     }
 

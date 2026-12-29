@@ -172,7 +172,7 @@ impl Reader<'_> {
         };
         let mut doc = Document::default();
         for group in groups() {
-            doc.load_path(&mut self.store, &self.root, row_path(group), false, None)
+            doc.load_path(&mut self.store, &self.root, row_path(group), false, &BTreeSet::new())
                 .await?;
         }
         let mut rows = HashMap::new();
