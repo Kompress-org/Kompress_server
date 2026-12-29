@@ -572,12 +572,17 @@ impl CompaniesService {
     /// The only background consumer of the registry mirrors. This includes
     /// companies with no references and companies used solely by locked rows.
     pub async fn sync_directory(&self) -> Result<(), Status> {
+        let step = self.pool.setup_pause.step().await;
         let directories: Vec<(i64, i64, String)> = sqlx::query_as(
             "SELECT d.id, s.id, s.name FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
              WHERE d.canonical_table_name = $1 AND NOT d.deleted",
         ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
+        drop(step);
         for (table, schema, profile) in directories {
-            let modules = crate::capabilities::for_table(&self.pool, table).await?;
+            let modules = {
+                let _step = self.pool.setup_pause.step().await;
+                crate::capabilities::for_table(&self.pool, table).await?
+            };
             for (module, source) in [
                 (companies_sk::MODULE, CompanySource::SlovakRpo),
                 (companies_cz::MODULE, CompanySource::CzechAres),
@@ -595,10 +600,13 @@ impl CompaniesService {
     async fn sync_source(&self, profile: &str, schema: i64, source: CompanySource) -> Result<(), Status> {
         let mut after = 0;
         loop {
+            let step = self.pool.setup_pause.step().await;
             let rows = sqlx::query(
                 "SELECT * FROM company_directory WHERE schema_id = $1 AND source = $2
                  AND id > $3 AND NOT deleted ORDER BY id LIMIT 1000",
             ).bind(schema).bind(source as i32).bind(after).fetch_all(&self.pool).await.map_err(db)?;
+            // A Czech company may still need a call to the registry before we save.
+            drop(step);
             let records = rows.iter().map(DirectoryRecord::read).collect::<Result<Vec<_>, _>>()?;
             let Some(last) = records.last() else { break };
             after = last.id;
@@ -630,6 +638,7 @@ impl CompaniesService {
                 let Some(entry) = found.remove(&record.key.id) else {
                     if !record.missing {
                         write_transaction::retry(|| async {
+                            let _step = self.pool.setup_pause.step().await;
                             let mut tx = write_transaction::begin(&self.pool).await?;
                             sqlx::query(
                                 "UPDATE company_directory SET registry_missing = TRUE
@@ -661,6 +670,7 @@ impl CompaniesService {
                 if company == record.details && !record.missing { continue }
                 // A result that cannot follow this company must not stop the others.
                 if let Err(error) = write_transaction::retry(|| async {
+                    let _step = self.pool.setup_pause.step().await;
                     let mut tx = write_transaction::begin(&self.pool).await?;
                     store_company(
                         &mut tx, profile, schema, &record.key, &company, Some(record.revision),

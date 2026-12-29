@@ -12,6 +12,7 @@ use crate::catalog::shared::column_mapping::{
 };
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::db::DatabaseContext;
 use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 pub use crate::search::commands::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
@@ -343,7 +344,7 @@ struct SearchIndexOutboxJob {
 
 /// The main loop for the background indexer task.
 pub async fn indexer_task(
-    pool: PgPool,
+    pool: DatabaseContext,
     mut receiver: Receiver<IndexCommand>,
     search_ready: Arc<AtomicBool>,
     searcher: Arc<super::SearcherService>,
@@ -379,12 +380,14 @@ pub async fn indexer_task(
             command = receiver.recv() => {
                 match command {
                     Some(IndexCommand::RebuildTable { profile_name, table_name, completion }) => {
+                        let _step = pool.setup_pause.step().await;
                         let result = rebuild_table(&pool, &mut writers, &profile_name, &table_name)
                             .await
                             .map_err(|error| error.to_string());
                         let _ = completion.send(result);
                     }
                     Some(IndexCommand::RebuildProfile { profile_name, completion }) => {
+                        let _step = pool.setup_pause.step().await;
                         let result = rebuild_profile(
                             &pool,
                             &mut writers,
@@ -402,6 +405,7 @@ pub async fn indexer_task(
             }
             _ = poll.tick() => {}
             _ = health.tick() => {
+                let _step = pool.setup_pause.step().await;
                 if let Err(error) = log_search_index_outbox_health(&pool).await {
                     warn!(%error, "Failed to inspect search-index outbox health");
                 }
@@ -757,7 +761,7 @@ async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
 }
 
 async fn drain_search_index_outbox(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     wait_for_worker_lock: bool,
     writers: &mut WriterThread,
     scheduler: &mut IndexScheduler,
@@ -768,6 +772,7 @@ async fn drain_search_index_outbox(
         if shutdown_receiver.is_some_and(|receiver| receiver.is_closed() || !receiver.is_empty()) {
             return Ok(());
         }
+        let _step = pool.setup_pause.step().await;
         let mut tx = pool.begin().await?;
         let owns_worker_lock = if wait_for_worker_lock {
             sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -923,6 +928,10 @@ async fn drain_search_index_outbox(
 /// Drains all currently available durable jobs. Primarily useful for
 /// deterministic tests and administrative synchronization.
 pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
+    synchronize_background(&DatabaseContext::uncached(pool.clone())).await
+}
+
+pub(crate) async fn synchronize_background(pool: &DatabaseContext) -> anyhow::Result<()> {
     let mut writers = WriterThread::start()?;
     let mut scheduler = IndexScheduler::default();
     let result = drain_search_index_outbox(pool, true, &mut writers, &mut scheduler, None).await;

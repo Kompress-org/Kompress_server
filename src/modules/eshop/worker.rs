@@ -145,6 +145,8 @@ async fn run(
             },
         }
         for schema in ready {
+            // The exchange owns an advisory lock until the shop replies.
+            let _step = db.setup_pause.step().await;
             let attempts = due.remove(&schema).map_or(0, |(attempts, _)| attempts);
             match attempt(&db, &indexer, schema).await {
                 Ok(Some(status)) => {

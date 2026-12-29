@@ -466,7 +466,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
 
     let (restart_tx, restart_rx) = mpsc::channel(1);
     let worker = tokio::spawn(indexer_task(
-        context.pool.pool().clone(),
+        context.pool.clone(),
         restart_rx,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         std::sync::Arc::new(server::search::SearcherService::new(context.pool.pool().clone())),
@@ -523,7 +523,7 @@ async fn test_failed_index_job_remains_durable(#[future] test_context: TestConte
 
     let (indexer_tx, indexer_rx) = mpsc::channel(1);
     let worker = tokio::spawn(indexer_task(
-        context.pool.pool().clone(),
+        context.pool.clone(),
         indexer_rx,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         std::sync::Arc::new(server::search::SearcherService::new(context.pool.pool().clone())),

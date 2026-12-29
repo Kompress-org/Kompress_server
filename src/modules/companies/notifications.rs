@@ -25,6 +25,7 @@ impl CompaniesService {
 
     /// Build a replacement from the physical owners, so a global table is scanned only once.
     pub async fn reconcile(&self) -> Result<(), Status> {
+        let step = self.pool.setup_pause.step().await;
         let targets = sqlx::query_as::<_, (String, String, String)>(
             "SELECT owner.name, source.table_name, c.display_name
              FROM table_definition_links l
@@ -36,9 +37,11 @@ impl CompaniesService {
                AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = c.id)
              ORDER BY l.column_id"
         ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
+        drop(step);
         let previous = self.pending.borrow().clone();
         let mut pending = Vec::new();
         for (profile_name, table_name, link_column) in targets {
+            let _step = self.pool.setup_pause.step().await;
             let target = CompanyLinkTarget {
                 profile_name,
                 table_name,

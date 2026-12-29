@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -8,7 +9,7 @@ const CLEANUP_BATCH_SIZE: i64 = 10_000;
 const MAX_BATCHES_PER_RUN: usize = 10;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-pub fn spawn_post_idempotency_cleanup(pool: PgPool) -> JoinHandle<()> {
+pub fn spawn_post_idempotency_cleanup(pool: DatabaseContext) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -30,11 +31,13 @@ pub fn spawn_post_idempotency_cleanup(pool: PgPool) -> JoinHandle<()> {
     })
 }
 
-async fn delete_expired_post_idempotency_records(pool: &PgPool) -> Result<u64, sqlx::Error> {
+async fn delete_expired_post_idempotency_records(pool: &DatabaseContext) -> Result<u64, sqlx::Error> {
     let mut deleted_total = 0;
     for _ in 0..MAX_BATCHES_PER_RUN {
+        let step = pool.setup_pause.step().await;
         let deleted =
             delete_expired_post_idempotency_batch(pool, RETENTION_DAYS, CLEANUP_BATCH_SIZE).await?;
+        drop(step);
         deleted_total += deleted;
         if deleted < CLEANUP_BATCH_SIZE as u64 {
             break;

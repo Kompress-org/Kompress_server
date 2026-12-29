@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use crate::db::DatabaseContext;
 use sqlx::PgPool;
 use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{sync::Notify, task::JoinHandle};
@@ -24,15 +25,15 @@ pub fn next_import_at() -> Result<Timestamp, ExchangeRateError> {
     Ok(now + duration_until_next_import(now)?)
 }
 
-pub fn spawn_ecb_importer(pool: PgPool) -> Result<JoinHandle<()>, ExchangeRateError> {
-    let importer = EcbImporter::new(pool.clone())?;
+pub fn spawn_ecb_importer(pool: DatabaseContext) -> Result<JoinHandle<()>, ExchangeRateError> {
+    let importer = EcbImporter::new(pool.pool().clone())?;
     Ok(tokio::spawn(async move {
         let requested = Notify::new();
         tokio::join!(listen(&pool, &requested), import(&importer, &pool, &requested));
     }))
 }
 
-async fn import(importer: &EcbImporter, pool: &PgPool, requested: &Notify) {
+async fn import(importer: &EcbImporter, pool: &DatabaseContext, requested: &Notify) {
     run_with_retries(importer, pool).await;
     loop {
         let delay = match duration_until_next_import(Timestamp::now()) {
@@ -116,11 +117,17 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateEr
     Ok(next.timestamp().duration_since(now).unsigned_abs())
 }
 
-async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
-    if !module_enabled(pool).await {
-        return;
-    }
-    match importer.sync_catch_up().await {
+async fn run_with_retries(importer: &EcbImporter, pool: &DatabaseContext) {
+    // The import holds a session advisory lock even during the download.
+    let attempt = || async {
+        let _step = pool.setup_pause.step().await;
+        if !module_enabled(pool).await {
+            return None;
+        }
+        Some(importer.sync_catch_up().await)
+    };
+    let Some(result) = attempt().await else { return };
+    match result {
         Ok(outcome) => {
             tracing::info!(?outcome, "ECB reference-rate synchronization completed");
             return;
@@ -132,10 +139,8 @@ async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
 
     for delay_seconds in RETRY_DELAYS_SECONDS {
         tokio::time::sleep(Duration::from_secs(delay_seconds)).await;
-        if !module_enabled(pool).await {
-            return;
-        }
-        match importer.sync_catch_up().await {
+        let Some(result) = attempt().await else { return };
+        match result {
             Ok(outcome) => {
                 tracing::info!(
                     ?outcome,

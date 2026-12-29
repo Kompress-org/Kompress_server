@@ -19,7 +19,7 @@ use crate::search::structured::Search2Service;
 #[cfg(feature = "tantivy")]
 use crate::search::{
     AuthorizedSearchService, SearcherServer, indexer_task, initialize_search_indexes,
-    synchronize_search_index,
+    fulltext::indexer::synchronize_background,
 };
 use crate::search::{
     IndexCommand, SearchAdminService, SearchAdminServiceServer, SearchHealthService,
@@ -99,12 +99,12 @@ pub async fn run_server(
     let search_ready = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "tantivy")]
     let (search_backend, indexer_worker) =
-        start_search_indexer(&db_pool, background.clone(), indexer_rx, search_ready.clone());
+        start_search_indexer(&db_pool, database.on(background.clone()), indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
     let _session_cleanup =
         crate::connection_management::maintenance::start_cleanup(background.clone());
-    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
+    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(database.on(background.clone()));
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
@@ -179,7 +179,7 @@ pub async fn run_server(
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
-        Some(spawn_ecb_importer(background.clone())?)
+        Some(spawn_ecb_importer(database.on(background.clone()))?)
     };
     let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.on(background.clone()), indexer_tx.clone());
     let company_updates = companies_service.start_reconciliation(background.clone());
@@ -310,7 +310,7 @@ pub async fn run_server(
 #[cfg(feature = "tantivy")]
 fn start_search_indexer(
     db_pool: &sqlx::PgPool,
-    background: sqlx::PgPool,
+    background: crate::db::DatabaseContext,
     indexer_rx: mpsc::Receiver<IndexCommand>,
     search_ready: Arc<AtomicBool>,
 ) -> (Arc<SearcherService>, tokio::task::JoinHandle<()>) {
@@ -321,7 +321,11 @@ fn start_search_indexer(
             if indexer_rx.is_closed() {
                 break;
             }
-            if let Err(error) = initialize_search_indexes(&background).await {
+            let initialized = {
+                let _step = background.setup_pause.step().await;
+                initialize_search_indexes(&background).await
+            };
+            if let Err(error) = initialized {
                 tracing::error!(
                     %error,
                     retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
@@ -331,7 +335,7 @@ fn start_search_indexer(
                 continue;
             }
 
-            if let Err(error) = synchronize_search_index(&background).await {
+            if let Err(error) = synchronize_background(&background).await {
                 tracing::error!(
                     %error,
                     retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
