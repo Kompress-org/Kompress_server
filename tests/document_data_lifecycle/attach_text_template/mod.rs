@@ -1752,3 +1752,114 @@ async fn an_insert_during_confirmation_requires_a_new_attached_table_review() {
     f.remove_with_sources(&review, latest).await.unwrap();
     assert!(f.has_table("Zakazka").await);
 }
+
+async fn invoice_with_linked_fields_and_posting(f: &Fixture) -> (docs::DocumentTemplateVersion, i64, i64) {
+    f.table("adresar", &[("ICO", Text)]).await;
+    f.table("products", &[("Name", Text)]).await;
+    let customer = f.insert("adresar", &[("ICO", text("12345678"))]).await;
+    let product = f.insert("products", &[("Name", text("Book"))]).await;
+    let template = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "Invoice".into(), input_table_name: "invoice".into(), format: DocumentFormat::PlainText,
+        source_code: "{{adresar.ICO}} {{#items}}{{products.Name}}{{/items}}".into(),
+        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), ..Default::default()
+    };
+    let table = |name: &str, path: &str, display: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+        collection_path: path.into(), definition: Some(PostTableDefinitionRequest {
+            profile_name: f.profile.clone(), table_name: name.into(), row_display_columns: vec![display.into()],
+            columns, ..Default::default()
+        }),
+    };
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: template.template_name, template_version_id: template.id,
+        tables: vec![
+            table("invoice", "", "Number", vec![
+                column("Number", "text"),
+                ColumnDefinition { link_mode: td::LinkMode::Copied.into(), ..column("Customer", "link(adresar)") },
+                ColumnDefinition { quantity_ledger: true, ..column("Total", "int") },
+            ]),
+            table("invoice_items", "items[]", "Quantity", vec![
+                ColumnDefinition { required: true, ..column("Owner", "link(invoice)") },
+                ColumnDefinition { link_mode: td::LinkMode::Copied.into(), ..column("Product", "link(products)") },
+                ColumnDefinition {
+                    ledger_postings: vec![td::LedgerPostingDefinition {
+                        link_column: "Owner".into(), target_column: "Total".into(),
+                        date_column: String::new(), direction: td::LedgerPostingDirection::Add.into(),
+                    }],
+                    ..column("Quantity", "int")
+                },
+            ]),
+        ],
+        field_bindings: vec![
+            InvoiceTemplateFieldBinding {
+                source_table_name: "adresar".into(), source_column_name: "ICO".into(),
+                ..regular_binding("adresar.ICO", "", "Customer")
+            },
+            InvoiceTemplateFieldBinding {
+                source_table_name: "products".into(), source_column_name: "Name".into(),
+                ..regular_binding("items[].products.Name", "items[]", "Product")
+            },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let bindings: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.table_name, c.display_name FROM doc_bindings b
+         JOIN table_definitions d ON d.id = b.source_table_definition_id
+         JOIN table_definition_columns c ON c.id = b.source_column_definition_id
+         WHERE b.template_version_id = $1 ORDER BY d.table_name",
+    ).bind(template.id).fetch_all(&f.db).await.unwrap();
+    assert_eq!(bindings, vec![("adresar".into(), "ICO".into()), ("products".into(), "Name".into())]);
+    (f.library(docs::DocumentFormat::PlainText).await.remove(0), customer, product)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn invoice_and_items_keep_populated_adresar_and_products_and_remove_only_internal_posting_setup() {
+    let f = Fixture::new().await;
+    let (review, customer, product) = invoice_with_linked_fields_and_posting(&f).await;
+    assert!(review.can_delete);
+    assert_eq!(review.deletion_tables.len(), 2);
+    let mut navs = review.deletion_tables.iter().flat_map(|t| &t.removed_navigations).collect::<Vec<_>>();
+    navs.sort_by_key(|nav| nav.table_name.clone());
+    assert_eq!(navs.len(), 2);
+    assert_eq!(navs[0].table_name, "adresar");
+    assert_eq!(navs[1].table_name, "products");
+    let postings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definition_ledger_postings")
+        .fetch_one(&f.db).await.unwrap();
+    assert_eq!(postings, 1);
+    f.delete_reviewed(&review).await.unwrap();
+    assert!(!f.has_table("invoice").await && !f.has_table("invoice_items").await);
+    for (name, id, key, value) in [("adresar", customer, "ICO", "12345678"), ("products", product, "Name", "Book")] {
+        let row = server::tables_data::get_table_data(&f.db, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: name.into(), id,
+        }).await.unwrap();
+        assert_eq!(row.data[key], value);
+    }
+    let stale: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_ledger_postings)
+             OR EXISTS (SELECT 1 FROM table_definition_columns WHERE id = ANY($1))",
+    ).bind(navs.iter().map(|n| n.column_id).collect::<Vec<_>>()).fetch_one(&f.db).await.unwrap();
+    assert!(!stale);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_internal_ledger_contribution_protects_the_whole_generated_invoice() {
+    let f = Fixture::new().await;
+    let (review, _, _) = invoice_with_linked_fields_and_posting(&f).await;
+    assert!(review.can_delete);
+    let result = sqlx::query(
+        "INSERT INTO quantity_ledger_contributions
+             (source_table_definition_id, source_row_id, posting_column_id, effect_index,
+              target_table_definition_id, target_row_id, target_physical_column, quantity_type, unit, signed_amount)
+         SELECT src.table_definition_id, 1, src.id, 0, dest.table_definition_id, 1, dest.physical_name, 1, 'pcs', 1
+         FROM table_definition_ledger_postings p JOIN table_definition_columns src ON src.id = p.source_column_id
+         JOIN table_definition_columns dest ON dest.id = p.target_column_id",
+    ).execute(&f.db).await.unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(f.has_table("invoice").await && f.has_table("invoice_items").await);
+}

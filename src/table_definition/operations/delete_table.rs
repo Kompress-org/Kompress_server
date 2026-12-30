@@ -112,6 +112,7 @@ pub async fn delete_table(
     }
 
     super::table_deletion_plan::remove_navigations(&mut transaction, &plan.removed_navigations).await?;
+    super::table_deletion_plan::remove_internal_postings(&mut transaction, &[table_def_id]).await?;
     prepare_removal(&mut transaction, &resolved, &[table_def_id]).await?;
 
     // Refuse unplanned physical dependencies outside the reviewed table.
