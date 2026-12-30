@@ -36,6 +36,16 @@ struct Change {
     changed: bool,
 }
 
+impl Change {
+    fn value(&self, settled: bool) -> Option<&ScriptValue> {
+        if settled { Some(&self.current) } else { self.initial.as_ref() }
+    }
+
+    fn present(&self, settled: bool) -> bool {
+        !matches!(self.value(settled), None | Some(ScriptValue::Empty))
+    }
+}
+
 pub(super) fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-version-hook-invalid")
 }
@@ -83,7 +93,7 @@ fn references(expr: &ExprKind, fields: &mut Vec<(String, (usize, usize))>, depth
     let head = list.first_ident().ok_or_else(invalid)?;
     let inputs = &list.args[1..];
     match head.resolve() {
-        "changed?" | "steel_get_column" | "changed-to?" => {
+        "changed?" | "steel_get_column" | "changed-to?" | "has-var?" => {
             if inputs.len() != if head.resolve() == "changed-to?" { 2 } else { 1 } {
                 return Err(invalid());
             }
@@ -91,7 +101,7 @@ fn references(expr: &ExprKind, fields: &mut Vec<(String, (usize, usize))>, depth
         }
         "create-version" | "enum-push" | "boolean-contribute" | "quantity-add"
         | "quantity-subtract" | "steel_related_aggregate" | "steel_related_count_rows"
-        | "steel_related_exists" | "has-var?" | "set-precision" | "clear-precision" => return Err(invalid()),
+        | "steel_related_exists" | "set-precision" | "clear-precision" => return Err(invalid()),
         _ => (),
     }
     for input in inputs {
@@ -103,7 +113,7 @@ fn references(expr: &ExprKind, fields: &mut Vec<(String, (usize, usize))>, depth
 fn validate(
     engine: &mut Engine,
     script: &str,
-    mut condition: impl FnMut(&ExprKind, &[(String, (usize, usize))]) -> Result<(), Status>,
+    mut condition: impl FnMut(&ExprKind, &ExprKind, &[(String, (usize, usize))]) -> Result<(), Status>,
 ) -> Result<BTreeSet<String>, Status> {
     if script.len() > 4096 {
         return Err(invalid());
@@ -122,7 +132,7 @@ fn validate(
         if inputs.is_empty() {
             return Err(invalid());
         }
-        condition(guard, &inputs)?;
+        condition(&expr, guard, &inputs)?;
         fields.extend(inputs.into_iter().map(|(alias, _)| alias));
     }
     common::steel::whitelist::validate_script_with_extra_names(
@@ -141,14 +151,16 @@ fn bind(
     }
     let names = ColumnNames::from_mappings(columns)?;
     let mut bindings = Bindings::new();
-    validate(&mut Engine::new(), script, |guard, inputs| {
+    validate(&mut Engine::new(), script, |_, guard, inputs| {
         let mut fields = Vec::new();
         for (alias, _) in inputs {
             let physical = names.physical(alias)?;
             let field = columns.iter().find(|c| c.physical_name == physical).ok_or_else(invalid)?;
             // A linked projection (including an override's fallback) has no
             // complete before/after image in the owning table's write queue.
-            if projected.contains(&field.id) || field.row_currency.amount_source().is_some() {
+            if projected.contains(&field.id) || field.row_currency.amount_source().is_some()
+                || crate::column_types::storage::Storage::of(&field.field_type).is_none()
+            {
                 return Err(crate::i18n::status_args(Code::InvalidArgument,
                     "server-version-virtual-input", &[("column", alias.clone())]));
             }
@@ -180,7 +192,7 @@ pub(crate) async fn rename_columns(
     for (scope, script, Json(bindings)) in hooks {
         let mut edits = Vec::new();
         let mut updated = Bindings::new();
-        validate(&mut Engine::new(), &script, |_, inputs| {
+        validate(&mut Engine::new(), &script, |_, _, inputs| {
             for (alias, (start, end)) in inputs {
                 let id = *bindings.get(alias).ok_or_else(invalid)?;
                 let replacement = renames.iter().find(|(key, _, _)| *key == id)
@@ -232,9 +244,27 @@ fn fired(script: &str, bindings: &Bindings, changes: &Changes) -> Result<BTreeSe
         values.insert(column.clone(), changes.get(id).ok_or_else(invalid)?.clone());
     }
     let mut engine = Engine::new();
-    if validate(&mut engine, script, |_, _| Ok(()))?.iter().ne(bindings.keys()) {
+    // A missing unguarded input suppresses only its own rule. Steel's void
+    // would otherwise act as true for an empty Boolean or fail money math.
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let referenced = validate(&mut engine, script, |rule, guard, _| {
+        let required = crate::table_script::dependencies::required_own_inputs(guard)?;
+        for (settled, edits) in [(false, &mut before), (true, &mut after)] {
+            if required.iter().any(|key| !values.get(key).is_some_and(|change| change.present(settled))) {
+                let span = rule.span();
+                edits.push(SourceEdit {
+                    start: span.start as usize, end: span.end as usize, replacement: " #false ".into(),
+                });
+            }
+        }
+        Ok(())
+    })?;
+    if referenced.iter().ne(bindings.keys()) {
         return Err(invalid());
     }
+    let initial_script = apply_edits(script, before).map_err(internal)?;
+    let settled_script = apply_edits(script, after).map_err(internal)?;
     steel_decimal::FunctionRegistry::register_all(&mut engine);
     common::steel::money::register(&mut engine);
     let insert = values.values().all(|change| change.initial.is_none());
@@ -252,21 +282,26 @@ fn fired(script: &str, bindings: &Bindings, changes: &Changes) -> Result<BTreeSe
         after.load(Ordering::Relaxed) && changed.get(&column).is_some_and(|change| change.changed)
     });
     let after = settled.clone();
+    let presence = values.clone();
+    engine.register_fn("has-var?", move |column: String| {
+        presence.get(&column).is_some_and(|change| change.present(after.load(Ordering::Relaxed)))
+    });
+    let after = settled.clone();
     engine.register_fn("steel_get_column", move |column: String| -> Result<SteelVal, String> {
         let value = values.get(&column)
-            .and_then(|change| if after.load(Ordering::Relaxed) { Some(&change.current) } else { change.initial.as_ref() })
+            .and_then(|change| change.value(after.load(Ordering::Relaxed)))
             .ok_or_else(|| invalid().message().to_owned())?;
         value.clone().into_steel_value().map_err(|error| error.to_string())
     });
     // Each top-level when returns its action name or void. Detect entry per
     // rule before merging requests, as two guards may have the same name.
     engine.register_fn("create-version", |label: String| label.trim().to_owned());
-    let mut run = |final_state| {
+    let mut run = |final_state, source: String| {
         settled.store(final_state, Ordering::Relaxed);
-        engine.compile_and_run_raw_program(script.to_owned()).map_err(|_| invalid())
+        engine.compile_and_run_raw_program(source).map_err(|_| invalid())
     };
-    let initial = if insert { Vec::new() } else { run(false)? };
-    let current = run(true)?;
+    let initial = if insert { Vec::new() } else { run(false, initial_script)? };
+    let current = run(true, settled_script)?;
     let mut names = BTreeSet::new();
     for (index, value) in current.into_iter().enumerate() {
         if let SteelVal::StringV(label) = value
@@ -525,6 +560,21 @@ mod tests {
     }
 
     #[test]
+    fn missing_inputs_suppress_only_their_own_rule_and_presence_guards_can_handle_them() {
+        let script = r#"
+          (when (steel_get_column "Approved") (create-version "Approved"))
+          (when (money-gt (steel_get_column "Total") (money-new "EUR" 10)) (create-version "Large"))
+          (when (if (has-var? "Approved") (steel_get_column "Approved") (changed? "Title"))
+            (create-version "Edited"))"#;
+        let bindings = Bindings::from([("Approved".into(), 1), ("Total".into(), 2), ("Title".into(), 3)]);
+        let empty = Change { initial: Some(ScriptValue::Empty), current: ScriptValue::Empty, changed: false };
+        let mut changes = Changes::from([(1, empty.clone()), (2, empty), (3, text(Some("A"), "B"))]);
+        assert_eq!(fired(script, &bindings, &changes).unwrap(), BTreeSet::from(["Edited".into()]));
+        changes.get_mut(&1).unwrap().current = ScriptValue::Boolean(false);
+        assert!(fired(script, &bindings, &changes).unwrap().is_empty());
+    }
+
+    #[test]
     fn rejects_arbitrary_code_and_invalid_action_names() {
         for code in [
             r#"(create-version "Manual")"#,
@@ -535,7 +585,7 @@ mod tests {
             r#"(when #true (create-version "x"))"#,
             r#"(enum-push "a" "b" "c" "d")"#,
         ] {
-            assert!(validate(&mut Engine::new(), code, |_, _| Ok(())).is_err());
+            assert!(validate(&mut Engine::new(), code, |_, _, _| Ok(())).is_err());
         }
     }
 }

@@ -617,6 +617,20 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
     fn visit_quote(&mut self, _quote: &'a Quote) {}
 }
 
+/// Presence checks guard optional reads in event conditions just as they
+/// do in computed columns. Transition predicates can observe a cleared cell.
+pub(crate) fn required_own_inputs(condition: &ExprKind) -> Result<Vec<String>, Status> {
+    let mut extractor = DatabaseDependencyExtractor::default();
+    extractor.visit(condition);
+    if let Some(error) = extractor.error {
+        return Err(Status::invalid_argument(error));
+    }
+    Ok(extractor.dependencies.into_iter().filter_map(|dep| match dep.dependency_type {
+        DependencyType::ColumnAccess { column, origin: ColumnAccessOrigin::OwnRow } => Some(column),
+        _ => None,
+    }).collect())
+}
+
 impl DependencyAnalyzer {
     /// Creates a new dependency analyzer for the specified schema.
     pub fn new(schema_id: i64) -> Self {
