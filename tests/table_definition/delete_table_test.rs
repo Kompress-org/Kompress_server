@@ -594,3 +594,43 @@ async fn stale_deletion_plan_is_refused() {
     assert!(after.table_revision > plan.table_revision);
     assert_eq!(after.removals, plan.removals);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn deleting_an_empty_reader_keeps_the_populated_source_and_removes_its_backlink() {
+    use common::proto::kompress::table_definition::TableDeletionBlockerKind;
+    let pool = setup_isolated_db().await;
+    let profile = format!("direction_{}", Uuid::new_v4().simple());
+    for (table, name, kind) in [("customers", "Name", "text"), ("orders", "Customer", "link(customers)")] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(),
+            columns: vec![ColumnDefinition { name: name.into(), field_type: kind.into(), ..Default::default() }],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let (column, backlink): (String, i64) = sqlx::query_as(
+        "SELECT c.physical_name, nav.id FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+         JOIN table_definition_columns c ON c.table_definition_id = d.id AND c.display_name = 'Name'
+         JOIN table_definition_columns nav ON nav.table_definition_id = d.id AND nav.child_link_column_id IS NOT NULL
+         WHERE s.name = $1 AND d.table_name = 'customers'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "{profile}".customers ("{column}") VALUES ('Anna')"#)))
+        .execute(&pool).await.unwrap();
+    let source = deletion_plan(&pool, &profile, "customers").await;
+    assert!(source.blockers.iter().any(|b| b.kind() == TableDeletionBlockerKind::IncomingLink && b.table == "orders"));
+    let reader = deletion_plan(&pool, &profile, "orders").await;
+    assert!(reader.blockers.is_empty(), "{:?}", reader.blockers);
+    let request = DeleteTableRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), expected_table_revision: reader.table_revision,
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"CREATE VIEW saved_orders AS SELECT * FROM "{profile}".orders"#)))
+        .execute(&pool).await.unwrap();
+    assert_eq!(delete_table(&pool, request.clone(), false).await.unwrap_err().code(), Code::FailedPrecondition);
+    sqlx::query("DROP VIEW saved_orders").execute(&pool).await.unwrap();
+    delete_table(&pool, request, false).await.unwrap();
+    let value: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(r#"SELECT "{column}" FROM "{profile}".customers"#)))
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(value, "Anna");
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = $1)")
+        .bind(backlink).fetch_one(&pool).await.unwrap());
+}
