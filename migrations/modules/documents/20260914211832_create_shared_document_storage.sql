@@ -8,6 +8,8 @@ CREATE TABLE active_templates (
     root_table_definition_id BIGINT NOT NULL,
     -- For existing tables, keep each list's path and parent link column ID.
     existing_tables JSONB,
+    -- Sorted catalog IDs created for this installation. Empty means no proven ownership.
+    generated_table_ids BIGINT[] NOT NULL DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
     -- Only an attached template can have a shared main table, see the trigger.
@@ -17,6 +19,27 @@ CREATE TABLE active_templates (
 
 CREATE UNIQUE INDEX enabled_document_templates_name
     ON active_templates (schema_id, lower(btrim(template_name)));
+
+-- A physically empty table can have received data in the past. Keep one
+-- transactional fact per generated table, independently of row retention.
+CREATE TABLE doc_table_use (
+    table_definition_id BIGINT PRIMARY KEY REFERENCES table_definitions(id) ON DELETE CASCADE
+);
+
+CREATE FUNCTION record_document_table_use()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    table_id BIGINT := TG_ARGV[0]::BIGINT;
+BEGIN
+    IF EXISTS (SELECT 1 FROM inserted_rows)
+       AND NOT EXISTS (SELECT 1 FROM doc_table_use WHERE table_definition_id = table_id) THEN
+        INSERT INTO doc_table_use (table_definition_id) VALUES (table_id) ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END;
+$$;
 
 -- Identity stays with the profile attachment across layout revisions.
 CREATE TABLE doc_issue_rules (
@@ -43,7 +66,10 @@ DECLARE
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.existing_tables IS NOT NULL THEN
+        IF OLD.existing_tables IS NOT NULL OR (
+            OLD.root_table_definition_id = ANY(OLD.generated_table_ids)
+            AND current_setting('kompress.removing_template', TRUE) = OLD.template_id::TEXT
+        ) THEN
             RETURN OLD;
         END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
@@ -78,6 +104,7 @@ BEGIN
         NEW.input_table_name,
         NEW.root_table_definition_id,
         NEW.existing_tables IS NULL,
+        NEW.generated_table_ids,
         NEW.deleted,
         NEW.created_at
     ) IS DISTINCT FROM ROW(
@@ -88,6 +115,7 @@ BEGIN
         OLD.input_table_name,
         OLD.root_table_definition_id,
         OLD.existing_tables IS NULL,
+        OLD.generated_table_ids,
         OLD.deleted,
         OLD.created_at
     ) THEN

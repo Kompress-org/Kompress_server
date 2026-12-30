@@ -128,7 +128,7 @@ impl Fixture {
             record_id,
         });
         let service = DocumentDataServiceImpl {
-            db_pool: self.db.pool().clone(),
+            db_pool: self.db.clone(),
         };
         Ok(service
             .get_record_document(request)
@@ -174,21 +174,22 @@ impl Fixture {
     }
 
     async fn library(&self, format: docs::DocumentFormat) -> Vec<docs::DocumentTemplateVersion> {
-        DocumentDataServiceImpl { db_pool: self.db.pool().clone() }
+        DocumentDataServiceImpl { db_pool: self.db.clone() }
             .list_document_templates(test_support::superadmin_request(docs::ListDocumentTemplatesRequest {
                 format: format.into(), ..Default::default()
             })).await.unwrap().into_inner().templates
     }
 
     async fn delete_template(&self, id: i64) -> Result<(), Status> {
-        DocumentDataServiceImpl { db_pool: self.db.pool().clone() }
+        DocumentDataServiceImpl { db_pool: self.db.clone() }
             .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_deletion_tables: Vec::new(),
                 expected_template_version_id: id,
             })).await.map(|_| ())
     }
 
     fn service(&self) -> DocumentDataServiceImpl {
-        DocumentDataServiceImpl { db_pool: self.db.pool().clone() }
+        DocumentDataServiceImpl { db_pool: self.db.clone() }
     }
 
     async fn admin<T>(&self, message: T) -> Request<T> {
@@ -619,9 +620,12 @@ async fn profile_template_grants_are_independent_and_ownership_survives_admin_ed
     assert_eq!(peer.save(peer.local("Attempt {{ Zakazka.Number }}", Some(current.id))).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(peer.remove(current.id).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(f.remove(admin.id).await.unwrap_err().code(), Code::Aborted);
-    assert!(f.local_templates().await[0].can_delete);
+    let local = f.local_templates().await.remove(0);
+    assert!(local.can_delete && local.deletion_tables.is_empty());
+    assert_eq!(f.delete_reviewed(&local).await.unwrap_err().code(), Code::NotFound);
     f.remove(current.id).await.unwrap();
     assert!(f.local_templates().await.is_empty());
+    assert!(f.has_table("Zakazka").await);
     assert_eq!(f.remove(current.id).await.unwrap_err().code(), Code::NotFound);
     server::table_definition::delete_profile(&f.db, td::DeleteProfileRequest {
         profile_name: f.profile.clone(),
@@ -780,8 +784,9 @@ async fn profile_typst_templates_attach_to_existing_tables_only() {
 async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_revision() {
     let f = Fixture::new().await;
     let first = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await.template_version_id;
-    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let denied = service.delete_document_template(f.request(docs::DeleteDocumentTemplateRequest {
+        expected_deletion_tables: Vec::new(),
         expected_template_version_id: first,
     })).await.unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
@@ -878,7 +883,7 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     }).await.unwrap();
     assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
     assert_eq!(f.delete_template(template.template_version_id).await.unwrap_err().code(), Code::FailedPrecondition);
-    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let revision = docs::DocumentRevisionRequest {
         profile_name: f.profile.clone(), document_id: first.document_id, expected_version_number: first.version_number,
     };
@@ -934,7 +939,7 @@ async fn a_reader_can_open_and_refresh_the_first_preview_but_cannot_issue_it() {
     assert_eq!(first.document_id, revised.document_id);
     assert!(revised.version_number > first.version_number);
     assert!(revised.data_json.contains("Book"));
-    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let error = service.finalize_document(f.request(docs::FinalizeDocumentRequest {
         revision: Some(docs::DocumentRevisionRequest {
             profile_name: f.profile.clone(), document_id: revised.document_id, expected_version_number: revised.version_number,
@@ -1216,7 +1221,7 @@ async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
         .execute(&f.db).await.unwrap();
     let error = f.open(&invoice, second).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-lost-column");
-    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let mut listed = service.get_documents(f.request(docs::GetDocumentsRequest {
         profile_name: f.profile.clone(), ..Default::default()
     })).await.unwrap().into_inner().documents.iter().map(|document| document.document_id).collect::<Vec<_>>();
@@ -1252,7 +1257,7 @@ async fn a_used_column_stays_and_a_lost_one_is_named_in_the_template_list() {
     sqlx::query(r#"UPDATE active_templates SET existing_tables = '[{"collection_path":"items[]","link_column_id":0}]'"#)
         .execute(&f.db).await.unwrap();
     sqlx::query("DELETE FROM doc_bindings WHERE field_path = 'Zakazka.Number'").execute(&f.db).await.unwrap();
-    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let listed = service.list_enabled_document_templates(f.request(docs::ListEnabledDocumentTemplatesRequest {
         profile_name: f.profile.clone(),
     })).await.unwrap().into_inner().templates;
@@ -1593,7 +1598,7 @@ async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_lis
     rbac::reload(&f.db).await.unwrap();
     use common::proto::kompress::document_data::{GetDocumentRequest, GetDocumentsRequest};
     let service = DocumentDataServiceImpl {
-        db_pool: f.db.pool().clone(),
+        db_pool: f.db.clone(),
     };
     let denied = service
         .get_document(f.request(GetDocumentRequest {
@@ -1612,4 +1617,226 @@ async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_lis
         .unwrap()
         .into_inner();
     assert!(docs.documents.is_empty());
+}
+
+impl Fixture {
+    async fn generate_family(&self) -> docs::DocumentTemplateVersion {
+        let mut request = self.template("generated", "{{number}} {{#lines}}{{item}}{{/lines}}", vec![]).await;
+        let column = |name: &str, kind: &str| ColumnDefinition {
+            name: name.into(), field_type: kind.into(), required: true, ..Default::default()
+        };
+        let table = |name: &str, path: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+            collection_path: path.into(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: self.profile.clone(), table_name: name.into(),
+                row_display_columns: vec![columns.last().unwrap().name.clone()],
+                columns, ..Default::default()
+            }),
+        };
+        request.existing_tables = None;
+        request.tables = vec![
+            table("Zakazka", "", vec![column("Number", "text")]),
+            table("Tovar", "lines[]", vec![column("Owner", "link(Zakazka)"), column("Item", "text")]),
+        ];
+        request.field_bindings = vec![
+            regular_binding("number", "", "Number"),
+            regular_binding("lines[].item", "lines[]", "Item"),
+        ];
+        apply_invoice_template_table(&self.db, request).await.unwrap();
+        self.library(docs::DocumentFormat::PlainText).await.remove(0)
+    }
+
+    async fn delete_reviewed(&self, review: &docs::DocumentTemplateVersion) -> Result<(), Status> {
+        DocumentDataServiceImpl { db_pool: self.db.clone() }
+            .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_template_version_id: review.id,
+                expected_deletion_tables: review.deletion_tables.clone(),
+            })).await.map(|_| ())
+    }
+
+    async fn has_table(&self, name: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+                 WHERE s.name = $1 AND d.table_name = $2
+             )",
+        ).bind(&self.profile).bind(name).fetch_one(&self.db).await.unwrap()
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn deleting_generated_tables_requires_the_complete_review_across_profiles() {
+    let f = Fixture::new().await;
+    let first = f.generate_family().await;
+    assert!(first.can_delete);
+    assert_eq!(first.deletion_tables.len(), 2);
+    assert_eq!(f.delete_template(first.id).await.unwrap_err().code(), Code::Aborted);
+    let other = f.another_year().await;
+    let mut review = other.generate_family().await;
+    assert_eq!(review.deletion_tables.len(), 4);
+    assert_eq!(f.delete_reviewed(&first).await.unwrap_err().code(), Code::Aborted);
+    let unrelated = f.another_year().await;
+    unrelated.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Zakazka_extra", &[("Note", Text)]).await;
+    for field in 0..7 {
+        let mut stale = review.clone();
+        let table = &mut stale.deletion_tables[0];
+        match field {
+            0 => table.table_definition_id += 1,
+            1 => table.schema_id += 1,
+            2 => table.table_revision += 1,
+            3 => table.applied_template_version_id += 1,
+            4 => table.profile_name = unrelated.profile.clone(),
+            5 => table.table_name = "Zakazka_extra".into(),
+            _ => stale.deletion_tables.push(review.deletion_tables[0].clone()),
+        }
+        assert_eq!(f.delete_reviewed(&stale).await.unwrap_err().code(), Code::Aborted);
+    }
+    assert!(sqlx::query("DELETE FROM active_templates WHERE template_id = $1")
+        .bind(review.template_id).execute(&f.db).await.is_err());
+    review.deletion_tables.reverse();
+    f.delete_reviewed(&review).await.unwrap();
+    for target in [&f, &other] {
+        assert!(!target.has_table("Zakazka").await);
+        assert!(!target.has_table("Tovar").await);
+    }
+    assert!(unrelated.has_table("Zakazka").await);
+    assert!(f.has_table("Zakazka_extra").await);
+    let remains: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE template_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_versions WHERE template_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE template_version_id = $2)
+             OR EXISTS (SELECT 1 FROM table_definitions WHERE id = ANY($3))",
+    ).bind(review.template_id).bind(review.id)
+        .bind(review.deletion_tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>())
+        .fetch_one(&f.db).await.unwrap();
+    assert!(!remains);
+    assert!(f.library(docs::DocumentFormat::PlainText).await.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn generated_tables_with_deleted_or_restorable_data_are_never_unused() {
+    let f = Fixture::new().await;
+    let review = f.generate_family().await;
+    let table = format!(r#""{}"."Tovar""#, f.profile);
+    let mut tx = f.db.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} DEFAULT VALUES")))
+        .execute(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    for command in [
+        format!("INSERT INTO {table} DEFAULT VALUES"),
+        format!("UPDATE {table} SET deleted = TRUE"),
+        format!("DELETE FROM {table}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(command)).execute(&f.db).await.unwrap();
+        let current = &f.library(docs::DocumentFormat::PlainText).await[0];
+        assert!(!current.can_delete);
+        assert!(current.deletion_tables.is_empty());
+        assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+        assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn generated_table_removal_refuses_unowned_children_grants_views_and_external_links() {
+    let f = Fixture::new().await;
+    let review = f.generate_family().await;
+    let root = review.deletion_tables.iter().find(|t| t.table_name == "Zakazka").unwrap();
+    f.table("Extra", &[("Name", Text)]).await;
+    sqlx::query("UPDATE table_definitions SET root_table_definition_id = $1 WHERE schema_id = $2 AND table_name = 'Extra'")
+        .bind(root.table_definition_id).bind(root.schema_id).execute(&f.db).await.unwrap();
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(f.has_table("Extra").await);
+    sqlx::query("UPDATE table_definitions SET root_table_definition_id = NULL WHERE schema_id = $1 AND table_name = 'Extra'")
+        .bind(root.schema_id).execute(&f.db).await.unwrap();
+    let grant = rbac::table_object(&f.profile, "Zakazka");
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
+        .bind(&grant).execute(&f.db).await.unwrap();
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+    sqlx::query("DELETE FROM role_permissions WHERE object = $1").bind(&grant).execute(&f.db).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"CREATE VIEW external_view AS SELECT id FROM "{}"."Tovar""#, f.profile)))
+        .execute(&f.db).await.unwrap();
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+    sqlx::query("DROP VIEW external_view").execute(&f.db).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    f.table("Other", &[("Note", Text), ("Order", Link("Zakazka".into()))]).await;
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(f.has_table("Other").await && f.has_table("Tovar").await && f.has_table("Zakazka").await);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_concurrent_first_insert_blocks_the_entire_reviewed_removal() {
+    let f = Fixture::new().await;
+    let review = f.generate_family().await;
+    let mut writer = f.db.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *writer).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "{}"."Zakazka" DEFAULT VALUES"#, f.profile)))
+        .execute(&mut *writer).await.unwrap();
+    let (result, ()) = tokio::join!(f.delete_reviewed(&review), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+                ).bind(pid).fetch_one(&f.db).await.unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("deletion must wait for the inserting transaction");
+        writer.commit().await.unwrap();
+    });
+    assert_eq!(result.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_typst_family_and_its_revisions_roll_back_on_a_late_deletion_failure() {
+    let f = Fixture::new().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&f.db, &profile, &["documents_typst"]).await;
+    let first = register_document_template_version(&f.db, template_input("First", "typst 0.13.1")).await.unwrap();
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: first.template_name, template_version_id: first.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: profile.clone(), table_name: "sales_invoice".into(),
+                columns: vec![ColumnDefinition { name: "Number".into(), field_type: "text".into(), ..Default::default() }],
+                row_display_columns: vec!["Number".into()], ..Default::default()
+            }),
+        }],
+        field_bindings: vec![regular_binding("invoice.number", "", "Number")],
+        ..Default::default()
+    }).await.unwrap();
+    let latest = register_document_template_version(&f.db, template_input("Second", "typst 0.13.1")).await.unwrap();
+    let review = f.library(docs::DocumentFormat::Typst).await.remove(0);
+    assert_eq!(review.id, latest.id);
+    assert_eq!(review.deletion_tables.len(), 1);
+    assert_eq!(review.deletion_tables[0].applied_template_version_id, first.id);
+    sqlx::query("CREATE FUNCTION fail_final_delete() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'expected test failure'; END; $$")
+        .execute(&f.db).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_final_delete BEFORE DELETE ON doc_templates FOR EACH ROW EXECUTE FUNCTION fail_final_delete()")
+        .execute(&f.db).await.unwrap();
+    assert!(f.delete_reviewed(&review).await.is_err());
+    let restored = f.library(docs::DocumentFormat::Typst).await.remove(0);
+    assert_eq!(restored.deletion_tables, review.deletion_tables);
+    let bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM doc_bindings WHERE template_version_id = $1")
+        .bind(first.id).fetch_one(&f.db).await.unwrap();
+    assert_eq!(bindings, 1);
+    sqlx::query("DROP TRIGGER fail_final_delete ON doc_templates").execute(&f.db).await.unwrap();
+    f.delete_reviewed(&review).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::Typst).await.is_empty());
+    let removed: bool = sqlx::query_scalar("SELECT to_regclass(format('%I.sales_invoice', $1::text)) IS NULL")
+        .bind(profile).fetch_one(&f.db).await.unwrap();
+    assert!(removed);
 }

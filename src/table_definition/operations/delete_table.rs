@@ -108,35 +108,7 @@ pub async fn delete_table(
             "server-table-deletion-blocked", &[("reasons", reasons)]));
     }
 
-    crate::column_types::row_currency::guard_table_removal(
-        &mut transaction,
-        table_def_id,
-        &table_name,
-    )
-    .await?;
-
-    crate::capabilities::registry()
-        .definition(
-            &mut transaction,
-            crate::capabilities::DefinitionPhase::BeforeDelete,
-            crate::capabilities::DefinitionContext {
-                schema_id,
-                profile_name: &schema_name,
-                table_definition_id: Some(table_def_id),
-                table_name: &table_name,
-                global: resolved.is_global,
-                profile_is_new: false,
-            },
-            &[],
-            None,
-        )
-        .await?;
-
-    sqlx::query!("DELETE FROM table_scripts WHERE table_definitions_id = $1", table_def_id)
-        .execute(&mut *transaction).await.map_err(crate::error::internal)?;
-    sqlx::query!("DELETE FROM table_validation_rules WHERE table_def_id = $1", table_def_id)
-        .execute(&mut *transaction).await.map_err(crate::error::internal)?;
-
+    prepare_removal(&mut transaction, &resolved).await?;
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
@@ -189,4 +161,45 @@ pub async fn delete_table(
             &[("v0", format!("{}", table_name))],
         ),
     })
+}
+
+/// Run the same module guards and remove owned rules only after reviewing all blockers.
+pub(crate) async fn prepare_removal(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
+) -> Result<(), Status> {
+    let table_def_id = resolved.table_definition_id;
+    let schema_id = resolved.schema_id;
+    let schema_name = &resolved.schema_name;
+    let table_name = &resolved.table_name;
+    crate::column_types::row_currency::guard_table_removal(
+        transaction,
+        table_def_id,
+        table_name,
+    )
+    .await?;
+
+    crate::capabilities::registry()
+        .definition(
+            transaction,
+            crate::capabilities::DefinitionPhase::BeforeDelete,
+            crate::capabilities::DefinitionContext {
+                preview_template_removal: None,
+                schema_id,
+                profile_name: schema_name,
+                table_definition_id: Some(table_def_id),
+                table_name,
+                global: resolved.is_global,
+                profile_is_new: false,
+            },
+            &[],
+            None,
+        )
+        .await?;
+
+    sqlx::query!("DELETE FROM table_scripts WHERE table_definitions_id = $1", table_def_id)
+        .execute(&mut **transaction).await.map_err(crate::error::internal)?;
+    sqlx::query!("DELETE FROM table_validation_rules WHERE table_def_id = $1", table_def_id)
+        .execute(&mut **transaction).await.map_err(crate::error::internal)?;
+    Ok(())
 }

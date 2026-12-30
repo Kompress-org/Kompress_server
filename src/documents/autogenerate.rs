@@ -1040,6 +1040,7 @@ mod tests {
             can_delete: false,
             profile_id: None,
             owner: None,
+            deletion_tables: Vec::new(),
             template_name: "Invoice".into(),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,

@@ -9,7 +9,7 @@ use super::{repo, templates};
 use crate::auth::{jwt::Claims, rbac};
 
 pub struct DocumentDataServiceImpl {
-    pub db_pool: PgPool,
+    pub db_pool: crate::db::DatabaseContext,
 }
 
 fn actor<T>(request: &Request<T>) -> Option<uuid::Uuid> {
@@ -98,7 +98,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<Empty>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor = actor(&request);
-        templates::delete_unused(&self.db_pool, request.into_inner().expected_template_version_id, actor).await?;
+        let request = request.into_inner();
+        templates::delete_unused(
+            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables, actor,
+        ).await?;
         Ok(Response::new(Empty {}))
     }
 
@@ -650,6 +653,7 @@ pub(crate) fn template_version_to_proto(
         profile_local: version.profile_id.is_some(),
         can_edit: false,
         owned_by_me: false,
+        deletion_tables: version.deletion_tables,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

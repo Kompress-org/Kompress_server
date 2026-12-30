@@ -33,11 +33,20 @@ history, the frozen input preserves the values used.
    shared library. Identical source, renderer and layout reuse a revision.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
-   The shared library marks an unused template with `can_delete`. An administrator
-   can pass the displayed revision ID to `DeleteDocumentTemplate` to remove the
-   template and all its revisions. The server rechecks the selection and refuses
-   removal if any profile, binding, draft, issued document, release or catalog
-   link uses any revision. Detaching a layout preserves document history.
+   The shared library sets `can_delete` and lists every generated table in
+   `deletion_tables` across profiles. An administrator sends the displayed
+   revision ID and the full reviewed list to `DeleteDocumentTemplate`. The
+   server locks and rechecks the selection, table identities, names, revisions
+   and applied layouts. One transaction removes the template, revisions, bindings,
+   installations and those tables. An empty list authorizes no table removal.
+
+   Applying a template can create a root and collection tables or attach to
+   existing tables. Only IDs recorded at creation qualify. Copies map those IDs
+   to fresh tables. Blueprint imports that reuse family members cannot transfer
+   ownership. Detach existing-table layouts separately to keep the tables, data
+   and history. Any draft, issued document, release, catalog reference or prior
+   committed insert prevents removal, even after rows are deleted. Clear closing
+   rules, direct table grants or denials and external dependencies first.
 2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
    The bindings are the data contract. A template shows any subset of them.
    Supplying empty tables and bindings switches an existing installation to

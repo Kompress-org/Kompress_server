@@ -35,6 +35,14 @@ pub(crate) async fn build(
     tx: &mut Transaction<'_, Postgres>,
     table: &ResolvedTable,
 ) -> Result<TableDeletionPlan, Status> {
+    plan_removal(tx, table, None).await
+}
+
+pub(crate) async fn plan_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    table: &ResolvedTable,
+    preview_template_removal: Option<i64>,
+) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
     let table_revision =
         crate::catalog::repo::tables::row_revision_by_id(&mut **tx, id)
@@ -184,6 +192,7 @@ pub(crate) async fn build(
             tx,
             crate::capabilities::DefinitionPhase::BeforeDelete,
             crate::capabilities::DefinitionContext {
+                preview_template_removal,
                 schema_id: table.schema_id,
                 profile_name: &table.schema_name,
                 table_definition_id: Some(id),
