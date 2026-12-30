@@ -160,13 +160,17 @@ async fn detach(db: &DatabaseContext, year: &str, name: &str, version: i64) {
 
 impl Case {
     async fn new(pool: &sqlx::PgPool) -> Self {
+        Self::with_year(pool, include_str!("year.json")).await
+    }
+
+    async fn with_year(pool: &sqlx::PgPool, blueprint: &str) -> Self {
         let (db, admin) = profile(pool).await;
         // A host-installed validator must never see these fixtures by accident.
         sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE")
             .execute(pool)
             .await
             .unwrap();
-        import_blueprint(&db, YEAR, include_str!("year.json"), admin).await;
+        import_blueprint(&db, YEAR, blueprint, admin).await;
         let everything = ["read", "insert", "update", "delete"].map(|action| ("data:*", action));
         let actor = person(&db, "accountant", &everything).await;
         let party = |name: &'static str| {

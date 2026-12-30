@@ -92,6 +92,7 @@ pub(crate) async fn delete_table_data_attempt_with_transaction(
         Some(transaction) => transaction,
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
+    let recalculation = transaction.recalculation();
     let mut tx = transaction.as_mut();
     crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &request.profile_name)
         .await?;
@@ -364,7 +365,7 @@ pub(crate) async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
         let mut results = super::live_results::Results::default();
-        let mut follow_review = super::live_results::Review { pass: pass.clone(), results: Some(&mut results), ..Default::default() };
+        let mut follow_review = super::live_results::Review { pass: recalculation, results: Some(&mut results), ..Default::default() };
         let mut touched_ledger_targets = super::live_results::follow(
             tx,
             Vec::new(),

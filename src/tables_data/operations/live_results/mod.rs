@@ -347,7 +347,16 @@ pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    follow(tx, Vec::new(), TouchedTargets::default(), actor, None, &mut Review::default()).await.map(|_| ())
+    settle_with_pass(tx, actor, None).await
+}
+
+pub(crate) async fn settle_with_pass(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
+) -> Result<(), Status> {
+    let mut review = Review { pass, ..Default::default() };
+    follow(tx, Vec::new(), TouchedTargets::default(), actor, None, &mut review).await.map(|_| ())
 }
 
 pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data::row_locks::OwnerChain>) -> TouchedTarget {

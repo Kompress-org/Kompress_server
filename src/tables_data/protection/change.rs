@@ -7,7 +7,7 @@ use crate::{
         operations::{
             delete_table_data::{DeletePurpose, delete_table_data_attempt_with_transaction},
             live_results, owner_move,
-            post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction},
+            post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction_with_options},
             put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction},
             row_batch::TransactionScope,
         },
@@ -41,11 +41,11 @@ impl Pass {
 
     pub(crate) fn issued_sources(&self) -> Vec<(Key, Key)> {
         self.review
-            .reasons
+            .locks
             .iter()
-            .filter_map(|r| match r.owner {
+            .filter_map(|(lock, owner)| match *owner {
                 Owner::Connected(target) | Owner::Taken(target) => {
-                    Some(((r.lock.table_definition_id, r.lock.row_id), target))
+                    Some(((lock.table_definition_id, lock.row_id), target))
                 }
                 _ => None,
             })
@@ -65,9 +65,9 @@ impl Pass {
         if ids.len() > 1 {
             if self
                 .review
-                .reasons
+                .locks
                 .iter()
-                .any(|r| r.lock.table_definition_id != self.review.rows[0].0)
+                .any(|(lock, _)| lock.table_definition_id != self.review.rows[0].0)
             {
                 return Err(refused());
             }
@@ -263,7 +263,12 @@ async fn attempt(
             ((owner, id), None)
         }
     };
-    let mut review = Review::load(tx, role, key, true).await?;
+    let intent = match &change {
+        Change::Insert(_) => Intent::NewLine,
+        Change::Delete(_) => Intent::Delete,
+        Change::Update(_) => Intent::Fields,
+    };
+    let mut review = Review::load(tx, role, key, intent, true).await?;
     review.verify(actor, &profile, confirmation)?;
     if expected.is_some_and(|v| review.revision != v) {
         return Err(stale());
@@ -325,7 +330,7 @@ async fn attempt(
                     Some(&prefs.phone_country),
                     None,
                     Some(actor),
-                    Some(TransactionScope::Borrowed(tx)),
+                    Some(TransactionScope::Recalculating(tx, pass.clone())),
                     purpose,
                     None,
                     None,
@@ -343,12 +348,13 @@ async fn attempt(
                 user_timezone: prefs.timezone.clone(),
                 phone_country: Some(prefs.phone_country.clone()),
             };
-            let result = Box::pin(insert_row_in_transaction(
+            let result = Box::pin(insert_row_in_transaction_with_options(
                 pool,
-                tx,
+                TransactionScope::Recalculating(tx, pass.clone()),
                 request,
                 indexer,
                 &mut Default::default(),
+                None,
             ))
             .await?;
             let id = result.inserted_id;
@@ -366,7 +372,7 @@ async fn attempt(
                 row,
                 indexer,
                 Some(actor),
-                Some(TransactionScope::Borrowed(tx)),
+                Some(TransactionScope::Recalculating(tx, pass.clone())),
                 None,
                 DeletePurpose::Protected(pass.clone()),
             ))
@@ -377,12 +383,12 @@ async fn attempt(
             (Written::Deleted(result), key.1)
         }
     };
-    live_results::settle(tx, Some(actor)).await?;
+    live_results::settle_with_pass(tx, Some(actor), Some(pass.clone())).await?;
     let mut locks = Vec::new();
     for &(table, id) in &pass.review.rows {
         locks.extend(row_locks::list_row_locks(tx, source.schema_id, table, id).await?);
     }
-    if locks != pass.review.locks {
+    if !locks.iter().eq(pass.review.locks.iter().map(|(lock, _)| lock)) {
         return Err(refused());
     }
     let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

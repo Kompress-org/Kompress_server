@@ -844,7 +844,7 @@ async fn guard_locks(
                 let mut changed = changed_physical_columns.iter().filter(|c| lock.locked_columns.contains(c));
                 let Some(column) = changed.next() else { continue };
                 if changed.all(|other| other == column)
-                    && crate::modules::connect_tables::editable_issue_date(tx, lock, column).await?
+                    && crate::modules::connect_tables::editable_issue_date(tx, lock).await?.as_ref() == Some(column)
                 {
                     continue;
                 }

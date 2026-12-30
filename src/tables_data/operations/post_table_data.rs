@@ -262,9 +262,8 @@ pub(crate) async fn insert_row_in_transaction(
     .await
 }
 
-/// Only `RowBatch` lends its transaction with row options, because it runs
-/// `rows_written` for them before commit.
-pub(super) async fn insert_row_in_transaction_with_options(
+/// The caller runs `rows_written` for the supplied options before commit.
+pub(crate) async fn insert_row_in_transaction_with_options(
     db_pool: &PgPool,
     transaction: TransactionScope<'_, '_>,
     insert: TransactionalInsert<'_>,
@@ -312,6 +311,7 @@ struct PreparedPost {
 // off the stack before linked saves run through `record_event`.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_post(
+    recalculation: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     tx: &mut Transaction<'_, Postgres>,
     owns_transaction: bool,
     profile_name: &str,
@@ -589,7 +589,7 @@ async fn prepare_post(
     }
     let quantity_reconciliation_started = Instant::now();
     let mut results = super::live_results::Results::default();
-    let mut follow_review = super::live_results::Review { pass: table_def.pass.clone(), results: Some(&mut results), ..Default::default() };
+    let mut follow_review = super::live_results::Review { pass: recalculation, results: Some(&mut results), ..Default::default() };
     let mut touched_ledger_targets = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
         capability_table, selected_by_user_id, capability_values, &mut follow_review,
@@ -677,6 +677,7 @@ async fn post_table_data_attempt(
     };
     let site = input.site();
     let prepared = Box::pin(prepare_post(
+        transaction.recalculation(),
         transaction.as_mut(),
         owns_transaction,
         &profile_name,

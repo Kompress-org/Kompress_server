@@ -211,9 +211,13 @@ pub(crate) async fn reviewed_update(
         options.as_ref().map(RowOptions::fingerprint),
     )).map_err(internal)?;
     let mut effects = Effects::new(&role, Some((table.id, id)));
+    let transaction = match purpose {
+        UpdatePurpose::Protected(pass) => super::row_batch::TransactionScope::Recalculating(tx, pass.clone()),
+        _ => super::row_batch::TransactionScope::Borrowed(tx),
+    };
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country,
-        options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(tx)),
+        options, Some(actor), Some(transaction),
         purpose, Some(review), Some(&mut effects),
     )).await?;
     if !effects.required && !matches!(purpose, UpdatePurpose::Protected(_)) { return Err(stale()) }

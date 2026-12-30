@@ -187,6 +187,7 @@ struct PreparedPut {
 // finishes and is off the stack before linked saves run through `record_event`.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_put(
+    recalculation: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     mut tx: &mut Transaction<'_, Postgres>,
     owns_transaction: bool,
     profile_name: &str,
@@ -506,7 +507,7 @@ async fn prepare_put(
     });
     let mut results = super::live_results::Results::default();
     let mut follow_review = super::live_results::Review {
-        pass: table_def.pass.clone(),
+        pass: recalculation,
         results: Some(&mut results),
         rate_changes: rate_changed.then(Vec::new),
         document, effects: effects_review, ..Default::default()
@@ -644,6 +645,7 @@ pub(crate) async fn put_table_data_attempt_with_transaction(
         None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let prepared = Box::pin(prepare_put(
+        transaction.recalculation(),
         transaction.as_mut(),
         owns_transaction,
         &profile_name,

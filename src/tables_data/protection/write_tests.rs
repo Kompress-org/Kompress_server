@@ -39,9 +39,22 @@ async fn review(
     id: i64,
     columns: &[&str],
 ) -> wire::RecordProtection {
+    review_request(f, api, actor, table, id, columns, false).await.unwrap()
+}
+
+async fn review_request(
+    f: &Fixture,
+    api: &TablesDataService,
+    actor: Uuid,
+    table: &str,
+    id: i64,
+    columns: &[&str],
+    new_line: bool,
+) -> Result<wire::RecordProtection, Status> {
     api.review_record_protection(request(
         actor,
         wire::RecordProtectionRequest {
+            new_line,
             record: Some(wire::ProtectedRecord {
                 profile_name: PROFILE.into(),
                 table_name: table.into(),
@@ -52,8 +65,7 @@ async fn review(
         },
     ))
     .await
-    .unwrap()
-    .into_inner()
+    .map(tonic::Response::into_inner)
 }
 
 async fn edit(
@@ -212,7 +224,7 @@ async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(p
     assert_eq!(amount["after"]["kind"]["Money"]["amount"], "30.00");
     assert_eq!(amount["after"]["kind"]["Money"]["currency"], "EUR");
 
-    let owner = review(&f, &api, actor, "deal", order, &[]).await;
+    let owner = review_request(&f, &api, actor, "deal", order, &[], true).await.unwrap();
     let add = wire::ProtectedChangeRequest {
         confirmation: owner.confirmation,
         change: Some(Change::Insert(wire::PostTableDataRequest {
@@ -332,7 +344,7 @@ async fn protected_line_membership_changes_once_and_rejects_imports_and_connecti
     });
     assert!(batch.insert(insert).await.is_err());
     drop(batch);
-    let review_root = review(&f, &api, actor, "invoice", root, &[]).await;
+    let review_root = review_request(&f, &api, actor, "invoice", root, &[], true).await.unwrap();
     let save = wire::ProtectedChangeRequest {
         confirmation: review_root.confirmation,
         change: Some(Change::Insert(wire::PostTableDataRequest {
@@ -584,7 +596,7 @@ async fn nested_insert_reviews_the_direct_owner_and_refuses_moves_and_root_delet
     drop(batch);
     let target = common::grpc_error::protected_record(&refused).unwrap();
     assert_eq!((target.table_name.as_str(), target.id), ("vat_row", vat));
-    let reviewed = review(&f, &api, actor, "vat_row", vat, &[]).await;
+    let reviewed = review_request(&f, &api, actor, "vat_row", vat, &[], true).await.unwrap();
     let insert = wire::ProtectedChangeRequest {
         confirmation: reviewed.confirmation,
         change: Some(Change::Insert(wire::PostTableDataRequest {
@@ -639,4 +651,41 @@ async fn nested_insert_reviews_the_direct_owner_and_refuses_moves_and_root_delet
             .is_err()
     );
     assert_eq!(f.read("invoice", root, "total").await, "12.00");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn header_column_lock_does_not_cover_existing_or_new_lines(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    f.own("line", "invoice").await;
+    let (api, actor) = user(&f).await;
+    let root = f.invoice("A").await;
+    let line = f.insert("line", vec![("invoice", link(root)), ("amount", eur("1"))]).await;
+    lock(&f, "invoice", root, "bank_reconciliation", "match:11", Some("number")).await;
+    let status = api.get_record_status(request(actor, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), id: line,
+    })).await.unwrap().into_inner();
+    assert!(status.protections.is_empty());
+    let edit = review(&f, &api, actor, "line", line, &["amount"]).await;
+    let add = review_request(&f, &api, actor, "invoice", root, &[], true).await.unwrap();
+    for answer in [edit, add] {
+        assert_eq!(answer.outcome(), Outcome::Open);
+        assert!(answer.reasons.is_empty());
+        assert!(answer.confirmation.is_none());
+    }
+    let invalid = review_request(&f, &api, actor, "invoice", root, &["number"], true).await.unwrap_err();
+    assert_eq!(invalid.code(), Code::InvalidArgument);
+    lock(&f, "invoice", root, "manual", "freeze", None).await;
+    let add = review_request(&f, &api, actor, "invoice", root, &[], true).await.unwrap();
+    assert_eq!(add.outcome(), Outcome::EditOnce);
+    assert_eq!(add.reasons.len(), 1);
+    api.apply_protected_change(request(actor, wire::ProtectedChangeRequest {
+        confirmation: add.confirmation,
+        change: Some(Change::Insert(wire::PostTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "line".into(),
+            data: [("invoice".into(), link(root)), ("amount".into(), eur("2"))].into(),
+        })),
+    })).await.unwrap();
+    assert_eq!(f.read("invoice", root, "total").await, "3.00");
 }

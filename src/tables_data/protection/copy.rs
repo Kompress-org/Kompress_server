@@ -136,6 +136,7 @@ pub(in crate::tables_data) async fn copy(
             &mut tx,
             &role,
             (selected.table_definition_id, record.id),
+            Intent::Fields,
             true,
         )
         .await?;

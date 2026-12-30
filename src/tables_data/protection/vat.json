@@ -1,0 +1,59 @@
+{
+  "format": "kompress-profile-blueprint",
+  "version": 5,
+  "source_profile": "sales",
+  "modules": ["connect_tables"],
+  "module_tables": [],
+  "reports": [],
+  "profile": {
+    "is_active": true,
+    "table_connections": [{
+      "name": "VAT by line",
+      "source": {"name": "lines"},
+      "follow": true,
+      "groups": [{
+        "key": "vat", "main": "part",
+        "targets": [{
+          "key": "part", "table": {"name": "parts"}, "can_create": true,
+          "pairs": [
+            {"column": {"name": "Line"}, "value": {"kind": {"ThisRecord": {}}}},
+            {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Rate"}}}}
+          ]
+        }]
+      }]
+    }]
+  },
+  "tables": [
+    {
+      "name": "orders",
+      "columns": [{"name": "Number", "field_type": "text"}, {"name": "Total", "field_type": "int"}],
+      "scripts": [{"column": "Total", "script": "(steel_related_aggregate \"sum\" \"rates\" \"Subtotal\" \"rates\")"}]
+    },
+    {
+      "name": "rates",
+      "lifecycle_policy": {"owner_link_column": "Order"},
+      "columns": [
+        {"name": "Order", "field_type": "link(orders)", "required": true},
+        {"name": "Subtotal", "field_type": "int"}
+      ],
+      "scripts": [{"column": "Subtotal", "script": "(steel_related_aggregate \"sum\" \"parts\" \"Quantity\" \"parts\")"}]
+    },
+    {
+      "name": "lines",
+      "lifecycle_policy": {"owner_link_column": "Order"},
+      "columns": [
+        {"name": "Order", "field_type": "link(orders)", "required": true},
+        {"name": "Rate", "field_type": "link(rates)", "required": true},
+        {"name": "Quantity", "field_type": "int"}
+      ]
+    },
+    {
+      "name": "parts",
+      "columns": [
+        {"name": "Line", "field_type": "link(lines)", "required": true, "unique": true},
+        {"name": "Rate", "field_type": "link(rates)", "required": true},
+        {"name": "Quantity", "linked_value": {"link_column": "Line", "source_column": "Quantity"}}
+      ]
+    }
+  ]
+}

@@ -26,10 +26,13 @@ pub(crate) enum MappedLinks {
     AcceptedAtSource,
 }
 
+type Recalculation = std::sync::Arc<crate::tables_data::protection::Pass>;
+
 pub(crate) enum TransactionScope<'pool, 'borrow> {
     Batch(&'borrow mut BatchTransaction<'pool>),
     Owned(Transaction<'pool, Postgres>),
     Borrowed(&'borrow mut Transaction<'pool, Postgres>),
+    Recalculating(&'borrow mut Transaction<'pool, Postgres>, Recalculation),
 }
 
 impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
@@ -37,7 +40,16 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
         match self {
             Self::Batch(batch) => batch.transaction(),
             Self::Owned(transaction) => transaction,
-            Self::Borrowed(transaction) => transaction,
+            Self::Borrowed(transaction) | Self::Recalculating(transaction, _) => transaction,
+        }
+    }
+
+    // A connected save drains live changes before returning to the protected writer.
+    pub(super) fn recalculation(&self) -> Option<Recalculation> {
+        match self {
+            Self::Recalculating(_, pass) => Some(pass.clone()),
+            Self::Batch(batch) => batch.recalculation.clone(),
+            _ => None,
         }
     }
 }
@@ -46,6 +58,7 @@ type Frame<'a> = BoxFuture<'a, Result<(), Status>>;
 
 pub(crate) struct BatchTransaction<'a> {
     tx: Option<Transaction<'a, Postgres>>,
+    recalculation: Option<Recalculation>,
     next: Option<mpsc::Sender<Frame<'a>>>,
 }
 
@@ -98,9 +111,10 @@ impl TransactionScope<'_, '_> {
             + Send + 'static,
     ) -> Result<T, Status> {
         let options = RowOptions::new(Default::default(), vec![]);
+        let recalculation = self.recalculation();
         if let Self::Batch(parent) = self && let Some(next) = parent.next.clone() {
             let (reply, result) = oneshot::channel();
-            let tx = BatchTransaction { tx: Some(parent.take()), next: Some(next.clone()) };
+            let tx = BatchTransaction { tx: Some(parent.take()), recalculation, next: Some(next.clone()) };
             let mut batch = RowBatch::in_transaction(pool, indexer, options, tx);
             // SQLx's nested Transaction borrows its parent. Keep one SQLx
             // savepoint around the stack and nest PostgreSQL savepoints inside
@@ -121,7 +135,7 @@ impl TransactionScope<'_, '_> {
 
         let tx = sqlx::Acquire::begin(self.as_mut()).await.map_err(crate::error::database)?;
         let (send, next) = mpsc::channel(1);
-        let tx = BatchTransaction { tx: Some(tx), next: Some(send) };
+        let tx = BatchTransaction { tx: Some(tx), recalculation, next: Some(send) };
         let batch = RowBatch::in_transaction(pool, indexer, options, tx);
         let (mut tx, value) = drive(apply(batch), next).await?;
         tx.take().commit().await.map_err(crate::error::database)?;
@@ -155,7 +169,7 @@ impl<'a> RowBatch<'a> {
         options: RowOptions,
     ) -> Result<Self, Status> {
         Ok(Self::in_transaction(pool, indexer, options, BatchTransaction {
-            tx: Some(write_transaction::begin(pool).await?), next: None,
+            tx: Some(write_transaction::begin(pool).await?), recalculation: None, next: None,
         }))
     }
 
@@ -293,7 +307,8 @@ impl<'a> RowBatch<'a> {
     /// A savepoint leaves its durable index jobs for the outer write's wake-up.
     pub(crate) async fn finish_nested(mut self) -> Result<BatchTransaction<'a>, Status> {
         self.options.values().rows_written(self.tx.transaction()).await?;
-        super::live_results::settle(self.tx.transaction(), self.actor).await?;
+        let pass = self.tx.recalculation.clone();
+        super::live_results::settle_with_pass(self.tx.transaction(), self.actor, pass).await?;
         Ok(self.tx)
     }
 

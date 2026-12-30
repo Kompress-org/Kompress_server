@@ -109,6 +109,7 @@ struct Engine {
     actor: Option<Uuid>,
     readers: Readers,
     editing: BTreeSet<TouchedTarget>,
+    reviewed: BTreeSet<TouchedTarget>,
     schemas: HashMap<(i64, bool), WriteSchema>,
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
     dirty: BTreeMap<Work, Dirty>,
@@ -118,7 +119,7 @@ struct Engine {
 
 impl Engine {
     fn schema_key(&self, (table, id): TouchedTarget) -> (i64, bool) {
-        (table, self.pass.as_ref().is_some_and(|p| p.includes(table, id)))
+        (table, self.reviewed.contains(&(table, id)))
     }
 
     async fn open(
@@ -127,6 +128,13 @@ impl Engine {
         work: &Work,
     ) -> Result<bool, Status> {
         let (table, id) = work.row;
+        if !self.rows.contains_key(&work.row) && let Some(pass) = &self.pass {
+            if pass.recalculates(tx, work.row).await? {
+                self.reviewed.insert(work.row);
+            } else {
+                self.reviewed.remove(&work.row);
+            }
+        }
         let key = self.schema_key(work.row);
         if !self.schemas.contains_key(&key) {
             let mut schema = refresh::load_schema(tx, table).await?;

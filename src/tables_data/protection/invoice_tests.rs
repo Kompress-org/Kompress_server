@@ -37,6 +37,7 @@ async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_arc
         .review_record_protection(case.asks(
             actor,
             wire::RecordProtectionRequest {
+                new_line: false,
                 record: Some(original.clone()),
                 expected_revision,
                 columns: vec![],
@@ -149,6 +150,7 @@ async fn correcting_a_frozen_order_keeps_the_issued_invoice_and_hides_it_from_no
         .parse()
         .unwrap();
     let request = wire::RecordProtectionRequest {
+        new_line: false,
         record: Some(wire::ProtectedRecord {
             profile_name: YEAR.into(),
             table_name: "orders".into(),
@@ -236,4 +238,117 @@ async fn correcting_a_frozen_order_keeps_the_issued_invoice_and_hides_it_from_no
         original
     );
     assert_eq!(case.footprint().await["locks"], before["locks"]);
+}
+
+impl Case {
+    fn tables(&self) -> crate::tables_data::grpc::TablesDataService {
+        crate::tables_data::grpc::TablesDataService {
+            db_pool: self.db.clone(),
+            indexer_tx: self.service.indexer_tx.clone(),
+        }
+    }
+
+    async fn revision(&self, table: &str, id: i64) -> i64 {
+        values(&self.db, YEAR, table, id, &["row_revision"]).await[0].parse().unwrap()
+    }
+
+    async fn protection(&self, table: &str, id: i64, columns: &[&str], new_line: bool) -> wire::RecordProtection {
+        self.tables().review_record_protection(self.asks(self.actor, wire::RecordProtectionRequest {
+            record: Some(wire::ProtectedRecord {
+                profile_name: YEAR.into(), table_name: table.into(), id,
+            }),
+            expected_revision: self.revision(table, id).await,
+            columns: columns.iter().map(|name| name.to_string()).collect(),
+            new_line,
+        })).await.unwrap().into_inner()
+    }
+
+    async fn correction(
+        &self, table: &str, id: i64, column: &str, value: crate::catalog::shared::cell::Cell,
+    ) -> wire::ProtectedChangeRequest {
+        let review = self.protection(table, id, &[column], false).await;
+        assert_eq!(review.outcome(), wire::ProtectionOutcome::EditOnce);
+        wire::ProtectedChangeRequest {
+            confirmation: review.confirmation,
+            change: Some(wire::protected_change_request::Change::Update(wire::PutTableDataConfirmedRequest {
+                update: Some(wire::PutTableDataRequest {
+                    profile_name: YEAR.into(), table_name: table.into(), id,
+                    expected_revision: self.revision(table, id).await,
+                    data: [(column.to_owned(), value.to_proto().into())].into(),
+                }),
+                owner_move: None,
+            })),
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn confirmed_line_and_new_connected_part_refresh_sibling_vat_and_order(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let case = Case::with_year(&pool, include_str!("vat.json")).await;
+    let db = &case.db;
+    let order = insert(db, YEAR, "orders", &[("Number", "A")]).await;
+    let rate = insert(db, YEAR, "rates", &[("Order", &order.to_string())]).await;
+    let line = insert(db, YEAR, "lines", &[
+        ("Order", &order.to_string()), ("Rate", &rate.to_string()), ("Quantity", "2"),
+    ]).await;
+    let totals = async |expected: &str| {
+        assert_eq!(values(db, YEAR, "rates", rate, &["Subtotal"]).await, [expected]);
+        assert_eq!(values(db, YEAR, "orders", order, &["Total"]).await, [expected]);
+    };
+    totals("2").await;
+    crate::tables_data::operations::freeze_row(
+        db, YEAR, "orders", order, case.revision("orders", order).await, Some(case.actor), "",
+    ).await.unwrap();
+    let service = case.tables();
+    let save = case.correction("lines", line, "Quantity", Cell::Integer(3)).await;
+    service.preview_protected_change(case.asks(case.actor, save.clone())).await.unwrap();
+    totals("2").await;
+    service.apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    totals("3").await;
+    let owner = case.protection("orders", order, &[], true).await;
+    let link = |id| Cell::Link { id, version: None }.to_proto().into();
+    let add = wire::ProtectedChangeRequest {
+        confirmation: owner.confirmation,
+        change: Some(wire::protected_change_request::Change::Insert(wire::PostTableDataRequest {
+            profile_name: YEAR.into(), table_name: "lines".into(),
+            data: [
+                ("Order".into(), link(order)), ("Rate".into(), link(rate)),
+                ("Quantity".into(), Cell::Integer(4).to_proto().into()),
+            ].into(),
+        })),
+    };
+    service.apply_protected_change(case.asks(case.actor, add)).await.unwrap();
+    totals("7").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn followed_invoice_line_requires_the_source_for_deletion_only(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let order = case.order(YEAR, "F-DRAFT").await;
+    let line: i64 = sqlx::query_scalar(
+        "SELECT (line->'targets'->>'line')::bigint FROM table_connection_reviews r
+         CROSS JOIN LATERAL jsonb_array_elements(r.taken->'rows') line
+         WHERE r.target_id = $1 AND line->>'group' = 'items' LIMIT 1",
+    ).bind(order.invoice).fetch_one(&pool).await.unwrap();
+    let plain = case.protection("einvoice_lines", line, &["Unit"], false).await;
+    assert_eq!(plain.outcome(), wire::ProtectionOutcome::Open);
+    assert!(plain.reasons.iter().all(|reason| reason.owner.is_none()));
+    let edit = case.protection("einvoice_lines", line, &["Item"], false).await;
+    assert_eq!(edit.outcome(), wire::ProtectionOutcome::EditOnce);
+    let delete = case.protection("einvoice_lines", line, &[], false).await;
+    assert_eq!(delete.outcome(), wire::ProtectionOutcome::ResolveFirst);
+    assert_eq!(delete.reasons[0].source.as_ref().unwrap().id, order.id);
+    assert!(delete.confirmation.is_none());
+    let request = wire::ProtectedChangeRequest {
+        confirmation: edit.confirmation,
+        change: Some(wire::protected_change_request::Change::Delete(wire::DeleteTableDataRequest {
+            profile_name: YEAR.into(), table_name: "einvoice_lines".into(), record_id: line,
+            expected_revision: case.revision("einvoice_lines", line).await,
+        })),
+    };
+    assert!(case.tables().apply_protected_change(case.asks(case.actor, request)).await.is_err());
+    try_type_over(&case.db, YEAR, "orders", order.id, &[("Number", "F-EDIT")]).await.unwrap();
 }
