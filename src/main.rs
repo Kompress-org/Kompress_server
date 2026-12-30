@@ -16,9 +16,16 @@ use server::run_server;
 
 mod cli;
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
-    match run().await {
+fn main() -> std::process::ExitCode {
+    match std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--render-worker") => return server::documents::run_render_worker(),
+        Some("--document-font-license") => {
+            print!("{}", include_str!("documents/fonts/LICENSE-DejaVu"));
+            return std::process::ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error:?}");
@@ -27,6 +34,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
+#[tokio::main]
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     dotenv().ok();
 
