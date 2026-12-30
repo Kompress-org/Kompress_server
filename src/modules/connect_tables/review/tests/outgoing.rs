@@ -1112,7 +1112,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
 #[sqlx::test(migrations = false)]
 #[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
 #[serial_test::serial]
-async fn warehouse_payments_follow_one_invoice_across_registers(pool: PgPool) {
+async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     use crate::catalog::shared::table_resolution::resolve_visible_table;
 
     const ISSUED: &str = "Evidencia_vydanych_faktur";
@@ -1169,22 +1169,16 @@ async fn warehouse_payments_follow_one_invoice_across_registers(pool: PgPool) {
     let outgoing = ("Vydana_faktura", link(issued));
     let incoming = ("Prijata_faktura", link(received));
     let payment = ("Uhrada", money("13.00"));
-    let opening = ("Predpis", money("103.00"));
     let date = ("Datum", day);
-    for mut fields in [
-        vec![outgoing.clone(), incoming.clone(), payment.clone()],
-        vec![incoming.clone(), payment.clone(), opening.clone()],
-        vec![incoming.clone(), opening],
-        vec![incoming.clone()],
-        vec![payment.clone()],
-    ] {
-        fields.push(date.clone());
-        assert!(f.try_insert(YEAR, MOVES, &fields).await.is_err());
-    }
     let paid = f.insert(YEAR, MOVES, &[date.clone(), incoming.clone(), payment]).await;
     balance(RECEIVED, received, "13.00", "90.00").await;
     balance(ISSUED, issued, "0.00", "0.00").await;
-    assert!(edit(&f, MOVES, paid, &[(outgoing.0, outgoing.1.to_proto().into())]).await.is_err());
+    edit(&f, MOVES, paid, &[(outgoing.0, outgoing.1.to_proto().into())]).await.unwrap();
+    balance(ISSUED, issued, "13.00", "-13.00").await;
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    edit(&f, MOVES, paid, &[(outgoing.0, Cell::Empty.to_proto().into())]).await.unwrap();
+    balance(ISSUED, issued, "0.00", "0.00").await;
+    balance(RECEIVED, received, "13.00", "90.00").await;
     assert!(delete(&f, "Prijata_faktura", bill).await.is_err());
     let refund = f.insert("global", MOVES, &[date.clone(), incoming, ("Uhrada", money("-3.00"))]).await;
     balance(RECEIVED, received, "10.00", "93.00").await;

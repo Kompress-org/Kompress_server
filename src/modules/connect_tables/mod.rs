@@ -4,7 +4,6 @@ mod capability;
 mod review;
 mod setup;
 
-pub(crate) use review::guard_shared_movement;
 pub(crate) use capability::ConnectTablesCapability;
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{

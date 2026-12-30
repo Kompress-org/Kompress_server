@@ -810,11 +810,6 @@ impl RowWrite<'_> {
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
         link_conditions::validate(tx, schema, &row.effective, previous).await?;
-        if schema.table.is_global && !schema.postings.is_empty() {
-            crate::modules::connect_tables::guard_shared_movement(
-                tx, schema.id, &row.effective, &schema.postings,
-            ).await?;
-        }
         let insert_types;
         let validation_types = if row.existing.is_none() {
             insert_types = schema
