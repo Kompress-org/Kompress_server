@@ -96,11 +96,8 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    super::table_deletion_plan::lock_navigation_targets(&mut transaction, &[table_def_id]).await?;
     let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
-    let mut reviewed = request.expected_removed_navigations;
-    reviewed.sort_by_key(|nav| (nav.table_definition_id, nav.column_id));
-    if plan.table_revision != request.expected_table_revision || reviewed != plan.removed_navigations {
+    if plan.table_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
             "server-table-deletion-stale", &[("table", table_name.clone())]));
     }
@@ -111,9 +108,7 @@ pub async fn delete_table(
             "server-table-deletion-blocked", &[("reasons", reasons)]));
     }
 
-    super::table_deletion_plan::remove_navigations(&mut transaction, &plan.removed_navigations).await?;
-    super::table_deletion_plan::remove_internal_postings(&mut transaction, &[table_def_id]).await?;
-    prepare_removal(&mut transaction, &resolved, &[table_def_id]).await?;
+    prepare_removal(&mut transaction, &resolved).await?;
 
     // Refuse unplanned physical dependencies outside the reviewed table.
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
@@ -178,7 +173,6 @@ pub async fn delete_table(
 pub(crate) async fn prepare_removal(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
-    removing: &[i64],
 ) -> Result<(), Status> {
     let table_def_id = resolved.table_definition_id;
     let schema_id = resolved.schema_id;
@@ -188,7 +182,6 @@ pub(crate) async fn prepare_removal(
         transaction,
         table_def_id,
         table_name,
-        removing,
     )
     .await?;
 

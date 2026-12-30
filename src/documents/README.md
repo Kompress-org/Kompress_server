@@ -34,10 +34,9 @@ history, the frozen input preserves the values used.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
    The shared library sets `can_delete` and lists generated tables across
-   profiles in `deletion_tables`. The ordinary table deletion plan identifies
-   any automatic reverse navigation removed with an outgoing link. Other tables
-   may supply values. They stay intact and their dependents keep their data.
-   An external reader of a generated table or its navigation prevents deletion.
+   profiles in `deletion_tables`. Generated tables can read other tables.
+   Those sources keep their records and columns. The link's automatic backlink
+   disappears with it. An outside reader of a generated table blocks deletion.
 
    Applying a template can create a root and collection tables or attach to
    existing tables. Only IDs recorded at creation qualify. Copies map those IDs

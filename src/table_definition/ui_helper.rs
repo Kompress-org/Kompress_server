@@ -346,32 +346,6 @@ fn retain_without_target_columns(
     config.data_menu.len() != before
 }
 
-pub(crate) async fn column_in_use(
-    tx: &mut Transaction<'_, Postgres>,
-    table: i64,
-    physical: &str,
-) -> Result<bool, Status> {
-    let own = load_table_ui_helper_raw(&mut **tx, table).await?;
-    if own.data_menu.iter().any(|item| match item {
-        UiHelperDataMenuItem::LinkedColumn { link_column, .. } => link_column == physical,
-        UiHelperDataMenuItem::Column { column, .. } => column == physical,
-    }) {
-        return Ok(true);
-    }
-    let incoming = sqlx::query_as::<_, (String, serde_json::Value)>(
-        "SELECT col.physical_name, source.ui_helper FROM table_definition_links link
-         JOIN table_definition_columns col ON col.id = link.column_id
-         JOIN table_definitions source ON source.id = link.source_table_id
-         WHERE link.linked_table_id = $1 AND source.ui_helper <> '{}'::jsonb",
-    ).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
-    for (link, raw) in incoming {
-        if retain_without_target_columns(&mut read_ui_helper(raw)?, &HashSet::from([link]), &HashSet::from([physical])) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub(crate) async fn prune_removed_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,

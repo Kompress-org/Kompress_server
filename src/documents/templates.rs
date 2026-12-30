@@ -319,9 +319,6 @@ pub(super) async fn delete_unused(
     }
     reviewed.sort_by_key(|table| table.table_definition_id);
     super::lifecycle::sort_retained(&mut retained);
-    for table in &mut reviewed {
-        table.removed_navigations.sort_by_key(|nav| (nav.table_definition_id, nav.column_id));
-    }
     write_transaction::retry(|| async {
         let change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
         // A writer may finish while we wait for ACCESS EXCLUSIVE. READ COMMITTED

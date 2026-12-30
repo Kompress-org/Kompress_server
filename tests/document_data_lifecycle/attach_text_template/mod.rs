@@ -1366,10 +1366,6 @@ async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_lis
 
 impl Fixture {
     async fn generate_family(&self) -> docs::DocumentTemplateVersion {
-        self.generate_family_with_columns(Vec::new()).await
-    }
-
-    async fn generate_family_with_columns(&self, mut extra: Vec<ColumnDefinition>) -> docs::DocumentTemplateVersion {
         let mut request = self.template("generated", "{{number}} {{#lines}}{{item}}{{/lines}}", vec![]).await;
         let column = |name: &str, kind: &str| ColumnDefinition {
             name: name.into(), field_type: kind.into(), required: true, ..Default::default()
@@ -1382,10 +1378,9 @@ impl Fixture {
                 columns, ..Default::default()
             }),
         };
-        extra.push(column("Number", "text"));
         request.existing_tables = None;
         request.tables = vec![
-            table("Zakazka", "", extra),
+            table("Zakazka", "", vec![column("Number", "text")]),
             table("Tovar", "lines[]", vec![column("Owner", "link(Zakazka)"), column("Item", "text")]),
         ];
         request.field_bindings = vec![
@@ -1592,34 +1587,6 @@ async fn a_typst_family_and_its_revisions_roll_back_on_a_late_deletion_failure()
     assert!(removed);
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn generated_reader_deletion_reviews_reverse_navigation_and_keeps_the_populated_source() {
-    let f = Fixture::new().await;
-    f.table("Customers", &[("Name", Text), ("Zakazka", Text)]).await;
-    let customer = f.insert("Customers", &[("Name", text("Anna")), ("Zakazka", text("saved"))]).await;
-    let review = f.generate_family_with_columns(vec![ColumnDefinition {
-        name: "Customer".into(), field_type: "link(Customers)".into(), ..Default::default()
-    }]).await;
-    assert!(review.can_delete);
-    assert_eq!(review.deletion_tables.len(), 2);
-    let mut stale = review.clone();
-    let root = stale.deletion_tables.iter_mut().find(|t| t.table_name == "Zakazka").unwrap();
-    assert_eq!(root.removed_navigations.len(), 1);
-    let nav = root.removed_navigations.pop().unwrap();
-    assert_eq!(nav.table_name, "Customers");
-    assert_ne!(nav.column_name, "Zakazka");
-    assert_eq!(f.delete_reviewed(&stale).await.unwrap_err().code(), Code::Aborted);
-    f.delete_reviewed(&review).await.unwrap();
-    let row = server::tables_data::get_table_data(&f.db, common::proto::kompress::tables_data::GetTableDataRequest {
-        profile_name: f.profile.clone(), table_name: "Customers".into(), id: customer,
-    }).await.unwrap();
-    assert_eq!(row.data["Name"], "Anna");
-    assert_eq!(row.data["Zakazka"], "saved");
-    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = $1)")
-        .bind(nav.column_id).fetch_one(&f.db).await.unwrap());
-}
-
 impl Fixture {
     async fn review_retained(&self, version: i64) -> Result<Vec<docs::DocumentTemplateRetainedTable>, Status> {
         Ok(DocumentDataServiceImpl { db_pool: self.db.clone() }
@@ -1753,7 +1720,10 @@ async fn an_insert_during_confirmation_requires_a_new_attached_table_review() {
     assert!(f.has_table("Zakazka").await);
 }
 
-async fn invoice_with_linked_fields_and_posting(f: &Fixture) -> (docs::DocumentTemplateVersion, i64, i64) {
+#[tokio::test]
+#[serial_test::serial]
+async fn deleting_invoice_and_items_keeps_bound_adresar_and_products_data() {
+    let f = Fixture::new().await;
     f.table("adresar", &[("ICO", Text)]).await;
     f.table("products", &[("Name", Text)]).await;
     let customer = f.insert("adresar", &[("ICO", text("12345678"))]).await;
@@ -1778,18 +1748,11 @@ async fn invoice_with_linked_fields_and_posting(f: &Fixture) -> (docs::DocumentT
             table("invoice", "", "Number", vec![
                 column("Number", "text"),
                 ColumnDefinition { link_mode: td::LinkMode::Copied.into(), ..column("Customer", "link(adresar)") },
-                ColumnDefinition { quantity_ledger: true, ..column("Total", "int") },
             ]),
             table("invoice_items", "items[]", "Quantity", vec![
                 ColumnDefinition { required: true, ..column("Owner", "link(invoice)") },
                 ColumnDefinition { link_mode: td::LinkMode::Copied.into(), ..column("Product", "link(products)") },
-                ColumnDefinition {
-                    ledger_postings: vec![td::LedgerPostingDefinition {
-                        link_column: "Owner".into(), target_column: "Total".into(),
-                        date_column: String::new(), direction: td::LedgerPostingDirection::Add.into(),
-                    }],
-                    ..column("Quantity", "int")
-                },
+                column("Quantity", "int"),
             ]),
         ],
         field_bindings: vec![
@@ -1811,24 +1774,15 @@ async fn invoice_with_linked_fields_and_posting(f: &Fixture) -> (docs::DocumentT
          WHERE b.template_version_id = $1 ORDER BY d.table_name",
     ).bind(template.id).fetch_all(&f.db).await.unwrap();
     assert_eq!(bindings, vec![("adresar".into(), "ICO".into()), ("products".into(), "Name".into())]);
-    (f.library(docs::DocumentFormat::PlainText).await.remove(0), customer, product)
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn invoice_and_items_keep_populated_adresar_and_products_and_remove_only_internal_posting_setup() {
-    let f = Fixture::new().await;
-    let (review, customer, product) = invoice_with_linked_fields_and_posting(&f).await;
+    let review = f.library(docs::DocumentFormat::PlainText).await.remove(0);
     assert!(review.can_delete);
     assert_eq!(review.deletion_tables.len(), 2);
-    let mut navs = review.deletion_tables.iter().flat_map(|t| &t.removed_navigations).collect::<Vec<_>>();
-    navs.sort_by_key(|nav| nav.table_name.clone());
-    assert_eq!(navs.len(), 2);
-    assert_eq!(navs[0].table_name, "adresar");
-    assert_eq!(navs[1].table_name, "products");
-    let postings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definition_ledger_postings")
-        .fetch_one(&f.db).await.unwrap();
-    assert_eq!(postings, 1);
+    let backlinks = sqlx::query_scalar::<_, i64>(
+        "SELECT c.id FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
+         JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND d.table_name IN ('adresar', 'products')
+           AND c.child_link_column_id IS NOT NULL",
+    ).bind(&f.profile).fetch_all(&f.db).await.unwrap();
+    assert_eq!(backlinks.len(), 2);
     f.delete_reviewed(&review).await.unwrap();
     assert!(!f.has_table("invoice").await && !f.has_table("invoice_items").await);
     for (name, id, key, value) in [("adresar", customer, "ICO", "12345678"), ("products", product, "Name", "Book")] {
@@ -1837,29 +1791,6 @@ async fn invoice_and_items_keep_populated_adresar_and_products_and_remove_only_i
         }).await.unwrap();
         assert_eq!(row.data[key], value);
     }
-    let stale: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_ledger_postings)
-             OR EXISTS (SELECT 1 FROM table_definition_columns WHERE id = ANY($1))",
-    ).bind(navs.iter().map(|n| n.column_id).collect::<Vec<_>>()).fetch_one(&f.db).await.unwrap();
-    assert!(!stale);
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn an_internal_ledger_contribution_protects_the_whole_generated_invoice() {
-    let f = Fixture::new().await;
-    let (review, _, _) = invoice_with_linked_fields_and_posting(&f).await;
-    assert!(review.can_delete);
-    let result = sqlx::query(
-        "INSERT INTO quantity_ledger_contributions
-             (source_table_definition_id, source_row_id, posting_column_id, effect_index,
-              target_table_definition_id, target_row_id, target_physical_column, quantity_type, unit, signed_amount)
-         SELECT src.table_definition_id, 1, src.id, 0, dest.table_definition_id, 1, dest.physical_name, 1, 'pcs', 1
-         FROM table_definition_ledger_postings p JOIN table_definition_columns src ON src.id = p.source_column_id
-         JOIN table_definition_columns dest ON dest.id = p.target_column_id",
-    ).execute(&f.db).await.unwrap();
-    assert_eq!(result.rows_affected(), 1);
-    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
-    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert!(f.has_table("invoice").await && f.has_table("invoice_items").await);
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = ANY($1))")
+        .bind(&backlinks).fetch_one(&f.db).await.unwrap());
 }

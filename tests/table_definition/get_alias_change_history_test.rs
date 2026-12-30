@@ -195,7 +195,6 @@ async fn get_alias_change_history_returns_rows_after_table_and_profile_are_delet
     delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -244,7 +243,6 @@ async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile
     delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
