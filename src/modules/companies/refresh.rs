@@ -12,6 +12,7 @@ use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
     operations::{
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
+        link_positions::LinkPosition,
         owner_move,
         row_batch::RowBatch,
     },
@@ -215,6 +216,13 @@ pub(super) async fn list(
     let requires_impact_review = !page.is_empty() && link.supports_review
         && owner_move::review_links(&mut tx, link.table_id).await?.iter()
             .any(|candidate| candidate.physical_name == link.column);
+    let ids = page.iter().map(|offer| offer.proposal.row_id).collect::<Vec<_>>();
+    let baselines = sqlx::query_as::<_, (i64, sqlx::types::Json<LinkPosition>)>(
+        "SELECT row_id, positions -> $2::text FROM table_row_link_positions
+         WHERE table_definition_id = $1 AND positions ? $2::text AND row_id = ANY($3)",
+    ).bind(link.table_id).bind(&link.version_column).bind(ids)
+        .fetch_all(&mut *tx).await.map_err(db)?
+        .into_iter().map(|(row, pin)| (row, pin.0)).collect::<HashMap<_, _>>();
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
     if page.is_empty() { return Ok(response) }
@@ -227,17 +235,18 @@ pub(super) async fn list(
     let plan = plans.load(link.directory.table_definition_id, || {
         load_table_read_plan(&service.pool, link.directory.clone())
     }).await?;
-    let requested = page.iter().map(|offer| (offer.proposal.company_id, offer.proposal.accepted_version))
+    let requested = page.iter().map(|offer| (offer.proposal.company_id, 0))
         .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     let rows = load_link_rows_batch(&service.pool, profile, &plan, &requested, InstantText::Canonical, true).await?;
     for offer in page {
         let proposal = offer.proposal;
-        // A missing snapshot or a concurrent change must never give the user
-        // a decision for different values. Other links on the page remain usable.
-        let resolved = match rows.get(&(proposal.company_id, proposal.accepted_version)) {
-            Some(row) if row.current_revision == proposal.company_revision => {
-                row.resolved_link(proposal.company_id, row.saved.clone())?
-            }
+        // A company update does not archive a directory row. Compare the
+        // baseline of this specific buyer or supplier with the current offer.
+        let resolved = match (rows.get(&(proposal.company_id, 0)), baselines.get(&proposal.row_id)) {
+            (Some(row), Some(pin)) if row.current_revision == proposal.company_revision
+                && pin.table == link.directory.table_definition_id && pin.id == proposal.company_id
+                && pin.version == proposal.accepted_version =>
+                    row.resolve_copy(&service.pool, profile, pin, &plan).await?,
             _ => unavailable_link(proposal.company_id),
         };
         let missing = offer.outcome == CompanyCheckOutcome::NotFound;

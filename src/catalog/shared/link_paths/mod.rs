@@ -461,7 +461,7 @@ fn compile_table<'a>(
                 let pin = position(frozen);
                 if row.source_version.as_deref() == Some(column) {
                     resolved = format!(
-                        "COALESCE(({pin} -> 'links' -> '{key}' ->> 'version')::bigint, {resolved})"
+                        "CASE WHEN {pin} IS NOT NULL THEN ({pin} -> 'links' -> '{key}' ->> 'version')::bigint ELSE {resolved} END"
                     );
                 } else {
                     use crate::column_types::storage::Storage;
@@ -486,8 +486,7 @@ fn compile_table<'a>(
                         format!("{captured} #>> '{{value,kind,{path}}}'")
                     };
                     resolved = format!(
-                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type}
-                              WHEN NOT ({pin} -> 'versioned' ? '{key}') THEN NULL ELSE {resolved} END"
+                        "CASE WHEN {pin} IS NOT NULL THEN ({scalar})::{sql_type} ELSE {resolved} END"
                     );
                 }
             }

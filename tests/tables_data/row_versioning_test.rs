@@ -1238,7 +1238,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
 }
 
 #[tokio::test]
-async fn editing_a_copied_target_automatically_keeps_the_old_version() {
+async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_history() {
     let pool = setup_isolated_db().await;
     let pool = server::db::DatabaseContext::new(pool.pool().clone());
     let profile = test_profile_name(&pool).await;
@@ -1482,39 +1482,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         record_id: company.inserted_id,
         expected_revision: updated_company.row_revision,
     };
-    let delete_error = delete_table_data(&pool, delete_request, &indexer_tx, None)
-        .await
-        .unwrap_err();
-    assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
-
-    let saved_current = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: updated_company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved_current.saved_version, 2);
-    assert_eq!(saved_current.current_version, 3);
-
-    delete_table_data(
-        &pool,
-        DeleteTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            record_id: company.inserted_id,
-            expected_revision: saved_current.row_revision,
-        },
-        &indexer_tx,
-        None,
-    )
-    .await
-    .unwrap();
+    delete_table_data(&pool, delete_request, &indexer_tx, None).await.unwrap();
 
     let historical_document = get_table_data(
         &pool,
@@ -1561,52 +1529,73 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
     assert_eq!(deleted_current_version.data["name"], "New name");
     assert!(deleted_current_link.newer.is_none());
 
-    // Saved versions are immutable for every writer; only the table owner can
-    // simulate a lost version by lifting the trigger inside one transaction.
-    let mut lost_version = pool.pool().begin().await.unwrap();
-    sqlx::query("ALTER TABLE table_row_versions DISABLE TRIGGER table_row_versions_immutable")
-        .execute(&mut *lost_version)
-        .await
-        .unwrap();
-    sqlx::query(
-        "DELETE FROM table_row_versions WHERE table_definition_id = (\
-             SELECT definition.id FROM table_definitions definition \
-             JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
-             WHERE schema_meta.name = $1 AND definition.table_name = $2\
-         ) AND source_row_id = $3 AND version_number = 1",
+    let archived: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM table_row_versions saved
+         JOIN table_definitions t ON t.id = saved.table_definition_id
+         JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = $2 AND saved.source_row_id = $3",
     )
-    .bind(&profile)
-    .bind(&companies)
-    .bind(company.inserted_id)
-    .execute(&mut *lost_version)
-    .await
-    .unwrap();
-    sqlx::query("ALTER TABLE table_row_versions ENABLE TRIGGER table_row_versions_immutable")
-        .execute(&mut *lost_version)
-        .await
-        .unwrap();
-    lost_version.commit().await.unwrap();
-    let unavailable_document = get_table_data(
-        &pool,
-        GetTableDataRequest {
-            profile_name: profile,
-            table_name: documents,
-            id: document.inserted_id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        unavailable_document.data["customer"],
-        company.inserted_id.to_string(),
-    );
-    let unavailable_link = &unavailable_document.resolved_links["customer"];
-    assert_eq!(
-        unavailable_link.status,
-        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
-    );
-    assert!(unavailable_link.saved.is_none());
-    assert!(unavailable_link.newer.is_none());
+    .bind(&profile).bind(&companies).bind(company.inserted_id)
+    .fetch_one(&pool).await.unwrap();
+    assert_eq!(archived, 0);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn copied_and_lookup_baselines_move_only_on_explicit_acceptance() {
+    use super::lifecycle_policy_test::{Fixture, copied, projected};
+    use common::proto::kompress::table_definition::LinkMode;
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.currency = "EUR".into();
+    f.define("products", vec![price]).await;
+    f.define("invoices", vec![
+        copied("accepted", "products"),
+        column("live", "link(products)"),
+        projected("fixed", "accepted", "price", LinkMode::Copied),
+        projected("current", "live", "price", LinkMode::Lookup),
+        column("note", "text"),
+    ]).await;
+    let product = f.post("products", vec![("price", money_cell("10.00", "EUR"))]).await.unwrap();
+    let invoice = f.post("invoices", vec![("accepted", link_cell(product)), ("live", link_cell(product))]).await.unwrap();
+    let read = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id: invoice,
+    });
+    let assert_values = |row: &common::proto::kompress::tables_data::GetTableDataResponse,
+                         fixed: &str, live: &str, baseline: &str| {
+        assert_eq!(row.data["fixed"], fixed);
+        assert_eq!(row.data["current"], live);
+        assert_eq!(row.resolved_links["accepted"].saved.as_ref().unwrap().data["price"], fixed);
+        assert_eq!(row.resolved_links["live"].saved.as_ref().unwrap().data["price"], live);
+        for name in ["accepted", "live"] {
+            let pin = row.resolved_links[name].baseline.as_ref().unwrap();
+            assert_eq!(pin.data["price"], baseline);
+            assert!(pin.revision > 0);
+        }
+    };
+    assert_values(&read().await.unwrap(), "10.00", "10.00", "10.00");
+    f.put("products", product, vec![("price", money_cell("15.00", "EUR"))]).await.unwrap();
+    assert_values(&read().await.unwrap(), "10.00", "15.00", "10.00");
+    f.put("invoices", invoice, vec![
+        ("note", text("ordinary save")), ("accepted", link_cell(product)), ("live", link_cell(product)),
+    ]).await.unwrap();
+    let before = read().await.unwrap();
+    assert_values(&before, "10.00", "15.00", "10.00");
+    f.snapshot("invoices", invoice).await.unwrap();
+    for name in ["accepted", "live"] {
+        let newer = before.resolved_links[name].newer.as_ref().unwrap();
+        assert_eq!(newer.revision, f.revision("products", product).await);
+        f.refresh_link("invoices", invoice, name, product, newer.version).await;
+    }
+    assert_values(&read().await.unwrap(), "15.00", "15.00", "15.00");
+    f.put("products", product, vec![("price", money_cell("20.00", "EUR"))]).await.unwrap();
+    assert_values(&read().await.unwrap(), "15.00", "20.00", "15.00");
+    let historical = get_table_data_version_for_timezone(&f.pool, GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id: invoice, version: before.row_version,
+    }, "UTC").await.unwrap();
+    assert_values(&historical, "10.00", "15.00", "10.00");
 }
 
 #[tokio::test]

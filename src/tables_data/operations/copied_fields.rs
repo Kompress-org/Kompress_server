@@ -68,11 +68,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
-        if let Some(versioned) = &mut own.versioned {
-            versioned.retain(|key| key == name);
-        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
+        own.captured_at = None;
         own
     }
 }
@@ -896,7 +894,7 @@ mod tests {
         assert_eq!(changes[0].after, czechia);
         assert_eq!(changes[0].retained_manual, slovakia);
         let position = serde_json::from_value(json!({
-            "table": 1, "id": 2, "version": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
+            "table": 1, "id": 2, "version": 1, "revision": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
         })).unwrap();
         let restored = source_details(&position, "2", &column, Some(&sk), Some(&cz));
         assert_eq!(restored.underlying_value, czechia);
@@ -946,7 +944,7 @@ mod tests {
         let quantity = term("available", "stock");
         let cost = term("purchase", "price");
         let root = json!({
-            "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
+            "table": 2, "id": 3, "version": 1, "revision": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
             "cells": {
                 "stock": {"id": 4, "field_type": "int", "value": Cell::Integer(115).to_proto()},
                 "price": {"id": 5, "field_type": "int", "value": Cell::Integer(150).to_proto()}

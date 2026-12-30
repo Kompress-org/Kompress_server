@@ -470,10 +470,8 @@ impl LinkedInputs {
                     .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
                 return captured.read(mapping);
             }
-            if pin.versioned.as_ref().is_some_and(|names| !names.contains(column)) {
-                return Ok(Cell::Empty);
-            }
-            return load_linked_input_at(tx, table_id, column, row_id, pin.version, !self.preview).await;
+            // The column did not exist when the link was accepted.
+            return Ok(Cell::Empty);
         }
         if copied && let Some(version) = version {
             return load_linked_input_at(tx, table_id, column, row_id, version, !self.preview).await;
@@ -883,7 +881,7 @@ fn money_zero(currency_code: &str) -> Result<ScriptValue, Status> {
         .map_err(Status::failed_precondition)
 }
 
-fn reachable_rows_sql(
+pub(crate) fn reachable_rows_sql(
     schema_name: &str,
     start_table: &str,
     target_table: &str,

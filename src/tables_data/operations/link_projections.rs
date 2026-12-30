@@ -266,6 +266,9 @@ pub(crate) async fn resolve_writes_with_versions(
                         &[("v0", format!("{}", link.display_name))],
                     ));
                 }
+                // A projected COPIED link can name a generation which was
+                // never archived. Read that edge from its complete position.
+                let archived = inherited.is_some() && history && position.is_none();
                 let source_value = |column: &str| {
                     let cast = if source.storage.as_ref().is_some_and(|storage| {
                         storage.columns.iter().any(|spec| {
@@ -277,7 +280,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         ""
                     };
                     let column = quote(column);
-                    if inherited.is_some() && history {
+                    if archived {
                         format!("saved_row.{column}{cast}")
                     } else {
                         format!("source_row.{column}")
@@ -289,7 +292,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 let currency_sources = crate::column_types::row_currency::CurrencySources::load(
                     &mut **tx, link.target_table_id, &mappings,
                 ).await?;
-                let source_alias = if inherited.is_some() && history { "saved_row." } else { "source_row." };
+                let source_alias = if archived { "saved_row." } else { "source_row." };
                 let selections = link
                     .projections
                     .iter()
@@ -334,7 +337,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     "FOR SHARE"
                 };
                 let qualified = source.read_sql();
-                let sql = if inherited.is_some() && history {
+                let sql = if archived {
                     let at_version = crate::catalog::shared::link_paths::join_at_version(
                         &source, link.target_table_id, "source_row", "$2::BIGINT", "saved_row",
                     );
@@ -349,7 +352,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     )
                 };
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
-                if let Some(version) = inherited.filter(|_| history) {
+                if let Some(version) = inherited.filter(|_| archived) {
                     query = query.bind(version);
                 }
                 let row = query
@@ -365,7 +368,10 @@ pub(crate) async fn resolve_writes_with_versions(
                             &[("v0", format!("{}", link.display_name))],
                         )
                     })?;
-                let version: i64 = row.try_get("version").map_err(row_error)?;
+                let version: i64 = match &position {
+                    Some(pin) => pin.version,
+                    None => row.try_get("version").map_err(row_error)?,
+                };
                 crate::documents::tables::require_issued_link(tx, &source, row_id, version).await?;
                 if accepted_versions
                     .get(&link.physical_name)
@@ -400,7 +406,7 @@ pub(crate) async fn resolve_writes_with_versions(
                                 .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
                             captured.read(column)?
                         }
-                    } else if pin.and_then(|pin| pin.versioned.as_ref()).is_some_and(|names| !names.contains(name)) {
+                    } else if pin.is_some() {
                         Cell::Empty
                     } else {
                         Cell::read(&row, &alias, &projection.field_type, currency.as_deref())?
