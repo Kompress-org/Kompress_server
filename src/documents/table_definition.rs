@@ -543,7 +543,7 @@ async fn bind_existing_tables(
                 tonic::Code::InvalidArgument, "server-document-input-field",
                 &[("field", field.clone()), ("table", name.to_owned())],
             );
-            if relative.len() < 2 || relative[0] != name {
+            if relative.len() < 2 || relative[0] != *name {
                 return Err(invalid());
             }
             let column = columns.iter().find(|column| column.display_name == relative[1]).ok_or_else(invalid)?.id;
