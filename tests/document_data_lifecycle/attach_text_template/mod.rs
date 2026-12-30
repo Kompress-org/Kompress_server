@@ -852,7 +852,7 @@ async fn issuing_and_confirming_profile_deletion_cannot_both_commit() {
     let issue = server::documents::finalize_document(&f.db, FinalizeDocumentInput {
         profile_name: f.profile.clone(), document_run_id: draft.document_id,
         expected_version_number: draft.version_number,
-    }, f.writer, None, None);
+    }, f.writer, None);
     let (issued, removed) = tokio::join!(issue, f.remove_local_review(design.id, reviewed));
     assert_ne!(issued.is_ok(), removed.is_ok());
     if issued.is_ok() {
@@ -914,7 +914,7 @@ async fn profile_typst_templates_attach_to_existing_tables_only() {
     let f = Fixture { db, profile, writer };
     f.table("Zakazka", &[("Number", Text)]).await;
     f.grant_templates().await;
-    let mut request = f.local("#let kompress_fields = (\"Zakazka.Number\",)", None);
+    let mut request = f.local("#let kompress_fields = (\"Zakazka.Number\",)\n#let kompress_render(data) = [#data.Zakazka.Number]", None);
     request.format = docs::DocumentFormat::Typst.into();
     request.renderer_version = "typst 0.13.1".into();
     let template = f.save(request.clone()).await.unwrap();
@@ -1825,6 +1825,156 @@ impl Fixture {
              )",
         ).bind(&self.profile).bind(name).fetch_one(&self.db).await.unwrap()
     }
+}
+
+async fn mixed_design(f: &Fixture, format: DocumentFormat, name: &str) -> ApplyInvoiceTemplateTableRequest {
+    let (source, renderer) = match format {
+        DocumentFormat::PlainText => ("{{invoice.number}} {{#lines}}{{item}}{{/lines}}", common::text_template::VERSION),
+        DocumentFormat::Typst => (r#"#let kompress_fields = ("invoice.number", "lines[].item")
+#let kompress_render(data) = [#data.invoice.number #for line in data.lines [#line.item]]"#, "typst 0.13.1"),
+    };
+    let version = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: name.into(), input_table_name: "invoices".into(), format,
+        source_code: source.into(), renderer_version: renderer.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: name.into(), template_version_id: version.id,
+        existing_tables: Some(TextTemplateAttachment {
+            root_table: "Zakazka".into(), lists: vec![list("lines[]", "Tovar", "Owner")],
+        }),
+        field_bindings: vec![
+            regular_binding("invoice.number", "", "Number"),
+            regular_binding("lines[].item", "lines[]", "Item"),
+        ],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn text_and_typst_share_one_table_family_in_either_creation_order() {
+    for (creator, attached) in [
+        (DocumentFormat::PlainText, DocumentFormat::Typst),
+        (DocumentFormat::Typst, DocumentFormat::PlainText),
+    ] {
+        let f = Fixture::new().await;
+        let mut create = mixed_design(&f, creator, "Original").await;
+        let column = |name: &str, kind: &str| ColumnDefinition {
+            name: name.into(), field_type: kind.into(), required: true, ..Default::default()
+        };
+        let table = |name: &str, path: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+            collection_path: path.into(), definition: Some(PostTableDefinitionRequest {
+                profile_name: f.profile.clone(), table_name: name.into(),
+                row_display_columns: vec![columns.last().unwrap().name.clone()], columns, ..Default::default()
+            }),
+        };
+        create.existing_tables = None;
+        create.tables = vec![
+            table("Zakazka", "", vec![column("Number", "text")]),
+            table("Tovar", "lines[]", vec![column("Owner", "link(Zakazka)"), column("Item", "text")]),
+        ];
+        let made = apply_invoice_template_table(&f.db, create.clone()).await.unwrap();
+        assert_eq!(made.tables.len(), 2);
+        server::table_definition::add_table_columns(&f.db, td::AddTableColumnsRequest {
+            profile_name: f.profile.clone(), table_name: "Zakazka".into(),
+            columns: vec![ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() }],
+            ..Default::default()
+        }).await.unwrap();
+        let other = mixed_design(&f, attached, "Alternative").await;
+        let mut invalid = other.clone();
+        invalid.field_bindings[1].column_name = "Missing".into();
+        assert_eq!(apply_invoice_template_table(&f.db, invalid).await.unwrap_err().code(), Code::InvalidArgument);
+        assert!(server::documents::list_document_template_field_bindings(
+            &f.db, &f.profile, other.template_version_id,
+        ).await.unwrap().is_empty());
+        let installed = apply_invoice_template_table(&f.db, other.clone()).await.unwrap();
+        assert!(installed.tables.is_empty());
+        let enabled = list_enabled_document_templates(&f.db, &f.profile).await.unwrap();
+        assert_eq!(enabled.len(), 2);
+        assert!(enabled.iter().all(|t| t.input_table_name == "Zakazka"));
+        assert_ne!(enabled[0].format, enabled[1].format);
+
+        let order = f.insert("Zakazka", &[("Number", text("15"))]).await;
+        f.insert("Tovar", &[("Owner", link(order)), ("Item", text("Book"))]).await;
+        let first = f.open(&create, order).await.unwrap();
+        let second = f.open(&other, order).await.unwrap();
+        assert_ne!(first.document_id, second.document_id);
+        let expected = json!({"invoice": {"number": "15"}, "lines": [{"item": "Book"}]});
+        for (draft, format) in [(&first, creator), (&second, attached)] {
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&draft.data_json).unwrap(), expected);
+            f.issue(draft).await.unwrap();
+            let output = server::documents::get_document_output(
+                &f.db, &f.profile, draft.document_id, draft.version_number,
+            ).await.unwrap();
+            assert_eq!(output.format(), docs::DocumentFormat::from(format));
+            match format {
+                DocumentFormat::PlainText => assert_eq!(output.content, b"15 Book"),
+                DocumentFormat::Typst => assert!(output.content.starts_with(b"%PDF-")),
+            }
+        }
+
+        let copied = unique_profile_name();
+        server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
+            source_profile_name: f.profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
+        }).await.unwrap();
+        let copy = list_enabled_document_templates(&f.db, &copied).await.unwrap();
+        assert_eq!(copy.iter().map(|t| t.id).collect::<Vec<_>>(), enabled.iter().map(|t| t.id).collect::<Vec<_>>());
+        assert!(copy.iter().all(|t| t.input_table_name == "Zakazka"));
+
+        apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+            profile_name: f.profile.clone(), template_name: create.template_name,
+            template_version_id: create.template_version_id, detach: true, ..Default::default()
+        }).await.unwrap();
+        assert_eq!(f.open(&other, order).await.unwrap().document_id, second.document_id);
+        assert!(!f.output(&first).await.is_empty());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn deleting_a_creator_retains_the_tables_attached_by_another_format() {
+    let f = Fixture::new().await;
+    let original = f.generate_family().await;
+    assert_eq!(original.expected_deletion_tables.len(), 2);
+    let alternative = mixed_design(&f, DocumentFormat::Typst, "Alternative").await;
+    apply_invoice_template_table(&f.db, alternative.clone()).await.unwrap();
+    assert_eq!(f.confirm(&original).await.unwrap_err().code(), Code::Aborted);
+    let current = f.review(original.expected_template_version_id).await.unwrap();
+    assert!(current.expected_deletion_tables.is_empty());
+    assert_eq!(current.expected_retained_tables.len(), 2);
+    f.confirm(&current).await.unwrap();
+    let order = f.insert("Zakazka", &[("Number", text("42"))]).await;
+    f.insert("Tovar", &[("Owner", link(order)), ("Item", text("Pencil"))]).await;
+    let draft = f.open(&alternative, order).await.unwrap();
+    assert!(draft.data_json.contains("Pencil"));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn failed_typst_render_leaves_the_reviewed_draft_unissued() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let order = f.insert("Zakazka", &[("Number", text("15"))]).await;
+    let version = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "invalid".into(), input_table_name: "Zakazka".into(), format: DocumentFormat::Typst,
+        source_code: r#"#let kompress_fields = ("Zakazka.Number",)
+#let kompress_render(data) = panic("no output")"#.into(),
+        renderer_version: "typst 0.13.1".into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    let request = ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: version.template_name, template_version_id: version.id,
+        existing_tables: Some(TextTemplateAttachment { root_table: "Zakazka".into(), lists: vec![] }),
+        ..Default::default()
+    };
+    apply_invoice_template_table(&f.db, request.clone()).await.unwrap();
+    let draft = f.open(&request, order).await.unwrap();
+    assert!(f.issue(&draft).await.is_err());
+    let saved = f.open(&request, order).await.unwrap();
+    assert_eq!(saved.snapshot_id, draft.snapshot_id);
+    assert_eq!(saved.state(), docs::DocumentState::Draft);
+    assert!(server::documents::get_document_output(
+        &f.db, &f.profile, draft.document_id, draft.version_number,
+    ).await.is_err());
 }
 
 #[tokio::test]

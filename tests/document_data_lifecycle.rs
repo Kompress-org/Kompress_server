@@ -6,7 +6,6 @@ use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
     InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
-use common::typst_contract::RenderInput;
 use serde_json::json;
 use server::documents::{
     DocumentFormat, DocumentState, DocumentTemplateVersionInput,
@@ -21,28 +20,7 @@ use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_n
 async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) -> anyhow::Result<jiff::Timestamp> {
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(pool).await?;
-    let draft = get_snapshot_version_for_run(
-        pool, &input.profile_name, input.document_run_id, Some(input.expected_version_number),
-    ).await?.ok_or_else(|| anyhow::anyhow!("Missing test revision"))?;
-    let template = server::documents::get_document_template_version(
-        pool, &input.profile_name, draft.template_version_id,
-    ).await?.unwrap();
-    let pdf = match template.format {
-        DocumentFormat::Typst => {
-            let input = RenderInput {
-                snapshot_id: draft.id,
-                template_version_id: template.id,
-                template_source: &template.source_code,
-                data_json: &draft.data.to_string(),
-            };
-            Some(input.rendered_pdf(
-                format!("%PDF-1.7\nrevision {}\n%%EOF\n", draft.version_number).into_bytes(),
-                template.renderer_version,
-            ))
-        }
-        DocumentFormat::PlainText => None,
-    };
-    server::documents::finalize_document(pool, input, actor, pdf, None).await
+    server::documents::finalize_document(pool, input, actor, None).await
 }
 
 async fn edit_source(
@@ -2194,7 +2172,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 format,
                 source_code: match format {
                     DocumentFormat::Typst => {
-                        "#let kompress_fields = (\"invoice.number\", \"buyer.name\")".into()
+                        "#let kompress_fields = (\"invoice.number\", \"buyer.name\")\n#let kompress_render(data) = [#data.invoice.number #data.buyer.name]".into()
                     }
                     DocumentFormat::PlainText => "{{invoice.number}} / {{buyer.name}}".into(),
                 },
@@ -3076,7 +3054,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 input_table_name: "invoices".into(),
                 format,
                 source_code: match format {
-                    DocumentFormat::Typst => "#let kompress_fields = (\"invoice.number\",)".into(),
+                    DocumentFormat::Typst => "#let kompress_fields = (\"invoice.number\",)\n#let kompress_render(data) = [Invoice #data.invoice.number]".into(),
                     DocumentFormat::PlainText => "Invoice {{invoice.number}}".into(),
                 },
                 renderer_version: match format {
@@ -3149,27 +3127,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         let run = generated.document_run_id;
         assert!(store_document(&db, request(1), None).await.is_err());
         assert_eq!(archived(&db, &profile).await, 0);
-        let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-            .fetch_one(&pool).await.unwrap();
-        let reviewed = RenderInput {
-            snapshot_id: generated.id,
-            template_version_id: template.id,
-            template_source: &template.source_code,
-            data_json: &generated.data.to_string(),
-        };
-        let mut swapped = reviewed.rendered_pdf(b"%PDF-1.7\nA-1\n%%EOF".to_vec(), template.renderer_version.clone());
-        swapped.content = b"%PDF-1.7\nB-2\n%%EOF".to_vec();
-        for invalid in [
-            reviewed.rendered_pdf(b"%PDF-1.7\n%%EOF".to_vec(), "wrong version".into()),
-            reviewed.rendered_pdf(b"%PDF-1.7 truncated".to_vec(), template.renderer_version.clone()),
-            swapped,
-        ] {
-            assert!(server::documents::finalize_document(&pool, revision(1), actor, Some(invalid), None).await.is_err());
-            assert!(server::documents::get_document_output(&pool, &profile, run, 1).await.is_err());
-        }
-        if format == DocumentFormat::Typst {
-            assert!(server::documents::finalize_document(&pool, revision(1), actor, None, None).await.is_err());
-        }
+        assert!(server::documents::get_document_output(&pool, &profile, run, 1).await.is_err());
         finalize_document(&pool, revision(1)).await.unwrap();
         let original = server::documents::get_document_output(&pool, &profile, run, 1).await.unwrap();
         assert_eq!(archived(&db, &profile).await, 0);
@@ -3186,10 +3144,9 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         assert_eq!(first.content_sha256, original.output_sha256);
         assert_eq!(archived(&db, &profile).await, 1);
         if format == DocumentFormat::Typst {
-            assert_eq!(first.content, b"%PDF-1.7\nrevision 1\n%%EOF\n");
-            let old = reviewed.rendered_pdf(first.content.clone(), template.renderer_version.clone());
-            let error = server::documents::finalize_document(&pool, revision(2), actor, Some(old), None).await.unwrap_err();
-            assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::FailedPrecondition);
+            assert!(first.content.starts_with(b"%PDF-"));
+            assert!(first.content.trim_ascii_end().ends_with(b"%%EOF"));
+            assert!(finalize_document(&pool, revision(1)).await.is_err());
             assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
         } else {
             assert_eq!(first.content, b"Invoice A-1");
@@ -3213,7 +3170,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         match format {
             DocumentFormat::Typst => {
                 assert!(first.search_text.contains("A-1"), "{}", first.search_text);
-                assert_eq!(metadata["render_provenance"], "client_supplied");
+                assert_eq!(metadata["render_provenance"], "server");
             }
             DocumentFormat::PlainText => {
                 assert_eq!(first.search_text, "Invoice A-1");
@@ -3685,7 +3642,7 @@ async fn template_design_changes_keep_the_bound_data() {
         let register = async |text: &str, fields: &str| {
             let (source_code, renderer_version) = match format {
                 DocumentFormat::PlainText => (text.to_owned(), common::text_template::VERSION.into()),
-                DocumentFormat::Typst => (format!("#let kompress_fields = ({fields},)"), "typst 0.13.1".into()),
+                DocumentFormat::Typst => (format!("#let kompress_fields = ({fields},)\n#let kompress_render(data) = [Invoice #data.number]"), "typst 0.13.1".into()),
             };
             register_document_template_version(&db, DocumentTemplateVersionInput {
                 template_name: name.clone(), input_table_name: "invoices".into(), format,
@@ -3759,14 +3716,10 @@ async fn template_design_changes_keep_the_bound_data() {
         let first = invoice("FA-1").await;
         let second = invoice("FA-2").await;
         let issued = automatic_document(&db, &profile, &name, first).await;
-        let issue_pdf = (format == DocumentFormat::Typst).then(|| RenderInput {
-            snapshot_id: issued.id, template_version_id: full.id,
-            template_source: &full.source_code, data_json: &issued.data.to_string(),
-        }.rendered_pdf(b"%PDF-1.7\n%%EOF\n".to_vec(), full.renderer_version.clone()));
         let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
         documents.finalize_document(as_writer(writer, FinalizeDocumentRequest {
             expected_closure: None,
-            revision: Some(revision(&issued)), pdf: issue_pdf,
+            revision: Some(revision(&issued)),
         })).await.unwrap();
         let output = server::documents::get_document_output(
             &db, &profile, issued.document_run_id, issued.version_number,
@@ -4147,7 +4100,8 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
                 "description",
                 "dates.tax_point",
                 "summary.debit",
-            )"#
+            )
+            #let kompress_render(data) = [#data.header.number]"#
             .to_string(),
             renderer_version: "typst 0.13.1".to_string(),
             created_by: None,
@@ -4487,7 +4441,7 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
         format: DocumentFormat::Typst,
         template_name: "invoice.typ".to_string(),
         input_table_name: "sales_invoice".to_string(),
-        source_code: format!("#let kompress_fields = (\"invoice.number\",)\n{source_code}"),
+        source_code: format!("#let kompress_fields = (\"invoice.number\",)\n#let kompress_render(data) = [#data.invoice.number]\n{source_code}"),
         renderer_version: compiler.to_string(),
         created_by: None,
     }
