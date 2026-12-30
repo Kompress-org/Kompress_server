@@ -1054,7 +1054,16 @@ async fn outgoing_dependencies(
     let rows = sqlx::query!(
         r#"SELECT linked_table_id AS "id!", 'table link'::text AS "kind!" FROM table_definition_links WHERE source_table_id = $1
            UNION
-           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1"#,
+           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1
+           UNION
+           -- General tables are exported only when something leads to them. The
+           -- one posting into a ledger links to it, so the ledger leads back.
+           SELECT poster.id, 'ledger posting'::text
+           FROM table_definition_ledger_postings posting
+           JOIN table_definition_columns target ON target.id = posting.target_column_id
+           JOIN table_definition_columns source ON source.id = posting.source_column_id
+           JOIN active_table_definitions poster ON poster.id = source.table_definition_id
+           WHERE target.table_definition_id = $1 AND poster.is_global"#,
         source_id,
     )
     .fetch_all(&mut **tx)

@@ -1361,3 +1361,57 @@ async fn portable_accounting_amount_with_a_ledger_posting_round_trips() {
         },
     ]).await;
 }
+
+/// Nothing links to the payments, they link to the ledger they post into.
+#[tokio::test]
+#[parallel(db)]
+async fn export_takes_general_tables_that_post_into_an_exported_ledger() {
+    use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection};
+
+    let source = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let ledger = || ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("paid", "money") };
+    let posting = || ColumnDefinition {
+        currency: "EUR".into(),
+        ledger_postings: vec![LedgerPostingDefinition {
+            link_column: "target".into(), target_column: "paid".into(),
+            direction: LedgerPostingDirection::Add.into(), ..Default::default()
+        }],
+        ..column("amount", "money")
+    };
+    for (global, name, columns) in [
+        (true, "invoices", vec![column("number", "text"), ledger()]),
+        (true, "payments", vec![column("target", "link(invoices)"), posting()]),
+        (false, "orders", vec![column("invoice", "link(invoices)")]),
+        (false, "cards", vec![column("number", "text"), ledger()]),
+        (false, "receipts", vec![column("target", "link(cards)"), posting()]),
+    ] {
+        post_table_definition(&source, PostTableDefinitionRequest {
+            profile_name: if global { String::new() } else { profile.clone() },
+            global, table_name: name.into(), columns, ..Default::default()
+        }).await.unwrap_or_else(|error| panic!("create {name}: {error:?}"));
+    }
+
+    let blueprint_json = export(&source, &profile).await;
+    let blueprint: common::blueprint::Blueprint = serde_json::from_str(&blueprint_json).unwrap();
+    let payments = blueprint.tables.iter().find(|table| table.name == "payments").expect("payments are exported");
+    assert!(payments.global);
+    let amount = payments.columns.iter().find(|column| column.name == "amount").unwrap();
+    assert_eq!(amount.ledger_postings.len(), 1);
+
+    // Yearly tables keep their choice, the receipts were not asked for.
+    let cards = export_profile_blueprint(&source, ExportProfileBlueprintRequest {
+        profile_name: profile, table_names: vec!["cards".into()],
+    }).await.unwrap().blueprint_json;
+    let cards: common::blueprint::Blueprint = serde_json::from_str(&cards).unwrap();
+    assert_eq!(cards.tables.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["cards"]);
+
+    let target = setup_isolated_db().await;
+    ensure_rbac(&target).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&target).await.unwrap();
+    import_prepared_blueprint(&target, &unique_profile_name(), "general ledger", blueprint_json, actor).await;
+    let imported: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE table_name = 'payments' AND is_global)",
+    ).fetch_one(&target).await.unwrap();
+    assert!(imported);
+}
