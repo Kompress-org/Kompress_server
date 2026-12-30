@@ -154,6 +154,10 @@ impl Effects {
             "SELECT target_table_definition_id, target_row_id FROM quantity_ledger_contributions
              WHERE source_table_definition_id = $1 AND source_row_id = $2
              UNION ALL
+             SELECT c.table_definition_id, $2 FROM table_definition_ledger_postings p
+             JOIN table_definition_columns c ON c.id = p.source_column_id
+             WHERE c.table_definition_id = $1 AND p.link_column_id IS NULL
+             UNION ALL
              SELECT target_table_definition_id, target_row_id FROM boolean_ledger_contributions
              WHERE source_table_definition_id = $1 AND source_row_id = $2
              UNION ALL
@@ -176,6 +180,7 @@ impl Effects {
             }
         }
         for (target, id) in targets {
+            if self.edited == Some((target, id)) { continue }
             self.capture_target(tx, target, id).await?;
         }
         Ok(())

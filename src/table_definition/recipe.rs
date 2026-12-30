@@ -299,6 +299,9 @@ fn rename(
                 replace(&mut source.link_column, old, new);
             }
             for posting in &mut column.ledger_postings {
+                if posting.link_column.is_empty() {
+                    replace(&mut posting.target_column, old, new);
+                }
                 replace(&mut posting.link_column, old, new);
                 if let Some(date) = &mut posting.date_column {
                     replace(date, old, new);
@@ -519,6 +522,10 @@ mod tests {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),
         });
+        amount.ledger_postings.push(LedgerPostingDeclaration {
+            link_column: String::new(), target_column: "Date".into(), date_column: None,
+            direction: Default::default(),
+        });
         let mut recipe = TableRecipe {
             columns: vec![ColumnDeclaration::new("Date", FieldType::Date), amount, linked("Value", "Date", "Date")],
             ..Default::default()
@@ -530,6 +537,7 @@ mod tests {
         assert_eq!(amount.ledger_postings[0].link_column, "Changed");
         assert_eq!(amount.ledger_postings[0].date_column.as_deref(), Some("Changed"));
         assert_eq!(amount.ledger_postings[0].target_column, "Date");
+        assert_eq!(amount.ledger_postings[1].target_column, "Changed");
         assert_eq!(recipe.columns[2].linked_value.as_ref().unwrap().source_column, "Date");
         rename_source(&mut recipe, "Other link", "Date", "Ignored");
         assert_eq!(recipe.columns[1].ledger_postings[0].target_column, "Date");

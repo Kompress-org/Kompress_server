@@ -69,11 +69,11 @@ pub(crate) async fn validate(
         .await
         .map_err(internal)?;
     let postings = sqlx::query!(
-        "SELECT p.source_column_id, p.link_column_id, p.date_column_id
+        r#"SELECT p.source_column_id, p.link_column_id AS "link_column_id?", p.date_column_id
          FROM table_definition_ledger_postings p
          JOIN table_definition_columns source ON source.id = p.source_column_id
          WHERE source.table_definition_id = ANY($1)
-         ORDER BY p.source_column_id, p.link_column_id",
+         ORDER BY p.source_column_id, p.link_column_id"#,
         &tables,
     )
     .fetch_all(&mut **tx)
@@ -226,7 +226,7 @@ pub(crate) async fn validate(
     pushes.extend(
         postings
             .into_iter()
-            .map(|p| (p.source_column_id, Some(p.link_column_id), p.date_column_id)),
+            .map(|p| (p.source_column_id, p.link_column_id, p.date_column_id)),
     );
     // An accounting amount may follow a rate and its basis date, but
     // the currency and the link selecting the rate must already be stable.

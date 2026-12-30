@@ -1,5 +1,5 @@
 //! Ledger postings: a column that posts its value, on every save and with no
-//! script, into ledger columns of the rows its table's links point at. One
+//! script, into ledger columns of linked rows or its own row for money. One
 //! column may post into several ledgers, each link and target pair once.
 //!
 //! The source column's type decides the ledger. A number or money adds to a
@@ -162,23 +162,28 @@ pub(crate) async fn record_declared(
         )
         .map_err(crate::error::internal)?;
 
-        let link = sqlx::query!(
-            "SELECT link.column_id, link.linked_table_id
-             FROM table_definition_links link
-             JOIN table_definition_columns link_column ON link_column.id = link.column_id
-             WHERE link.source_table_id = $1 AND link_column.canonical_display_name = $2",
-            table_definition_id,
-            canonical_alias(&definition.link_column),
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| {
-            status(
-                "server-ledger-posting-link",
-                [source.clone(), definition.link_column.clone()],
+        let (link_id, target_id) = if definition.link_column.is_empty() && posting.source_type.is_money() {
+            (None, table_definition_id)
+        } else {
+            let link = sqlx::query!(
+                "SELECT link.column_id, link.linked_table_id
+                 FROM table_definition_links link
+                 JOIN table_definition_columns link_column ON link_column.id = link.column_id
+                 WHERE link.source_table_id = $1 AND link_column.canonical_display_name = $2",
+                table_definition_id,
+                canonical_alias(&definition.link_column),
             )
-        })?;
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| {
+                status(
+                    "server-ledger-posting-link",
+                    [source.clone(), definition.link_column.clone()],
+                )
+            })?;
+            (Some(link.column_id), link.linked_table_id)
+        };
 
         let target_error = |table: String| {
             status(
@@ -188,7 +193,7 @@ pub(crate) async fn record_declared(
         };
         let target_table = sqlx::query!(
             "SELECT table_name, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
-            link.linked_table_id,
+            target_id,
         )
         .fetch_one(&mut **tx)
         .await
@@ -197,7 +202,7 @@ pub(crate) async fn record_declared(
             sqlx::query!(
                 "SELECT id, display_name, currency FROM table_definition_columns
                  WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
-                link.linked_table_id,
+                target_id,
                 canonical_alias(&definition.target_column),
             )
             .fetch_optional(&mut **tx)
@@ -258,7 +263,7 @@ pub(crate) async fn record_declared(
                  (source_column_id, link_column_id, target_column_id, date_column_id, direction)
              VALUES ($1, $2, $3, $4, $5)",
             source_id,
-            link.column_id,
+            link_id,
             target_column.id,
             date_id,
             posting.direction.as_str(),
@@ -301,9 +306,9 @@ fn fits(
 }
 
 /// Copies the postings of copied tables onto their copies, whose physical
-/// names are the same. `tables` pairs each original table with its copy. The
-/// target is found through the copied link, by name, because the copy may
-/// link to a table the target profile already had.
+/// names are the same. `tables` pairs each original table with its copy.
+/// Resolve local targets on the copy and linked targets through its own
+/// links, which may point to a table the target profile already had.
 pub(crate) async fn copy_tables(
     tx: &mut Transaction<'_, Postgres>,
     tables: &[(i64, i64)],
@@ -315,18 +320,19 @@ pub(crate) async fn copy_tables(
          SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
-         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         LEFT JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS copied (original, copy)
            ON copied.original = source.table_definition_id
          JOIN table_definition_columns copy_source
            ON copy_source.table_definition_id = copied.copy AND copy_source.physical_name = source.physical_name
-         JOIN table_definition_columns copy_link
+         LEFT JOIN table_definition_columns copy_link
            ON copy_link.table_definition_id = copied.copy AND copy_link.physical_name = link.physical_name
-         JOIN table_definition_links copy_link_target ON copy_link_target.column_id = copy_link.id
+         LEFT JOIN table_definition_links copy_link_target ON copy_link_target.column_id = copy_link.id
          JOIN table_definition_columns copy_target
-           ON copy_target.table_definition_id = copy_link_target.linked_table_id
+           ON copy_target.table_definition_id = CASE WHEN posting.link_column_id IS NULL THEN copied.copy
+                                                    ELSE copy_link_target.linked_table_id END
           AND copy_target.canonical_display_name = target.canonical_display_name
          LEFT JOIN table_definition_columns copy_date
            ON copy_date.table_definition_id = copied.copy AND copy_date.physical_name = date_column.physical_name",
@@ -374,11 +380,11 @@ pub(crate) async fn details(
     table_ids: &[i64],
 ) -> Result<HashMap<(i64, String), Vec<LedgerPostingDefinition>>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT source.table_definition_id, source.display_name AS source_column, link.display_name AS link_column,
+        r#"SELECT source.table_definition_id, source.display_name AS source_column, COALESCE(link.display_name, '') AS "link_column!",
                 target.display_name AS target_column, date_column.display_name AS "date_column?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
-         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         LEFT JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = ANY($1) AND target.table_definition_id = ANY($1)
@@ -403,18 +409,18 @@ pub(crate) async fn details(
     Ok(postings)
 }
 
-/// The postings of a table as a blueprint declares them: each column in its
-/// own table's display names, the target in the linked table's.
+/// The postings as a blueprint declares them, with display names and an
+/// empty link for a target on the same row.
 pub(crate) async fn export(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPostingContract>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT source.display_name AS source_column, link.display_name AS link_column, target.display_name AS target_column,
+        r#"SELECT source.display_name AS source_column, COALESCE(link.display_name, '') AS "link_column!", target.display_name AS target_column,
                 date_column.display_name AS "date_column?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
-         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         LEFT JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
@@ -446,7 +452,7 @@ pub(crate) struct LedgerPosting {
     direction: LedgerPostingDirection,
     pub(crate) source: String,
     source_type: FieldType,
-    pub(crate) link: String,
+    pub(crate) link: Option<String>,
     pub(crate) target_table: i64,
     pub(crate) target: String,
     date: Option<String>,
@@ -455,7 +461,7 @@ pub(crate) struct LedgerPosting {
 impl LedgerPosting {
     /// The columns of the posting row it reads.
     pub(crate) fn row_columns(&self) -> impl Iterator<Item = &str> {
-        [Some(&self.source), Some(&self.link), self.date.as_ref()]
+        [Some(&self.source), self.link.as_ref(), self.date.as_ref()]
             .into_iter()
             .flatten()
             .map(String::as_str)
@@ -468,12 +474,12 @@ pub(crate) async fn load(
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPosting>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT source.id, source.physical_name AS source, source.field_type, link.physical_name AS link,
+        r#"SELECT source.id, source.physical_name AS source, source.field_type, link.physical_name AS "link?",
                 target.table_definition_id AS target_table, target.physical_name AS target,
                 date_column.physical_name AS "date?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
-         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         LEFT JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
@@ -542,7 +548,7 @@ pub(crate) async fn reconcile(
 pub(crate) fn effects(row: &PhysicalRow<Cell>, postings: &[LedgerPosting]) -> Result<ScriptLedgerEffects, Status> {
     let mut effects = ScriptLedgerEffects::default();
     for posting in postings {
-        if row.get(&posting.link).is_none_or(Cell::is_empty) {
+        if posting.link.as_ref().is_some_and(|link| row.get(link).is_none_or(Cell::is_empty)) {
             continue;
         }
         let Some(cell) = row.get(&posting.source) else { continue };
@@ -551,14 +557,14 @@ pub(crate) fn effects(row: &PhysicalRow<Cell>, postings: &[LedgerPosting]) -> Re
             (PostingKind::Quantity, value) => effects.quantity.extend(quantity_effect(posting, value)),
             (PostingKind::Boolean, ScriptValue::Boolean(value)) => {
                 effects.boolean.push(BooleanLedgerEffect {
-                    target_table: posting.link.clone(),
+                    target_table: posting.link.clone().ok_or_else(|| crate::error::internal("Boolean posting needs a link"))?,
                     target_column: posting.target.clone(),
                     value,
                 });
             }
             (PostingKind::Enum, ScriptValue::Text(option)) if !option.is_empty() => {
                 effects.enumeration.push(EnumLedgerEffect {
-                    target_table: posting.link.clone(),
+                    target_table: posting.link.clone().ok_or_else(|| crate::error::internal("Enum posting needs a link"))?,
                     target_column: posting.target.clone(),
                     date: push_date(posting, row)?,
                     option,
@@ -738,7 +744,7 @@ fn quantity_effect(posting: &LedgerPosting, value: ScriptValue) -> Option<Quanti
         } else {
             QuantityLedgerOperation::Add
         },
-        target_table: posting.link.clone(),
+        target_link: posting.link.clone(),
         target_column: posting.target.clone(),
         amount,
     })

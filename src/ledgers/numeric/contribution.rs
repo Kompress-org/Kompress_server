@@ -151,6 +151,7 @@ pub(crate) async fn reconcile_effects(
             tx,
             profile_name,
             source_table_definition_id,
+            source_row_id,
             row_data,
             effect,
         )
@@ -352,6 +353,12 @@ pub(crate) async fn reverse_row_effects(
         )
         .await?;
         if let Some(entry_id) = contribution.entry_id {
+            // The source is already soft-deleted. Reverse its own balance in
+            // the ledger without writing a projection back to a deleted row.
+            if (target.table_definition_id, target.row_id) == (source_table_definition_id, source_row_id) {
+                post_delta(tx, profile_name, &target, contribution.signed_amount.negate(), Some(entry_id), &source).await?;
+                continue;
+            }
             apply_delta(
                 tx,
                 profile_name,
@@ -402,49 +409,45 @@ async fn resolve_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
+    source_row_id: i64,
     row_data: &PhysicalRow<Cell>,
     effect: &QuantityLedgerEffect,
 ) -> Result<ResolvedTarget, Status> {
-    // A quantity effect arrives straight from the running script, which is the
-    // stored one, so both its arguments are real column names rather than the
-    // aliases its author typed.
-    let resolved = LinkResolver::load(tx, source_table_definition_id)
-        .await
-        .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
-        .map_err(tonic::Status::from)?;
-    let link = resolved.link.ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-f60bdc4d19c7",
-            &[("v0", format!("{}", effect.target_table))],
-        )
-    })?;
-
-    let foreign_key = link.display_name.clone();
-    let row_id = row_data
-        .get(&link.physical_name)
-        .ok_or_else(|| {
-            crate::i18n::status_args(
+    let resolver = LinkResolver::load(tx, source_table_definition_id).await.map_err(Status::from)?;
+    let resolved = match &effect.target_link {
+        Some(physical) => resolver.resolve_stored(physical).map_err(Status::from)?,
+        None => resolver.own_table(),
+    };
+    let row_id = if let Some(link) = &resolved.link {
+        let foreign_key = link.display_name.clone();
+        let row_id = row_data
+            .get(&link.physical_name)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-12f3e2794a7a",
+                    &[("v0", format!("{}", foreign_key))],
+                )
+            })?
+            .link_id()
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-7c907eacb149",
+                    &[("v0", format!("{}", foreign_key))],
+                )
+            })?;
+        if row_id <= 0 {
+            return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
-                "server-template-12f3e2794a7a",
+                "server-template-bd3a72c3c206",
                 &[("v0", format!("{}", foreign_key))],
-            )
-        })?
-        .link_id()
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-7c907eacb149",
-                &[("v0", format!("{}", foreign_key))],
-            )
-        })?;
-    if row_id <= 0 {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-bd3a72c3c206",
-            &[("v0", format!("{}", foreign_key))],
-        ));
-    }
+            ));
+        }
+        row_id
+    } else {
+        source_row_id
+    };
 
     let row = sqlx::query!(
         r#"SELECT target.id, target.table_name, target.columns,
@@ -657,31 +660,18 @@ async fn lock_target_row(
     Ok(held.0)
 }
 
-async fn apply_delta(
+async fn post_delta(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &ResolvedTarget,
     delta: Contribution,
     corrects_entry_id: Option<i64>,
     source: &LedgerSource,
-    touched: &mut TouchedTargets,
-) -> Result<Option<i64>, Status> {
-    if delta.is_zero() {
-        return Ok(None);
-    }
-    let held = lock_target_row(tx, profile_name, target).await?;
-    crate::tables_data::row_locks::guard_ledger_projection(
-        tx,
-        target.table_definition_id,
-        target.row_id,
-        std::slice::from_ref(&target.physical_column),
-    )
-    .await?;
-    touched.rows.insert((target.table_definition_id, target.row_id));
+) -> Result<(i64, Decimal), Status> {
     let name = super::column_ledger_name(
         target.table_definition_id, target.row_id, &target.physical_column,
     );
-    let (entry_id, balance) = match delta {
+    Ok(match delta {
         Contribution::Money(amount) => {
             let entry = post_column_money_entry(
                 tx,
@@ -712,7 +702,31 @@ async fn apply_delta(
             .await?;
             (entry.id, entry.balance)
         }
-    };
+    })
+}
+
+async fn apply_delta(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    target: &ResolvedTarget,
+    delta: Contribution,
+    corrects_entry_id: Option<i64>,
+    source: &LedgerSource,
+    touched: &mut TouchedTargets,
+) -> Result<Option<i64>, Status> {
+    if delta.is_zero() {
+        return Ok(None);
+    }
+    let held = lock_target_row(tx, profile_name, target).await?;
+    crate::tables_data::row_locks::guard_ledger_projection(
+        tx,
+        target.table_definition_id,
+        target.row_id,
+        std::slice::from_ref(&target.physical_column),
+    )
+    .await?;
+    touched.rows.insert((target.table_definition_id, target.row_id));
+    let (entry_id, balance) = post_delta(tx, profile_name, target, delta, corrects_entry_id, source).await?;
     let sql = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2",
         quote_identifier(profile_name),

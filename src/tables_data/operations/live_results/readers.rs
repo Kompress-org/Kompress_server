@@ -51,7 +51,7 @@ struct TableReaders {
 }
 
 struct Posting {
-    link: String,
+    link: Option<String>,
     table: i64,
     column: String,
 }
@@ -162,9 +162,13 @@ impl Readers {
         };
         let source = table_source::load(&mut **tx, table).await?;
         for posting in postings {
+            let Some(link) = &posting.link else {
+                balances.push((table, row, posting.column.clone()));
+                continue;
+            };
             let target: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {} FROM {} WHERE id = $1 AND NOT deleted",
-                quote_identifier(&posting.link), source.read_sql(),
+                quote_identifier(link), source.read_sql(),
             )))
             .bind(row).fetch_optional(&mut **tx).await.map_err(internal)?.flatten();
             if let Some(id) = target {
@@ -497,7 +501,7 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
                 },
                 ScriptDependencyContext::LedgerEffect { column, name_in_script, .. } => {
                     postings.entry(output.clone()).or_default().push(Posting {
-                        link: name_in_script.clone(), table: dependency.target_table_id, column: column.clone(),
+                        link: Some(name_in_script.clone()), table: dependency.target_table_id, column: column.clone(),
                     });
                     Some(name_in_script)
                 }
