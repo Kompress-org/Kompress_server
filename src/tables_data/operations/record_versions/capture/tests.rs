@@ -342,7 +342,12 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
         assert!(member.movements[0].subtracted.is_none());
         assert!(member.movements[0].corrects.is_none());
         assert!(member.postings.is_empty());
-        assert!(member.calculations.iter().all(|c| c.contributor_indices.is_empty()));
+        assert!(
+            member
+                .calculations
+                .iter()
+                .all(|c| c.contributor_indices.is_empty())
+        );
     }
 }
 
@@ -459,7 +464,13 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
         &[("note", Kind::Text("confirmed".into()))],
     )
     .await;
-    let unrelated = write(&db, "sale", None, &[("note", Kind::Text("another sale".into()))]).await;
+    let unrelated = write(
+        &db,
+        "sale",
+        None,
+        &[("note", Kind::Text("another sale".into()))],
+    )
+    .await;
     let conversion = resolve_visible_table(&pool, PROFILE, "conversions")
         .await
         .unwrap();
@@ -577,12 +588,26 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
     assert_eq!(members("ledger_accounts").len(), 1);
     assert_eq!(members("conversions"), [quotes[0].0]);
     assert_eq!(members("rate_evidence"), [quotes[0].1]);
-    let evidence = saved.members.iter().find(|m| m.table_name == "rate_evidence").unwrap();
+    let evidence = saved
+        .members
+        .iter()
+        .find(|m| m.table_name == "rate_evidence")
+        .unwrap();
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &pool, evidence.table_id, &[],
-    ).await.unwrap();
-    let reason = mappings.iter().find(|c| c.physical_name == "reason").unwrap();
-    assert_eq!(value(evidence, &reason.display_name), Kind::Text("applied".into()));
+        &pool,
+        evidence.table_id,
+        &[],
+    )
+    .await
+    .unwrap();
+    let reason = mappings
+        .iter()
+        .find(|c| c.physical_name == "reason")
+        .unwrap();
+    assert_eq!(
+        value(evidence, &reason.display_name),
+        Kind::Text("applied".into())
+    );
     let journal = resolve_visible_table(&pool, PROFILE, "journal_lines")
         .await
         .unwrap();
@@ -596,7 +621,9 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
 }
 
 async fn owned(db: &DatabaseContext, name: &str, owner: &str, columns: Vec<ColumnDefinition>) {
-    use crate::table_definition::{lifecycle_policy::TableLifecyclePolicy, set_table_lifecycle_policy};
+    use crate::table_definition::{
+        lifecycle_policy::TableLifecyclePolicy, set_table_lifecycle_policy,
+    };
     let table = define(db, name, columns).await;
     let expected = sqlx::query_scalar::<_, i64>(
         "SELECT row_revision FROM active_table_definitions WHERE id = $1",
@@ -627,7 +654,10 @@ fn assert_scope(saved: &wire::RecordVersionGraph, expected: &[(&str, i64)]) {
     let mut current = std::collections::BTreeSet::new();
     for member in &saved.members {
         let key = (member.table_name.as_str(), member.row_id);
-        assert!(expected.contains(&key), "unexpected record or baseline {key:?}");
+        assert!(
+            expected.contains(&key),
+            "unexpected record or baseline {key:?}"
+        );
         if !member.baseline {
             assert!(current.insert(key), "duplicate current record {key:?}");
         }
@@ -645,20 +675,41 @@ async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sq
     define(&db, "countries", vec![column("name", "text")]).await;
     define(&db, "firms", vec![column("country", "link(countries)")]).await;
     define(&db, "customers", vec![column("firm", "link(firms)")]).await;
-    owned(&db, "contacts", "customer", vec![column("customer", "link(customers)")]).await;
+    owned(
+        &db,
+        "contacts",
+        "customer",
+        vec![column("customer", "link(customers)")],
+    )
+    .await;
     define(&db, "products", vec![column("name", "text")]).await;
-    define(&db, "stock_cards", vec![column("product", "link(products)")]).await;
+    define(
+        &db,
+        "stock_cards",
+        vec![column("product", "link(products)")],
+    )
+    .await;
     let orders = define(&db, "orders", vec![column("customer", "link(customers)")]).await;
     owned(
         &db,
         "lines",
         "order",
-        vec![column("order", "link(orders)"), column("stock", "link(stock_cards)")],
-    ).await;
+        vec![
+            column("order", "link(orders)"),
+            column("stock", "link(stock_cards)"),
+        ],
+    )
+    .await;
     owned(&db, "parts", "line", vec![column("line", "link(lines)")]).await;
     define(&db, "dispatch", vec![column("part", "link(parts)")]).await;
 
-    let country = write(&db, "countries", None, &[("name", Kind::Text("Slovakia".into()))]).await;
+    let country = write(
+        &db,
+        "countries",
+        None,
+        &[("name", Kind::Text("Slovakia".into()))],
+    )
+    .await;
     let firm = point(&db, "firms", "country", country).await;
     let customer = point(&db, "customers", "firm", firm).await;
     point(&db, "customers", "firm", firm).await;
@@ -670,7 +721,13 @@ async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sq
     let mut orders_and_lines = Vec::new();
     for _ in 0..2 {
         let order = point(&db, "orders", "customer", customer).await;
-        let line = write(&db, "lines", None, &[("order", link(order)), ("stock", link(stock))]).await;
+        let line = write(
+            &db,
+            "lines",
+            None,
+            &[("order", link(order)), ("stock", link(stock))],
+        )
+        .await;
         let part = point(&db, "parts", "line", line).await;
         let dispatch = point(&db, "dispatch", "part", part).await;
         orders_and_lines.push((order, line, part, dispatch));
@@ -678,16 +735,27 @@ async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sq
 
     for (order, line, part, dispatch) in orders_and_lines {
         let saved = capture(&db, &orders, order).await;
-        assert_scope(&saved, &[
-            ("orders", order), ("lines", line), ("parts", part), ("dispatch", dispatch),
-            ("customers", customer), ("firms", firm), ("countries", country),
-            ("stock_cards", stock), ("products", product),
-        ]);
+        assert_scope(
+            &saved,
+            &[
+                ("orders", order),
+                ("lines", line),
+                ("parts", part),
+                ("dispatch", dispatch),
+                ("customers", customer),
+                ("firms", firm),
+                ("countries", country),
+                ("stock_cards", stock),
+                ("products", product),
+            ],
+        );
     }
 }
 
 #[sqlx::test(migrations = false)]
-async fn direct_records_follow_their_parent_without_collecting_siblings_or_children(pool: sqlx::PgPool) {
+async fn direct_records_follow_their_parent_without_collecting_siblings_or_children(
+    pool: sqlx::PgPool,
+) {
     crate::db::migrate(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool);
     let orders = define(&db, "orders", vec![column("name", "text")]).await;
@@ -697,23 +765,60 @@ async fn direct_records_follow_their_parent_without_collecting_siblings_or_child
         &db,
         "receipts",
         "route",
-        vec![column("route", "link(routes)"), column("order", "link(orders)")],
-    ).await;
-    owned(&db, "details", "receipt", vec![column("receipt", "link(receipts)")]).await;
+        vec![
+            column("route", "link(routes)"),
+            column("order", "link(orders)"),
+        ],
+    )
+    .await;
+    owned(
+        &db,
+        "details",
+        "receipt",
+        vec![column("receipt", "link(receipts)")],
+    )
+    .await;
     define(&db, "notes", vec![column("receipt", "link(receipts)")]).await;
 
-    let carrier = write(&db, "carriers", None, &[("name", Kind::Text("North".into()))]).await;
+    let carrier = write(
+        &db,
+        "carriers",
+        None,
+        &[("name", Kind::Text("North".into()))],
+    )
+    .await;
     let route = point(&db, "routes", "carrier", carrier).await;
     let order = write(&db, "orders", None, &[("name", Kind::Text("A".into()))]).await;
     let other = write(&db, "orders", None, &[("name", Kind::Text("B".into()))]).await;
-    let receipt = write(&db, "receipts", None, &[("route", link(route)), ("order", link(order))]).await;
-    write(&db, "receipts", None, &[("route", link(route)), ("order", link(other))]).await;
+    let receipt = write(
+        &db,
+        "receipts",
+        None,
+        &[("route", link(route)), ("order", link(order))],
+    )
+    .await;
+    write(
+        &db,
+        "receipts",
+        None,
+        &[("route", link(route)), ("order", link(other))],
+    )
+    .await;
     point(&db, "details", "receipt", receipt).await;
     point(&db, "notes", "receipt", receipt).await;
 
     let saved = capture(&db, &orders, order).await;
-    assert_scope(&saved, &[("orders", order), ("receipts", receipt), ("routes", route), ("carriers", carrier)]);
-    assert!(saved.members[0].relations.iter().any(|r| r.incoming && r.column == "order"
+    assert_scope(
+        &saved,
+        &[
+            ("orders", order),
+            ("receipts", receipt),
+            ("routes", route),
+            ("carriers", carrier),
+        ],
+    );
+    assert!(saved.members[0].relations.iter().any(|r| r.incoming
+        && r.column == "order"
         && saved.members[r.member_index as usize].table_name == "receipts"));
 }
 
@@ -728,35 +833,72 @@ async fn a_reference_also_owned_by_the_order_expands_once_through_a_cycle(pool: 
         &db,
         "parts",
         "line",
-        vec![column("line", "link(lines)"), column("associated", "link(orders)")],
-    ).await;
+        vec![
+            column("line", "link(lines)"),
+            column("associated", "link(orders)"),
+        ],
+    )
+    .await;
     define(&db, "notes", vec![column("part", "link(parts)")]).await;
-    crate::table_definition::add_table_columns(&db, AddTableColumnsRequest {
-        profile_name: PROFILE.into(),
-        table_name: "orders".into(),
-        columns: vec![column("featured", "link(parts)")],
-        ..Default::default()
-    }).await.unwrap();
+    crate::table_definition::add_table_columns(
+        &db,
+        AddTableColumnsRequest {
+            profile_name: PROFILE.into(),
+            table_name: "orders".into(),
+            columns: vec![column("featured", "link(parts)")],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let order = write(&db, "orders", None, &[("name", Kind::Text("A".into()))]).await;
     let line = point(&db, "lines", "order", order).await;
-    let part = write(&db, "parts", None, &[("line", link(line)), ("associated", link(order))]).await;
+    let part = write(
+        &db,
+        "parts",
+        None,
+        &[("line", link(line)), ("associated", link(order))],
+    )
+    .await;
     let note = point(&db, "notes", "part", part).await;
     // The part points directly at the order and is also two ownership hops
     // away. The weaker first path must not suppress its own direct note.
     let revision = capture(&db, &orders, order).await.members[0].row_revision;
-    write(&db, "orders", Some((order, revision)), &[("featured", link(part))]).await;
+    write(
+        &db,
+        "orders",
+        Some((order, revision)),
+        &[("featured", link(part))],
+    )
+    .await;
     let saved = capture(&db, &orders, order).await;
-    assert_scope(&saved, &[("orders", order), ("lines", line), ("parts", part), ("notes", note)]);
+    assert_scope(
+        &saved,
+        &[
+            ("orders", order),
+            ("lines", line),
+            ("parts", part),
+            ("notes", note),
+        ],
+    );
     let mut cursor = 0;
     for column in ["featured", "line", "order"] {
-        let edge = saved.members[cursor].relations.iter()
-            .find(|r| !r.incoming && !r.baseline && r.column == column).unwrap();
+        let edge = saved.members[cursor]
+            .relations
+            .iter()
+            .find(|r| !r.incoming && !r.baseline && r.column == column)
+            .unwrap();
         cursor = edge.member_index as usize;
     }
     assert_eq!(cursor, 0);
     let again = capture(&db, &orders, order).await;
-    let paths = |graph: &wire::RecordVersionGraph| graph.members.iter()
-        .map(|m| (m.table_id, m.row_id, m.baseline, m.relations.clone())).collect::<Vec<_>>();
+    let paths = |graph: &wire::RecordVersionGraph| {
+        graph
+            .members
+            .iter()
+            .map(|m| (m.table_id, m.row_id, m.baseline, m.relations.clone()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(paths(&saved), paths(&again));
 }
 
@@ -784,22 +926,99 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
             enabled_modules: vec!["connect_tables".into()],
             ..Default::default()
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
 
-    let orders = define(&db, "orders", vec![column("name", "text")]).await;
+    define(&db, "customers", vec![column("name", "text")]).await;
+    define(&db, "stock_cards", vec![column("sku", "text")]).await;
+    let orders = define(
+        &db,
+        "orders",
+        vec![column("name", "text"), column("buyer", "link(customers)")],
+    )
+    .await;
     let invoices = define(&db, "e_invoices", vec![column("number", "text")]).await;
     let firms = define(&db, "firms", vec![column("name", "text")]).await;
-    owned(&db, "items", "order", vec![column("order", "link(orders)")]).await;
-    owned(&db, "invoice_lines", "invoice", vec![column("invoice", "link(e_invoices)")]).await;
-    let firm = write(&db, "firms", None, &[("name", Kind::Text("Buyer".into()))]).await;
+    owned(
+        &db,
+        "items",
+        "order",
+        vec![
+            column("order", "link(orders)"),
+            column("stock", "link(stock_cards)"),
+        ],
+    )
+    .await;
+    owned(
+        &db,
+        "invoice_lines",
+        "invoice",
+        vec![column("invoice", "link(e_invoices)")],
+    )
+    .await;
+    let related = ["Fakturacia", "Vydaj", "DPH", "Preprava"];
+    for table in related {
+        define(&db, table, vec![column("order", "link(orders)")]).await;
+    }
+    let firm = write(&db, "firms", None, &[("name", Kind::Text("Seller".into()))]).await;
+    let buyer = write(
+        &db,
+        "customers",
+        None,
+        &[("name", Kind::Text("Buyer".into()))],
+    )
+    .await;
+    let stock = write(
+        &db,
+        "stock_cards",
+        None,
+        &[("sku", Kind::Text("SC-01".into()))],
+    )
+    .await;
     let mut cases = Vec::new();
+    let mut documents = HashMap::new();
     for number in ["A", "B"] {
-        let order = write(&db, "orders", None, &[("name", Kind::Text(number.into()))]).await;
-        let item = point(&db, "items", "order", order).await;
-        let invoice = write(&db, "e_invoices", None, &[("number", Kind::Text(number.into()))]).await;
+        let order = write(
+            &db,
+            "orders",
+            None,
+            &[("name", Kind::Text(number.into())), ("buyer", link(buyer))],
+        )
+        .await;
+        let item = write(
+            &db,
+            "items",
+            None,
+            &[("order", link(order)), ("stock", link(stock))],
+        )
+        .await;
+        let invoice = write(
+            &db,
+            "e_invoices",
+            None,
+            &[("number", Kind::Text(number.into()))],
+        )
+        .await;
         let line = point(&db, "invoice_lines", "invoice", invoice).await;
+        let mut attached = vec![("customers", buyer), ("stock_cards", stock)];
+        for table in related {
+            attached.push((table, point(&db, table, "order", order).await));
+        }
+        documents.insert(order, attached);
         cases.push((order, item, invoice, line));
     }
+    let expected = |order, item, invoice, line| {
+        let mut members = documents[&order].clone();
+        members.extend([
+            ("orders", order),
+            ("items", item),
+            ("e_invoices", invoice),
+            ("invoice_lines", line),
+            ("firms", firm),
+        ]);
+        members
+    };
 
     // Seed the durable provenance written by an applied connection. The
     // order and invoice share no catalog link and matching a firm alone
@@ -838,10 +1057,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     for &(order, item, invoice, line) in &cases {
         for (root, id) in [(&orders, order), (&invoices, invoice)] {
             let saved = capture(&db, root, id).await;
-            assert_scope(&saved, &[
-                ("orders", order), ("items", item), ("e_invoices", invoice),
-                ("invoice_lines", line), ("firms", firm),
-            ]);
+            assert_scope(&saved, &expected(order, item, invoice, line));
         }
     }
     assert_scope(&capture(&db, &firms, firm).await, &[("firms", firm)]);
@@ -897,11 +1113,10 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         version: info.number,
     };
     let table = orders.table_definition_id;
-    let before = record_versions::open(db.pool(), "accountant", table, read.clone()).await.unwrap();
-    assert_scope(&before, &[
-        ("orders", order), ("items", item), ("e_invoices", invoice),
-        ("invoice_lines", line), ("firms", firm),
-    ]);
+    let before = record_versions::open(db.pool(), "accountant", table, read.clone())
+        .await
+        .unwrap();
+    assert_scope(&before, &expected(order, item, invoice, line));
 
     // Removing a connection cascades to its live provenance. It must not
     // change even the labels or links in the previously issued version.
@@ -912,7 +1127,11 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .await
         .unwrap();
     let current = capture(&db, &orders, order).await;
-    assert_scope(&current, &[("orders", order), ("items", item)]);
-    let after = record_versions::open(db.pool(), "accountant", table, read).await.unwrap();
+    let mut remaining = documents[&order].clone();
+    remaining.extend([("orders", order), ("items", item)]);
+    assert_scope(&current, &remaining);
+    let after = record_versions::open(db.pool(), "accountant", table, read)
+        .await
+        .unwrap();
     assert_eq!(after, before);
 }
