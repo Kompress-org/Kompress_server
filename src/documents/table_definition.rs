@@ -124,7 +124,7 @@ async fn apply_invoice_template_table_attempt(
             } else if let Some(root) = root {
                 super::repo::ensure_enabled_template(
                     &mut tx, schema, template.template_id, template.version_id, &template.template_name,
-                    &root_table_name, root, Some(tables),
+                    &root_table_name, root, Some(tables), &[],
                 ).await?;
             }
             if change_rule {
@@ -238,6 +238,10 @@ async fn apply_invoice_template_table_attempt(
         &approved.bindings,
     )
     .await?;
+    let created = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND NOT deleted",
+    ).bind(schema_id).bind(tables.iter().map(|t| t.table_name.as_str()).collect::<Vec<_>>())
+        .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     super::repo::ensure_enabled_template(
         &mut tx,
         schema_id,
@@ -247,6 +251,7 @@ async fn apply_invoice_template_table_attempt(
         &template.input_table_name,
         root_table_definition_id,
         None,
+        &created,
     )
     .await?;
     if let Some(rule) = &request.issue_closure {

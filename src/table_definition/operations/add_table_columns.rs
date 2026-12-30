@@ -868,6 +868,7 @@ pub(crate) async fn execute_add_columns(
             tx,
             crate::capabilities::DefinitionPhase::AfterChange,
             crate::capabilities::DefinitionContext {
+                preview_template_removal: None,
                 schema_id: resolved.schema_id,
                 profile_name: &physical_schema,
                 table_definition_id: Some(table_def.id),

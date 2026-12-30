@@ -1038,6 +1038,7 @@ mod tests {
             id: 1,
             template_id: 1,
             can_delete: false,
+            deletion_tables: Vec::new(),
             template_name: "Invoice".into(),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
