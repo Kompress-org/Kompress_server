@@ -30,8 +30,12 @@ pub(super) async fn warehouse(pool: &PgPool) -> Fixture {
 
     let (db, writer) = xml::tests::database::setup(pool, &[]).await;
     setup::tests::import(&db, "global", einvoicing::warehouse_preset().into(), writer.actor).await;
-    let path = std::env::var("CONNECT_ERP2").unwrap();
-    setup::tests::import(&db, YEAR, std::fs::read_to_string(path).unwrap(), writer.actor).await;
+    let path = std::path::PathBuf::from(std::env::var_os("CONNECT_ERP2").unwrap());
+    let connections = path.with_file_name("sklad_a_predaj2.kompress-connections.json");
+    let blueprint = common::blueprint::parse_with_connections(
+        &std::fs::read_to_string(path).unwrap(), &std::fs::read_to_string(connections).unwrap(),
+    ).unwrap();
+    setup::tests::import(&db, YEAR, serde_json::to_string(&blueprint).unwrap(), writer.actor).await;
     crate::modules::accounting::configure_accounting_period(pool, ConfigureAccountingPeriodRequest {
         profile_name: YEAR.into(),
         period_start: "2027-01-01".into(),
