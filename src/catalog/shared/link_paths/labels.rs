@@ -279,7 +279,7 @@ pub(crate) fn label_rows<'a>(
         }
         let current = source.read_sql();
         let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
-        let copied = super::copied_positions_sql(table_id, "candidate.id");
+        let copied = super::position_labels_sql(&super::copied_positions_sql(table_id, "candidate.id"));
         let labels = format!("({held} -> '$labels') AS __held_labels, {copied} AS __positions");
         let candidate = format!("SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
                      AND (requested.saved_version = 0 OR requested.saved_version = 1)");
@@ -289,6 +289,7 @@ pub(crate) fn label_rows<'a>(
             // Do not UNION whole records: module storages can have ownership
             // fields in physical snapshots that their public read source omits.
             let at_version = super::join_at_version(&source, table_id, "current_source", "requested.saved_version", "candidate");
+            let archived = super::position_labels_sql("candidate_saved_version.snapshot -> '$link_positions'");
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
                      SELECT {}, {labels} FROM requested JOIN {current} candidate ON candidate.id = requested.id
                      WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
@@ -296,7 +297,7 @@ pub(crate) fn label_rows<'a>(
                      SELECT {}, CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
                                      ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END,
                                 CASE WHEN candidate_saved_version.id IS NULL THEN {copied}
-                                     ELSE candidate_saved_version.snapshot -> '$link_positions' END
+                                     ELSE {archived} END
                      FROM requested JOIN {current} current_source ON current_source.id = requested.id
                      {at_version}
                      WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
@@ -331,7 +332,7 @@ pub(crate) fn label_rows<'a>(
                         let fixed_label = held.as_ref().and_then(|values| values.get(&link.version_column))
                             .or_else(|| {
                                 if super::frozen_link(link.mode, key.1 != 0) {
-                                    positions.as_ref()?.get(&link.version_column)?.get("label")
+                                    positions.as_ref()?.get(&link.version_column)
                                 } else {
                                     None
                                 }

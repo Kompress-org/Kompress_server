@@ -623,6 +623,67 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn accepting_one_reference_at_the_same_generation_and_restoring_keeps_other_baselines() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, RowRestoreRequest};
+
+    let f = Fixture::new().await;
+    f.define("rates", vec![column("price", "int")]).await;
+    f.define("products", vec![
+        column("rate", "link(rates)"),
+        projected("amount", "rate", "price", LinkMode::Lookup),
+    ]).await;
+    f.define("lines", vec![
+        column("live", "link(products)"), copied("frozen", "products"), copied("sibling", "products"),
+    ]).await;
+    let rate = f.post("rates", vec![("price", integer(10))]).await.unwrap();
+    let product = f.post("products", vec![("rate", link_cell(rate))]).await.unwrap();
+    let line = f.post("lines", vec![
+        ("live", link_cell(product)), ("frozen", link_cell(product)), ("sibling", link_cell(product)),
+    ]).await.unwrap();
+    let read = || server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+    });
+    let original = read().await.unwrap();
+    let version = original.resolved_links["live"].baseline.as_ref().unwrap().version;
+    f.snapshot("lines", line).await.unwrap();
+    // Only the rate changes. The product's amount is a virtual LOOKUP.
+    f.put("rates", rate, vec![("price", integer(15))]).await.unwrap();
+    let offered = read().await.unwrap();
+    for name in ["live", "frozen", "sibling"] {
+        let proposal = offered.resolved_links[name].newer.as_ref().unwrap();
+        assert_eq!(proposal.version, version);
+        assert_eq!(proposal.data["amount"], "15");
+    }
+    f.refresh_link("lines", line, "live", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["live"].baseline.as_ref().unwrap().data["amount"], "15");
+    for name in ["frozen", "sibling"] {
+        assert_eq!(accepted.resolved_links[name].baseline, original.resolved_links[name].baseline);
+    }
+    f.refresh_link("lines", line, "frozen", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["frozen"].saved.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(accepted.resolved_links["sibling"].baseline, original.resolved_links["sibling"].baseline);
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: original.row_version,
+        ..Default::default()
+    };
+    let preview = service.preview_row_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert!(preview.changes.iter().any(|change| change.column == "live" && change.source_changed));
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(writer, request)).await.unwrap();
+    let restored = read().await.unwrap();
+    for name in ["live", "frozen", "sibling"] {
+        assert_eq!(restored.resolved_links[name].baseline, original.resolved_links[name].baseline);
+    }
+    assert_eq!(restored.resolved_links["live"].saved.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(restored.resolved_links["frozen"].saved.as_ref().unwrap().data["amount"], "10");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation() {
     let f = Fixture::new().await;
     let (goods, moves, product) = ledger_goods(&f).await;

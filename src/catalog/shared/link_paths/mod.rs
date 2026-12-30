@@ -658,6 +658,15 @@ pub(crate) fn copied_positions_sql(table_id: i64, id: &str) -> String {
     )
 }
 
+/// Labels and the search index need only the immediate captions, never the
+/// full set of cells and nested positions of every row in the batch.
+pub(crate) fn position_labels_sql(positions: &str) -> String {
+    format!(
+        "(SELECT jsonb_object_agg(pin.key, pin.value -> 'label') FROM jsonb_each({positions}) pin
+          WHERE pin.value ? 'label')"
+    )
+}
+
 pub(crate) fn current_snapshot(source: &TableSource, table_id: i64, alias: &str) -> String {
     if source.link_paths.is_none() {
         return format!("to_jsonb({alias})");

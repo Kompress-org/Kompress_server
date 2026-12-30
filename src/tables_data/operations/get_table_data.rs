@@ -166,6 +166,9 @@ pub(crate) async fn load_table_data_version_with_resolved(
         )
         .await?;
 
+    let mut nested = NestedLinks {
+        labels: &labels, readable: readable_link_targets, live: HashMap::new(),
+    };
     let mut pending_by_target = HashMap::<i64, (ResolvedTable, Vec<(StoredLink, i64)>)>::new();
     for link in loaded.links {
         let id = link.id;
@@ -228,7 +231,12 @@ pub(crate) async fn load_table_data_version_with_resolved(
             }
             let value = if target_readable {
                 let revision = link.read.position.as_ref().map_or(saved.current_revision, |p| p.revision);
-                let visible = link_version(resolved, revision);
+                let mut visible = link_version(resolved, revision);
+                if let Some(position) = &link.read.position {
+                    visible.links = nested.captured(&target_plan, position).await?;
+                } else if link.mode == LinkMode::Lookup && !saved.current_deleted {
+                    visible.links = nested.live_children(&target_plan, saved).await?;
+                }
                 let baseline = match &link.baseline {
                     Some(position) if link.read.position.as_ref() == Some(position) => Some(visible.clone()),
                     Some(position) => {
@@ -236,7 +244,9 @@ pub(crate) async fn load_table_data_version_with_resolved(
                         apply_position(
                             db_pool, &profile_name, &mut accepted, position, &target_plan, InstantText::UserZone(user_timezone),
                         ).await?;
-                        Some(link_version(accepted, position.revision))
+                        let mut accepted = link_version(accepted, position.revision);
+                        accepted.links = nested.captured(&target_plan, position).await?;
+                        Some(accepted)
                     }
                     None => None,
                 };
@@ -263,7 +273,7 @@ struct StoredLink {
     target: ResolvedTable,
     id: i64,
     read: LinkRead,
-    baseline: Option<LinkPosition>,
+    baseline: Option<std::sync::Arc<LinkPosition>>,
     mode: LinkMode,
 }
 
@@ -284,6 +294,7 @@ fn link_version(row: GetTableDataResponse, revision: i64) -> ResolvedTableLinkVe
         data: row.data,
         row_display_values: row.row_display_values,
         row_display_columns: row.row_display_columns,
+        links: HashMap::new(),
     }
 }
 
@@ -345,12 +356,118 @@ async fn apply_position(
     Ok(())
 }
 
+/// Frozen navigation follows only the edges accepted with the parent.
+/// A live lookup also supplies its immediate inputs for form calculations.
+/// Batch those inputs by table, and never query through a restricted edge.
+struct NestedLinks<'a> {
+    labels: &'a LinkLabels<'a>,
+    readable: Option<&'a HashSet<i64>>,
+    live: HashMap<(i64, i64), BatchedLinkRow>,
+}
+
+impl NestedLinks<'_> {
+    fn permitted(&self, parent: &TableReadPlan, link: &LinkColumnPlan) -> bool {
+        parent.column_visibility.is_visible(&link.display_name)
+            && (link.target.is_global || link.target.schema_name == self.labels.profile_name)
+            && self.readable.is_none_or(|tables| tables.contains(&link.target.table_definition_id))
+    }
+
+    async fn captured(
+        &self, parent: &TableReadPlan, position: &LinkPosition,
+    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+        let mut links = HashMap::new();
+        for link in &parent.link_columns {
+            if !self.permitted(parent, link) { continue }
+            let Some(pin) = position.links.get(&link.version_column) else { continue };
+            if pin.table != link.target.table_definition_id { continue }
+            let child = Box::pin(self.captured_row(link, pin)).await?;
+            links.insert(link.display_name.clone(), child);
+        }
+        Ok(links)
+    }
+
+    async fn captured_row(
+        &self, link: &LinkColumnPlan, position: &LinkPosition,
+    ) -> Result<ResolvedTableLinkVersion, Status> {
+        let labels = self.labels;
+        let plan = labels.read_plans.load(position.table, || {
+            load_table_read_plan(labels.db_pool, link.target.clone())
+        }).await?;
+        // Build the public shape from metadata. Never fetch the current
+        // target to fill a missing or deleted field of a stored position.
+        let mut data = HashMap::from([
+            ("id".to_owned(), position.id.to_string()),
+            ("row_revision".to_owned(), position.revision.to_string()),
+            ("deleted".to_owned(), false.to_string()),
+        ]);
+        for column in &plan.column_mappings {
+            let name = plan.value_bindings.expose_name(&column.display_name);
+            if !plan.column_visibility.is_visible(name) { continue }
+            data.insert(name.to_owned(), String::new());
+            if let Some(field) = column.row_currency.source_currency_field()
+                && plan.column_visibility.is_visible(field)
+            {
+                data.insert(field.to_owned(), String::new());
+            }
+        }
+        let mut row = GetTableDataResponse {
+            data,
+            row_display_columns: public_row_display_columns(&plan),
+            ..Default::default()
+        };
+        apply_position(labels.db_pool, labels.profile_name, &mut row, position, &plan, labels.instants).await?;
+        let mut result = link_version(row, position.revision);
+        result.links = self.captured(&plan, position).await?;
+        Ok(result)
+    }
+
+    async fn live_children(
+        &mut self, parent: &TableReadPlan, row: &BatchedLinkRow,
+    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+        let mut links = HashMap::new();
+        let mut pending = HashMap::<i64, Vec<(&LinkColumnPlan, i64)>>::new();
+        for link in &parent.link_columns {
+            if !self.permitted(parent, link) { continue }
+            let Some(read) = row.saved_link_versions.get(&link.display_name) else { continue };
+            if let Some(pin) = &read.position {
+                if pin.table != link.target.table_definition_id { continue }
+                links.insert(link.display_name.clone(), self.captured_row(link, pin).await?);
+            } else if link.mode == LinkMode::Lookup && !read.held
+                && let Some(id) = row.saved.data.get(&link.display_name).and_then(|id| id.parse().ok())
+            {
+                pending.entry(link.target.table_definition_id).or_default().push((link, id));
+            }
+        }
+        let labels = self.labels;
+        for (table, group) in pending {
+            let ids = group.iter().filter(|(_, id)| !self.live.contains_key(&(table, *id)))
+                .map(|(_, id)| (*id, 0)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            if !ids.is_empty() {
+                let plan = labels.read_plans.load(table, || {
+                    load_table_read_plan(labels.db_pool, group[0].0.target.clone())
+                }).await?;
+                let mut rows = load_link_rows_batch(
+                    labels.db_pool, labels.profile_name, &plan, &ids, labels.instants, true,
+                ).await?;
+                labels.name_batched(&plan, &mut rows).await?;
+                self.live.extend(rows.into_iter().map(|((id, _), row)| ((table, id), row)));
+            }
+            for (link, id) in group {
+                if let Some(target) = self.live.get(&(table, id)).filter(|row| !row.current_deleted) {
+                    links.insert(link.display_name.clone(), link_version(target.saved.clone(), target.current_revision));
+                }
+            }
+        }
+        Ok(links)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LinkRead {
     pub(crate) version: i64,
     pub(crate) label: Option<Vec<String>>,
     pub(crate) held: bool,
-    position: Option<LinkPosition>,
+    position: Option<std::sync::Arc<LinkPosition>>,
 }
 
 #[derive(Clone)]
@@ -864,7 +981,7 @@ fn read_link_versions(
                 .or_else(|| position.and_then(|value| value.get("label")))
                 .map(|parts| serde_json::from_value(parts.clone())).transpose().map_err(crate::error::internal)?;
             let position = position.cloned().map(serde_json::from_value)
-                .transpose().map_err(crate::error::data_loss)?;
+                .transpose().map_err(crate::error::data_loss)?.map(std::sync::Arc::new);
             versions.insert(link.display_name.clone(), LinkRead { version, label, held: held_version.is_some(), position });
         }
     }
@@ -1179,10 +1296,18 @@ async fn load_table_data_payload_with_plan(
                         link.display_name
                     ))
                 })?;
-            let baseline = baselines.as_ref().and_then(|all| all.get(&link.version_column))
-                .cloned().map(serde_json::from_value::<LinkPosition>).transpose().map_err(crate::error::data_loss)?
-                .or_else(|| is_saved_version.then(|| read.position.clone()).flatten())
-                .filter(|pin| pin.table == link.target.table_definition_id && pin.id == id);
+            if read.position.as_ref().is_some_and(|pin| pin.id != id || pin.table != link.target.table_definition_id) {
+                return Err(crate::error::data_loss("Captured link target does not match the stored reference"));
+            }
+            let baseline = if link.mode == LinkMode::Copied {
+                read.position.clone()
+            } else {
+                baselines.as_ref().and_then(|all| all.get(&link.version_column))
+                    .cloned().map(serde_json::from_value::<LinkPosition>).transpose().map_err(crate::error::data_loss)?
+                    .map(std::sync::Arc::new)
+                    .or_else(|| is_saved_version.then(|| read.position.clone()).flatten())
+                    .filter(|pin| pin.table == link.target.table_definition_id && pin.id == id)
+            };
             links.push(StoredLink {
                 baseline,
                 display_name: link.display_name.clone(),
@@ -1294,6 +1419,7 @@ fn restricted_link_version(
         data,
         row_display_values: response.row_display_values,
         row_display_columns,
+        links: HashMap::new(),
     }
 }
 

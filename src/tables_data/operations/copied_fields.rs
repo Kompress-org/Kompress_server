@@ -460,8 +460,12 @@ pub(super) async fn restore(
     keep: &HashSet<i64>,
 ) -> Result<Plan, Status> {
     let mut plan = Plan::default();
-    let roots = link_positions::edges(conn, table).await?;
-    if !roots.iter().any(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+    let mut roots = link_positions::edges(conn, table).await?;
+    // A physical LOOKUP has an accepted baseline even with no COPIED
+    // projections. Restore it without freezing what the working row shows.
+    roots.retain(|edge| edge.copied_values || edge.mode == LinkMode::Copied
+        || snapshot.get(&edge.column).is_some());
+    if roots.is_empty() {
         return Ok(plan);
     }
     let saved = saved_positions(snapshot)?;
@@ -494,7 +498,7 @@ pub(super) async fn restore(
         let raw = without_manual(candidate, fields)?;
         copied = read(conn, table, source, columns, &required, &raw).await?;
     }
-    for root in roots.into_iter().filter(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+    for root in roots {
         let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
             return Err(unsupported());
         };
@@ -521,7 +525,7 @@ pub(super) async fn restore(
         }
         let root_changed = previous != current;
         let company = crate::modules::company_directory::is_company_link(&link.field_type);
-        if root.mode == LinkMode::Copied && root_changed {
+        if root_changed && (root.mode == LinkMode::Copied || physical.is_some()) {
             plan.changed.insert(root.column.clone());
             let details = |position: &LinkPosition| source_details(position, "", link, None, None);
             plan.sources.insert(root.column.clone(), (current.map(details), previous.map(details)));
@@ -539,7 +543,10 @@ pub(super) async fn restore(
                     None
                 } else if root_changed {
                     if current.map(|p| p.id) != target { return Err(unsupported()) }
-                    term.position(&live).map(|p| term.own_position(p))
+                    term.position(&live).map(|p| LinkPosition {
+                        captured_at: p.captured_at,
+                        ..term.own_position(p)
+                    })
                 } else {
                     live.get(&term.pin()).cloned()
                 };
@@ -578,7 +585,7 @@ pub(super) async fn restore(
                 target, copied: copied[&term.output].clone(), overridable: term.overridable, manual: original_manual,
             });
         }
-        if root.mode == LinkMode::Copied || writes_terms {
+        if root.mode == LinkMode::Copied || writes_terms || (root_changed && physical.is_some()) {
             plan.positions.insert(root.key.clone(), previous.cloned());
             if physical.is_some() {
                 plan.roots.insert(root.column, (root.key, target, previous.map(|p| p.version)));

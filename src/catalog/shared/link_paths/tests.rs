@@ -394,7 +394,7 @@ async fn lookup_through_lookup() {
 }
 
 #[tokio::test]
-async fn copied_pinned_to_older_version_after_source_changed() {
+async fn copied_projections_survive_edits_and_deletion_without_archiving_the_source() {
     let env = TestEnv::new().await;
     env.create_table(
         "cards",
@@ -439,25 +439,13 @@ async fn copied_pinned_to_older_version_after_source_changed() {
     .await
     .unwrap();
 
-    let saved = save_row_version(
-        &env.pool,
-        SaveRowVersionRequest {
-            profile_name: env.profile.clone(),
-            table_name: "cards".into(),
-            id: card.inserted_id,
-            expected_revision: card.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     let updated = put_table_data(
         &env.pool,
         PutTableDataRequest {
             profile_name: env.profile.clone(),
             table_name: "cards".into(),
             id: card.inserted_id,
-            expected_revision: saved.row_revision,
+            expected_revision: card.row_revision,
             data: value_writes([
                 ("name".into(), text_val("New")),
                 ("price".into(), decimal_val("25")),
@@ -481,7 +469,7 @@ async fn copied_pinned_to_older_version_after_source_changed() {
     assert_eq!(read.data["card_name"], "Old");
     assert_eq!(read.data["card_price"], "10");
 
-    // Soft-deleting the source keeps the pinned version readable.
+    // The label and projections remain available after the source goes away.
     delete_table_data(
         &env.pool,
         DeleteTableDataRequest {
@@ -507,6 +495,7 @@ async fn copied_pinned_to_older_version_after_source_changed() {
     .unwrap();
     assert_eq!(read.data["card_name"], "Old");
     assert_eq!(read.data["card_price"], "10");
+    assert_eq!(read.resolved_links["card"].saved.as_ref().unwrap().row_display_values, ["Old"]);
 
     env.cleanup().await;
 }

@@ -1410,7 +1410,9 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
 #[parallel(db)]
 async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching() {
     use common::proto::kompress::table_definition::LinkMode;
-    use common::proto::kompress::tables_data::{SaveRowVersionRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
+    use common::proto::kompress::tables_data::{
+        GetTableDataByPositionRequest, PutTableDataConfirmedRequest, PutTableDataRequest, RowNavigationMode,
+    };
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name();
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1445,33 +1447,48 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
             ("saved".into(), crate::common::link_cell(middle.inserted_id)),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: leaf.row_revision,
-    }, actor).await.unwrap();
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: archived.row_revision, data: value_writes([("name".into(), text("New"))]),
+        expected_revision: leaf.row_revision, data: value_writes([("name".into(), text("New"))]),
     }, &indexer_tx).await.unwrap();
     let current_middle = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
     }).await.unwrap();
     assert_eq!(current_middle.row_display_values, ["New", "Old"]);
-    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-        expected_revision: middle.row_revision,
-    }, actor).await.unwrap();
+    let saved = &current_middle.resolved_links["saved"];
+    let live = &current_middle.resolved_links["live"];
+    assert_eq!(saved.saved.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    assert_eq!(live.saved.as_ref().unwrap().links["leaf"].data["name"], "New");
+    assert_eq!(live.baseline.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    let middle_table: i64 = sqlx::query_scalar(
+        "SELECT t.id FROM table_definitions t JOIN schemas s ON t.schema_id = s.id
+         WHERE s.name = $1 AND t.table_name = 'middle'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    let restricted = server::tables_data::get_table_data_for_timezone_with_link_access(
+        &pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
+        }, "UTC", Some(&std::collections::HashSet::from([middle_table])),
+    ).await.unwrap();
+    for link in restricted.resolved_links.values() {
+        assert!(link.saved.as_ref().unwrap().links.is_empty());
+        assert!(link.baseline.as_ref().unwrap().links.is_empty());
+    }
     let current_leaf = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
     }).await.unwrap();
-    server::tables_data::put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-        expected_revision: archived.row_revision,
-        data: value_writes([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id: leaf.inserted_id, version: Some(current_leaf.row_version),
-        })) })]),
-    }, &indexer_tx).await.unwrap();
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let mut refresh = PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
+            expected_revision: middle.row_revision, data: value_writes([(
+                "leaf".into(), common::cell_input::accepted_link_value(leaf.inserted_id, current_leaf.row_version).unwrap(),
+            )]),
+        }),
+        owner_move: Some(Default::default()), ..Default::default()
+    };
+    let preview = service.preview_owner_move(import_request(actor, refresh.clone())).await.unwrap().into_inner();
+    refresh.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    service.put_table_data_confirmed(import_request(actor, refresh)).await.unwrap();
     let record = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
     }).await.unwrap();
@@ -1502,6 +1519,9 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     })).await.unwrap().into_inner();
     assert_eq!(imported.data["chain"], chain.inserted_id.to_string());
     assert_eq!(imported.row_display_values, [label]);
+    let accepted = imported.resolved_links["chain"].baseline.as_ref().unwrap();
+    assert_eq!(accepted.links["live"].links["leaf"].data["name"], "New");
+    assert_eq!(accepted.links["saved"].links["leaf"].data["name"], "Old");
 }
 
 #[tokio::test]
