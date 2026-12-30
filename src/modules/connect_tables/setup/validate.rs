@@ -22,7 +22,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     if def.follow && def.groups[0].each.is_some() && def.groups[0].each_of.is_none() {
         return Err(invalid());
     }
-    if def.seal_source && (!def.follow || !def.groups.iter().flat_map(|g| &g.targets).any(|t| !t.on_seal.is_empty())) {
+    if def.seal_source && !def.follow {
         return Err(invalid());
     }
     let mut changes = Changes::default();
@@ -223,11 +223,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                     return Err(problem("server-connect-required", &c.display_name));
                 }
             }
-            // A record that a document alone can close can also be sent, so both ways need a value.
-            if !target.on_issue.is_empty() && target.on_seal.is_empty() {
-                return Err(invalid());
-            }
-            if !target.on_seal.is_empty() || target.seal_date.is_some() {
+            if !target.on_seal.is_empty() || !target.on_issue.is_empty() || target.seal_date.is_some() {
                 if def.follow && target.can_create && document.contains(target.key.as_str()) {
                     return Err(problem("server-connect-seal-target", &table.name));
                 }
