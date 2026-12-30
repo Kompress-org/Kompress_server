@@ -1121,8 +1121,9 @@ async fn commit_seal(
     record_versions::hook::finish_events(&mut tx, actor, workspace, OnFailure::Report(&mut errors)).await?;
     if !errors.is_empty() {
         OnFailure::Report(&mut errors).run(&mut tx, async |tx| {
-            sqlx::query("UPDATE einvoicing_deliveries SET version_missing = TRUE WHERE id = $1")
-                .bind(delivery).execute(&mut **tx).await.map_err(crate::error::database)?;
+            sqlx::query(
+                "UPDATE einvoicing_deliveries SET route = route || jsonb_build_object('version_missing', TRUE) WHERE id = $1",
+            ).bind(delivery).execute(&mut **tx).await.map_err(crate::error::database)?;
             Ok(())
         }).await?;
     }
@@ -1317,7 +1318,7 @@ pub(super) async fn delivery_page(
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
                 delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
-                delivery.version_missing,
+                delivery.route @> jsonb_build_object('version_missing', TRUE) AS version_missing,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
