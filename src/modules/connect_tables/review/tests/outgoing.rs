@@ -1100,6 +1100,21 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         profile_name: "global".into(), table_name: "einvoices".into(), id: invoice,
     })).await.unwrap().into_inner();
     assert!(other.versions.is_empty() && !other.manual);
+
+    // The stocked card also owns its receipt, which alone prevents deletion.
+    // Isolate the ordinary Tovar.C.Karty LOOKUP on a card without receipts.
+    let empty = f.insert(YEAR, "Skladova_karta", &[
+        ("C.Tovaru", link(item)), ("C.Karty", text("B")),
+        ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")),
+    ]).await;
+    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19"))]).await;
+    f.insert(YEAR, "Tovar", &[
+        ("C.Zakazky", link(pending)), ("C.Karty", link(empty)), ("PocetMJ", Cell::Decimal(dec!(1))),
+    ]).await;
+    let blocked = delete(&f, "Skladova_karta", empty).await.unwrap_err();
+    assert_eq!(blocked.code(), Code::FailedPrecondition);
+    assert_eq!(blocked.metadata().get("kompress-message-key").unwrap(), "server-row-held-by-record");
+    assert!(blocked.message().contains("Tovar"), "{blocked}");
 }
 
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
