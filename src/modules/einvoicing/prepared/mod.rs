@@ -43,7 +43,7 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
         }
     };
     let active = if source.has_retirement_columns() { "AND h.retired_at IS NULL" } else { "" };
-    let printed_alone = crate::documents::attached::closed_by_document_sql("$2", "$3", "h.id");
+    let printed_alone = printed::closed_sql("$2", "$3", "h.id");
     let mut ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT h.id FROM {} h
          WHERE NOT h.deleted {active} AND ($1 = 0 OR h.id < $1) AND NOT {printed_alone}

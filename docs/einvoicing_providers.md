@@ -42,6 +42,17 @@ apply to invoices entered by hand, imported records and invoices from orders.
    Kompress records who marked it and when. Repeating the action preserves
    the first declaration. The provider delivery history is unchanged.
 
+### Other documents on the same invoice
+
+A profile can use an attached template to issue a delivery note or another
+document from the same invoice rows, before or after invoice issue. Each
+document keeps its own output. These actions leave the invoice status, order,
+archived originals and provider history unchanged.
+
+Earlier PDF-only invoices remain in their own history through the original
+document reference. A template choice on an old provider submission does
+not identify an issued PDF. Look up independent copies in Documents.
+
 ### Download an issued invoice
 
 An existing original always downloads byte for byte from Legal Archive.

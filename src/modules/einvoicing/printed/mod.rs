@@ -3,7 +3,7 @@
 mod list;
 mod suggestion;
 
-pub(super) use list::{complete, page, source};
+pub(super) use list::{closed, closed_sql, page, source};
 pub(super) use suggestion::of as suggestion;
 
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use tonic::{Code, Status};
 
 use super::storage;
 use crate::auth::rbac::{self, action};
-use crate::documents::attached::{self, Attached, Issued};
+use crate::documents::attached::{self, Attached};
 
 /// The tables the invoices of this server live in: the main tables of the
 /// channels' XML mappings and the tables repeated below them.
@@ -48,16 +48,6 @@ pub(super) async fn tables(
         .insert(id);
     }
     Ok(tables)
-}
-
-fn printed(issued: Issued) -> api::PrintedInvoice {
-    api::PrintedInvoice {
-        profile_name: issued.profile,
-        document_id: issued.run,
-        version_number: issued.revision,
-        template_name: issued.template,
-        issued_at: issued.at.to_jiff().to_string(),
-    }
 }
 
 /// Where an invoice comes from and what it can be printed with.

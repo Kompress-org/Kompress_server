@@ -1310,7 +1310,7 @@ pub(super) async fn accepted(
     if super::issuance::exists(connection, schema_id, table_id, record_id).await? {
         return Ok(true);
     }
-    if crate::documents::attached::closed_by_document(connection, schema_id, table_id, record_id).await?.is_some() {
+    if super::printed::closed(connection, schema_id, table_id, record_id).await? {
         return Ok(true);
     }
     sqlx::query_scalar(

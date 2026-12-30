@@ -64,7 +64,7 @@ pub(crate) fn live_source(
         label(F::Frozen, D::None),
         label(F::Sealed, D::None),
     );
-    let printed = crate::documents::attached::closed_by_document_sql(&schema.to_string(), &table.to_string(), "invoice.id");
+    let printed = super::printed::closed_sql(&schema.to_string(), &table.to_string(), "invoice.id");
     let status = format!(
         "(CASE WHEN invoice.freeze_state = 'open' THEN '{draft}'
                WHEN invoice.freeze_state = 'sealed' AND ({printed}

@@ -491,7 +491,7 @@ async fn prepare(
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let number = super::ubl::Node(&document).value("ID").unwrap_or_default().to_string();
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &number, &xml).await?;
-    if crate::documents::attached::closed_by_document(tx, schema_id, table_id, record_id).await?.is_some() {
+    if super::printed::closed(tx, schema_id, table_id, record_id).await? {
         checked.issues.push(Issue {
             severity: Severity::Error,
             path: channel.name.clone(),

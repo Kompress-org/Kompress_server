@@ -21,7 +21,6 @@ use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::table_source;
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::documents::attached;
 use crate::error::{database, internal};
 use crate::modules::xml;
 use crate::tables_data::{
@@ -95,7 +94,7 @@ async fn require_open(
     record: i64,
 ) -> Result<(), Status> {
     let closed = issuance::exists(tx, schema, table, record).await?
-        || attached::closed_by_document(tx, schema, table, record).await?.is_some();
+        || printed::closed(tx, schema, table, record).await?;
     if closed {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-manual-duplicate"));
     }

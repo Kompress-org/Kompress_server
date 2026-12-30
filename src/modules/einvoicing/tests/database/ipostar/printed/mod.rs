@@ -3,7 +3,8 @@
 use super::super::{try_type_over, values};
 use super::*;
 use crate::auth::rbac;
-use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
+use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput, grpc::DocumentDataServiceImpl};
+use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use crate::modules::einvoicing::grpc::EinvoicingService;
 use crate::modules::legal_archive::service as archive;
 use crate::table_definition as definitions;
@@ -688,53 +689,111 @@ async fn standalone_preview_stays_editable_and_a_pdf_only_issue_keeps_its_bytes(
     assert!(files.derived_text.is_empty() && !files.derived_xml);
 }
 
+impl Case {
+    async fn document(&self, invoice: i64, name: &str, version: i64) -> docs::Document {
+        let documents = DocumentDataServiceImpl { db_pool: self.db.clone() };
+        documents.get_record_document(self.asks(self.actor, docs::PrepareDocumentRequest {
+            profile_name: YEAR.into(),
+            template_name: name.into(),
+            expected_template_version_id: version,
+            record_id: invoice,
+        })).await.unwrap().into_inner().document.unwrap()
+    }
+
+    async fn finalize(&self, actor: Uuid, draft: &docs::Document) -> Result<(), Status> {
+        let documents = DocumentDataServiceImpl { db_pool: self.db.clone() };
+        documents.finalize_document(self.asks(actor, docs::FinalizeDocumentRequest {
+            revision: Some(docs::DocumentRevisionRequest {
+                profile_name: draft.profile_name.clone(),
+                document_id: draft.document_id,
+                expected_version_number: draft.version_number,
+            }),
+            ..Default::default()
+        })).await?;
+        Ok(())
+    }
+
+    async fn printed(&self) -> Vec<api::ClosedInvoice> {
+        self.service.list_printed_invoices(self.asks(self.actor, api::ListPrintedInvoicesRequest {
+            profile_name: PROFILE.into(), before_id: 0,
+        })).await.unwrap().into_inner().invoices
+    }
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn a_shared_documents_draft_cannot_issue_or_replace_the_invoice_review(pool: sqlx::PgPool) {
+async fn ordinary_documents_before_and_after_invoice_issue_do_not_post_or_consume_the_order(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
-    let mut tx = write_transaction::begin(db).await.unwrap();
-    let draft = documents::record_document_on(
-        &mut tx,
-        "accountant",
-        Some(actor),
-        &docs::PrepareDocumentRequest {
-            profile_name: YEAR.into(),
-            template_name: "Faktúra".into(),
-            expected_template_version_id: version,
-            record_id: order.invoice,
-        },
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    write_transaction::commit(tx, Some(actor)).await.unwrap();
-    let input = documents::FinalizeDocumentInput {
-        profile_name: YEAR.into(),
-        document_run_id: draft.document_run_id,
-        expected_version_number: draft.version_number,
-    };
-    let error = documents::finalize_document(db, input, actor, None, None).await.unwrap_err();
-    assert_eq!(key(&documents::status(error)), "server-document-invoice-page");
-
-    try_type_over(db, YEAR, "orders", order.id, &[("Number", "F-2")])
-        .await
-        .unwrap();
     let before = case.footprint().await;
+    let draft = case.document(order.invoice, "Faktúra", version).await;
+    let reader = person(db, "reader", &[("data:*", "read")]).await;
+    assert_eq!(case.finalize(reader, &draft).await.unwrap_err().code(), Code::PermissionDenied);
+    let source = rbac::table_object(PROFILE, "einvoices");
+    let editor = person(db, "source_editor", &[("data:*", "read"), (&source, "update")]).await;
+    case.finalize(editor, &draft).await.unwrap();
+    assert_eq!(case.footprint().await["locks"], before["locks"]);
+    assert_eq!(case.state(order).await, "k");
+    assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("draft"));
+    assert!(case.issued(actor).await.unwrap().invoices.is_empty());
+    assert!(case.printed().await.is_empty());
+    assert!(case.deliveries(order).await.is_empty());
+    assert_eq!(case.offered(order).await.record_id, order.invoice);
+    let mut tx = db.begin().await.unwrap();
+    let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+    assert!(crate::modules::einvoicing::printed::source(&mut tx, schema, order.invoice).await.unwrap().is_none());
+    tx.rollback().await.unwrap();
+
+    try_type_over(db, YEAR, "orders", order.id, &[("Number", "F-2")]).await.unwrap();
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
     assert_eq!(seen.text, expected("F-2"));
-    assert_eq!(case.footprint().await, before);
-    case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap();
-    let kept = documents::get_latest_snapshot_for_run(db, YEAR, draft.document_run_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(kept.is_working_draft());
-    assert_eq!(kept.id, draft.id);
-    assert_eq!(kept.data, draft.data);
+    let issued = case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap();
+    let archived = case.archive(order.invoice, &issued, &seen.xml, PDF).await;
+    let sealed = case.footprint().await;
+    let note = attach(db, YEAR, "Dodací list", "Dodací list {{ einvoices.Number }}").await.unwrap();
+    let paper = case.document(order.invoice, "Dodací list", note).await;
+    case.finalize(actor, &paper).await.unwrap();
+    let output = documents::get_document_output(db, YEAR, paper.document_id, paper.version_number).await.unwrap();
+    assert_eq!(output.content, "Dodací list F-2".as_bytes());
+    let first = documents::get_document_output(db, YEAR, draft.document_id, draft.version_number).await.unwrap();
+    assert_eq!(first.content, expected("F-1").as_bytes());
+    assert_eq!(case.footprint().await["locks"], sealed["locks"]);
+    assert_eq!(case.archive(order.invoice, &issued, &seen.xml, PDF).await, archived);
+    assert_eq!(case.issued(actor).await.unwrap().invoices, [issued]);
+    assert!(case.printed().await.is_empty());
+    assert!(case.deliveries(order).await.is_empty());
     case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_the_recorded_legacy_pdf_issue_is_listed_as_an_invoice(pool: sqlx::PgPool) {
+    use crate::tables_data::operations::row_lifecycle;
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let invoice = super::super::fill_invoice(db, PROFILE, "2020123456").await;
+    let first = case.document(invoice, "Faktúra", version).await;
+    case.finalize(actor, &first).await.unwrap();
+    assert!(case.printed().await.is_empty());
+
+    // Reproduce the exact seal written by the retired PDF-only workflow.
+    let mut tx = write_transaction::begin(db).await.unwrap();
+    row_lifecycle::seal_after_posting(
+        &mut tx, first.source_records[0].table_def_id, invoice,
+        DocumentFormat::PlainText.module_id(), format!("invoice:{}", first.document_id), actor,
+    ).await.unwrap();
+    write_transaction::commit(tx, Some(actor)).await.unwrap();
+    let note = attach(db, YEAR, "Dodací list", "DL {{ einvoices.Number }}").await.unwrap();
+    let second = case.document(invoice, "Dodací list", note).await;
+    case.finalize(actor, &second).await.unwrap();
+    let mut closed = case.printed().await;
+    assert_eq!(closed.len(), 1);
+    let document = closed.remove(0).document.unwrap();
+    assert_eq!((document.document_id, document.version_number), (first.document_id, first.version_number));
+    assert_eq!(key(&case.preview(actor, invoice, None).await.unwrap_err()), "server-manual-duplicate");
 }
 
 #[sqlx::test(migrations = false)]
@@ -1245,7 +1304,7 @@ async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     configure(db, SENDER, "fixture").await;
-    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
     let before = case.footprint().await;
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
@@ -1276,6 +1335,13 @@ async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx
     let after = case.footprint().await;
     assert_eq!(after["runs"], before["runs"]);
     assert_eq!(after["revisions"], before["revisions"]);
+
+    // Even the very same template named by an older reservation is independent.
+    let copy = case.document(order.invoice, "Faktúra", version).await;
+    case.finalize(actor, &copy).await.unwrap();
+    assert!(case.deliveries(order).await[0].printed.is_none());
+    assert!(case.printed().await.is_empty());
+    case.closed(order, "fs").await;
 
     let (schema, channel) = service::load_channel(db, PROFILE, CHANNEL).await.unwrap();
     let received = super::super::EXPECTED;
