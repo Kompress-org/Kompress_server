@@ -1875,6 +1875,7 @@ async fn linked_values_create_no_database_views_or_functions(#[future] pool: Dat
             profile_name: profile.clone(), table_name: table.into(),
         }).await.unwrap();
         server::table_definition::delete_table(&pool, DeleteTableRequest {
+            expected_removed_navigations: plan.removed_navigations.clone(),
             profile_name: profile.clone(), table_name: table.into(), expected_table_revision: plan.table_revision,
         }, false).await.unwrap();
         assert_no_link_objects(&pool, &profile).await;

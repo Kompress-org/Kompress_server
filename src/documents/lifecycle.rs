@@ -278,7 +278,6 @@ pub(super) async fn deletion_scopes(
     tx: &mut Transaction<'_, Postgres>,
     candidates: HashSet<i64>,
 ) -> Result<HashMap<i64, Vec<DeletionTable>>, Status> {
-    use common::proto::kompress::table_definition::TableDeletionBlockerKind as Blocker;
     use crate::table_definition::operations::table_deletion_plan;
 
     let mut scopes = candidates.into_iter().map(|id| (id, Vec::new())).collect::<HashMap<_, _>>();
@@ -292,19 +291,6 @@ pub(super) async fn deletion_scopes(
                     SELECT 1 FROM pg_trigger tr WHERE tr.tgrelid = physical.oid
                       AND tr.tgfoid = 'record_document_table_use()'::regprocedure AND tr.tgenabled IN ('O', 'A')
                       AND tr.tgargs = convert_to(d.id::text, 'UTF8') || decode('00', 'hex')
-                )
-                OR EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = physical.oid OR inhrelid = physical.oid)
-                OR EXISTS (
-                    SELECT 1 FROM pg_depend dep WHERE dep.refclassid = 'pg_class'::regclass
-                      AND dep.refobjid = physical.oid AND dep.classid = 'pg_rewrite'::regclass
-                )
-                OR EXISTS (
-                    SELECT 1 FROM pg_constraint fk WHERE fk.contype = 'f' AND fk.confrelid = physical.oid
-                      AND NOT EXISTS (
-                          SELECT 1 FROM table_definitions owner
-                          WHERE owner.id = ANY(a.generated_table_ids)
-                            AND to_regclass(format('%I.%I', s.name, owner.table_name)) = fk.conrelid
-                      )
                 )
                 OR EXISTS (SELECT 1 FROM table_row_data_changes WHERE table_definition_id = d.id)
                 OR EXISTS (SELECT 1 FROM table_temporal_raw_values WHERE table_definition_id = d.id)
@@ -327,11 +313,13 @@ pub(super) async fn deletion_scopes(
         } else if let Some(tables) = scopes.get_mut(&template) {
             tables.push(DeletionTable {
                 table_definition_id, schema_id, profile_name, table_name, table_revision, applied_template_version_id,
+                removed_navigations: Vec::new(),
             });
         }
     }
     let mut blocked = Vec::new();
-    for (&template, tables) in &scopes {
+    for (&template, tables) in &mut scopes {
+        let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
         for table in tables {
             let relation = qualified_table_name(&table.profile_name, &table.table_name);
             // Do not filter retired or restorable rows through a presentation source.
@@ -343,7 +331,7 @@ pub(super) async fn deletion_scopes(
                 break;
             }
             if let Err(error) = crate::column_types::row_currency::guard_table_removal(
-                tx, table.table_definition_id, &table.table_name,
+                tx, table.table_definition_id, &table.table_name, &ids,
             ).await {
                 if error.code() != tonic::Code::FailedPrecondition {
                     return Err(error);
@@ -351,13 +339,9 @@ pub(super) async fn deletion_scopes(
                 blocked.push(template);
                 break;
             }
-            let plan = table_deletion_plan::plan_removal(tx, &resolved(table), Some(template)).await?;
-            // Only the links between members of this exact family are internal.
-            if plan.table_revision != table.table_revision || plan.blockers.iter().any(|blocker| {
-                !matches!(blocker.kind(), Blocker::IncomingLink | Blocker::CarriedTable)
-                    || !tables.iter().any(|member| member.schema_id == table.schema_id
-                        && member.profile_name == blocker.profile_name && member.table_name == blocker.table)
-            }) {
+            let plan = table_deletion_plan::plan_removal(tx, &resolved(table), &ids, Some(template)).await?;
+            table.removed_navigations = plan.removed_navigations;
+            if plan.table_revision != table.table_revision || !plan.blockers.is_empty() {
                 blocked.push(template);
                 break;
             }
@@ -390,6 +374,7 @@ pub(super) async fn lock_generated_tables(
     ).bind(&ids).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("SELECT id FROM table_definition_columns WHERE table_definition_id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(&ids).execute(&mut **tx).await.map_err(crate::error::database)?;
+    crate::table_definition::operations::table_deletion_plan::lock_navigation_targets(tx, &ids).await?;
     // These references can be saved by name or as an array, without an FK.
     sqlx::query(
         "LOCK TABLE role_permissions, table_data_import_staged_rows, table_scripts, doc_bindings
@@ -417,15 +402,17 @@ pub(super) async fn remove_generated_tables(
         .bind(template.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("DELETE FROM active_templates WHERE template_id = $1 AND existing_tables IS NULL")
         .bind(template).execute(&mut **tx).await.map_err(super::templates::deletion_error)?;
+    let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
+    let navigations = tables.iter().flat_map(|t| t.removed_navigations.iter().cloned()).collect::<Vec<_>>();
+    crate::table_definition::operations::table_deletion_plan::remove_navigations(tx, &navigations).await?;
     for table in tables {
-        crate::table_definition::operations::delete_table::prepare_removal(tx, &resolved(table)).await?;
+        crate::table_definition::operations::delete_table::prepare_removal(tx, &resolved(table), &ids).await?;
     }
     let physical = tables.iter().map(|t| qualified_table_name(&t.profile_name, &t.table_name))
         .collect::<Vec<_>>().join(", ");
     // One restricted drop allows internal collection links and nothing else.
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {physical} RESTRICT")))
         .execute(&mut **tx).await.map_err(super::templates::deletion_error)?;
-    let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
     sqlx::query("DELETE FROM table_definition_links WHERE source_table_id = ANY($1)")
         .bind(&ids).execute(&mut **tx).await.map_err(super::templates::deletion_error)?;
     sqlx::query(

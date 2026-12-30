@@ -1364,6 +1364,10 @@ async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_lis
 
 impl Fixture {
     async fn generate_family(&self) -> docs::DocumentTemplateVersion {
+        self.generate_family_with_columns(Vec::new()).await
+    }
+
+    async fn generate_family_with_columns(&self, mut extra: Vec<ColumnDefinition>) -> docs::DocumentTemplateVersion {
         let mut request = self.template("generated", "{{number}} {{#lines}}{{item}}{{/lines}}", vec![]).await;
         let column = |name: &str, kind: &str| ColumnDefinition {
             name: name.into(), field_type: kind.into(), required: true, ..Default::default()
@@ -1376,9 +1380,10 @@ impl Fixture {
                 columns, ..Default::default()
             }),
         };
+        extra.push(column("Number", "text"));
         request.existing_tables = None;
         request.tables = vec![
-            table("Zakazka", "", vec![column("Number", "text")]),
+            table("Zakazka", "", extra),
             table("Tovar", "lines[]", vec![column("Owner", "link(Zakazka)"), column("Item", "text")]),
         ];
         request.field_bindings = vec![
@@ -1582,4 +1587,32 @@ async fn a_typst_family_and_its_revisions_roll_back_on_a_late_deletion_failure()
     let removed: bool = sqlx::query_scalar("SELECT to_regclass(format('%I.sales_invoice', $1::text)) IS NULL")
         .bind(profile).fetch_one(&f.db).await.unwrap();
     assert!(removed);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn generated_reader_deletion_reviews_reverse_navigation_and_keeps_the_populated_source() {
+    let f = Fixture::new().await;
+    f.table("Customers", &[("Name", Text), ("Zakazka", Text)]).await;
+    let customer = f.insert("Customers", &[("Name", text("Anna")), ("Zakazka", text("saved"))]).await;
+    let review = f.generate_family_with_columns(vec![ColumnDefinition {
+        name: "Customer".into(), field_type: "link(Customers)".into(), ..Default::default()
+    }]).await;
+    assert!(review.can_delete);
+    assert_eq!(review.deletion_tables.len(), 2);
+    let mut stale = review.clone();
+    let root = stale.deletion_tables.iter_mut().find(|t| t.table_name == "Zakazka").unwrap();
+    assert_eq!(root.removed_navigations.len(), 1);
+    let nav = root.removed_navigations.pop().unwrap();
+    assert_eq!(nav.table_name, "Customers");
+    assert_ne!(nav.column_name, "Zakazka");
+    assert_eq!(f.delete_reviewed(&stale).await.unwrap_err().code(), Code::Aborted);
+    f.delete_reviewed(&review).await.unwrap();
+    let row = server::tables_data::get_table_data(&f.db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "Customers".into(), id: customer,
+    }).await.unwrap();
+    assert_eq!(row.data["Name"], "Anna");
+    assert_eq!(row.data["Zakazka"], "saved");
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = $1)")
+        .bind(nav.column_id).fetch_one(&f.db).await.unwrap());
 }

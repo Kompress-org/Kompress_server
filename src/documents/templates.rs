@@ -188,11 +188,6 @@ async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<
                            OR EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)
                            OR EXISTS (SELECT 1 FROM doc_table_use WHERE table_definition_id = d.id)
                            OR EXISTS (SELECT 1 FROM table_definitions child WHERE child.root_table_definition_id = d.id AND d.id <> a.root_table_definition_id)
-                           OR EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = d.id AND NOT (linked_table_id = ANY(a.generated_table_ids)))
-                           OR EXISTS (
-                               SELECT 1 FROM table_definition_links l JOIN table_definition_columns c ON c.child_link_column_id = l.column_id
-                               WHERE l.source_table_id = d.id AND NOT (c.table_definition_id = ANY(a.generated_table_ids))
-                           )
                        )
                    )
                )
@@ -278,6 +273,9 @@ pub(super) async fn delete_unused(
         return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
     reviewed.sort_by_key(|table| table.table_definition_id);
+    for table in &mut reviewed {
+        table.removed_navigations.sort_by_key(|nav| (nav.table_definition_id, nav.column_id));
+    }
     write_transaction::retry(|| async {
         let change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
         // A writer may finish while we wait for ACCESS EXCLUSIVE. READ COMMITTED

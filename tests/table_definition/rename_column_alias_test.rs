@@ -452,6 +452,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
