@@ -1003,6 +1003,105 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     assert_eq!(f.records(table.table_definition_id, 10).await.len(), 4);
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoice(pool: PgPool) {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use crate::tables_data::operations::record_versions;
+    use rows::tables_data_server::TablesData;
+    use std::collections::BTreeSet;
+
+    let f = fixture::warehouse(&pool).await;
+    let contact = async |name: &str, iban: &str| {
+        let company = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, name, country_code)
+             SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap();
+        let address = f.insert("global", "adresar", &[
+            ("Firma", link(company)), ("Kontakt", text(name)), ("Ucet", text(iban)),
+        ]).await;
+        (company, address)
+    };
+    let (customer, buyer) = contact("Buyer", "").await;
+    let (supplier, seller) = contact("Seller", "SK3112000000198742637541").await;
+    let item = f.insert("global", "Sk_Osnova", &[("C.Tovaru", Cell::Integer(1)), ("Tovar", text("Pen"))]).await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let card = f.insert(YEAR, "Skladova_karta", &[
+        ("C.Tovaru", link(item)), ("C.Karty", text("A")), ("Dodavatel", link(seller)),
+        ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")), ("Sarza", text("B1")),
+        ("Expiracia", Cell::Temporal("2028-01-01".into())), ("Balenie", text("10")),
+    ]).await;
+    f.insert(YEAR, "Prijem", &[
+        ("Karta", link(card)), ("Datum", day.clone()), ("Pocet_MJ", Cell::Decimal(dec!(50))),
+        ("Cena", money("4.00")),
+    ]).await;
+    let dispatch = async |number: &str, invoice: &str| {
+        let order = f.insert(YEAR, "Zakazka", &[
+            ("C.Zakazky", text(number)), ("C.Faktury", text(invoice)),
+            ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
+            ("Datum_vystavenia", day.clone()), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
+        ]).await;
+        f.insert(YEAR, "Tovar", &[
+            ("C.Zakazky", link(order)), ("C.Karty", link(card)), ("PocetMJ", Cell::Decimal(dec!(2))),
+        ]).await;
+        f.insert(YEAR, "Preprava", &[("Zakazka", link(order)), ("Dopravca", link(seller))]).await;
+        let result = f.api.press_button(request(f.actor, api::ButtonRequest {
+            profile: YEAR.into(), connection: "Výdaj tovaru".into(), source: order,
+            revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+        })).await.unwrap().into_inner();
+        assert_eq!(result.outcome(), api::ButtonOutcome::Completed);
+        order
+    };
+    let order = dispatch("17", "20270017").await;
+    // Enumerate the actual outputs before adding another complete order
+    // with the same parties, item and stock card. The receipt is out of scope.
+    let mut expected = BTreeSet::from([
+        ("Zakazka", order), ("Skladova_karta", card), ("Sk_Osnova", item),
+        ("adresar", buyer), ("adresar", seller), ("company_directory", customer), ("company_directory", supplier),
+    ]);
+    for name in [
+        "Tovar", "Fakturacia", "Vydaj", "DPH_zakazky", "DPH_polozka", "Evidencia_faktur", "Preprava",
+        "einvoices", "einvoice_accounts", "einvoice_lines", "einvoice_vat", "einvoice_line_properties",
+    ] {
+        let table = resolve_visible_table(&pool, YEAR, name).await.unwrap();
+        let records = f.records(table.table_definition_id, 10).await;
+        assert!(!records.is_empty(), "missing fixture output {name}");
+        expected.extend(records.into_iter().map(|record| (name, record.id)));
+    }
+    let invoice = expected.iter().find(|(name, _)| *name == "einvoices").unwrap().1;
+    assert_ne!(order, dispatch("18", "20270018").await);
+    assert_eq!(delete(&f, "Skladova_karta", card).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
+    };
+    for (table, id) in [("Zakazka", order), ("einvoices", invoice)] {
+        record_versions::configure(&pool, rows::VersionHook {
+            profile_name: YEAR.into(), table_name: table.into(), manual: true, ..Default::default()
+        }, true).await.unwrap();
+        let saved = service.create_record_version(request(f.actor, rows::CreateRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: table.into(), id,
+            expected_revision: get(&f, table, id).await.data["row_revision"].parse().unwrap(),
+            name: "Dispatched".into(), operation_id: uuid::Uuid::new_v4().to_string(),
+        })).await.unwrap().into_inner();
+        let graph = service.get_record_version(request(f.actor, rows::GetRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: table.into(), id, version: saved.number,
+        })).await.unwrap().into_inner();
+        let members = graph.members.iter().map(|m| (m.table_name.as_str(), m.row_id)).collect::<BTreeSet<_>>();
+        assert_eq!(members, expected, "root {table}");
+        let stock = graph.members.iter().find(|m| m.table_name == "Skladova_karta" && !m.baseline).unwrap();
+        assert!(stock.postings.is_empty());
+        assert!(stock.movements.iter().any(|m| m.column == "Pocet_MJ" && m.entry_id.is_some()));
+        assert!(stock.movements.iter().all(|m| m.added.is_none() && m.subtracted.is_none()));
+        assert!(graph.members.iter().any(|m| m.table_name == "Vydaj" && !m.postings.is_empty()));
+    }
+    let other = service.list_record_versions(request(f.actor, rows::GetTableDataRequest {
+        profile_name: "global".into(), table_name: "einvoices".into(), id: invoice,
+    })).await.unwrap().into_inner();
+    assert!(other.versions.is_empty() && !other.manual);
+}
+
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
     use common::proto::kompress::document_data::IssueClosure;
     use serde_json::json;
