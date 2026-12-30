@@ -34,6 +34,7 @@ pub(super) struct Edit {
 pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
+    pub version_rows: Vec<made::VersionRow>,
     pub removals: Vec<(api::Table, i64)>,
     pub shared: SharedRows,
     pub taken: Option<Taken>,
@@ -74,6 +75,17 @@ pub(super) fn change(
 }
 
 impl Plan {
+    pub(super) fn track_versions(&mut self, eval: &Eval<'_, '_>, scope: &Scope, group: &api::Group) -> Result<()> {
+        for target in &group.targets {
+            if let Some(id) = eval.rows.get(&target.key).and_then(Cell::link_id) {
+                self.version_rows.push(made::VersionRow::new(
+                    &scope.definition, eval.path.root.id, group, eval.source.id, target, id, id < 0,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
     pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
@@ -427,6 +439,9 @@ impl Plan {
                     if shown.insert(key, value).is_none() {
                         out.targets.push(review);
                     }
+                }
+                if self.taken.is_none() {
+                    self.track_versions(eval, scope, group)?;
                 }
             }
             if index == 0 {

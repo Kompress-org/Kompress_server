@@ -92,55 +92,99 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
--- Until the first data edit the row's own created_at starts its current state.
-CREATE TABLE table_row_data_changes (
-    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
-    row_id BIGINT NOT NULL,
-    changed_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (table_definition_id, row_id)
-);
-
-CREATE TABLE table_row_versions (
+-- Source rows can be removed or renamed after acceptance. The stable
+-- definition and row ids scope equality without keeping the source alive.
+CREATE TABLE record_states (
     id BIGSERIAL PRIMARY KEY,
-    table_definition_id BIGINT NOT NULL
-        REFERENCES table_definitions(id) ON DELETE RESTRICT,
-    source_row_id BIGINT NOT NULL,
-    version_number BIGINT NOT NULL CHECK (version_number >= 1),
-    source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
-    snapshot JSONB NOT NULL,
-    snapshot_sha256 TEXT NOT NULL DEFAULT '',
-    saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    saved_by UUID NOT NULL,
-    UNIQUE (table_definition_id, source_row_id, version_number)
+    table_definition_id BIGINT NOT NULL,
+    row_id BIGINT NOT NULL,
+    fingerprint BYTEA NOT NULL,
+    content JSONB NOT NULL,
+    UNIQUE (table_definition_id, row_id, fingerprint)
 );
 
-CREATE INDEX table_row_versions_source
-    ON table_row_versions (table_definition_id, source_row_id, saved_at DESC);
-
--- A saved row reads each of its links at a fixed version, even when the
--- live row is later edited or deleted. All snapshots sharing a target use one entry.
-CREATE TABLE table_row_version_links (
-    target_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
-    target_row_id BIGINT NOT NULL,
-    target_version BIGINT NOT NULL,
-    PRIMARY KEY (target_table_id, target_row_id, target_version)
+-- Frozen navigation is independent of the displayed record. Each map
+-- contains direct edges only, with optional pointers to earlier maps.
+CREATE TABLE record_paths (
+    id BIGSERIAL PRIMARY KEY,
+    fingerprint BYTEA NOT NULL UNIQUE,
+    links JSONB NOT NULL
 );
 
--- Saved versions are append-only history; the trigger enforces that for
--- every writer. Profile and table deletion refuse while versions exist.
-
-CREATE FUNCTION prevent_table_row_version_mutation()
+CREATE FUNCTION prevent_record_version_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    RAISE EXCEPTION 'Saved row versions cannot be changed or deleted'
+    RAISE EXCEPTION 'Named record versions cannot be changed or deleted'
         USING ERRCODE = '55000';
 END;
 $$;
 
-CREATE TRIGGER table_row_versions_immutable BEFORE UPDATE OR DELETE ON table_row_versions
-FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+CREATE TRIGGER record_states_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_states
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
 
-CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
-FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+CREATE TRIGGER record_paths_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_paths
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
+
+-- Named captures use their own sequence, independent of source revisions.
+CREATE TABLE record_versions (
+    id BIGSERIAL PRIMARY KEY,
+    root_table_name TEXT NOT NULL,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    row_id BIGINT NOT NULL,
+    number BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    actor UUID NOT NULL,
+    actor_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    operation_id UUID,
+    source_revision BIGINT NOT NULL,
+    member_tables BIGINT[] NOT NULL,
+    review_token TEXT,
+    UNIQUE (schema_id, table_id, row_id, number),
+    UNIQUE (actor, operation_id)
+);
+
+CREATE INDEX record_version_tables ON record_versions USING GIN (member_tables);
+
+CREATE TRIGGER record_versions_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
+
+-- The state holds the typed cells shared with working references. Formula
+-- definitions, posting evidence and public field selection can change even
+-- when those cells do not. Keep them independent of graph ordinals and time.
+CREATE TABLE record_version_evidence (
+    id BIGSERIAL PRIMARY KEY,
+    fingerprint BYTEA NOT NULL UNIQUE,
+    evidence BYTEA NOT NULL
+);
+
+CREATE TABLE record_version_members (
+    snapshot_id BIGINT NOT NULL REFERENCES record_versions(id),
+    ordinal INTEGER NOT NULL,
+    state_id BIGINT NOT NULL REFERENCES record_states(id),
+    evidence_id BIGINT NOT NULL REFERENCES record_version_evidence(id),
+    context BYTEA NOT NULL,
+    PRIMARY KEY (snapshot_id, ordinal)
+);
+
+CREATE INDEX record_version_participation ON record_version_members (state_id, snapshot_id);
+
+CREATE TRIGGER record_version_members_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_members
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
+
+CREATE TRIGGER record_version_evidence_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_evidence
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
+
+CREATE TABLE record_version_hooks (
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL,
+    manual BOOLEAN NOT NULL,
+    buttons TEXT[] NOT NULL,
+    script TEXT NOT NULL,
+    bindings JSONB NOT NULL,
+    PRIMARY KEY (table_id, schema_id)
+);

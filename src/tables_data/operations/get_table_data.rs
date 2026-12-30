@@ -1,9 +1,8 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::catalog::shared::link_paths::{current_snapshot, suspension_sql};
+use crate::catalog::shared::link_paths::suspension_sql;
 use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data.rs
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::catalog::shared::table_resolution::ResolvedTable;
@@ -11,7 +10,7 @@ use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest, ResolvedTableLink,
+    GetTableDataRequest, GetTableDataResponse, ResolvedTableLink,
     ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
 };
 use common::system_column::LEADING_SYSTEM_COLUMNS;
@@ -20,6 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::capabilities::ValueBindings;
+use super::link_positions::LinkPosition;
 
 pub(crate) use crate::catalog::shared::link_paths::{Labelled, LinkLabels, display_value};
 
@@ -44,54 +44,7 @@ pub async fn get_table_data_for_timezone_with_link_access(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
-    load_table_data_version_for_timezone(
-        db_pool,
-        request.profile_name,
-        request.table_name,
-        request.id,
-        0,
-        user_timezone,
-        readable_link_targets,
-    )
-    .await
-}
-
-pub async fn get_table_data_version_for_timezone(
-    db_pool: &DatabaseContext,
-    request: GetTableDataVersionRequest,
-    user_timezone: &str,
-) -> Result<GetTableDataResponse, Status> {
-    get_table_data_version_for_timezone_with_link_access(db_pool, request, user_timezone, None)
-        .await
-}
-
-pub async fn get_table_data_version_for_timezone_with_link_access(
-    db_pool: &DatabaseContext,
-    request: GetTableDataVersionRequest,
-    user_timezone: &str,
-    readable_link_targets: Option<&HashSet<i64>>,
-) -> Result<GetTableDataResponse, Status> {
-    load_table_data_version_for_timezone(
-        db_pool,
-        request.profile_name,
-        request.table_name,
-        request.id,
-        request.version,
-        user_timezone,
-        readable_link_targets,
-    )
-    .await
-}
-
-async fn load_table_data_version_for_timezone(
-    db_pool: &DatabaseContext,
-    profile_name: String,
-    table_name: String,
-    record_id: i64,
-    requested_version: i64,
-    user_timezone: &str,
-    readable_link_targets: Option<&HashSet<i64>>,
-) -> Result<GetTableDataResponse, Status> {
+    let GetTableDataRequest { profile_name, table_name, id: record_id } = request;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
     crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -100,31 +53,24 @@ async fn load_table_data_version_for_timezone(
         &table_name,
     )
     .await?;
-    let mut response = load_table_data_version_with_resolved(
+    load_table_data_with_resolved(
         db_pool,
         &read_plans,
         profile_name,
-        resolved.clone(),
+        resolved,
         record_id,
-        requested_version,
         user_timezone,
         readable_link_targets,
     )
-    .await?;
-    response.owned_children = super::owned_history::read(
-        db_pool, &resolved, record_id, requested_version,
-        super::owned_history::ReadAccess::Tables(readable_link_targets),
-    ).await?;
-    Ok(response)
+    .await
 }
 
-pub(crate) async fn load_table_data_version_with_resolved(
+pub(crate) async fn load_table_data_with_resolved(
     db_pool: &DatabaseContext,
     read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
     profile_name: String,
     resolved: ResolvedTable,
     record_id: i64,
-    requested_version: i64,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
@@ -134,14 +80,14 @@ pub(crate) async fn load_table_data_version_with_resolved(
         })
         .await?;
     let source_table_id = source_plan.resolved.table_definition_id;
+    let review = super::record_versions::capture::review_token(
+        db_pool, &profile_name, source_table_id, record_id, readable_link_targets,
+    ).await?;
     let mut loaded = load_table_data_payload_with_plan(
         db_pool,
-        read_plans,
-        readable_link_targets,
         &profile_name,
         &source_plan,
         record_id,
-        requested_version,
         user_timezone,
     )
     .await?;
@@ -152,7 +98,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
         instants: InstantText::UserZone(user_timezone),
     };
     let versions = loaded.links.iter().map(|link| (link.display_name.clone(), link.read.clone())).collect();
-    let names = labels.links(&source_plan, &[&loaded.response.data], &[versions], Labelled::Display, crate::catalog::shared::link_paths::MAX_DEPTH, requested_version != 0).await?;
+    let names = labels.links(&source_plan, &[&loaded.response.data], &[versions], Labelled::Display, crate::catalog::shared::link_paths::MAX_DEPTH, false).await?;
     loaded.response.row_display_values = crate::catalog::shared::link_paths::display_values(&loaded.response, &names[0]);
     source_plan
         .value_bindings
@@ -165,6 +111,9 @@ pub(crate) async fn load_table_data_version_with_resolved(
         )
         .await?;
 
+    let mut nested = NestedLinks {
+        labels: &labels, readable: readable_link_targets, live: HashMap::new(),
+    };
     let mut pending_by_target = HashMap::<i64, (ResolvedTable, Vec<(StoredLink, i64)>)>::new();
     for link in loaded.links {
         let id = link.id;
@@ -187,7 +136,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
         };
         let requested_rows = pending_links
             .iter()
-            .map(|(link, id)| (*id, if link.mode == LinkMode::Lookup { 0 } else { link.read.version }))
+            .map(|(_, id)| (*id, 0))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -205,62 +154,84 @@ pub(crate) async fn load_table_data_version_with_resolved(
         labels.name_batched(&target_plan, &mut batched_rows).await?;
 
         for (link, id) in pending_links {
-            let key_version = if link.mode == LinkMode::Lookup { 0 } else { link.read.version };
-            let Some(saved) = batched_rows.get(&(id, key_version)) else {
-                loaded
-                    .response
-                    .resolved_links
-                    .insert(link.display_name, unavailable_link(id));
+            if link.mode == LinkMode::Copied && link.read.position.is_none() {
+                // A missing or mismatched acceptance must never expose the
+                // newly referenced live record as if it were the saved copy.
+                loaded.response.resolved_links.insert(link.display_name, unavailable_link(id));
+                continue;
+            }
+            let Some(saved) = batched_rows.get(&(id, 0)) else {
+                // A module may physically remove its row. The copy still
+                // belongs to the reader of the source and target tables.
+                let value = if target_readable && let Some(pin) = &link.read.position {
+                    let column = source_plan.link_columns.iter().find(|c| c.display_name == link.display_name)
+                        .ok_or_else(|| crate::error::data_loss("Missing link definition"))?;
+                    let accepted = nested.captured_row(column, pin).await?;
+                    ResolvedTableLink {
+                        id, saved: Some(accepted.clone()), baseline: Some(accepted), newer: None,
+                        status: ResolvedTableLinkStatus::Deleted as i32,
+                    }
+                } else {
+                    unavailable_link(id)
+                };
+                loaded.response.resolved_links.insert(link.display_name, value);
                 continue;
             };
-            // Batched rows are keyed by generation. Apply captured values to
-            // this edge only, since another edge can use the same generation
-            // at a different movement. Never reintroduce a filtered field.
+            // Use the live row for the public shape and the comparison side.
+            // Every value of an accepted copy comes from its own position.
             let mut resolved = saved.saved.clone();
-            for column in &target_plan.column_mappings {
-                let Some(output) = resolved.data.get_mut(&column.display_name) else { continue };
-                let Some(captured) = link.read.cells.get(&column.physical_name) else {
-                    if link.read.versioned.as_ref().is_some_and(|names| !names.contains(&column.physical_name)) {
-                        output.clear();
-                    }
-                    continue;
-                };
-                let cell = captured.read(column)?;
-                // GetTableData exposes formatted columns. Resolve aliases for
-                // actual text only, and use the currency from the same pin.
-                *output = match cell {
-                    crate::catalog::shared::cell::Cell::Text(text) => target_plan.option_aliases
-                        .get(&column.display_name).and_then(|aliases| aliases.get(&text)).cloned().unwrap_or(text),
-                    crate::catalog::shared::cell::Cell::Temporal(text)
-                        if matches!(column.field_type, common::field_type::FieldType::Instant(_)) =>
-                        crate::column_types::temporal::format_timestamp_for_user(
-                            text.parse().map_err(crate::error::data_loss)?, user_timezone,
-                        )?,
-                    other => other.to_string(),
-                };
-                if let Some(field) = column.row_currency.source_currency_field()
-                    && let Some(output) = resolved.data.get_mut(field)
-                {
-                    *output = captured.currency().unwrap_or_default().to_owned();
-                }
+            if let Some(position) = &link.read.position {
+                apply_position(
+                    db_pool, &profile_name, &mut resolved, position, &target_plan, InstantText::UserZone(user_timezone),
+                ).await?;
             }
-            if let Some(label) = link.read.label {
+            if link.read.held && target_readable && let Some(label) = link.read.label {
                 resolved.row_display_values = label;
             }
             let value = if target_readable {
-                saved.resolved_link(id, resolved)?
+                let revision = link.read.position.as_ref().map_or(saved.current_revision, |p| p.revision);
+                let mut visible = link_version(resolved, revision);
+                if let Some(position) = &link.read.position {
+                    visible.links = nested.captured(&target_plan, position).await?;
+                } else if link.mode == LinkMode::Lookup && !saved.current_deleted {
+                    visible.live = true;
+                    visible.links = nested.live_children(&target_plan, saved).await?;
+                }
+                let baseline = match &link.baseline {
+                    Some(position) if link.read.position.as_ref() == Some(position) => Some(visible.clone()),
+                    Some(position) => {
+                        let mut accepted = saved.saved.clone();
+                        apply_position(
+                            db_pool, &profile_name, &mut accepted, position, &target_plan, InstantText::UserZone(user_timezone),
+                        ).await?;
+                        let mut accepted = link_version(accepted, position.revision);
+                        accepted.links = nested.captured(&target_plan, position).await?;
+                        Some(accepted)
+                    }
+                    None => None,
+                };
+                saved.resolve(id, visible, baseline, Review::Reference)
             } else {
                 ResolvedTableLink {
                     id,
-                    saved: Some(restricted_link_version(resolved.row_version, resolved)),
+                    saved: Some(restricted_link_version(resolved)),
                     status: ResolvedTableLinkStatus::Restricted as i32,
                     newer: None,
+                    baseline: None,
                 }
             };
             loaded.response.resolved_links.insert(link.display_name, value);
         }
     }
 
+    // The form read uses several batched queries. Never issue a token for
+    // a mixture of dependency states if one changed while the form loaded.
+    if review.concurrent_write(db_pool).await? && review.token != super::record_versions::capture::review_token(
+        db_pool, &profile_name, source_table_id, record_id, readable_link_targets,
+    ).await?.token {
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-version-stale"));
+    }
+    loaded.response.version_review_token = review.token;
     Ok(loaded.response)
 }
 
@@ -270,16 +241,191 @@ struct StoredLink {
     target: ResolvedTable,
     id: i64,
     read: LinkRead,
+    baseline: Option<std::sync::Arc<LinkPosition>>,
     mode: LinkMode,
+}
+
+fn link_version(row: GetTableDataResponse, revision: i64) -> ResolvedTableLinkVersion {
+    ResolvedTableLinkVersion {
+        revision,
+        data: row.data,
+        row_display_values: row.row_display_values,
+        row_display_columns: row.row_display_columns,
+        links: HashMap::new(),
+        live: false,
+    }
+}
+
+async fn apply_position(
+    db_pool: &DatabaseContext,
+    profile: &str,
+    resolved: &mut GetTableDataResponse,
+    position: &LinkPosition,
+    plan: &TableReadPlan,
+    instants: InstantText<'_>,
+) -> Result<(), Status> {
+    if let Some(revision) = resolved.data.get_mut("row_revision") {
+        *revision = position.revision.to_string();
+    }
+    if let Some(deleted) = resolved.data.get_mut("deleted") {
+        *deleted = false.to_string();
+    }
+    let mut fields = HashMap::new();
+    for column in &plan.column_mappings {
+        let public = plan.value_bindings.expose_name(&column.display_name);
+        if !resolved.data.contains_key(public) { continue }
+        let Some(captured) = position.cells.get(&column.physical_name) else { continue };
+        let output = match captured.read(column)? {
+            crate::catalog::shared::cell::Cell::Temporal(text)
+                if matches!(column.field_type, common::field_type::FieldType::Instant(_)) =>
+                match instants {
+                    InstantText::Canonical => text,
+                    InstantText::UserZone(zone) => crate::column_types::temporal::format_timestamp_for_user(
+                        text.parse().map_err(crate::error::data_loss)?, zone,
+                    )?,
+                },
+            other => other.to_string(),
+        };
+        fields.insert(column.display_name.clone(), output);
+        if let Some(field) = column.row_currency.source_currency_field() {
+            fields.insert(field.to_owned(), captured.currency().unwrap_or_default().to_owned());
+        }
+    }
+    // Expose module bindings (for example an account path) from the accepted
+    // IDs. Only populate fields the caller was permitted to read.
+    plan.value_bindings.expose_output(db_pool, profile, position.id, &mut fields).await?;
+    crate::catalog::shared::option_aliases::expose_output_aliases(&mut fields, &plan.option_aliases);
+    for (name, value) in &mut resolved.data {
+        if !matches!(name.as_str(), "id" | "row_revision" | "deleted") {
+            *value = fields.remove(name).unwrap_or_default();
+        }
+    }
+    // Derive plain labels from the accepted fields under the current display
+    // policy. For links within a label, use the captured nested label.
+    let mut names = HashMap::new();
+    for link in &plan.link_columns {
+        if let Some(label) = position.links.get(&link.version_column).and_then(|pin| pin.label.as_ref()) {
+            names.insert(link.display_name.clone(), label.clone());
+        }
+    }
+    resolved.row_display_values = display_values(&resolved.data, &resolved.row_display_columns);
+    resolved.row_display_values = crate::catalog::shared::link_paths::display_values(resolved, &names);
+    Ok(())
+}
+
+/// Frozen navigation follows only the edges accepted with the parent.
+/// A live lookup also supplies its immediate inputs for form calculations.
+/// Batch those inputs by table, and never query through a restricted edge.
+struct NestedLinks<'a> {
+    labels: &'a LinkLabels<'a>,
+    readable: Option<&'a HashSet<i64>>,
+    live: HashMap<(i64, i64), BatchedLinkRow>,
+}
+
+impl NestedLinks<'_> {
+    fn permitted(&self, parent: &TableReadPlan, link: &LinkColumnPlan) -> bool {
+        parent.column_visibility.is_visible(&link.display_name)
+            && (link.target.is_global || link.target.schema_name == self.labels.profile_name)
+            && self.readable.is_none_or(|tables| tables.contains(&link.target.table_definition_id))
+    }
+
+    async fn captured(
+        &self, parent: &TableReadPlan, position: &LinkPosition,
+    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+        let mut links = HashMap::new();
+        for link in &parent.link_columns {
+            if !self.permitted(parent, link) { continue }
+            let Some(pin) = position.links.get(&link.version_column) else { continue };
+            if pin.table != link.target.table_definition_id { continue }
+            let child = Box::pin(self.captured_row(link, pin)).await?;
+            links.insert(link.display_name.clone(), child);
+        }
+        Ok(links)
+    }
+
+    async fn captured_row(
+        &self, link: &LinkColumnPlan, position: &LinkPosition,
+    ) -> Result<ResolvedTableLinkVersion, Status> {
+        let labels = self.labels;
+        let plan = labels.read_plans.load(position.table, || {
+            load_table_read_plan(labels.db_pool, link.target.clone())
+        }).await?;
+        // Build the public shape from metadata. Never fetch the current
+        // target to fill a missing or deleted field of a stored position.
+        let mut data = HashMap::from([
+            ("id".to_owned(), position.id.to_string()),
+            ("row_revision".to_owned(), position.revision.to_string()),
+            ("deleted".to_owned(), false.to_string()),
+        ]);
+        for column in &plan.column_mappings {
+            let name = plan.value_bindings.expose_name(&column.display_name);
+            if !plan.column_visibility.is_visible(name) { continue }
+            data.insert(name.to_owned(), String::new());
+            if let Some(field) = column.row_currency.source_currency_field()
+                && plan.column_visibility.is_visible(field)
+            {
+                data.insert(field.to_owned(), String::new());
+            }
+        }
+        let mut row = GetTableDataResponse {
+            data,
+            row_display_columns: public_row_display_columns(&plan),
+            ..Default::default()
+        };
+        apply_position(labels.db_pool, labels.profile_name, &mut row, position, &plan, labels.instants).await?;
+        let mut result = link_version(row, position.revision);
+        result.links = self.captured(&plan, position).await?;
+        Ok(result)
+    }
+
+    async fn live_children(
+        &mut self, parent: &TableReadPlan, row: &BatchedLinkRow,
+    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+        let mut links = HashMap::new();
+        let mut pending = HashMap::<i64, Vec<(&LinkColumnPlan, i64)>>::new();
+        for link in &parent.link_columns {
+            if !self.permitted(parent, link) { continue }
+            let Some(read) = row.saved_link_versions.get(&link.display_name) else { continue };
+            if let Some(pin) = &read.position {
+                if pin.table != link.target.table_definition_id { continue }
+                links.insert(link.display_name.clone(), self.captured_row(link, pin).await?);
+            } else if link.mode == LinkMode::Lookup && !read.held
+                && let Some(id) = row.saved.data.get(&link.display_name).and_then(|id| id.parse().ok())
+            {
+                pending.entry(link.target.table_definition_id).or_default().push((link, id));
+            }
+        }
+        let labels = self.labels;
+        for (table, group) in pending {
+            let ids = group.iter().filter(|(_, id)| !self.live.contains_key(&(table, *id)))
+                .map(|(_, id)| (*id, 0)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            if !ids.is_empty() {
+                let plan = labels.read_plans.load(table, || {
+                    load_table_read_plan(labels.db_pool, group[0].0.target.clone())
+                }).await?;
+                let mut rows = load_link_rows_batch(
+                    labels.db_pool, labels.profile_name, &plan, &ids, labels.instants, true,
+                ).await?;
+                labels.name_batched(&plan, &mut rows).await?;
+                self.live.extend(rows.into_iter().map(|((id, _), row)| ((table, id), row)));
+            }
+            for (link, id) in group {
+                if let Some(target) = self.live.get(&(table, id)).filter(|row| !row.current_deleted) {
+                    let mut live = link_version(target.saved.clone(), target.current_revision);
+                    live.live = true;
+                    links.insert(link.display_name.clone(), live);
+                }
+            }
+        }
+        Ok(links)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LinkRead {
-    pub(crate) version: i64,
     pub(crate) label: Option<Vec<String>>,
     pub(crate) held: bool,
-    cells: std::collections::BTreeMap<String, super::link_positions::CapturedCell>,
-    versioned: Option<BTreeSet<String>>,
+    position: Option<std::sync::Arc<LinkPosition>>,
 }
 
 #[derive(Clone)]
@@ -296,12 +442,7 @@ pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
     retirement_relation: Option<String>,
-    snapshot_source: String,
-    at_version: String,
-    current_snapshot_source: String,
     conversion_proof: bool,
-    history: HistoryPolicy,
-    text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
     all_column_names: Vec<String>,
     ledger_columns: std::sync::Arc<HashSet<String>>,
@@ -408,12 +549,6 @@ pub(crate) async fn load_table_read_plan(
     let column_visibility = crate::capabilities::for_table(db_pool, resolved.table_definition_id)
         .await?
         .column_visibility(&resolved.table_name, &column_mappings)?;
-    let at_version = crate::catalog::shared::link_paths::join_at_version(
-        &source, resolved.table_definition_id, "current_row", "requested.saved_version", "saved_row",
-    );
-    let current_snapshot_source = source.snapshot_sql(&current_snapshot(
-        &source, resolved.table_definition_id, "current_source",
-    ));
     let retirement_relation = if source.has_retirement_columns() {
         let mut conn = db_pool.acquire().await.map_err(crate::error::internal)?;
         Some(crate::tables_data::RetirementView::load(&mut conn, resolved.table_definition_id, &source).await?.relation)
@@ -424,19 +559,7 @@ pub(crate) async fn load_table_read_plan(
         resolved,
         qualified_table,
         retirement_relation,
-        snapshot_source: source.snapshot_sql("saved_snapshot.snapshot"),
-        current_snapshot_source,
-        at_version,
         conversion_proof: source.storage.as_ref().is_some_and(|storage| storage.relation == "conversions"),
-        history: source.history(),
-        text_storage_columns: source
-            .storage
-            .as_ref()
-            .into_iter()
-            .flat_map(|storage| &storage.columns)
-            .filter(|column| column.column_type.text_representation())
-            .map(|column| column.physical_name.clone())
-            .collect(),
         column_mappings,
         all_column_names,
         ledger_columns: std::sync::Arc::new(ledger_columns),
@@ -453,58 +576,93 @@ fn plan_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid table read metadata: {error}"))
 }
 
-/// Rows of one table at the given `(id, version)`, current or saved, read
-/// like any other row. A row missing at that version, or deleted in its
-/// current version, is left out. Instants keep their canonical spelling.
+enum Review {
+    Reference,
+    RegistryOffer,
+}
+
+/// One current row, used to display a LOOKUP or compare an accepted copy.
 pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
-    pub(crate) current: Option<GetTableDataResponse>,
-    current_version: i64,
     ledger_columns: std::sync::Arc<HashSet<String>>,
+    formula_inputs: std::sync::Arc<Vec<(String, String)>>,
     pub(crate) current_revision: i64,
     pub(crate) current_deleted: bool,
     pub(crate) current_retired: bool,
     pub(crate) saved_link_versions: HashMap<String, LinkRead>,
-    pub(crate) current_link_versions: HashMap<String, LinkRead>,
 }
 
 impl BatchedLinkRow {
-    /// Compare the visible values saved on this edge with the current row.
-    pub(crate) fn resolved_link(&self, id: i64, resolved: GetTableDataResponse) -> Result<ResolvedTableLink, Status> {
-        let changed_fields = self.current.as_ref()
-            .map(|current| changed_link_fields(&resolved.data, &current.data)).unwrap_or_default();
+    /// A review shows the accepted data and compares it with this live row.
+    pub(crate) async fn resolve_copy(
+        &self, db_pool: &DatabaseContext, profile: &str, position: &LinkPosition, plan: &TableReadPlan,
+    ) -> Result<ResolvedTableLink, Status> {
+        let mut accepted = self.saved.clone();
+        apply_position(db_pool, profile, &mut accepted, position, plan, InstantText::Canonical).await?;
+        let saved = link_version(accepted, position.revision);
+        Ok(self.resolve(position.id, saved.clone(), Some(saved), Review::RegistryOffer))
+    }
+
+    fn resolve(
+        &self,
+        id: i64,
+        saved: ResolvedTableLinkVersion,
+        baseline: Option<ResolvedTableLinkVersion>,
+        review: Review,
+    ) -> ResolvedTableLink {
+        let current = &self.saved;
+        let accepted = baseline.as_ref().unwrap_or(&saved);
+        let changed_fields = changed_link_fields(&accepted.data, &current.data);
+        let offer = |fields| Some(ResolvedTableLinkUpdate {
+            revision: self.current_revision,
+            data: current.data.clone(),
+            row_display_values: current.row_display_values.clone(),
+            changed_fields: fields,
+        });
         let (status, newer) = if self.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
-        } else if self.current_version == resolved.row_version
-            // Balance movements have their own review and do not supersede a link.
-            && changed_fields.iter().all(|name| self.ledger_columns.contains(name))
+        } else if matches!(review, Review::RegistryOffer) && self.current_revision != accepted.revision {
+            // The provider may have returned to accepted facts after an
+            // intervening change. Its new generation is still reviewable.
+            (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
+        } else if baseline.is_some() && self.only_movements(accepted, &changed_fields) {
+            // Leave an explicit acceptance available without prompting for it.
+            (ResolvedTableLinkStatus::Current, offer(Vec::new()))
+        } else if changed_fields.is_empty() && accepted.row_display_values == current.row_display_values
+            && (baseline.is_some() || self.current_revision == accepted.revision)
         {
             (ResolvedTableLinkStatus::Current, None)
         } else {
-            let current = self.current.as_ref().ok_or_else(|| {
-                crate::error::internal("Current linked row data was not loaded")
-            })?;
-            (
-                ResolvedTableLinkStatus::Superseded,
-                Some(ResolvedTableLinkUpdate {
-                    version: self.current_version,
-                    data: current.data.clone(),
-                    row_display_values: current.row_display_values.clone(),
-                    changed_fields,
-                }),
-            )
+            (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
         };
-        Ok(ResolvedTableLink {
-            id,
-            saved: Some(ResolvedTableLinkVersion {
-                version: resolved.row_version,
-                data: resolved.data,
-                row_display_values: resolved.row_display_values,
-                row_display_columns: resolved.row_display_columns,
-            }),
-            status: status as i32,
-            newer,
-        })
+        ResolvedTableLink { id, saved: Some(saved), status: status as i32, newer, baseline }
+    }
+
+    fn only_movements(&self, accepted: &ResolvedTableLinkVersion, changed: &[String]) -> bool {
+        let mut moved = changed.iter().filter(|name| self.ledger_columns.contains(*name))
+            .cloned().collect::<HashSet<_>>();
+        if moved.is_empty() {
+            return false;
+        }
+        // Only a changed ledger column can start this walk. A price change,
+        // manual override or unrelated calculation still requires review.
+        loop {
+            let count = moved.len();
+            for (input, output) in self.formula_inputs.iter() {
+                if moved.contains(input) && changed.contains(output) {
+                    moved.insert(output.clone());
+                }
+            }
+            if moved.len() == count {
+                break;
+            }
+        }
+        moved.len() == changed.len()
+            && accepted.row_display_columns == self.saved.row_display_columns
+            && accepted.row_display_values.len() == self.saved.row_display_values.len()
+            && accepted.row_display_values.iter().zip(&self.saved.row_display_values)
+                .enumerate().all(|(index, (old, new))| old == new
+                    || accepted.row_display_columns.get(index).is_some_and(|name| moved.contains(name)))
     }
 }
 
@@ -535,7 +693,6 @@ pub(crate) async fn load_link_rows_batch(
     let mut selected_columns = vec![
         "requested.id AS __requested_id".to_string(),
         "requested.saved_version AS __saved_version".to_string(),
-        "current_row.version AS __current_version".to_string(),
         "current_row.row_revision AS __current_revision".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
         if plan.retirement_relation.is_some() {
@@ -546,35 +703,14 @@ pub(crate) async fn load_link_rows_batch(
     ];
     for link in &plan.link_columns {
         let column = quote_identifier(&link.version_column);
-        let expression = if plan.history == HistoryPolicy::CurrentOnly {
-            format!("current_row.{column}")
-        } else {
-            format!("CASE WHEN requested.saved_version = 0 THEN current_row.{column} ELSE saved_row.{column} END")
-        };
-        selected_columns.push(format!("{expression} AS {}", quote_identifier(&link.alias)));
-        selected_columns.push(format!("current_row.{} AS {}",
-            quote_identifier(&link.version_column), quote_identifier(&format!("__current{}", link.alias))));
+        selected_columns.push(format!("current_row.{column} AS {}", quote_identifier(&link.alias)));
     }
     let held = suspension_sql(plan.resolved.schema_id, plan.resolved.table_definition_id, "current_row.id");
-    let saved = if plan.history == HistoryPolicy::CurrentOnly {
-        held.clone()
-    } else {
-        format!("CASE WHEN saved_row_saved_version.id IS NULL THEN {held}
-                      ELSE saved_row_saved_version.snapshot -> '$suspended_lookups' END")
-    };
-    selected_columns.push(format!("{saved} AS __suspended"));
-    selected_columns.push(format!("{held} AS __current__suspended"));
-    let copied = crate::catalog::shared::link_paths::copied_positions_sql(
-        plan.resolved.table_definition_id, "current_row.id",
+    selected_columns.push(format!("public.read_link_positions({held} -> '$link_positions') AS __suspended"));
+    let copied = crate::catalog::shared::link_paths::resolved_positions_sql(
+        plan.resolved.table_definition_id, "current_row.id", false,
     );
-    let positions = if plan.history == HistoryPolicy::CurrentOnly {
-        copied.clone()
-    } else {
-        format!("CASE WHEN saved_row_saved_version.id IS NULL THEN {copied}
-                      ELSE saved_row_saved_version.snapshot -> '$link_positions' END")
-    };
-    selected_columns.push(format!("{positions} AS __positions"));
-    selected_columns.push(format!("{copied} AS __current__positions"));
+    selected_columns.push(format!("{copied} AS __positions"));
     let selected_public_columns = selected_link_columns(plan, include_full_data);
     let currency_columns = plan
         .column_mappings
@@ -586,19 +722,7 @@ pub(crate) async fn load_link_rows_batch(
         if !seen_currencies.insert(currency_column) { continue; }
         let alias = crate::column_types::row_currency::currency_alias(currency_column);
         let current = crate::column_types::row_currency::currency_sql(row_currency, "current_row.", &plan.currency_sources)?.unwrap();
-        selected_columns.push(if plan.history == HistoryPolicy::CurrentOnly {
-            format!("{current} AS {}", quote_identifier(&alias))
-        } else {
-            format!(
-                "CASE WHEN requested.saved_version = 0 THEN {current} ELSE {} END AS {}",
-                crate::column_types::row_currency::currency_sql(row_currency, "saved_row.", &plan.currency_sources)?.unwrap(),
-                quote_identifier(&alias)
-            )
-        });
-        selected_columns.push(format!(
-            "{current} AS {}",
-            quote_identifier(&format!("__current{alias}"))
-        ));
+        selected_columns.push(format!("{current} AS {}", quote_identifier(&alias)));
     }
     for (index, column_name) in selected_public_columns.iter().enumerate() {
         let mapping = plan
@@ -608,61 +732,23 @@ pub(crate) async fn load_link_rows_batch(
         let physical_name = mapping
             .map(|mapping| mapping.physical_name.as_str())
             .unwrap_or(column_name);
-        let saved_cast = if plan.text_storage_columns.contains(physical_name) {
-            "::TEXT"
+        let value = format!("current_row.{}", quote_identifier(physical_name));
+        let alias = quote_identifier(&format!("__field_{index}"));
+        if mapping.is_some_and(|mapping| reads_natively(&mapping.field_type)) {
+            selected_columns.push(format!("{value} AS {alias}"));
         } else {
-            ""
-        };
-        let physical_name = quote_identifier(physical_name);
-        let saved_value = if plan.history == HistoryPolicy::CurrentOnly {
-            format!("current_row.{physical_name}")
-        } else {
-            format!(
-                "CASE WHEN requested.saved_version = 0 THEN current_row.{physical_name} ELSE saved_row.{physical_name}{saved_cast} END"
-            )
-        };
-        let current_value = format!("current_row.{physical_name}");
-        let native_value = mapping.is_some_and(|mapping| reads_natively(&mapping.field_type));
-        if native_value {
-            selected_columns.push(format!("{saved_value} AS \"__saved_{index}\""));
-            if include_full_data {
-                selected_columns.push(format!("{current_value} AS \"__current_{index}\""));
-            }
-        } else {
-            selected_columns.push(format!(
-                "COALESCE(({saved_value})::TEXT, '') AS \"__saved_{index}\""
-            ));
-            if include_full_data {
-                selected_columns.push(format!(
-                    "COALESCE(({current_value})::TEXT, '') AS \"__current_{index}\""
-                ));
-            }
+            selected_columns.push(format!("COALESCE(({value})::TEXT, '') AS {alias}"));
         }
     }
     let retirement_join = plan.retirement_relation.as_ref().map(|relation| {
         format!(" LEFT JOIN {relation} __retirement ON __retirement.id = requested.id")
     }).unwrap_or_default();
-    let sql = if plan.history == HistoryPolicy::CurrentOnly {
-        format!(
-            "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-             SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id{retirement_join}
-             WHERE requested.saved_version = 0 OR requested.saved_version = current_row.version",
-            selected_columns.join(", "), plan.qualified_table,
-        )
-    } else {
-        format!(
-            "WITH requested AS (\
-             SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version)\
-         ) \
-         SELECT {} \
-         FROM requested \
-         JOIN {} current_row ON current_row.id = requested.id {}{retirement_join} \
-         WHERE requested.saved_version = 0 OR saved_row.id IS NOT NULL",
-            selected_columns.join(", "),
-            plan.qualified_table,
-            plan.at_version,
-        )
-    };
+    let sql = format!(
+        "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+         SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id{retirement_join}
+         WHERE requested.saved_version = 0 OR requested.saved_version = current_row.row_revision",
+        selected_columns.join(", "), plan.qualified_table,
+    );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .bind(versions)
@@ -671,21 +757,40 @@ pub(crate) async fn load_link_rows_batch(
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
         })?;
+    // Script edits do not invalidate cached table read plans. Read the
+    // dependency edges once per batch of reviewable ledger references.
+    let formula_inputs = std::sync::Arc::new(if include_full_data && !plan.ledger_columns.is_empty() {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT input.display_name, output.display_name
+             FROM table_scripts script JOIN script_dependencies dep ON dep.script_id = script.id
+             JOIN table_definition_columns input
+               ON input.table_definition_id = $1 AND input.physical_name = dep.context_info->>'column'
+             JOIN table_definition_columns output
+               ON output.table_definition_id = $1 AND output.physical_name = script.target_column
+             WHERE script.table_definitions_id = $1 AND script.enforcement = $2
+               AND NOT EXISTS (
+                   SELECT 1 FROM script_dependencies other WHERE other.script_id = script.id
+                     AND (other.link_column_id IS NOT NULL OR other.dependency_type <> 'column_access')
+               )",
+        ).bind(plan.resolved.table_definition_id).bind(common::blueprint::ScriptEnforcement::Strict.as_db())
+            .fetch_all(db_pool).await.map_err(crate::error::database)?
+    } else {
+        Vec::new()
+    });
     let mut loaded = HashMap::new();
     for row in rows {
         let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
         let saved_version: i64 = row.try_get("__saved_version").map_err(plan_row_error)?;
-        let current_version: i64 = row.try_get("__current_version").map_err(plan_row_error)?;
+        let current_revision: i64 = row.try_get("__current_revision").map_err(plan_row_error)?;
         let current_deleted: bool = row.try_get("__current_deleted").map_err(plan_row_error)?;
         let current_retired: bool = row.try_get("__current_retired").map_err(plan_row_error)?;
-        if current_deleted && saved_version == current_version {
+        if current_deleted && saved_version != 0 {
             continue;
         }
         let mut saved_data = decode_batched_row(
             &row,
             plan,
             &selected_public_columns,
-            "__saved_",
             instants,
         )?;
         plan.value_bindings
@@ -703,56 +808,22 @@ pub(crate) async fn load_link_rows_batch(
             row_display_values: saved_display_values,
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
-            row_version: if saved_version == 0 { current_version } else { saved_version },
+            version_review_token: String::new(),
             module_records: Vec::new(),
             navigation: None,
             value_overrides: Vec::new(),
-            owned_children: None,
-            lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
-        };
-        let current = if !include_full_data || current_deleted || saved_version == 0 {
-            None
-        } else {
-            let mut current_data = decode_batched_row(
-                &row,
-                plan,
-                &selected_public_columns,
-                "__current_",
-                instants,
-            )?;
-            plan.value_bindings
-                .expose_output(db_pool, profile_name, id, &mut current_data)
-                .await?;
-            crate::catalog::shared::option_aliases::expose_output_aliases(
-                &mut current_data,
-                &plan.option_aliases,
-            );
-            current_data.retain(|name, _| plan.column_visibility.is_visible(name));
-            Some(GetTableDataResponse {
-                row_display_values: display_values(&current_data, &row_display_columns),
-                data: current_data,
-                row_display_columns,
-                resolved_links: HashMap::new(),
-                row_version: current_version,
-                module_records: Vec::new(),
-                navigation: None,
-                value_overrides: Vec::new(),
-                owned_children: None,
-                lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
-            })
+            lookups_suspended: !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         };
         loaded.insert(
             (id, saved_version),
             BatchedLinkRow {
                 saved,
-                current,
-                current_version,
                 ledger_columns: plan.ledger_columns.clone(),
-                current_revision: row.try_get("__current_revision").map_err(plan_row_error)?,
+                formula_inputs: formula_inputs.clone(),
+                current_revision,
                 current_deleted,
                 current_retired,
-                saved_link_versions: read_link_versions(&row, plan, "", saved_version != 0)?,
-                current_link_versions: read_link_versions(&row, plan, "__current", false)?,
+                saved_link_versions: read_link_versions(&row, plan)?,
             },
         );
     }
@@ -762,38 +833,31 @@ pub(crate) async fn load_link_rows_batch(
 fn read_link_versions(
     row: &sqlx::postgres::PgRow,
     plan: &TableReadPlan,
-    prefix: &str,
-    historical: bool,
 ) -> Result<HashMap<String, LinkRead>, Status> {
-    let held = row.try_get::<Option<serde_json::Value>, _>(format!("{prefix}__suspended").as_str())
+    let held = row.try_get::<Option<serde_json::Value>, _>("__suspended")
         .map_err(plan_row_error)?;
-    let positions = row.try_get::<Option<serde_json::Value>, _>(format!("{prefix}__positions").as_str())
+    let positions = row.try_get::<Option<serde_json::Value>, _>("__positions")
         .map_err(plan_row_error)?;
     let mut versions = HashMap::new();
     for link in &plan.link_columns {
-        let version = row.try_get::<Option<i64>, _>(format!("{prefix}{}", link.alias).as_str()).map_err(plan_row_error)?;
+        let version = row.try_get::<Option<i64>, _>(link.alias.as_str()).map_err(plan_row_error)?;
         if let Some(version) = version {
             let key = link.version_column.as_str();
-            let held_version = held.as_ref().and_then(|values| values["$links"][key].as_i64());
-            let version = held_version.unwrap_or(version);
-            let position = held.as_ref().and_then(|values| values["$link_positions"].get(key))
+            let held_position = held.as_ref().and_then(|values| values.get(key));
+            let position = held_position
                 .or_else(|| {
-                    if link.mode == LinkMode::Copied || historical {
+                    if link.mode == LinkMode::Copied {
                         positions.as_ref()?.get(key)
                     } else {
                         None
                     }
                 })
-                .filter(|value| value["version"].as_i64() == Some(version));
-            let label = held.as_ref().and_then(|values| values["$labels"].get(key))
-                .or_else(|| position.and_then(|value| value.get("label")))
+                .filter(|value| held_position.is_some() || value["revision"].as_i64() == Some(version));
+            let label = position.and_then(|value| value.get("label"))
                 .map(|parts| serde_json::from_value(parts.clone())).transpose().map_err(crate::error::internal)?;
-            let cells = position.and_then(|value| value.get("cells"))
-                .map(|fields| serde_json::from_value(fields.clone())).transpose()
-                .map_err(crate::error::data_loss)?.unwrap_or_default();
-            let versioned = position.and_then(|value| value.get("versioned"))
-                .map(|names| serde_json::from_value(names.clone())).transpose().map_err(crate::error::data_loss)?;
-            versions.insert(link.display_name.clone(), LinkRead { version, label, held: held_version.is_some(), cells, versioned });
+            let position = position.cloned().map(serde_json::from_value)
+                .transpose().map_err(crate::error::data_loss)?.map(std::sync::Arc::new);
+            versions.insert(link.display_name.clone(), LinkRead { label, held: held_position.is_some(), position });
         }
     }
     Ok(versions)
@@ -803,32 +867,16 @@ fn decode_batched_row(
     row: &sqlx::postgres::PgRow,
     plan: &TableReadPlan,
     selected_public_columns: &[String],
-    alias_prefix: &str,
     instants: InstantText<'_>,
 ) -> Result<HashMap<String, String>, Status> {
     let mut data = HashMap::new();
     for (index, column_name) in selected_public_columns.iter().enumerate() {
-        let alias = format!("{alias_prefix}{index}");
+        let alias = format!("__field_{index}");
         let mapping = plan
             .column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
-        // The saved version and the current one each carry their own currency.
-        let current_currency = mapping
-            .and_then(|mapping| mapping.row_currency.currency_key())
-            .filter(|_| alias_prefix == "__current_");
-        let currency = match current_currency {
-            Some(currency_column) => row
-                .try_get::<Option<String>, _>(
-                    format!(
-                        "__current{}",
-                        crate::column_types::row_currency::currency_alias(currency_column)
-                    )
-                    .as_str(),
-                )
-                .map_err(crate::error::internal)?,
-            None => row_money_currency(row, mapping)?,
-        };
+        let currency = row_money_currency(row, mapping)?;
         let value = column_text(
             row,
             &alias,
@@ -839,7 +887,7 @@ fn decode_batched_row(
         )?;
         data.insert(column_name.clone(), value);
     }
-    expose_source_currencies(row, &plan.column_mappings, &mut data, if alias_prefix == "__current_" { "__current" } else { "" })?;
+    expose_source_currencies(row, &plan.column_mappings, &mut data, "")?;
     Ok(data)
 }
 
@@ -911,64 +959,12 @@ fn row_money_currency(
 
 async fn load_table_data_payload_with_plan(
     db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
-    readable_link_targets: Option<&HashSet<i64>>,
     profile_name: &str,
     plan: &TableReadPlan,
     record_id: i64,
-    requested_version: i64,
     user_timezone: &str,
 ) -> Result<LoadedRowPayload, Status> {
-    if requested_version < 0 {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-60de363f3674",
-        ));
-    }
-    let version_sql = format!(
-        "SELECT version, deleted, $2::bigint > 0 AND EXISTS (
-             SELECT 1 FROM table_row_versions saved
-             WHERE saved.table_definition_id = $3 AND saved.source_row_id = current_source.id
-               AND saved.version_number = $2
-         ) AS saved FROM {} current_source WHERE id = $1",
-        plan.qualified_table,
-    );
-    let current_row = sqlx::query(sqlx::AssertSqlSafe(version_sql))
-        .bind(record_id)
-        .bind(requested_version)
-        .bind(plan.resolved.table_definition_id)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
-    let current_version: i64 = current_row
-        .try_get("version")
-        .map_err(|e| crate::error::internal(format!("Version read error: {e}")))?;
-    let current_deleted: bool = current_row
-        .try_get("deleted")
-        .map_err(|e| crate::error::internal(format!("Deleted state read error: {e}")))?;
-    let selected_version = if requested_version == 0 {
-        current_version
-    } else {
-        requested_version
-    };
-    // A consumer may already have pinned a generation that remains locked.
-    let is_saved_version = selected_version != current_version
-        || current_row.try_get::<bool, _>("saved").map_err(plan_row_error)?;
-    if is_saved_version && plan.history == HistoryPolicy::CurrentOnly {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-2f4d5c7ed060",
-        ));
-    }
-    if current_deleted && !is_saved_version {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-60de363f3674",
-        ));
-    }
-    let frozen_current = requested_version != 0 && plan.history == HistoryPolicy::ManagedVersions;
-    let qualifier = if is_saved_version || frozen_current { "restored." } else { "current_source." };
+    let qualifier = "current_source.";
     let mut select_columns = plan
         .all_column_names
         .iter()
@@ -1011,53 +1007,17 @@ async fn load_table_data_payload_with_plan(
         qualifier,
         &plan.currency_sources,
     )?);
-    let held = if is_saved_version {
-        "(saved_snapshot.snapshot -> '$suspended_lookups')".to_owned()
-    } else {
-        suspension_sql(plan.resolved.schema_id, plan.resolved.table_definition_id, "current_source.id")
-    };
-    select_columns.push(format!("{held} AS __suspended"));
-    let positions = if is_saved_version {
-        "(saved_snapshot.snapshot -> '$link_positions')".to_owned()
-    } else {
-        crate::catalog::shared::link_paths::copied_positions_sql(plan.resolved.table_definition_id, "current_source.id")
-    };
+    let held = suspension_sql(plan.resolved.schema_id, plan.resolved.table_definition_id, "current_source.id");
+    let positions = crate::catalog::shared::link_paths::resolved_positions_sql(
+        plan.resolved.table_definition_id, "current_source.id", true,
+    );
+    select_columns.push(format!("public.read_link_positions({held} -> '$link_positions') AS __suspended"));
     select_columns.push(format!("{positions} AS __positions"));
-    if is_saved_version {
-        select_columns.push("saved_snapshot.snapshot -> '$value_overrides' AS __value_overrides".to_owned());
-    }
-    let columns_clause = select_columns.join(", ");
-
-    let sql = if is_saved_version {
-        format!(
-            "SELECT {} FROM table_row_versions saved_snapshot \
-             CROSS JOIN LATERAL {} restored \
-             WHERE saved_snapshot.source_row_id = $1 AND saved_snapshot.table_definition_id = $2 \
-               AND saved_snapshot.version_number = $3",
-            columns_clause, plan.snapshot_source,
-        )
-    } else if frozen_current {
-        format!(
-            "SELECT {} FROM {} current_source CROSS JOIN LATERAL {} restored WHERE current_source.id = $1 AND current_source.deleted = false",
-            columns_clause, plan.qualified_table, plan.current_snapshot_source,
-        )
-    } else {
-        format!(
-            "SELECT {} FROM {} current_source WHERE id = $1 AND deleted = false",
-            columns_clause, plan.qualified_table,
-        )
-    };
-
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if is_saved_version {
-        query = query
-            .bind(record_id)
-            .bind(plan.resolved.table_definition_id)
-            .bind(selected_version);
-    } else {
-        query = query.bind(record_id);
-    }
-    let row_result = query.fetch_one(db_pool).await;
+    let sql = format!(
+        "SELECT {} FROM {} current_source WHERE id = $1 AND NOT deleted",
+        select_columns.join(", "), plan.qualified_table,
+    );
+    let row_result = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).fetch_one(db_pool).await;
 
     let row = match row_result {
         Ok(row) => row,
@@ -1091,9 +1051,12 @@ async fn load_table_data_payload_with_plan(
     }
     let mut links = Vec::new();
     expose_source_currencies(&row, &plan.column_mappings, &mut data, "")?;
-    let mut reads = read_link_versions(&row, plan, "", is_saved_version)?;
+    let mut reads = read_link_versions(&row, plan)?;
+    let baselines = row.try_get::<Option<serde_json::Value>, _>(
+        "__positions",
+    ).map_err(plan_row_error)?;
     for link in &plan.link_columns {
-        if let Some(read) = reads.remove(&link.display_name) {
+        if let Some(mut read) = reads.remove(&link.display_name) {
             let id = data
                 .get(&link.display_name)
                 .and_then(|value| value.parse::<i64>().ok())
@@ -1103,11 +1066,24 @@ async fn load_table_data_payload_with_plan(
                         link.display_name
                     ))
                 })?;
+            if read.position.as_ref().is_some_and(|pin| pin.id != id || pin.table != link.target.table_definition_id) {
+                read.position = None;
+                read.label = None;
+            }
+            let baseline = if link.mode == LinkMode::Copied {
+                read.position.clone()
+            } else {
+                baselines.as_ref().and_then(|all| all.get(&link.version_column))
+                    .cloned().map(serde_json::from_value::<LinkPosition>).transpose().map_err(crate::error::data_loss)?
+                    .map(std::sync::Arc::new)
+                    .filter(|pin| pin.table == link.target.table_definition_id && pin.id == id)
+            };
             links.push(StoredLink {
+                baseline,
                 display_name: link.display_name.clone(),
                 target: link.target.clone(),
                 id,
-                mode: if requested_version == 0 && !read.held { link.mode } else { LinkMode::Copied },
+                mode: if !read.held { link.mode } else { LinkMode::Copied },
                 read,
             });
         }
@@ -1135,34 +1111,7 @@ async fn load_table_data_payload_with_plan(
         }
     }
 
-    // Never mix the current override author, mode or source into an old version.
-    let mut value_overrides = if is_saved_version {
-        let saved: Option<sqlx::types::Json<Vec<super::value_overrides::SavedOverride>>> =
-            row.try_get("__value_overrides").map_err(plan_row_error)?;
-        let mut warnings = Vec::new();
-        for entry in saved.into_iter().flat_map(|entries| entries.0) {
-            let Some(column) = plan.column_mappings.iter().find(|c| c.id == entry.column_id) else { continue };
-            let Some(actual) = data.get(&column.display_name) else { continue };
-            let mut warning = entry.warning;
-            warning.column = column.display_name.clone();
-            warning.actual_value = actual.clone();
-            if let Some((table, field)) = entry.copied_from {
-                // A manual clear stays manual even when access to the
-                // underlying copy was revoked after this version was saved.
-                let allowed = readable_link_targets.is_none_or(|ids| ids.contains(&table));
-                let source = links.iter().find(|link| link.target.table_definition_id == table);
-                let visible = if let Some(link) = source.filter(|_| allowed) {
-                    let target = read_plans.load(table, || load_table_read_plan(db_pool, link.target.clone())).await?;
-                    target.column_mappings.iter().any(|c| c.id == field && target.column_visibility.is_visible(&c.display_name))
-                } else {
-                    false
-                };
-                if !visible { warning.expected_value.clear() }
-            }
-            warnings.push(warning);
-        }
-        warnings
-    } else {
+    let mut value_overrides = {
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
         super::value_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
             .await?
@@ -1175,12 +1124,11 @@ async fn load_table_data_payload_with_plan(
             row_display_values,
             row_display_columns,
             resolved_links: HashMap::new(),
-            row_version: selected_version,
+            version_review_token: String::new(),
             module_records: Vec::new(),
             navigation: None,
             value_overrides,
-            owned_children: None,
-            lookups_suspended: requested_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
+            lookups_suspended: !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         },
         links,
     })
@@ -1192,13 +1140,11 @@ pub(crate) fn unavailable_link(id: i64) -> ResolvedTableLink {
         saved: None,
         status: ResolvedTableLinkStatus::Unavailable as i32,
         newer: None,
+        baseline: None,
     }
 }
 
-fn restricted_link_version(
-    version: i64,
-    response: GetTableDataResponse,
-) -> ResolvedTableLinkVersion {
+fn restricted_link_version(response: GetTableDataResponse) -> ResolvedTableLinkVersion {
     let row_display_columns = response.row_display_columns;
     let display_columns = row_display_columns.iter().cloned().collect::<HashSet<_>>();
     let data = response
@@ -1207,10 +1153,12 @@ fn restricted_link_version(
         .filter(|(column, _)| display_columns.contains(column))
         .collect();
     ResolvedTableLinkVersion {
-        version,
+        revision: 0,
         data,
         row_display_values: response.row_display_values,
         row_display_columns,
+        links: HashMap::new(),
+        live: false,
     }
 }
 
@@ -1248,17 +1196,16 @@ mod tests {
             row_display_values: vec!["ACME".to_string(), "12345678".to_string()],
             row_display_columns: vec!["name".to_string(), "ico".to_string()],
             resolved_links: HashMap::new(),
-            row_version: 3,
+            version_review_token: String::new(),
             module_records: Vec::new(),
             navigation: None,
             value_overrides: Vec::new(),
-            owned_children: None,
             lookups_suspended: false,
         };
 
-        let restricted = restricted_link_version(2, response);
+        let restricted = restricted_link_version(response);
 
-        assert_eq!(restricted.version, 2);
+        assert_eq!(restricted.revision, 0);
         assert_eq!(restricted.row_display_columns, ["name", "ico"]);
         assert_eq!(restricted.row_display_values, ["ACME", "12345678"]);
         assert_eq!(restricted.data.len(), 2);

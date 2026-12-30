@@ -30,7 +30,7 @@ prost-types = { workspace = true }
 csv = "1.4.0"
 quick-xml = "0.39.4"
 dotenvy = "0.15.7"
-jiff = { version = "0.2.15", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "0.2.15", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 jiff-sqlx = { version = "0.2.0", features = ["postgres"] }
 phonenumber = "0.3.10"
 postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "tls-rustls-ring"] }

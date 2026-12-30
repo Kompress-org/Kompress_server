@@ -5,6 +5,12 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
+    let mut canonical = value.clone();
+    canonical.sort_all_objects();
+    serde_json::to_vec(&canonical).expect("JSON values serialize")
+}
+
 #[cfg(test)]
 mod tests {
     use super::sha256_hex;

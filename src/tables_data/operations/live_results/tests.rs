@@ -177,7 +177,7 @@ impl Fixture {
             })
             .await
             .unwrap();
-        batch.commit().await.unwrap();
+        batch.commit_in_profile(PROFILE).await.unwrap();
         id
     }
 
@@ -219,11 +219,9 @@ impl Fixture {
                 Uuid::nil(),
                 "UTC",
                 None,
-                false,
-                &[],
             )
             .await?;
-        batch.commit().await
+        batch.commit_in_profile(PROFILE).await
     }
 
     async fn update(&self, table: &str, id: i64, data: Vec<(&str, CellWrite)>) {
@@ -977,15 +975,16 @@ async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    f.define(
-        "product",
-        vec![
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: PROFILE.into(), table_name: "product".into(),
+        columns: vec![
             column("price", "int"),
             ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
             column("worth", "int"),
         ],
-    )
-    .await;
+        row_display_columns: vec!["stock".into(), "worth".into()],
+        ..Default::default()
+    }).await.unwrap();
     f.define(
         "movement",
         vec![
@@ -1018,6 +1017,26 @@ async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::P
     assert_eq!(f.read("shelf", shelf, "worth").await, "15");
     f.delete("movement", movement).await;
     assert_eq!(f.read("shelf", shelf, "worth").await, "0");
+    let reference = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "shelf".into(), id: shelf,
+    });
+    let _next = f.insert("movement", vec![("product", link(pen)), ("quantity", int(4))]).await;
+    let row = reference().await.unwrap();
+    let product = &row.resolved_links["product"];
+    assert_eq!(product.saved.as_ref().unwrap().data["worth"], "12");
+    assert_eq!(product.baseline.as_ref().unwrap().data["price"], "3");
+    use common::proto::kompress::tables_data::ResolvedTableLinkStatus;
+    assert_eq!(product.status(), ResolvedTableLinkStatus::Current);
+    let review = product.newer.as_ref().unwrap();
+    assert!(review.changed_fields.is_empty());
+    assert_eq!(review.data["stock"], "4");
+    assert_eq!(review.data["worth"], "12");
+    assert_eq!(review.row_display_values, ["4", "12"]);
+    f.update("product", pen, vec![("price", int(5))]).await;
+    let row = reference().await.unwrap();
+    let product = &row.resolved_links["product"];
+    assert_eq!(product.status(), ResolvedTableLinkStatus::Superseded);
+    assert_eq!(product.newer.as_ref().unwrap().data["price"], "5");
 }
 
 /// Tables may read each other as long as their rows settle.

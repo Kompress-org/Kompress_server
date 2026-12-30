@@ -117,10 +117,7 @@ async fn read_hits(
             db_pool, profile_name, &plan, &rows, InstantText::Canonical, true,
         )
         .await?;
-        // Live search hits exclude deleted and retired rows; saved versions stay searchable.
-        loaded.retain(|&(_, version), row| {
-            version != 0 || (!row.current_deleted && !row.current_retired)
-        });
+        loaded.retain(|_, row| !row.current_deleted && !row.current_retired);
         let labels = LinkLabels {
             db_pool,
             read_plans: &read_plans,
@@ -128,10 +125,7 @@ async fn read_hits(
             instants: InstantText::Canonical,
         };
         let names = labels.of_versions(&plan, &loaded, Labelled::Display).await?;
-        let current_ids: Vec<i64> = rows
-            .iter()
-            .filter_map(|&(id, version)| (version == 0).then_some(id))
-            .collect();
+        let current_ids: Vec<i64> = rows.iter().map(|&(id, _)| id).collect();
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
         let overrides = crate::tables_data::operations::value_overrides::warnings_for_rows(
             &mut connection,
@@ -177,20 +171,9 @@ async fn read_hits(
                 display_value(names, column, value)
             })
             .collect();
-        let value_overrides = if row.is_saved_version {
-            Vec::new()
-        } else {
-            overrides
-                .get(&row.id)
-                .map(|warnings| {
-                    warnings
-                        .iter()
-                        .filter(|warning| content.contains_key(&warning.column))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let value_overrides = overrides.get(&row.id)
+            .map(|warnings| warnings.iter().filter(|warning| content.contains_key(&warning.column))
+                .cloned().collect()).unwrap_or_default();
         hits.push(Hit {
             id: row.id,
             score: row.score,
@@ -199,18 +182,14 @@ async fn read_hits(
             row_display_values,
             row_display_columns,
             position: row.position,
-            version_number: row.version,
-            is_saved_version: row.is_saved_version,
             value_overrides,
         });
     }
     Ok(hits)
 }
 
-/// Current hits read the live row (version 0), so LOOKUP values follow their
-/// targets; saved-version hits read the version that matched.
 fn read_key(row: &FoundRow) -> (i64, i64) {
-    (row.id, if row.is_saved_version { row.version } else { 0 })
+    (row.id, 0)
 }
 
 async fn resolve_option_alias_constraints(
@@ -318,12 +297,6 @@ impl Searcher for AuthorizedSearchService {
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-8795c38f7dd4")
             })?;
-        if query.version_scope != 0 {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-1e288026a718",
-            ));
-        }
         if query.free_query.trim().is_empty() && query.must.is_empty()
             && query.linked.is_empty() && query.children.is_empty()
         {

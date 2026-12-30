@@ -202,7 +202,8 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let stale = store_company(&mut tx, "company_test", schema, key, original, Some(revision)).await.unwrap_err();
     assert_eq!(stale.code(), tonic::Code::Aborted);
     tx.commit().await.unwrap();
-    // Review the saved ARES version even though the mirror and selection cache still say active.
+    // The accepted ARES details belong to the buyer link. Registry refresh
+    // must not require a separate historical company record.
     let page = service.list_company_updates(authenticated(actor, ListCompanyUpdatesRequest {
         target: Some(CompanyLinkTarget {
             profile_name: "company_test".into(), table_name: "orders".into(), link_column: "Buyer".into(),
@@ -213,7 +214,12 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let change = &page.updates[0];
     assert_eq!(change.outcome(), CompanyCheckOutcome::Terminated);
     assert_eq!(change.source(), CompanySource::CzechAres);
-    let newer = change.link.as_ref().unwrap().newer.as_ref().unwrap();
+    let link = change.link.as_ref().unwrap();
+    let baseline = link.baseline.as_ref().unwrap();
+    assert_eq!(baseline.data["name"], original.name);
+    assert_eq!(baseline.revision, revision);
+    assert_eq!(link.saved.as_ref(), Some(baseline));
+    let newer = link.newer.as_ref().unwrap();
     assert_eq!(newer.changed_fields, ["name", "status", "terminated_on", "vat_id"]);
     assert_eq!(newer.data["terminated_on"], "2026-10-10");
     assert_eq!(change.proposal.unwrap().proposed_version, 2);

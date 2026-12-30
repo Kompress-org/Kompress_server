@@ -3,7 +3,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::kompress::table_definition::{MoneyRounding};
 use common::system_column::{
     LEADING_SYSTEM_COLUMNS, ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN,
-    ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS,
+    TRAILING_SYSTEM_COLUMNS,
 };
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -138,10 +138,6 @@ pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> Manage
         .iter()
         .map(|column| column.definition.to_string())
         .collect::<Vec<_>>();
-    leading_columns.push(format!(
-        "{} BIGINT NOT NULL DEFAULT 1",
-        quote_identifier(ROW_VERSION_COLUMN),
-    ));
     leading_columns.push(format!(
         "{} TEXT NOT NULL DEFAULT 'open' CHECK ({} IN ('open', 'frozen', 'sealed'))",
         quote_identifier(ROW_FREEZE_STATE_COLUMN),

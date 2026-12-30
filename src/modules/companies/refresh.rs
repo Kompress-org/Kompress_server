@@ -12,6 +12,7 @@ use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
     operations::{
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
+        link_positions::LinkPosition,
         owner_move,
         row_batch::RowBatch,
     },
@@ -129,14 +130,14 @@ async fn offers(
     // Accepting a version may retain a manual link, but must never pin an automatic script result.
     let sql = format!(
         "SELECT r.id, r.row_revision, r.{version} AS accepted, d.id AS company_id,
-                d.version, d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
+                d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
                 script.id IS NOT NULL AS manual_link
          FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
          LEFT JOIN table_scripts script ON script.table_definitions_id = $5
               AND script.target_column = $6 AND script.enforcement = $8
          WHERE NOT r.deleted AND NOT d.deleted AND r.id > $2 AND ($3::bigint IS NULL OR r.id = $3)
            AND (d.registry_missing OR (
-               d.version > r.{version}
+               COALESCE(d.registry_details_revision, d.row_revision) > r.{version}
                AND (script.id IS NULL OR EXISTS (
                    SELECT 1 FROM table_row_value_overrides o
                    WHERE o.table_definition_id = $5 AND o.row_id = r.id AND o.target_column = $6
@@ -144,7 +145,8 @@ async fn offers(
                AND NOT EXISTS (
                    SELECT 1 FROM company_update_refusals f
                    WHERE f.column_id = $4 AND f.row_id = r.id AND f.company_id = d.id
-                     AND f.accepted_version = r.{version} AND f.proposed_version = d.version
+                     AND f.accepted_version = r.{version}
+                     AND f.proposed_version >= COALESCE(d.registry_details_revision, d.row_revision)
                )
            ))
            AND NOT EXISTS (
@@ -178,7 +180,7 @@ async fn offers(
                 company_id: row.try_get("company_id").map_err(db)?,
                 column_id: link.column_id,
                 accepted_version: row.try_get("accepted").map_err(db)?,
-                proposed_version: row.try_get("version").map_err(db)?,
+                proposed_version: row.try_get("company_revision").map_err(db)?,
                 company_revision: row.try_get("company_revision").map_err(db)?,
             },
             source: CompanySource::try_from(source).map_err(crate::error::data_loss)?,
@@ -215,6 +217,14 @@ pub(super) async fn list(
     let requires_impact_review = !page.is_empty() && link.supports_review
         && owner_move::review_links(&mut tx, link.table_id).await?.iter()
             .any(|candidate| candidate.physical_name == link.column);
+    let ids = page.iter().map(|offer| offer.proposal.row_id).collect::<Vec<_>>();
+    let baselines = sqlx::query_as::<_, (i64, sqlx::types::Json<LinkPosition>)>(
+        "SELECT row_id, public.read_link_positions(jsonb_build_object($2::text, positions -> $2::text)) -> $2::text
+         FROM table_row_link_positions
+         WHERE table_definition_id = $1 AND positions ? $2::text AND row_id = ANY($3)",
+    ).bind(link.table_id).bind(&link.version_column).bind(ids)
+        .fetch_all(&mut *tx).await.map_err(db)?
+        .into_iter().map(|(row, pin)| (row, pin.0)).collect::<HashMap<_, _>>();
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
     if page.is_empty() { return Ok(response) }
@@ -227,22 +237,23 @@ pub(super) async fn list(
     let plan = plans.load(link.directory.table_definition_id, || {
         load_table_read_plan(&service.pool, link.directory.clone())
     }).await?;
-    let requested = page.iter().map(|offer| (offer.proposal.company_id, offer.proposal.accepted_version))
+    let requested = page.iter().map(|offer| (offer.proposal.company_id, 0))
         .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     let rows = load_link_rows_batch(&service.pool, profile, &plan, &requested, InstantText::Canonical, true).await?;
     for offer in page {
         let proposal = offer.proposal;
-        // A missing snapshot or a concurrent change must never give the user
-        // a decision for different values. Other links on the page remain usable.
-        let resolved = match rows.get(&(proposal.company_id, proposal.accepted_version)) {
-            Some(row) if row.current_revision == proposal.company_revision => {
-                row.resolved_link(proposal.company_id, row.saved.clone())?
-            }
+        // A company update does not archive a directory row. Compare the
+        // baseline of this specific buyer or supplier with the current offer.
+        let resolved = match (rows.get(&(proposal.company_id, 0)), baselines.get(&proposal.row_id)) {
+            (Some(row), Some(pin)) if row.current_revision == proposal.company_revision
+                && pin.table == link.directory.table_definition_id && pin.id == proposal.company_id
+                && pin.revision == proposal.accepted_version =>
+                    row.resolve_copy(&service.pool, profile, pin, &plan).await?,
             _ => unavailable_link(proposal.company_id),
         };
         let missing = offer.outcome == CompanyCheckOutcome::NotFound;
         let available = resolved.status() == ResolvedTableLinkStatus::Superseded
-            && resolved.newer.as_ref().is_some_and(|newer| newer.version == proposal.proposed_version);
+            && resolved.newer.as_ref().is_some_and(|newer| newer.revision == proposal.company_revision);
         response.updates.push(CompanyUpdate {
             row_id: proposal.row_id,
             source: offer.source.into(),
@@ -271,7 +282,7 @@ pub(super) async fn preview(
     let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
     let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
     let writer = Writer::new(service, &request, target).await?;
-    write_transaction::retry(|| writer.review(proposal, &input.expected_affected_profiles, None))
+    write_transaction::retry(|| writer.review(proposal, None))
         .await
 }
 
@@ -324,7 +335,6 @@ impl<'a> Writer<'a> {
     async fn review(
         &self,
         proposal: &CompanyUpdateProposal,
-        profiles: &[String],
         confirmation: Option<&str>,
     ) -> Result<OwnerMovePreview, Status> {
         let mut tx = owner_move::begin_review(&self.service.pool).await?;
@@ -339,8 +349,8 @@ impl<'a> Writer<'a> {
         };
         let (_, preview) = owner_move::run_locked(
             tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
-            &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
-            profiles, None, review, confirmation.is_some(),
+            &self.preferences.timezone, Some(&self.preferences.phone_country),
+            None, review, confirmation.is_some(),
         ).await?;
         Ok(preview)
     }
@@ -363,7 +373,7 @@ impl<'a> Writer<'a> {
             if approval.keep_current {
                 return Err(Status::invalid_argument("A dismissal cannot confirm a link update"));
             }
-            self.review(proposal, &approval.expected_affected_profiles, Some(&approval.preview_token)).await?;
+            self.review(proposal, Some(&approval.preview_token)).await?;
             return Ok(CompanyApplyOutcome::Applied);
         }
         let mut batch = RowBatch::begin(
@@ -396,8 +406,6 @@ impl<'a> Writer<'a> {
                 self.actor,
                 &self.preferences.timezone,
                 Some(&self.preferences.phone_country),
-                !approval.expected_affected_profiles.is_empty(),
-                &approval.expected_affected_profiles,
             )
             .await?;
         batch.commit().await?;

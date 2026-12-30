@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use common::cell_input::value_writes;
 use common::proto::kompress::search::{
-    ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
+    ColumnConstraint, MatchMode, SearchRequest, searcher_server::Searcher,
 };
 use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::kompress::tables_data::{
-    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
-    GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
-    RowNavigationMode, TableUpdateImpactRequest,
+    DeleteTableDataRequest, GetTableDataByPositionRequest,
+    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    RowNavigationMode,
 };
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 #[cfg(feature = "tantivy")]
@@ -18,13 +18,14 @@ use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    save_row_version, delete_table_data, get_table_data, get_table_data_by_position,
-    get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
-    post_table_data, put_table_data, table_update_impact,
+    delete_table_data, get_table_data, get_table_data_by_position,
+    get_table_data_for_timezone_with_link_access,
+    post_table_data, put_table_data,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::lifecycle_policy_test::{field, linked, open_named, save_named};
 use crate::common::{
     SingleColumnAliasChange, create_account_fixture, provision_accounting, resolve_db_column_name,
     set_single_column_alias, setup_isolated_db, superadmin_request, test_profile_name,
@@ -41,7 +42,8 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 
 #[tokio::test]
 #[cfg(feature = "tantivy")]
-async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_renames() {
+#[serial_test::serial(db)]
+async fn tantivy_keeps_named_versions_out_of_current_search_after_alias_changes() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     let table_name = format!(
@@ -79,31 +81,19 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
     let mut service = SearcherService::new(pool.pool().clone());
 
     assert_eq!(
-        exact_versioned_search(
+        exact_search(
             &service,
             &profile,
             &table_name,
             "name",
             "Old searchable name",
-            SearchVersionScope::Current,
         )
         .await
         .len(),
         1
     );
 
-    let saved_version = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: table_name.clone(),
-            id: inserted.inserted_id,
-            expected_revision: inserted.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
+    let version = save_named(&pool, &profile, &table_name, inserted.inserted_id, inserted.row_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -111,7 +101,7 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
             table_name: table_name.clone(),
             id: inserted.inserted_id,
             data: value_writes([("name".to_string(), text("New searchable name"))]),
-            expected_revision: saved_version.row_revision,
+            expected_revision: inserted.row_revision,
         },
         &indexer_tx,
     )
@@ -121,37 +111,25 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
     service = SearcherService::new(pool.pool().clone());
 
     assert!(
-        exact_versioned_search(
+        exact_search(
             &service,
             &profile,
             &table_name,
             "name",
             "Old searchable name",
-            SearchVersionScope::Current,
         )
         .await
         .is_empty()
     );
-    let old = exact_versioned_search(
-        &service,
-        &profile,
-        &table_name,
-        "name",
-        "Old searchable name",
-        SearchVersionScope::SavedVersions,
-    )
-    .await;
-    assert_eq!(old.len(), 1);
-    assert!(old[0].is_saved_version);
-    assert_eq!(old[0].version, 1);
+    let old = open_named(&pool, &profile, &table_name, inserted.inserted_id, version).await;
+    assert_eq!(field(&old.members[0], "name"), text("Old searchable name"));
     assert_eq!(
-        exact_versioned_search(
+        exact_search(
             &service,
             &profile,
             &table_name,
             "name",
             "New searchable name",
-            SearchVersionScope::Current,
         )
         .await
         .len(),
@@ -176,13 +154,12 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
             free_query: String::new(),
             must: vec![ColumnConstraint {
                 column: "renamed_name".to_string(),
-                query: "Old searchable name".to_string(),
+                query: "New searchable name".to_string(),
                 mode: MatchMode::Exact as i32,
             }],
             limit: Some(20),
             offset: None,
             order: None,
-            version_scope: SearchVersionScope::SavedVersions as i32,
             linked: Vec::new(),
             children: Vec::new(),
         }))
@@ -191,7 +168,8 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
         .into_inner();
     assert_eq!(renamed.hits.len(), 1);
     let content: serde_json::Value = serde_json::from_str(&renamed.hits[0].content_json).unwrap();
-    assert_eq!(content["renamed_name"], "Old searchable name");
+    assert_eq!(content["renamed_name"], "New searchable name");
+    assert_eq!(open_named(&pool, &profile, &table_name, inserted.inserted_id, version).await, old);
     assert!(content.get("name").is_none());
 
     let physical_name = resolve_db_column_name(&pool, &profile, &table_name, "renamed_name").await;
@@ -206,13 +184,12 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
     .await
     .unwrap();
     assert!(
-        exact_versioned_search(
+        exact_search(
             &service,
             &profile,
             &table_name,
             "renamed_name",
             "New searchable name",
-            SearchVersionScope::Current,
         )
         .await
         .is_empty(),
@@ -231,7 +208,6 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
             limit: None,
             offset: None,
             order: None,
-            version_scope: SearchVersionScope::Current as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
@@ -262,7 +238,6 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
             limit: None,
             offset: None,
             order: None,
-            version_scope: SearchVersionScope::Current as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
@@ -276,7 +251,8 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
 
 #[tokio::test]
 #[cfg(feature = "tantivy")]
-async fn current_rows_and_saved_versions_index_the_same_search_terms() {
+#[serial_test::serial(db)]
+async fn current_search_indexes_typed_terms_without_indexing_snapshot_fields() {
     use sqlx::Row;
 
     let pool = setup_isolated_db().await;
@@ -372,7 +348,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
     .await
     .unwrap();
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{registered_at_name}" AS registered_at, created_at, version,
+        r#"SELECT "{registered_at_name}" AS registered_at, created_at, row_revision,
                   "{parent_version_name}" AS parent_version
            FROM "{profile}"."{rows}" WHERE id = $1"#
     )))
@@ -388,7 +364,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
         .get::<jiff_sqlx::Timestamp, _>("created_at")
         .to_jiff()
         .to_string();
-    let row_version: i64 = stored.get("version");
+    let revision: i64 = stored.get("row_revision");
     let parent_version = stored
         .get::<Option<i64>, _>("parent_version")
         .expect("link version companion should be stored");
@@ -422,26 +398,24 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
     ];
     let service = SearcherService::new(pool.pool().clone());
     for (column_name, query) in indexed_terms {
-        let found = exact_versioned_search(
+        let found = exact_search(
             &service,
             &profile,
             &rows,
             column_name,
             query,
-            SearchVersionScope::Current,
         )
         .await;
         assert_eq!(found.len(), 1, "current {column_name} = {query}");
         assert_eq!(found[0].id, row_id);
     }
     for (column_name, query) in typed_numbers {
-        let found = fuzzy_versioned_search(
+        let found = fuzzy_search(
             &service,
             &profile,
             &rows,
             column_name,
             query,
-            SearchVersionScope::Current,
         )
         .await;
         assert_eq!(found.len(), 1, "current fuzzy {column_name:?} ~ {query}");
@@ -450,7 +424,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
     assert_eq!(exact_term_documents(&profile, &amount_name, "10.5"), 1);
     let unindexed_terms = [
         (parent_version_name.as_str(), parent_version.to_string()),
-        ("version", row_version.to_string()),
+        ("row_revision", revision.to_string()),
         ("deleted", "false".to_string()),
     ];
     for (physical_name, value) in &unindexed_terms {
@@ -461,18 +435,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
         );
     }
 
-    let saved_version = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: rows.clone(),
-            id: row_id,
-            expected_revision: inserted.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
+    let version = save_named(&pool, &profile, &rows, row_id, inserted.row_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -483,7 +446,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
                 ("name".to_string(), text("Replaced row")),
                 ("amount".to_string(), crate::common::decimal_cell("20.00")),
             ]),
-            expected_revision: saved_version.row_revision,
+            expected_revision: inserted.row_revision,
         },
         &indexer_tx,
     )
@@ -492,55 +455,28 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
     synchronize_search_index(&pool).await.unwrap();
     let service = SearcherService::new(pool.pool().clone());
 
-    for (column_name, query) in indexed_terms {
-        let found = exact_versioned_search(
-            &service,
-            &profile,
-            &rows,
-            column_name,
-            query,
-            SearchVersionScope::SavedVersions,
-        )
-        .await;
-        assert_eq!(found.len(), 1, "saved version {column_name} = {query}");
-        assert_eq!(found[0].id, row_id);
-        assert!(found[0].is_saved_version);
-        assert_eq!(found[0].version, saved_version.saved_version);
-    }
-    for (column_name, query) in typed_numbers {
-        let found = fuzzy_versioned_search(
-            &service,
-            &profile,
-            &rows,
-            column_name,
-            query,
-            SearchVersionScope::SavedVersions,
-        )
-        .await;
-        assert_eq!(found.len(), 1, "saved version fuzzy {column_name:?} ~ {query}");
-        assert!(found[0].is_saved_version);
-    }
+    let saved = open_named(&pool, &profile, &rows, row_id, version).await;
+    assert_eq!(field(&saved.members[0], "name"), text("Term row"));
+    assert_eq!(field(&saved.members[0], "balance"), crate::common::money_cell("25.50", "EUR"));
     for (column_name, query) in [(Some("amount"), "20.00"), (None, "20.00")] {
-        let found = fuzzy_versioned_search(
+        let found = fuzzy_search(
             &service,
             &profile,
             &rows,
             column_name,
             query,
-            SearchVersionScope::Current,
         )
         .await;
         assert_eq!(found.len(), 1, "current fuzzy {column_name:?} ~ {query}");
-        assert!(!found[0].is_saved_version);
+        assert_eq!(found[0].id, row_id);
     }
     for (query, expected) in [("20", 1), ("20.00", 1), ("10.5", 0)] {
-        let found = exact_versioned_search(
+        let found = exact_search(
             &service,
             &profile,
             &rows,
             "amount",
             query,
-            SearchVersionScope::Current,
         )
         .await;
         assert_eq!(found.len(), expected, "current amount = {query}");
@@ -549,7 +485,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
         assert_eq!(
             exact_term_documents(&profile, physical_name, value),
             0,
-            "{physical_name} must not be searchable on any version"
+            "{physical_name} must not be searchable"
         );
     }
 }
@@ -557,13 +493,12 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
 /// Fuzzy search on one column, or free text over the table when no column is
 /// given.
 #[cfg(feature = "tantivy")]
-async fn fuzzy_versioned_search(
+async fn fuzzy_search(
     service: &SearcherService,
     profile_name: &str,
     table_name: &str,
     column_name: Option<&str>,
     query: &str,
-    version_scope: SearchVersionScope,
 ) -> Vec<FoundRow> {
     let (free_query, must) = match column_name {
         Some(column) => (
@@ -585,12 +520,11 @@ async fn fuzzy_versioned_search(
             limit: Some(20),
             offset: None,
             order: None,
-            version_scope: version_scope as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
         .await
-        .expect("fuzzy versioned search should succeed")
+        .expect("fuzzy search should succeed")
 }
 
 /// Counts documents holding `value` under `physical_name` in the exact-search
@@ -671,7 +605,6 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
             limit: Some(2),
             offset: Some(0),
             order: None,
-            version_scope: SearchVersionScope::Current as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
@@ -791,13 +724,12 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
         ("ratio", "10.500".to_string()),
     ] {
         assert_eq!(
-            exact_versioned_search(
+            exact_search(
                 &service,
                 &profile,
                 &entries,
                 alias,
                 &value,
-                SearchVersionScope::Current,
             )
             .await
             .len(),
@@ -818,7 +750,6 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
             limit: None,
             offset: None,
             order: None,
-            version_scope: SearchVersionScope::Current as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
@@ -940,13 +871,12 @@ fn number(value: i64) -> Value {
 }
 
 #[cfg(feature = "tantivy")]
-async fn exact_versioned_search(
+async fn exact_search(
     service: &SearcherService,
     profile_name: &str,
     table_name: &str,
     column_name: &str,
     query: &str,
-    version_scope: SearchVersionScope,
 ) -> Vec<FoundRow> {
     service
         .find(SearchRequest {
@@ -961,16 +891,16 @@ async fn exact_versioned_search(
             limit: Some(20),
             offset: None,
             order: None,
-            version_scope: version_scope as i32,
             linked: Vec::new(),
             children: Vec::new(),
         })
         .await
-        .expect("versioned search should succeed")
+        .expect("search should succeed")
 }
 
 #[tokio::test]
-async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_references() {
+#[serial_test::serial(db)]
+async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_references() {
     let pool = setup_isolated_db().await;
     let first_profile = test_profile_name(&pool).await;
     let second_profile = unique_profile_name();
@@ -1043,21 +973,6 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         referencing_documents.push((profile.clone(), document.inserted_id));
     }
 
-    let impact = table_update_impact(
-        &pool,
-        TableUpdateImpactRequest {
-            profile_name: first_profile.clone(),
-            table_name: global_table.clone(),
-            id: current.inserted_id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        impact.affected_profiles,
-        [first_profile.clone(), second_profile.clone()]
-    );
-
     let late_profile = unique_profile_name();
     post_table_definition(
         &pool,
@@ -1085,27 +1000,13 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
     .unwrap();
     referencing_documents.push((late_profile.clone(), late_document.inserted_id));
 
-    let saved_version = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: first_profile.clone(),
-            table_name: global_table.clone(),
-            id: current.inserted_id,
-            expected_revision: current.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved_version.saved_version, 1);
-    assert_eq!(saved_version.current_version, 2);
-    let mut expected_profiles = vec![
-        first_profile.clone(),
-        second_profile.clone(),
-        late_profile.clone(),
-    ];
-    expected_profiles.sort();
-    assert_eq!(saved_version.affected_profiles, expected_profiles);
+    crate::common::data_writer(&pool, "global").await;
+    let version = save_named(&pool, &first_profile, &global_table, current.inserted_id, current.row_revision)
+        .await.unwrap();
+    let graph = open_named(&pool, &first_profile, &global_table, current.inserted_id, version).await;
+    assert_eq!(field(&graph.members[0], "address"), text("Old Street"));
+    assert_eq!(graph.members[0].row_revision, current.row_revision);
+    assert_eq!(graph.members.iter().filter(|m| !m.baseline && m.table_name == local_table).count(), 1);
 
     for profile in [&first_profile, &second_profile] {
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
@@ -1129,20 +1030,6 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         assert_eq!(stored_version, 1);
     }
 
-    let old = get_table_data_version_for_timezone(
-        &pool,
-        GetTableDataVersionRequest {
-            profile_name: first_profile.clone(),
-            table_name: global_table.clone(),
-            id: current.inserted_id,
-            version: 1,
-        },
-        "UTC",
-    )
-    .await
-    .unwrap();
-    assert_eq!(old.data["address"], "Old Street");
-
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
@@ -1150,13 +1037,14 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
             table_name: global_table.clone(),
             id: current.inserted_id,
             data: value_writes([("address".to_string(), text("New Street"))]),
-            expected_revision: saved_version.row_revision,
+            expected_revision: current.row_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert_eq!(updated.row_revision, saved_version.row_revision + 1);
+    assert_eq!(updated.row_revision, current.row_revision + 1);
+    assert_eq!(open_named(&pool, &first_profile, &global_table, current.inserted_id, version).await, graph);
 
     let newest = get_table_data(
         &pool,
@@ -1186,12 +1074,12 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
             company_link.status,
             common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
-        assert_eq!(company_link.saved.as_ref().unwrap().version, 1);
+        assert_eq!(company_link.saved.as_ref().unwrap().revision, 1);
         assert_eq!(
             company_link.saved.as_ref().unwrap().data["address"],
             "Old Street"
         );
-        assert_eq!(company_link.newer.as_ref().unwrap().version, 2);
+        assert_eq!(company_link.newer.as_ref().unwrap().revision, 2);
         assert_eq!(
             company_link.newer.as_ref().unwrap().data["address"],
             "New Street"
@@ -1233,12 +1121,12 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
+    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
     assert!(current_link.newer.is_none());
 }
 
 #[tokio::test]
-async fn editing_a_copied_target_automatically_keeps_the_old_version() {
+async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_history() {
     let pool = setup_isolated_db().await;
     let pool = server::db::DatabaseContext::new(pool.pool().clone());
     let profile = test_profile_name(&pool).await;
@@ -1355,8 +1243,8 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         );
         let saved = link.saved.as_ref().unwrap();
         let newer = link.newer.as_ref().unwrap();
-        assert_eq!(saved.version, 1);
-        assert_eq!(newer.version, 2);
+        assert_eq!(saved.revision, 1);
+        assert_eq!(newer.revision, 2);
         assert_eq!(saved.data["name"], "Old name");
         assert_eq!(newer.data["name"], "New name");
         assert_eq!(newer.changed_fields, ["name"]);
@@ -1473,7 +1361,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
+    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
     assert!(current_link.newer.is_none());
 
     let delete_request = DeleteTableDataRequest {
@@ -1482,39 +1370,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         record_id: company.inserted_id,
         expected_revision: updated_company.row_revision,
     };
-    let delete_error = delete_table_data(&pool, delete_request, &indexer_tx, None)
-        .await
-        .unwrap_err();
-    assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
-
-    let saved_current = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: updated_company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved_current.saved_version, 2);
-    assert_eq!(saved_current.current_version, 3);
-
-    delete_table_data(
-        &pool,
-        DeleteTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            record_id: company.inserted_id,
-            expected_revision: saved_current.row_revision,
-        },
-        &indexer_tx,
-        None,
-    )
-    .await
-    .unwrap();
+    delete_table_data(&pool, delete_request, &indexer_tx, None).await.unwrap();
 
     let historical_document = get_table_data(
         &pool,
@@ -1557,59 +1413,114 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     let deleted_current_version = deleted_current_link.saved.as_ref().unwrap();
-    assert_eq!(deleted_current_version.version, 2);
+    assert_eq!(deleted_current_version.revision, 2);
     assert_eq!(deleted_current_version.data["name"], "New name");
     assert!(deleted_current_link.newer.is_none());
 
-    // Saved versions are immutable for every writer; only the table owner can
-    // simulate a lost version by lifting the trigger inside one transaction.
-    let mut lost_version = pool.pool().begin().await.unwrap();
-    sqlx::query("ALTER TABLE table_row_versions DISABLE TRIGGER table_row_versions_immutable")
-        .execute(&mut *lost_version)
-        .await
-        .unwrap();
-    sqlx::query(
-        "DELETE FROM table_row_versions WHERE table_definition_id = (\
-             SELECT definition.id FROM table_definitions definition \
-             JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
-             WHERE schema_meta.name = $1 AND definition.table_name = $2\
-         ) AND source_row_id = $3 AND version_number = 1",
+    let archived: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM record_versions saved
+         JOIN table_definitions t ON t.id = saved.table_id
+         JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = $2 AND saved.row_id = $3",
     )
-    .bind(&profile)
-    .bind(&companies)
-    .bind(company.inserted_id)
-    .execute(&mut *lost_version)
-    .await
-    .unwrap();
-    sqlx::query("ALTER TABLE table_row_versions ENABLE TRIGGER table_row_versions_immutable")
-        .execute(&mut *lost_version)
-        .await
-        .unwrap();
-    lost_version.commit().await.unwrap();
-    let unavailable_document = get_table_data(
-        &pool,
-        GetTableDataRequest {
-            profile_name: profile,
-            table_name: documents,
-            id: document.inserted_id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        unavailable_document.data["customer"],
-        company.inserted_id.to_string(),
-    );
-    let unavailable_link = &unavailable_document.resolved_links["customer"];
-    assert_eq!(
-        unavailable_link.status,
-        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
-    );
-    assert!(unavailable_link.saved.is_none());
-    assert!(unavailable_link.newer.is_none());
+    .bind(&profile).bind(&companies).bind(company.inserted_id)
+    .fetch_one(&pool).await.unwrap();
+    assert_eq!(archived, 0);
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
+async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_product() {
+    use super::lifecycle_policy_test::{Fixture, copied, projected};
+    use common::proto::kompress::table_definition::LinkMode;
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.currency = "EUR".into();
+    f.define("products", vec![price]).await;
+    f.define("invoices", vec![
+        copied("accepted", "products"),
+        column("live", "link(products)"),
+        projected("fixed", "accepted", "price", LinkMode::Copied),
+        projected("current", "live", "price", LinkMode::Lookup),
+        projected("mixed", "live", "price", LinkMode::Copied),
+        column("note", "text"),
+    ]).await;
+    let product = f.post("products", vec![("price", money_cell("10.00", "EUR"))]).await.unwrap();
+    let invoice = f.post("invoices", vec![("accepted", link_cell(product)), ("live", link_cell(product))]).await.unwrap();
+    let read = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id: invoice,
+    });
+    let assert_values = |row: &common::proto::kompress::tables_data::GetTableDataResponse,
+                         fixed: &str, live: &str, baseline: &str| {
+        assert_eq!(row.data["fixed"], fixed);
+        assert_eq!(row.data["current"], live);
+        assert_eq!(row.resolved_links["accepted"].saved.as_ref().unwrap().data["price"], fixed);
+        assert_eq!(row.resolved_links["live"].saved.as_ref().unwrap().data["price"], live);
+        assert_eq!(row.data["mixed"], "10.00");
+        assert_eq!(row.resolved_links["accepted"].baseline.as_ref().unwrap().data["price"], fixed);
+        assert_eq!(row.resolved_links["live"].baseline.as_ref().unwrap().data["price"], baseline);
+    };
+    let counts = || sqlx::query_as::<_, (i64, i64)>(
+        "SELECT (SELECT count(*) FROM record_versions WHERE schema_id = s.id),
+                (SELECT count(*) FROM record_states r JOIN table_definitions t ON t.id = r.table_definition_id
+                 WHERE t.schema_id = s.id AND t.table_name = 'products' AND r.row_id = $2)
+         FROM schemas s WHERE s.name = $1",
+    ).bind(&f.profile).bind(product).fetch_one(f.pool.pool());
+    assert_values(&read().await.unwrap(), "10.00", "10.00", "10.00");
+    assert_eq!(counts().await.unwrap(), (0, 1));
+    f.put("products", product, vec![("price", money_cell("15.00", "EUR"))]).await.unwrap();
+    assert_values(&read().await.unwrap(), "10.00", "15.00", "10.00");
+    f.put("invoices", invoice, vec![
+        ("note", text("ordinary save")), ("accepted", link_cell(product)), ("live", link_cell(product)),
+    ]).await.unwrap();
+    let before = read().await.unwrap();
+    assert_values(&before, "10.00", "15.00", "10.00");
+    assert!(!before.resolved_links["accepted"].saved.as_ref().unwrap().live);
+    assert!(before.resolved_links["live"].saved.as_ref().unwrap().live);
+    assert_eq!(counts().await.unwrap(), (0, 1));
+    f.snapshot("invoices", invoice).await.unwrap();
+    let first = read().await.unwrap();
+    assert_values(&first, "10.00", "15.00", "15.00");
+    assert_eq!(first.data["row_revision"], before.data["row_revision"]);
+    assert_eq!(counts().await.unwrap(), (1, 2));
+    let historical = f.graph("invoices", invoice, 1).await;
+    let root = &historical.members[0];
+    assert_eq!(root.row_revision, before.data["row_revision"].parse::<i64>().unwrap());
+    assert_eq!(field(root, "fixed"), money_cell("10.00", "EUR"));
+    assert_eq!(field(root, "current"), money_cell("15.00", "EUR"));
+    assert_eq!(field(root, "mixed"), money_cell("10.00", "EUR"));
+    assert_eq!(field(linked(&historical, root, "mixed", true), "price"), money_cell("10.00", "EUR"));
+    for (name, effective) in [("accepted", "10.00"), ("live", "15.00")] {
+        for baseline in [false, true] {
+            assert_eq!(field(linked(&historical, root, name, baseline), "price"), money_cell(effective, "EUR"));
+        }
+    }
+    let newer = first.resolved_links["accepted"].newer.as_ref().unwrap();
+    assert_eq!(newer.revision, f.revision("products", product).await);
+    f.refresh_link("invoices", invoice, "accepted", product, newer.revision).await;
+    assert_values(&read().await.unwrap(), "15.00", "15.00", "15.00");
+    assert_eq!(counts().await.unwrap(), (1, 2));
+    f.put("products", product, vec![("price", money_cell("20.00", "EUR"))]).await.unwrap();
+    assert_values(&read().await.unwrap(), "15.00", "20.00", "15.00");
+    assert_eq!(counts().await.unwrap(), (1, 2));
+    f.snapshot("invoices", invoice).await.unwrap();
+    assert_values(&read().await.unwrap(), "15.00", "20.00", "20.00");
+    assert_eq!(counts().await.unwrap(), (2, 3));
+    let second = f.graph("invoices", invoice, 2).await;
+    for (name, effective) in [("accepted", "15.00"), ("live", "20.00")] {
+        for baseline in [false, true] {
+            let member = linked(&second, &second.members[0], name, baseline);
+            assert_eq!(field(member, "price"), money_cell(effective, "EUR"));
+        }
+    }
+    assert_eq!(field(&second.members[0], "mixed"), money_cell("10.00", "EUR"));
+    assert_eq!(f.graph("invoices", invoice, 1).await, historical);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn batched_links_preserve_typed_values_across_targets_and_position_reads() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
@@ -1715,18 +1626,10 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     .await
     .unwrap();
 
-    let saved_version = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
+    let saved_company = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: companies.clone(), id: company.inserted_id,
+    }).await.unwrap();
+    let version = save_named(&pool, &profile, &companies, company.inserted_id, company.row_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -1741,7 +1644,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 ("registered_at".to_string(), crate::common::temporal_cell("2025-02-16T11:45:00")),
                 ("registered_on".to_string(), crate::common::temporal_cell("2025-02-16")),
             ]),
-            expected_revision: saved_version.row_revision,
+            expected_revision: company.row_revision,
         },
         &indexer_tx,
     )
@@ -1773,18 +1676,8 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     by_position.navigation = None;
     assert_eq!(by_position, by_id);
 
-    let saved_company = get_table_data_version_for_timezone(
-        &pool,
-        GetTableDataVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            version: 1,
-        },
-        "UTC",
-    )
-    .await
-    .unwrap();
+    let historical = open_named(&pool, &profile, &companies, company.inserted_id, version).await;
+    assert_eq!(field(&historical.members[0], "name"), text(&saved_company.data["name"]));
     let current_company = get_table_data(
         &pool,
         GetTableDataRequest {

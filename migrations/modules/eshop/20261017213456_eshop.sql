@@ -29,15 +29,31 @@ CREATE TABLE shop_syncs (
     row_id BIGINT,
     shop_revision BIGINT NOT NULL DEFAULT 0,
     baseline JSONB,
-    -- A local-only edit can be up to date for publishing without having
-    -- shared that revision with the shop.
     erp_revision BIGINT,
-    shared_revision BIGINT,
     UNIQUE (schema_id, resource, shop_key),
     UNIQUE (schema_id, table_id, row_id)
 );
--- A stock movement and a product update can describe the same product
--- version at different ledger positions. Keep the identity of each exchange.
+-- An exchange owns the exact submitted body, independent of the queue,
+-- current mappings and future ERP edits. Incoming changes are keyed by shop
+-- revision. A retry of an outgoing request uses the same UUID and payload.
+CREATE TABLE eshop_exchanges (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id),
+    row_id BIGINT NOT NULL,
+    resource TEXT NOT NULL,
+    request_id UUID UNIQUE,
+    shop_key TEXT,
+    shop_revision BIGINT,
+    erp_revision BIGINT NOT NULL,
+    payload JSONB NOT NULL,
+    ledger_entry_ids JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (schema_id, resource, shop_key, shop_revision)
+);
+CREATE INDEX eshop_exchange_record ON eshop_exchanges (schema_id, table_id, row_id, id);
+
+-- Movement IDs identify balances independently of any ERP record revision.
 CREATE TABLE eshop_ledger_positions (
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     table_id BIGINT NOT NULL REFERENCES table_definitions(id),
@@ -45,7 +61,6 @@ CREATE TABLE eshop_ledger_positions (
     resource TEXT NOT NULL,
     shop_key TEXT NOT NULL,
     shop_revision BIGINT NOT NULL,
-    record_version BIGINT,
     ledger_entry_ids JSONB NOT NULL,
     PRIMARY KEY (schema_id, table_id, row_id, resource, shop_key, shop_revision)
 );
@@ -75,11 +90,7 @@ CREATE TABLE eshop_outbox (
     resource TEXT NOT NULL,
     actor_id UUID,
     state TEXT NOT NULL DEFAULT 'pending',
-    request_id UUID,
-    payload JSONB,
-    erp_revision BIGINT,
-    record_version BIGINT,
-    ledger_entry_ids JSONB,
+    request_id UUID REFERENCES eshop_exchanges(request_id),
     explanation TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, table_id, row_id)

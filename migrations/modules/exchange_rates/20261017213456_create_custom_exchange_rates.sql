@@ -9,7 +9,6 @@ CREATE TABLE custom_rates (
     note TEXT,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -22,7 +22,7 @@ use common::system_column::{
     ROW_FREEZE_STATE_COLUMN, is_system_column,
 };
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
+use crate::catalog::module_tables::table_spec::RevisionPolicy;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source::{TableSource, quote};
@@ -186,7 +186,6 @@ impl RowLockRecord {
 pub enum RowMutationKind {
     Update,
     Delete,
-    SaveVersion,
 }
 
 /// A retirement change written in the same `UPDATE` as the row's freeze
@@ -811,7 +810,6 @@ pub async fn guard_row_mutation(
             continue;
         }
         let column = match mutation_kind {
-            RowMutationKind::SaveVersion => continue,
             RowMutationKind::Delete => None,
             RowMutationKind::Update => {
                 let Some(column) = changed_physical_columns.iter().find(|c| lock.locked_columns.contains(c)) else {
@@ -1139,9 +1137,7 @@ pub(crate) struct OwnerLevel {
 
 pub(crate) struct OwnerRow {
     pub id: i64,
-    pub version: i64,
     pub revision: i64,
-    pub since: jiff::Timestamp,
 }
 
 /// Resolve only declared ownership. A deleted or broken owner definition
@@ -1210,17 +1206,13 @@ async fn lock_owners(
             OwnerAccess::Reference => "KEY SHARE",
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT live.id, live.version, live.row_revision, live.freeze_state,
-                    live.retired_at IS NOT NULL AS retired, {owner} AS owner_id,
-                    COALESCE(changes.changed_at, live.created_at) AS data_since
+            "SELECT live.id, live.row_revision, live.freeze_state,
+                    live.retired_at IS NOT NULL AS retired, {owner} AS owner_id
              FROM {} live
-             LEFT JOIN table_row_data_changes changes
-               ON changes.table_definition_id = $1 AND changes.row_id = live.id
-             WHERE live.id = ANY($2) AND NOT live.deleted AND {}
+             WHERE live.id = ANY($1) AND NOT live.deleted AND {}
              ORDER BY live.id FOR {lock} OF live",
             source.physical_relation(), source.scope_predicate(),
         )))
-        .bind(table_id)
         .bind(ids.iter().copied().collect::<Vec<_>>())
         .fetch_all(&mut *tx)
         .await
@@ -1265,10 +1257,7 @@ async fn lock_owners(
             if access == OwnerAccess::Change {
                 members.push(OwnerRow {
                     id,
-                    version: row.try_get("version").map_err(crate::error::internal)?,
                     revision: row.try_get("row_revision").map_err(crate::error::internal)?,
-                    since: row.try_get::<jiff_sqlx::Timestamp, _>("data_since")
-                        .map_err(crate::error::internal)?.to_jiff(),
                 });
             }
         }
@@ -1573,7 +1562,7 @@ async fn apply_to_tree(
 ) -> Result<TreeRows, Status> {
     let mut reached = TreeRows::new();
     let reopen = action == TreeAction::Reopen;
-    if reopen && source.history() != HistoryPolicy::ManagedVersions {
+    if reopen && source.revision_policy() != RevisionPolicy::Managed {
         return Ok(reached);
     }
     let roots = if reopen {
@@ -1599,7 +1588,7 @@ async fn apply_to_tree(
         };
         match action {
             TreeAction::SuspendLookups(hold) => lookup::capture(tx, id, table, &rows, hold).await?,
-            TreeAction::Reopen => advance_pins(tx, id, table, &rows).await?,
+            TreeAction::Reopen => {}
         }
         if table.storage.is_none() {
             pending.extend(lookup::children(tx, source.schema_id, id, &rows, reopen).await?);
@@ -1607,31 +1596,6 @@ async fn apply_to_tree(
         reached.push((id, rows));
     }
     Ok(reached)
-}
-
-/// A consumer can save a protected generation without touching the live row.
-/// Advance it under the release lock before any writer can reuse its number.
-async fn advance_pins(
-    tx: &mut PgConnection,
-    table_id: i64,
-    source: &TableSource,
-    rows: &[i64],
-) -> Result<(), Status> {
-    let changed = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} live SET version = live.version + 1
-         WHERE live.id = ANY($1) AND NOT live.deleted AND live.freeze_state = 'open' AND {}
-           AND EXISTS (SELECT 1 FROM table_row_versions saved
-                       WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
-                         AND saved.version_number = live.version)
-         RETURNING live.id",
-        source.physical_relation(), source.scope_predicate(),
-    )))
-    .bind(rows)
-    .bind(table_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    crate::search::enqueue_row_revisions(tx, source, &changed).await
 }
 
 #[cfg(test)]

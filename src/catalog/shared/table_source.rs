@@ -5,7 +5,7 @@ use tonic::Status;
 
 use super::schema_qualifier::qualified_table_name;
 use crate::catalog::module_tables::table_spec::{
-    HistoryPolicy, NavigationPolicy, RowScope, StorageSpec,
+    RevisionPolicy, NavigationPolicy, RowScope, StorageSpec,
 };
 
 #[derive(Clone, Debug)]
@@ -60,13 +60,6 @@ pub(crate) fn from_metadata(
 }
 
 impl TableSource {
-    pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
-        match &self.link_paths {
-            Some(paths) => paths.snapshot_sql(snapshot),
-            None => format!("jsonb_populate_record(NULL::{}, {snapshot})", self.physical_relation()),
-        }
-    }
-
     pub fn physical_relation(&self) -> String {
         match &self.storage {
             Some(storage) => qualified_table_name(&storage.schema, &storage.relation),
@@ -147,16 +140,15 @@ impl TableSource {
         }
     }
 
-
-    pub fn history(&self) -> HistoryPolicy {
+    pub fn revision_policy(&self) -> RevisionPolicy {
         self.storage
             .as_ref()
-            .map_or(HistoryPolicy::ManagedVersions, |storage| storage.history)
+            .map_or(RevisionPolicy::Managed, |storage| storage.revision_policy)
     }
 
     pub(crate) fn has_retirement_columns(&self) -> bool {
         self.storage.as_ref().is_none_or(|storage| {
-            storage.history == HistoryPolicy::ManagedVersions
+            storage.revision_policy == RevisionPolicy::Managed
                 || storage.deletion == crate::catalog::module_tables::table_spec::DeletionPolicy::ManagedSoftDelete
         })
     }

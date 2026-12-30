@@ -49,7 +49,7 @@ pub(crate) async fn store_certificate_on(
             kind: EntryKind::File,
             title: format!("accounting-approval-schema-{}.json", input.schema_id),
             media_type: "application/json".into(),
-            content: crate::tables_data::operations::row_versioning::canonical_json_bytes(
+            content: crate::digest::canonical_json_bytes(
                 &certificate,
             ),
             search_text: String::new(),

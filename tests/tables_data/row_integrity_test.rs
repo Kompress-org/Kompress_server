@@ -1,4 +1,3 @@
-
 use common::cell_input::value_writes;
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use common::proto::kompress::table_definition::{
@@ -6,12 +5,12 @@ use common::proto::kompress::table_definition::{
 };
 use common::proto::kompress::table_script::PostTableScriptRequest;
 use common::proto::kompress::tables_data::{
-    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
-use server::tables_data::{get_table_data, post_table_data, put_table_data, save_row_version};
+use server::tables_data::{get_table_data, post_table_data, put_table_data};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -75,7 +74,8 @@ fn assert_immutable(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) 
 }
 
 #[tokio::test]
-async fn saved_row_versions_reject_update_delete_and_truncate() {
+#[serial_test::serial(db)]
+async fn named_versions_reject_update_delete_and_truncate() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     let companies = format!("companies_{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -92,38 +92,37 @@ async fn saved_row_versions_reject_update_delete_and_truncate() {
     )
     .await
     .unwrap();
-    save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
+    super::lifecycle_policy_test::save_named(
+        &pool, &profile, &companies, company.inserted_id, company.row_revision,
+    ).await.unwrap();
 
     assert_immutable(
-        sqlx::query("UPDATE table_row_versions SET snapshot = '{}' WHERE source_row_id = $1")
+        sqlx::query("UPDATE record_versions SET name = '' WHERE row_id = $1")
             .bind(company.inserted_id)
             .execute(&pool)
             .await,
     );
     assert_immutable(
-        sqlx::query("DELETE FROM table_row_versions WHERE source_row_id = $1")
+        sqlx::query("DELETE FROM record_versions WHERE row_id = $1")
             .bind(company.inserted_id)
             .execute(&pool)
             .await,
     );
     assert_immutable(
-        sqlx::query("TRUNCATE table_row_versions")
+        sqlx::query("TRUNCATE record_versions, record_version_members")
             .execute(&pool)
             .await,
     );
+    for statement in [
+        "UPDATE record_states SET content = '{}'::jsonb",
+        "DELETE FROM record_paths",
+        "DELETE FROM record_version_members",
+        "DELETE FROM record_version_evidence",
+    ] {
+        assert_immutable(sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&pool).await);
+    }
     let kept: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM table_row_versions WHERE source_row_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM record_versions WHERE row_id = $1")
             .bind(company.inserted_id)
             .fetch_one(&pool)
             .await
@@ -209,7 +208,7 @@ async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
 }
 
 #[tokio::test]
-async fn scripts_read_a_copied_link_at_its_saved_version() {
+async fn scripts_read_accepted_link_values_without_a_saved_source_version() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     let suffix = Uuid::new_v4().simple().to_string();
@@ -270,18 +269,6 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
     )
     .await
     .unwrap();
-    let archived = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -289,7 +276,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
             table_name: companies.clone(),
             id: company.inserted_id,
             data: value_writes([("name".to_string(), text("New name"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: company.row_revision,
         },
         &indexer_tx,
     )
@@ -328,4 +315,23 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
         read_document().await.unwrap().data["customer_name"],
         "Old name"
     );
+
+    // Simulate lost evidence. The editor must mark the copy unavailable and
+    // the next recalculation must fail instead of substituting "New name".
+    sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
+        .bind(table_id(&pool, &profile, &documents).await).bind(document.inserted_id)
+        .execute(&*pool).await.unwrap();
+    let row = read_document().await.unwrap();
+    assert!(row.resolved_links["customer"].saved.is_none());
+    let refused = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(), table_name: documents.clone(), id: document.inserted_id,
+            data: value_writes([("note".to_string(), text("missing copy"))]),
+            expected_revision: row.data["row_revision"].parse().unwrap(),
+        },
+        &indexer_tx,
+    ).await;
+    assert!(refused.is_err());
+    assert_eq!(read_document().await.unwrap().data["customer_name"], "Old name");
 }

@@ -549,14 +549,13 @@ pub(super) async fn save_batch(
     role: &str,
     actor: Uuid,
     draft: api::Binding,
-    affected_profiles: &[String],
 ) -> Result<i64, Status> {
     validate_batch_sources(&draft)?;
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
     write_transaction::retry(|| async {
         let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
         let id = save_batch_attempt(
-            &mut batch, profile, role, actor, &draft, affected_profiles, &preferences,
+            &mut batch, profile, role, actor, &draft, &preferences,
         ).await?;
         batch.commit().await?;
         Ok(id)
@@ -569,7 +568,6 @@ async fn save_batch_attempt(
     role: &str,
     actor: Uuid,
     draft: &api::Binding,
-    affected_profiles: &[String],
     preferences: &UserTablePreferences,
 ) -> Result<i64, Status> {
     let schema = storage::profile(batch.connection(), profile).await?;
@@ -619,7 +617,6 @@ async fn save_batch_attempt(
                 data,
                 expected_revision: model::id(&draft.revision)?,
             }, actor, &preferences.timezone, Some(&preferences.phone_country),
-            true, affected_profiles,
         ).await?;
         id
     };
@@ -653,7 +650,6 @@ async fn save_batch_attempt(
                     profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
                     id: model::id(&source.id)?, data, expected_revision: model::id(&source.revision)?,
                 }, actor, &preferences.timezone, Some(&preferences.phone_country),
-                false, &[],
             ).await?;
         }
     }

@@ -32,7 +32,7 @@ impl<'a> ValidatedRow<'a> {
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<BoundWrite<'a>, Status> {
-        BoundWrite::bind(tx, self.row, self.actor, self.owner_version.as_ref(), timezone, inherited_instants).await
+        BoundWrite::bind(tx, self.row, self.actor, timezone, inherited_instants).await
     }
 }
 
@@ -44,7 +44,7 @@ impl<'a> EvaluatedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         actor: Option<Uuid>,
     ) -> Result<BoundWrite<'a>, Status> {
-        let mut bound = BoundWrite::bind(tx, self.row, actor, None, "UTC", None).await?;
+        let mut bound = BoundWrite::bind(tx, self.row, actor, "UTC", None).await?;
         // A refresh reports to the editor but does not transfer ownership of overrides.
         bound.actor = None;
         Ok(bound)
@@ -56,7 +56,6 @@ impl<'a> BoundWrite<'a> {
         tx: &mut Transaction<'_, Postgres>,
         row: RowWrite<'a>,
         actor: Option<Uuid>,
-        owner_version: Option<&link_positions::OwnerVersion>,
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<Self, Status> {
@@ -108,12 +107,7 @@ impl<'a> BoundWrite<'a> {
         }
         for (key, version) in &row.links.versions {
             params.add(*version).map_err(internal)?;
-            let value = link_positions::version_parameter(
-                owner_version,
-                key,
-                *version,
-                assignments.len() + 1,
-            );
+            let value = format!("${}", assignments.len() + 1);
             assignments.push((key.clone(), value));
         }
         if let Some(stored) = row.existing {
@@ -442,7 +436,7 @@ impl PendingFinish {
 }
 
 /// The result to publish once the owning transaction commits. Batch,
-/// preview and restore callers retain ownership of their outer transaction.
+/// preview callers retain ownership of their outer transaction.
 pub(in crate::tables_data::operations) struct CommittedRow {
     pub id: i64,
     pub revision: i64,
@@ -854,7 +848,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_only_changes_protect_the_row_and_its_history_once() {
+    fn mode_only_changes_protect_the_row_once() {
         let previous = HashSet::from(["old".to_owned(), "retained".to_owned()]);
         let overrides = [
             ("old".to_owned(), None),

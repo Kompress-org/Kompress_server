@@ -1,5 +1,5 @@
 //! Suspended LOOKUPs belong to the referencing record. The original link
-//! versions remain available to COPIED projections on the very same link.
+//! baselines remain available to COPIED projections on the very same link.
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::table_definition::LinkMode;
@@ -272,8 +272,7 @@ pub(crate) async fn live_lookup_values(
     read_rows(tx, table_id, &source, row_ids, outputs, &[], false).await
 }
 
-/// Batch per table, then per linked column, never per row. Filtering held
-/// rows before resolving targets preserves the first capture across re-locks.
+/// Filtering held rows before resolving targets preserves the first capture across re-locks.
 async fn read_rows(
     tx: &mut PgConnection,
     table_id: i64,
@@ -322,27 +321,21 @@ async fn read_rows(
             }
         }
         fields["$labels"] = json!({});
-        fields["$links"] = json!({});
-        fields["$pins"] = json!([]);
         values.insert(id, fields);
     }
     for (target, references) in targets {
-        let ids = references.iter().map(|(_, _, id)| *id).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-        let mut versions = BTreeMap::new();
         if capture {
-            let target_source = table_source::load(&mut *tx, target).await?;
-            // Register the version actually visible at lock time, which
-            // can differ from the original COPIED-through-LOOKUP pin.
-            let pinned: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT id, version FROM {} src WHERE id = ANY($1) AND NOT deleted ORDER BY id FOR SHARE OF src",
-                target_source.read_sql(),
-            )))
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal)?;
-            versions.extend(pinned);
+            for (row, index, id) in references {
+                let position = crate::tables_data::operations::link_positions::latest(tx, table_id, row, target, id)
+                    .await?.ok_or_else(|| crate::error::data_loss("Missing held LOOKUP target"))?;
+                let fields = values.get_mut(&row).expect("selected lookup owner");
+                let key = links[index].version.as_str();
+                fields["$labels"][key] = json!(position.label.as_deref().unwrap_or_default());
+                fields["$link_positions"][key] = crate::tables_data::operations::link_positions::anchor(tx, &position).await?;
+            }
+            continue;
         }
+        let ids = references.iter().map(|(_, _, id)| *id).collect::<BTreeSet<_>>();
         let requested = ids.into_iter().map(|id| (id, 0)).collect::<Vec<_>>();
         let labels = link_paths::label_rows(
             tx, target, &requested, None, link_paths::MAX_DEPTH - 1, InstantText::Canonical,
@@ -351,13 +344,6 @@ async fn read_rows(
             let fields = values.get_mut(&row).expect("selected lookup owner");
             let key = links[index].version.as_str();
             fields["$labels"][key] = json!(labels.get(&(id, 0)).cloned().unwrap_or_default());
-            if let Some(version) = versions.get(&id) {
-                fields["$links"][key] = json!(version);
-                fields["$pins"].as_array_mut().expect("lookup pins").push(json!({"table": target, "id": id, "version": version}));
-                crate::tables_data::operations::link_positions::suspend(
-                    tx, table_id, row, key, target, id, *version, fields,
-                ).await?;
-            }
         }
     }
     Ok(values)

@@ -8,7 +8,7 @@ use common::alias::canonical_table_name;
 use common::proto::kompress::search::SearchRequest;
 use search::{
     Candidate, CandidateKey, CandidateValidator, IndexCache, IndexQuery, PageError, ProfileIndex,
-    QueryRun, SearchError, ValidCandidate, VersionScope, relevance_group,
+    QueryRun, SearchError, relevance_group,
 };
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use tonic::Status;
@@ -33,11 +33,8 @@ const DEFAULT_LIST_LIMIT: usize = 5;
 pub struct FoundRow {
     pub table_name: String,
     pub id: i64,
-    /// The row version that matched: the current one, or a saved one.
-    pub version: i64,
     pub score: f32,
     pub position: Option<u64>,
-    pub is_saved_version: bool,
 }
 
 pub struct SearcherService {
@@ -96,11 +93,6 @@ impl SearcherService {
         normalized.table_name = table.as_ref().map(|table| table.name.clone());
 
         if !normalized.has_input() {
-            if normalized.version_scope != VersionScope::Current {
-                return Err(Status::invalid_argument(
-                    "searches for saved versions require text or a column constraint",
-                ));
-            }
             let Some(table) = &table else {
                 return Err(Status::invalid_argument(
                     "table_name is required when query is empty",
@@ -135,7 +127,6 @@ impl SearcherService {
                 free_query: &normalized.free_query,
                 constraints: &resolved_must,
                 table_name: normalized.table_name.as_deref(),
-                version_scope: normalized.version_scope,
                 allowed_ids: allowed_ids.as_ref(),
             }, tables)
             .map_err(index_status)?;
@@ -221,20 +212,15 @@ impl SearcherService {
                 free_query: &normalized.free_query,
                 constraints: &constraints,
                 table_name: Some(&table.name),
-                version_scope: normalized.version_scope,
                 allowed_ids: allowed_ids.as_ref(),
             })
             .and_then(|run| run.ranked_candidates())
             .map_err(index_status)?;
-        let (current_rows, saved_versions) = split_candidates(candidates);
-        count_validated_candidates(
-            &self.pool,
-            &normalized.profile_name,
-            &table,
-            &current_rows,
-            &saved_versions,
-        )
-        .await
+        let mut rows = candidates.into_iter()
+            .map(|row| (row.row_id, row.row_revision)).collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows.dedup();
+        count_validated_candidates(&self.pool, &table, &rows).await
     }
 
     fn profile_index(&self, profile_name: &str) -> Result<Arc<ProfileIndex>, Status> {
@@ -266,28 +252,6 @@ fn intersect_allowed_ids(allowed: &mut Option<HashSet<i64>>, next: HashSet<i64>)
     }
 }
 
-/// Current rows as `(id, row_revision)` and saved versions as
-/// `(table_definition_id, row_id, version)`, each sorted and without repeats.
-fn split_candidates(
-    candidates: impl IntoIterator<Item = Candidate>,
-) -> (Vec<(i64, i64)>, Vec<(i64, i64, i64)>) {
-    let mut current_rows = Vec::new();
-    let mut saved_versions = Vec::new();
-    for candidate in candidates {
-        match candidate.saved_version {
-            Some(saved) => {
-                saved_versions.push((saved.table_definition_id, candidate.row_id, saved.version))
-            }
-            None => current_rows.push((candidate.row_id, candidate.row_revision)),
-        }
-    }
-    current_rows.sort_unstable();
-    current_rows.dedup();
-    saved_versions.sort_unstable();
-    saved_versions.dedup();
-    (current_rows, saved_versions)
-}
-
 async fn related_allowed_ids(
     pool: &PgPool,
     profile: &ProfileIndex,
@@ -312,13 +276,12 @@ async fn related_allowed_ids(
             .search(IndexQuery {
                 free_query: &constraint.query,
                 table_name: Some(&child.name),
-                version_scope: VersionScope::Current,
                 ..IndexQuery::default()
             })
             .and_then(|run| run.ranked_candidates())
             .map_err(index_status)?;
-        let (current_rows, _) = split_candidates(candidates);
-        let (ids, revisions): (Vec<i64>, Vec<i64>) = current_rows.into_iter().unzip();
+        let (ids, revisions): (Vec<i64>, Vec<i64>) = candidates.into_iter()
+            .map(|row| (row.row_id, row.row_revision)).unzip();
         let rows = child.rows_with(pool, &column).await?;
         let column = quote_identifier(&column);
         let ids = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
@@ -339,10 +302,8 @@ async fn related_allowed_ids(
 
 async fn count_validated_candidates(
     pool: &PgPool,
-    profile_name: &str,
     table: &SearchedTable,
     current_rows: &[(i64, i64)],
-    saved_versions: &[(i64, i64, i64)],
 ) -> Result<u64, Status> {
     let current_count = if current_rows.is_empty() {
         0
@@ -364,39 +325,7 @@ async fn count_validated_candidates(
             Status::internal(format!("Current search count validation failed: {error}"))
         })?
     };
-    let saved_version_count = if saved_versions.is_empty() {
-        0
-    } else {
-        let definition_ids = saved_versions.iter().map(|item| item.0).collect::<Vec<_>>();
-        let row_ids = saved_versions.iter().map(|item| item.1).collect::<Vec<_>>();
-        let versions = saved_versions.iter().map(|item| item.2).collect::<Vec<_>>();
-        sqlx::query_scalar::<_, i64>(
-            r#"SELECT COUNT(*)
-               FROM UNNEST($1::BIGINT[], $2::BIGINT[], $3::BIGINT[])
-                    AS requested(table_definition_id, source_row_id, version_number)
-               JOIN table_row_versions version
-                 ON version.table_definition_id = requested.table_definition_id
-                AND version.source_row_id = requested.source_row_id
-                AND version.version_number = requested.version_number
-               JOIN active_table_definitions definition ON definition.id = version.table_definition_id
-               JOIN schemas owner ON owner.id = definition.schema_id
-               WHERE definition.table_name = $4
-                 AND (owner.name = $5 OR definition.is_global = TRUE)"#,
-        )
-        .bind(&definition_ids)
-        .bind(&row_ids)
-        .bind(&versions)
-        .bind(&table.name)
-        .bind(profile_name)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            Status::internal(format!(
-                "Saved-version search count validation failed: {error}"
-            ))
-        })?
-    };
-    u64::try_from(current_count.saturating_add(saved_version_count))
+    u64::try_from(current_count)
         .map_err(|_| Status::internal("Search count was negative"))
 }
 
@@ -431,7 +360,7 @@ async fn fetch_ordered_rows(
             SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
             FROM {} t WHERE deleted = FALSE\
         ) \
-        SELECT id, version, picker_position \
+        SELECT id, picker_position \
         FROM positioned ORDER BY {} LIMIT $1 OFFSET $2",
         rows,
         order_clause(&resolved_order, direction),
@@ -449,19 +378,14 @@ async fn fetch_ordered_rows(
             let id: i64 = row
                 .try_get("id")
                 .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?;
-            let version: i64 = row.try_get("version").map_err(|error| {
-                Status::internal(format!("Search version read failed: {}", error))
-            })?;
             let position: i64 = row.try_get("picker_position").map_err(|error| {
                 Status::internal(format!("Search position read failed: {}", error))
             })?;
             Ok(FoundRow {
                 table_name: table.name.clone(),
                 id,
-                version,
                 score: 0.0,
                 position: u64::try_from(position).ok(),
-                is_saved_version: false,
             })
         })
         .collect()
@@ -478,10 +402,10 @@ struct DatabaseCandidates<'a> {
 impl CandidateValidator for DatabaseCandidates<'_> {
     type Error = Status;
 
-    async fn valid_versions(
+    async fn valid_keys(
         &self,
         candidates: &[Candidate],
-    ) -> Result<HashMap<CandidateKey, i64>, Status> {
+    ) -> Result<HashSet<CandidateKey>, Status> {
         validate_search_candidates(self.pool, self.profile_name, self.table, candidates).await
     }
 }
@@ -491,27 +415,13 @@ async fn validate_search_candidates(
     profile_name: &str,
     table: Option<&SearchedTable>,
     candidates: &[Candidate],
-) -> Result<HashMap<CandidateKey, i64>, Status> {
-    let mut valid = HashMap::with_capacity(candidates.len());
+) -> Result<HashSet<CandidateKey>, Status> {
+    let mut valid = HashSet::with_capacity(candidates.len());
     let mut current_by_table: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
-    let mut saved_versions_by_table: HashMap<&str, Vec<(i64, i64, i64)>> = HashMap::new();
 
     for candidate in candidates {
-        if let Some(saved_version) = candidate.saved_version {
-            saved_versions_by_table
-                .entry(&candidate.table_name)
-                .or_default()
-                .push((
-                    saved_version.table_definition_id,
-                    candidate.row_id,
-                    saved_version.version,
-                ));
-        } else {
-            current_by_table
-                .entry(&candidate.table_name)
-                .or_default()
-                .push((candidate.row_id, candidate.row_revision));
-        }
+        current_by_table.entry(&candidate.table_name).or_default()
+            .push((candidate.row_id, candidate.row_revision));
     }
 
     let tables = if table.is_some() || current_by_table.is_empty() {
@@ -528,7 +438,7 @@ async fn validate_search_candidates(
         let ids = rows.iter().map(|item| item.0).collect::<Vec<_>>();
         let revisions = rows.iter().map(|item| item.1).collect::<Vec<_>>();
         let sql = format!(
-            "SELECT current_row.id, current_row.row_revision, current_row.version \
+            "SELECT current_row.id, current_row.row_revision \
              FROM UNNEST($1::BIGINT[], $2::BIGINT[]) \
                  AS candidate(id, row_revision) \
              JOIN {} current_row \
@@ -537,7 +447,7 @@ async fn validate_search_candidates(
              WHERE current_row.deleted = FALSE",
             table.rows,
         );
-        let valid_rows = sqlx::query_as::<_, (i64, i64, i64)>(AssertSqlSafe(sql))
+        let valid_rows = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(sql))
             .bind(&ids)
             .bind(&revisions)
             .fetch_all(pool)
@@ -547,66 +457,8 @@ async fn validate_search_candidates(
                     "Current search candidate validation failed: {error}"
                 ))
             })?;
-        for (row_id, row_revision, version) in valid_rows {
-            valid.insert(
-                CandidateKey::Current {
-                    table_name: table_name.to_string(),
-                    row_id,
-                    row_revision,
-                },
-                version,
-            );
-        }
-    }
-
-    for (table_name, saved_versions) in saved_versions_by_table {
-        let definition_ids = saved_versions.iter().map(|item| item.0).collect::<Vec<_>>();
-        let row_ids = saved_versions.iter().map(|item| item.1).collect::<Vec<_>>();
-        let versions = saved_versions.iter().map(|item| item.2).collect::<Vec<_>>();
-        let rows = sqlx::query(
-            r#"SELECT version.table_definition_id, version.source_row_id,
-                      version.version_number
-               FROM UNNEST($1::BIGINT[], $2::BIGINT[], $3::BIGINT[])
-                    AS requested(table_definition_id, source_row_id, version_number)
-               JOIN table_row_versions version
-                 ON version.table_definition_id = requested.table_definition_id
-                AND version.source_row_id = requested.source_row_id
-                AND version.version_number = requested.version_number
-               JOIN active_table_definitions definition ON definition.id = version.table_definition_id
-               JOIN schemas owner ON owner.id = definition.schema_id
-               WHERE definition.table_name = $4
-                 AND (owner.name = $5 OR definition.is_global = TRUE)"#,
-        )
-        .bind(&definition_ids)
-        .bind(&row_ids)
-        .bind(&versions)
-        .bind(table_name)
-        .bind(profile_name)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| {
-            Status::internal(format!(
-                "Saved-version search candidate validation failed: {error}"
-            ))
-        })?;
-        for row in rows {
-            let definition_id: i64 = row.try_get("table_definition_id").map_err(|error| {
-                Status::internal(format!("Saved-version table id read failed: {error}"))
-            })?;
-            let row_id: i64 = row.try_get("source_row_id").map_err(|error| {
-                Status::internal(format!("Saved-version row id read failed: {error}"))
-            })?;
-            let version: i64 = row.try_get("version_number").map_err(|error| {
-                Status::internal(format!("Saved version number read failed: {error}"))
-            })?;
-            valid.insert(
-                CandidateKey::SavedVersion {
-                    table_definition_id: definition_id,
-                    row_id,
-                    version,
-                },
-                version,
-            );
+        for (row_id, row_revision) in valid_rows {
+            valid.insert(CandidateKey { table_name: table_name.to_string(), row_id, row_revision });
         }
     }
 
@@ -647,13 +499,11 @@ async fn run_search(
         })?;
     Ok(page
         .into_iter()
-        .map(|ValidCandidate { candidate, version }| FoundRow {
+        .map(|candidate| FoundRow {
             table_name: candidate.table_name,
             id: candidate.row_id,
-            version,
             score: candidate.score,
             position: None,
-            is_saved_version: candidate.saved_version.is_some(),
         })
         .collect())
 }
@@ -673,7 +523,7 @@ async fn fetch_ordered_candidate_rows(
             SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
             FROM {} t WHERE deleted = FALSE\
         ) \
-        SELECT positioned.id, positioned.version, \
+        SELECT positioned.id, \
             picker_position, candidate_score \
         FROM positioned \
         JOIN UNNEST($1::BIGINT[], $2::BIGINT[], $3::REAL[], $4::INTEGER[]) \
@@ -721,9 +571,6 @@ async fn fetch_ordered_candidate_rows(
             let id: i64 = row
                 .try_get("id")
                 .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?;
-            let version: i64 = row.try_get("version").map_err(|error| {
-                Status::internal(format!("Search version read failed: {}", error))
-            })?;
             let position: i64 = row.try_get("picker_position").map_err(|error| {
                 Status::internal(format!("Search position read failed: {}", error))
             })?;
@@ -733,10 +580,8 @@ async fn fetch_ordered_candidate_rows(
             Ok(FoundRow {
                 table_name: table.name.clone(),
                 id,
-                version,
                 score,
                 position: u64::try_from(position).ok(),
-                is_saved_version: false,
             })
         })
         .collect()
@@ -745,7 +590,6 @@ async fn fetch_ordered_candidate_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use search::SavedVersion;
 
     #[test]
     fn related_constraints_intersect_independent_row_sets() {
@@ -757,31 +601,6 @@ mod tests {
         assert_eq!(allowed, Some(HashSet::new()));
         intersect_allowed_ids(&mut allowed, HashSet::from([2]));
         assert_eq!(allowed, Some(HashSet::new()));
-    }
-
-    #[test]
-    fn counted_candidates_split_by_kind_without_repeats() {
-        let candidate = |row_id, row_revision, saved_version| Candidate {
-            score: 1.0,
-            table_name: "invoices".to_string(),
-            row_id,
-            row_revision,
-            saved_version,
-        };
-        let saved = Some(SavedVersion {
-            table_definition_id: 7,
-            version: 2,
-        });
-        let (current, saved_versions) = split_candidates([
-            candidate(2, 5, None),
-            candidate(1, 3, None),
-            candidate(2, 5, None),
-            candidate(1, 3, saved),
-            candidate(1, 3, saved),
-        ]);
-
-        assert_eq!(current, vec![(1, 3), (2, 5)]);
-        assert_eq!(saved_versions, vec![(7, 1, 2)]);
     }
 
     #[test]

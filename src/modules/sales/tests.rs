@@ -439,24 +439,21 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         data: common::cell_input::value_writes([("Approval".into(), text(state))]),
     };
     assert!(
-        crate::tables_data::put_table_data_confirmed_for_timezone(
+        crate::tables_data::put_table_data_for_timezone(
             &pool,
             change("accepted", inserted.row_revision),
             &sender,
             "UTC",
-            None,
-            vec!["sales_rules".into()]
-        )
+            None)
         .await
         .is_err()
     );
-    let sent = crate::tables_data::put_table_data_confirmed_for_timezone(
+    let sent = crate::tables_data::put_table_data_for_timezone(
         &pool,
         change("sent", inserted.row_revision),
         &sender,
         "UTC",
         None,
-        vec!["sales_rules".into()],
     )
     .await
     .unwrap();
@@ -472,34 +469,15 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             .await
             .is_err()
     );
-    let accepted = crate::tables_data::put_table_data_confirmed_for_timezone(
+    let accepted = crate::tables_data::put_table_data_for_timezone(
         &pool,
         change("accepted", sent.row_revision),
         &sender,
         "UTC",
         None,
-        vec!["sales_rules".into()],
     )
     .await
     .unwrap();
-    // Saving a version rewrites the row, which the accepted quote's freeze forbids.
-    let snapshot = crate::tables_data::save_row_version(
-        &pool,
-        common::proto::kompress::tables_data::SaveRowVersionRequest {
-            profile_name: "sales_rules".into(),
-            table_name: "quotes".into(),
-            id: inserted.inserted_id,
-            expected_revision: accepted.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(snapshot.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(
-        snapshot.message(),
-        "The row is frozen by sales:document_state and cannot be changed: sales_document_final"
-    );
     let edit_binding = |data: HashMap<String, Value>, revision| PutTableDataRequest {
         profile_name: "sales_rules".into(),
         table_name: "sales_rules".into(),
@@ -508,7 +486,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         data: common::cell_input::value_writes(data),
     };
     assert_eq!(
-        crate::tables_data::put_table_data_confirmed_for_timezone(
+        crate::tables_data::put_table_data_for_timezone(
             &pool,
             edit_binding(
                 HashMap::from([("Workflow".into(), text("order"))]),
@@ -516,15 +494,13 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             ),
             &sender,
             "UTC",
-            None,
-            vec!["sales_rules".into()]
-        )
+            None)
         .await
         .unwrap_err()
         .code(),
         tonic::Code::FailedPrecondition
     );
-    let renamed = crate::tables_data::put_table_data_confirmed_for_timezone(
+    let renamed = crate::tables_data::put_table_data_for_timezone(
         &pool,
         edit_binding(
             HashMap::from([("Name".into(), text("Customer offers"))]),
@@ -533,7 +509,6 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         &sender,
         "UTC",
         None,
-        vec!["sales_rules".into()],
     )
     .await
     .unwrap();
@@ -627,14 +602,12 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     }
     tx.rollback().await.unwrap();
     assert!(
-        crate::tables_data::put_table_data_confirmed_for_timezone(
+        crate::tables_data::put_table_data_for_timezone(
             &pool,
             change("draft", accepted.row_revision),
             &sender,
             "UTC",
-            None,
-            vec!["sales_rules".into()]
-        )
+            None)
         .await
         .is_err()
     );
@@ -646,14 +619,12 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         data: common::cell_input::value_writes([("Price agreed".into(), text("200"))]),
     };
     assert!(
-        crate::tables_data::put_table_data_confirmed_for_timezone(
+        crate::tables_data::put_table_data_for_timezone(
             &pool,
             edit_header.clone(),
             &sender,
             "UTC",
-            None,
-            vec!["sales_rules".into()]
-        )
+            None)
         .await
         .is_err()
     );
@@ -694,7 +665,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .await
     .unwrap();
     tx.rollback().await.unwrap();
-    crate::tables_data::put_table_data_confirmed_for_timezone(
+    crate::tables_data::put_table_data_for_timezone(
         &pool,
         PutTableDataRequest {
             expected_revision: released,
@@ -703,7 +674,6 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         &sender,
         "UTC",
         None,
-        vec!["sales_rules".into()],
     )
     .await
     .unwrap();

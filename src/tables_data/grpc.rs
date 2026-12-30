@@ -22,23 +22,23 @@ use crate::tables_data::audit_events::{
 use crate::tables_data::operations::get_last_table_data::{
     get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
 };
-use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
+use crate::tables_data::operations::get_table_data::load_table_data_with_resolved;
 use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
 use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
-use crate::tables_data::operations::{owned_history, row_versioning};
+use crate::tables_data::operations::record_versions;
 use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_for_actor_timezone,
-    table_update_impact,
 };
 use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row};
 use common::proto::kompress::common::CountResponse;
+use common::proto::kompress::tables_data as wire;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
 use common::proto::kompress::tables_data::{
     DataMenuState, GetDataMenuRequest, PutDataMenuRequest, RecordChange, WatchRecordChangesRequest,
     AbortTableDataImportRequest, AbortTableDataImportResponse, BeginTableDataImportRequest,
-    BeginTableDataImportResponse, SaveRowVersionRequest, SaveRowVersionResponse,
+    BeginTableDataImportResponse,
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
@@ -49,10 +49,10 @@ use common::proto::kompress::tables_data::{
     CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
-    GetTableDataVersionRequest, PostTableDataRequest,
+    GetRecordVersionRequest, PostTableDataRequest,
     PostTableDataResponse, PutTableDataConfirmedRequest,
     PutTableDataRequest, PutTableDataResponse, StageTableDataImportRequest,
-    StageTableDataImportResponse, TableUpdateImpactRequest, TableUpdateImpactResponse,
+    StageTableDataImportResponse,
 };
 use jiff::{SignedDuration, Timestamp};
 use std::collections::HashSet;
@@ -92,13 +92,12 @@ pub(crate) async fn read_authorized_table_data(
     )
     .await?;
     let request = request.into_inner();
-    let response = load_table_data_version_with_resolved(
+    let response = load_table_data_with_resolved(
         db_pool,
         &read_plans,
         request.profile_name,
         resolved,
         request.id,
-        0,
         &preferences.timezone,
         Some(&readable_link_targets),
     )
@@ -174,28 +173,6 @@ impl TablesDataService {
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let response = crate::tables_data::operations::record_duplicate::duplicate(
             &self.db_pool, request.into_inner(), actor, &role, &preferences, &self.indexer_tx, operation,
-        ).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn restore_version(
-        &self,
-        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
-        apply: bool,
-    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
-        let args = request.get_ref();
-        let _plans = crate::catalog::shared::read_plan_cache::read_before_save(&self.db_pool).await;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let table = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool, &role, &args.profile_name, &args.table_name,
-        ).await?;
-        let actor = authorize_table_action(
-            &self.db_pool, &request, &args.profile_name, &args.table_name, action::UPDATE,
-        ).await?;
-        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let response = crate::tables_data::operations::row_restore::run(
-            &self.db_pool, request.into_inner(), table.table_definition_id, actor, &role,
-            &preferences.phone_country, &self.indexer_tx, apply,
         ).await?;
         Ok(Response::new(response))
     }
@@ -280,23 +257,26 @@ async fn readable_link_targets(
     role: &str,
     source_table_id: i64,
 ) -> Result<HashSet<i64>, Status> {
-    let targets = sqlx::query_scalar!(
-        r#"SELECT DISTINCT target.id AS "target_table_id!"
-           FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
-        source_table_id,
+    let targets = sqlx::query_scalar::<_, i64>(
+        "WITH RECURSIVE owned(id) AS (
+             SELECT $1::bigint WHERE EXISTS (SELECT 1 FROM record_version_hooks WHERE table_id = $1 AND (manual OR cardinality(buttons) > 0))
+             UNION
+             SELECT l.source_table_id FROM owned o JOIN table_definition_links l ON l.linked_table_id = o.id
+             JOIN active_table_definitions d ON d.id = l.source_table_id
+             JOIN table_definition_columns c ON c.id = l.column_id
+             WHERE d.lifecycle_policy ->> 'owner_link_column' = c.physical_name
+         ), targets(id) AS (
+             (SELECT $1::bigint UNION SELECT id FROM owned)
+             UNION
+             SELECT l.linked_table_id FROM targets t JOIN table_definition_links l ON l.source_table_id = t.id
+         )
+         SELECT t.id FROM targets t JOIN active_table_definitions d ON d.id = t.id",
     )
+    .bind(source_table_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
-    let mut readable = HashSet::new();
-    for target_table_id in targets {
-        if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
-            readable.insert(target_table_id);
-        }
-    }
-    Ok(readable)
+    .map_err(crate::error::database)?;
+    rbac::guard::readable_table_definitions(db_pool, role, &targets).await
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -651,8 +631,7 @@ impl TablesData for TablesDataService {
         let (_, preview) = super::operations::owner_move::run(
             &self.db_pool, &self.indexer_tx,
             input.update.ok_or_else(super::operations::owner_move::stale)?, actor,
-            &preferences.timezone, Some(&preferences.phone_country), true,
-            &input.expected_affected_profiles, None,
+            &preferences.timezone, Some(&preferences.phone_country), None,
             input.owner_move.ok_or_else(super::operations::owner_move::stale)?, false,
         ).await?;
         Ok(Response::new(preview))
@@ -686,54 +665,13 @@ impl TablesData for TablesDataService {
         let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = super::operations::put_table_data::put_table_data_attempt(
             &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
-            Some(&preferences.phone_country), true, &request.expected_affected_profiles,
+            Some(&preferences.phone_country),
             None, Some(actor_id),
             request.owner_move,
         )
         .await?;
         ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
-    }
-
-    async fn get_table_update_impact(
-        &self,
-        request: Request<TableUpdateImpactRequest>,
-    ) -> Result<Response<TableUpdateImpactResponse>, Status> {
-        authorize_table_action(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-            action::UPDATE,
-        )
-        .await?;
-        Ok(Response::new(
-            table_update_impact(&self.db_pool, request.into_inner()).await?,
-        ))
-    }
-
-    async fn save_row_version(
-        &self,
-        request: Request<SaveRowVersionRequest>,
-    ) -> Result<Response<SaveRowVersionResponse>, Status> {
-        let actor_id = authorize_table_action(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-            action::UPDATE,
-        )
-        .await?;
-        let saved =
-            row_versioning::save_row_version(&self.db_pool, request.into_inner(), actor_id).await?;
-        Ok(Response::new(SaveRowVersionResponse {
-            success: true,
-            saved_version: saved.saved_version,
-            saved_at: saved.saved_at.to_string(),
-            affected_profiles: saved.affected_profiles,
-            current_version: saved.current_version,
-            row_revision: saved.row_revision,
-        }))
     }
 
     async fn get_record_status(
@@ -927,15 +865,6 @@ impl TablesData for TablesDataService {
         }))
     }
 
-    async fn get_ledger_position(
-        &self,
-        request: Request<common::proto::kompress::tables_data::LedgerPositionRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::LedgerPosition>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let args = request.into_inner();
-        super::ledger_position::get_ledger_position(&self.db_pool, &role, args).await.map(Response::new)
-    }
-
     async fn list_schema_audit_events(
         &self,
         request: Request<ListSchemaAuditEventsRequest>,
@@ -1009,20 +938,64 @@ impl TablesData for TablesDataService {
         read_authorized_table_data(&self.db_pool, request).await
     }
 
-    async fn get_row_history(
+    async fn list_record_versions(
         &self,
-        request: Request<GetTableDataVersionRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::RowHistoryResponse>, Status> {
+        request: Request<GetTableDataRequest>,
+    ) -> Result<Response<wire::RecordVersionList>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let table = rbac::guard::authorize_table_read_for_role(
             &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
         ).await?;
-        let readable = readable_link_targets(&self.db_pool, &role, table.table_definition_id).await?;
-        let history = crate::tables_data::operations::row_history::get(
-            &self.db_pool, request.into_inner(), table.table_definition_id, &readable,
+        record_versions::list(&self.db_pool, &role, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn get_record_version(
+        &self,
+        request: Request<GetRecordVersionRequest>,
+    ) -> Result<Response<wire::RecordVersionGraph>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
         ).await?;
-        Ok(Response::new(history))
+        record_versions::open(&self.db_pool, &role, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn create_record_version(
+        &self,
+        request: Request<wire::CreateRecordVersionRequest>,
+    ) -> Result<Response<wire::RecordVersionInfo>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.get_ref();
+        let actor = authorize_table_action(
+            &self.db_pool, &request, &input.profile_name, &input.table_name, action::UPDATE,
+        ).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        record_versions::manual(&self.db_pool, actor, &role, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn get_version_hook(
+        &self,
+        request: Request<GetTableDataRequest>,
+    ) -> Result<Response<wire::VersionHook>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        let input = request.into_inner();
+        record_versions::configure(&self.db_pool, wire::VersionHook {
+            profile_name: input.profile_name, table_name: input.table_name, ..Default::default()
+        }, false).await.map(Response::new)
+    }
+
+    async fn set_version_hook(
+        &self,
+        request: Request<wire::VersionHook>,
+    ) -> Result<Response<wire::VersionHook>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        record_versions::configure(&self.db_pool, request.into_inner(), true)
+            .await.map(Response::new)
     }
 
     async fn preview_copied_fields(
@@ -1037,60 +1010,6 @@ impl TablesData for TablesDataService {
         request: Request<CopiedFieldsRequest>,
     ) -> Result<Response<CopiedFieldsResponse>, Status> {
         self.run_copied_fields(request, true).await
-    }
-
-    async fn preview_row_restore(
-        &self,
-        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
-        self.restore_version(request, false).await
-    }
-
-    async fn restore_row_version(
-        &self,
-        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
-        self.restore_version(request, true).await
-    }
-
-    async fn get_table_data_version(
-        &self,
-        request: Request<GetTableDataVersionRequest>,
-    ) -> Result<Response<GetTableDataResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        let resolved = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
-        let readable_link_targets =
-            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
-        let preferences =
-            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
-        let request = request.into_inner();
-        let mut response = load_table_data_version_with_resolved(
-            &self.db_pool,
-            &read_plans,
-            request.profile_name,
-            resolved.clone(),
-            request.id,
-            request.version,
-            &preferences.timezone,
-            Some(&readable_link_targets),
-        )
-        .await?;
-        response.owned_children = owned_history::read(
-            &self.db_pool, &resolved, request.id, request.version, owned_history::ReadAccess::Role(&role),
-        ).await?;
-        Ok(Response::new(response))
     }
 
     async fn resolve_row_currency(

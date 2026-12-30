@@ -365,7 +365,7 @@ async fn attempt(
     let created = connect_tables::create(&mut batch, person, asked.year, &rows, refusals).await?;
     if matches!(created, Created::Records(_)) {
         storage::announce_received(batch.connection(), asked.schema).await?;
-        batch.commit().await?;
+        batch.commit_in_profile(asked.year).await?;
     }
     Ok(created)
 }

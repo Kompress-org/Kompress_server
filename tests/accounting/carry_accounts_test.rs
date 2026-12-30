@@ -179,7 +179,7 @@ impl Fixture {
         .await
         .unwrap();
         let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-        server::tables_data::put_table_data_confirmed_for_actor_timezone(
+        server::tables_data::put_table_data_for_actor_timezone(
             &self.db,
             PutTableDataRequest {
                 profile_name: self.new.clone(),
@@ -195,7 +195,6 @@ impl Fixture {
             &indexer,
             "Europe/Bratislava",
             Some("SK"),
-            vec![self.new.clone()],
         )
         .await
         .map(|_| ())

@@ -28,6 +28,7 @@ pub(super) async fn input(
     connection: &mut PgConnection,
     binding: &Binding,
     row: &PhysicalRow<String>,
+    selections: &[(String, Option<i64>)],
 ) -> Result<InputState, Status> {
     let item = row
         .get(binding.item.handle.physical())
@@ -37,7 +38,7 @@ pub(super) async fn input(
         .get(binding.quantity.handle.physical())
         .map(String::as_str)
         .unwrap_or_default();
-    let date = binding.date.value(&mut *connection, row).await?;
+    let date = binding.date.value(&mut *connection, row, selections).await?;
     let mut missing = Vec::new();
     for (value, id) in [
         (item, binding.item.id),
@@ -56,7 +57,7 @@ pub(super) async fn input(
     let customer = match &binding.customer {
         None => None,
         Some(path) => {
-            let value = path.value(&mut *connection, row).await?;
+            let value = path.value(&mut *connection, row, selections).await?;
             if value.is_empty() {
                 None
             } else {

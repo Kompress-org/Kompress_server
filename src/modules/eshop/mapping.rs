@@ -293,7 +293,7 @@ impl Mapping {
             expected_revision: revision,
             data: self.incoming(db, data).await?,
         };
-        Ok(put_confirming(db, request, actor, indexer, options)
+        Ok(put_exchange(db, request, actor, indexer, options)
             .await?
             .row_revision)
     }
@@ -487,11 +487,8 @@ pub(super) async fn check(
     Ok((source.relation, columns))
 }
 
-/// Write a row as the exchange: the server fills script-computed columns, and
-/// a new version of a row other records link to is confirmed. The exchange
-/// writes values the ERP has agreed to take from the shop, so it gives the
-/// confirmation a person would give in the record form.
-pub(super) async fn put_confirming(
+/// Keep the inbound event attached to the same write as the mapped fields.
+pub(super) async fn put_exchange(
     db: &DatabaseContext,
     request: PutTableDataRequest,
     actor: uuid::Uuid,
@@ -499,28 +496,7 @@ pub(super) async fn put_confirming(
     options: Option<RowOptions>,
 ) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, Status> {
     use crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone as put;
-    match put(db, request.clone(), indexer, "UTC", None, false, Vec::new(), options.clone(), Some(actor)).await {
-        Err(error)
-            if error
-                .metadata()
-                .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-                .is_some_and(|reason| {
-                    reason == common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON
-                }) =>
-        {
-            let affected = error
-                .metadata()
-                .get(common::grpc_error::AFFECTED_PROFILES_METADATA_KEY)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .split(',')
-                .filter(|profile| !profile.is_empty())
-                .map(str::to_string)
-                .collect();
-            put(db, request, indexer, "UTC", None, true, affected, options, Some(actor)).await
-        }
-        result => result,
-    }
+    put(db, request, indexer, "UTC", None, options, Some(actor)).await
 }
 
 /// A shop amount in the minor units of the shop currency.
