@@ -20,6 +20,7 @@ pub(in crate::tables_data::operations) struct BoundWrite<'a> {
     row: RowWrite<'a>,
     actor: Option<Uuid>,
     reporter: Option<Uuid>,
+    advance_generation: bool,
     params: PgArguments,
     assignments: Vec<(String, String)>,
     temporal: Vec<(String, Option<RawTemporal>)>,
@@ -126,6 +127,7 @@ impl<'a> BoundWrite<'a> {
             row,
             actor,
             reporter: actor,
+            advance_generation: false,
             params,
             assignments,
             temporal,
@@ -148,6 +150,10 @@ fn include_mode_changes(
 }
 
 impl<'a> BoundWrite<'a> {
+    pub fn advance_generation(&mut self) {
+        self.advance_generation = true;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.row.overrides.is_empty()
     }
@@ -220,7 +226,7 @@ impl<'a> BoundWrite<'a> {
         let sql = if update {
             // Mode-only and source pin changes require a revision,
             // even when the displayed values stay identical.
-            let assignments = if self.assignments.is_empty() {
+            let mut assignments = if self.assignments.is_empty() {
                 "\"row_revision\" = \"row_revision\"".to_string()
             } else {
                 self.assignments
@@ -229,6 +235,9 @@ impl<'a> BoundWrite<'a> {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            if self.advance_generation {
+                assignments.push_str(", version = version + 1");
+            }
             format!(
                 "UPDATE {relation} SET {assignments} WHERE id = ${} AND ({}) RETURNING id, row_revision",
                 self.assignments.len() + 1,

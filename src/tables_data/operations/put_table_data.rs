@@ -228,50 +228,6 @@ pub(crate) async fn put_table_data_attempt(
     .await
 }
 
-async fn enforce_version_impact(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    record_id: i64,
-    row_version: i64,
-    changed: BTreeSet<String>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
-) -> Result<(), Status> {
-    if changed.is_empty() {
-        return Ok(());
-    }
-    let impact = super::row_versioning::update_impact(
-        tx,
-        table_definition_id,
-        record_id,
-        row_version,
-        Some(changed),
-    )
-    .await?;
-    if impact.refused {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-a8f87ed39a56",
-        ));
-    }
-    // A confirmation may name more profiles than this edit reaches, e.g.
-    // when it came from the impact preview, which counts every column.
-    let affected = impact.profiles.into_iter().collect::<Vec<_>>();
-    if !affected.is_empty()
-        && (!confirmed
-            || !affected
-                .iter()
-                .all(|profile| expected_affected_profiles.contains(profile)))
-    {
-        return Err(super::versioned_update_confirmation_status(
-            "server-detail-81237c035382",
-            &[("v0", format!("{}", affected.join(", ")))],
-            &affected,
-        ));
-    }
-    Ok(())
-}
-
 struct EditHistory<'a> {
     owners: Option<crate::tables_data::row_locks::OwnerChain>,
     target: &'a ResolvedTable,
@@ -282,8 +238,6 @@ struct EditHistory<'a> {
     restore_from: Option<i64>,
     already_preserved: bool,
     actor: Uuid,
-    confirmed: bool,
-    expected_affected_profiles: &'a [String],
 }
 
 impl EditHistory<'_> {
@@ -291,29 +245,12 @@ impl EditHistory<'_> {
     async fn before_write(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        changed: BTreeSet<String>,
-    ) -> Result<(), Status> {
-        let table_id = self.target.table_definition_id;
+    ) -> Result<bool, Status> {
         if self.source.history() == HistoryPolicy::CurrentOnly {
-            enforce_version_impact(
-                tx,
-                table_id,
-                self.record_id,
-                self.row_version,
-                changed,
-                self.confirmed,
-                self.expected_affected_profiles,
-            )
-            .await?;
-            return Ok(());
+            return Ok(false);
         }
-
-        // A parent restore may have preserved this exact generation already.
-        if !self.already_preserved && (self.shared || self.restore_from.is_some()
-            || super::row_versioning::version_has_copied_references(
-                tx, table_id, self.record_id, self.row_version, changed,
-            ).await?)
-        {
+        let preserve = self.shared || self.restore_from.is_some();
+        if preserve && !self.already_preserved {
             super::row_versioning::save_before_edit(
                 tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
@@ -321,40 +258,13 @@ impl EditHistory<'_> {
         if let Some(owners) = &self.owners {
             super::owned_history::before_change(tx, owners, self.actor).await?;
         }
-        Ok(())
+        if preserve {
+            return Ok(false);
+        }
+        super::row_versioning::generation_is_referenced(
+            tx, self.target.table_definition_id, self.record_id, self.row_version,
+        ).await
     }
-}
-
-/// For an edit the server makes on its own. The caller already holds the
-/// physical row lock. Read through the storage projection so current-only
-/// module tables use their declared version.
-pub(super) async fn before_server_edit(
-    tx: &mut Transaction<'_, Postgres>,
-    target: &ResolvedTable,
-    source: &TableSource,
-    record_id: i64,
-    changed: BTreeSet<String>,
-    actor: Uuid,
-) -> Result<(), Status> {
-    let (row_version, _revision): (i64, i64) =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT live.version, live.row_revision FROM {} live WHERE live.id = $1",
-            source.read_sql(),
-        )))
-        .bind(record_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    #[cfg(feature = "custom_eshop")]
-    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision, row_version).await?;
-    #[cfg(not(feature = "custom_eshop"))]
-    let shared = false;
-    EditHistory {
-        owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
-        actor,
-        confirmed: false, expected_affected_profiles: &[],
-    }.before_write(tx, changed).await?;
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -411,8 +321,8 @@ async fn prepare_put(
     request_data: HashMap<String, common::proto::kompress::common::CellWrite>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
+    _confirmed: bool,
+    _expected_affected_profiles: &[String],
     capability_options: Option<&crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     purpose: UpdatePurpose<'_>,
@@ -664,8 +574,6 @@ async fn prepare_put(
         record_id,
         row_version: current_row.try_get("__row_version").map_err(crate::error::internal)?,
         actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
-        confirmed,
-        expected_affected_profiles,
     };
 
     // Explicit acceptance also refreshes pins on paths that need no review.
@@ -676,7 +584,7 @@ async fn prepare_put(
         }).collect::<HashMap<_, _>>()
     });
 
-    let bound = validated.bind(tx, user_timezone, None).await?;
+    let mut bound = validated.bind(tx, user_timezone, None).await?;
     // Compare the values the UPDATE will store. This includes the actual link
     // pins, stored overrides and normalized temporal values, even on a full save.
     let mut changed = bound.differences(tx).await?;
@@ -718,11 +626,9 @@ async fn prepare_put(
     if wrote_data {
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(bound.projection_names().cloned());
-        // Preserve the pre-edit row once, including any result that can
-        // still move after the UPDATE. Only actual changes wake readers.
-        let mut history_columns = affected.clone();
-        history_columns.extend(table_def.deferred.iter().cloned());
-        history.before_write(&mut tx, history_columns).await?;
+        if history.before_write(&mut tx).await? {
+            bound.advance_generation();
+        }
     }
 
     let mut stored = if empty {

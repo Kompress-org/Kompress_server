@@ -1,7 +1,7 @@
 //! Only the explicit owner link contributes to a row's saved membership.
 //! The table graph is acyclic by construction. A child points back to its
 //! owner as a normal link, never as another edge to traverse.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use common::proto::kompress::tables_data::{OwnedChildGroup, OwnedChildVersion, OwnedChildren};
 use serde::{Deserialize, Serialize};
@@ -139,39 +139,21 @@ pub(crate) async fn read(
     Ok((!groups.is_empty()).then_some(OwnedChildren { groups }))
 }
 
-/// Use the same locked rows that passed the ownership checks. Preserve
-/// descendants first so their owners can reuse those exact snapshots.
+/// Ordinary membership changes leave saved baselines and history alone.
+/// A record already exported by the shop has its own exchange contract.
 pub(crate) async fn before_change(
-    tx: &mut Transaction<'_, Postgres>,
-    owners: &OwnerChain,
-    actor: Uuid,
+    _tx: &mut Transaction<'_, Postgres>,
+    _owners: &OwnerChain,
+    _actor: Uuid,
 ) -> Result<(), Status> {
-    before_changes(tx, owners, actor, &std::collections::BTreeMap::new()).await
-}
-
-/// When restoring a tree, some owners also change their own LOOKUPs. Apply
-/// the same preservation policy once per record for both kinds of change.
-pub(super) async fn before_changes(
-    tx: &mut Transaction<'_, Postgres>,
-    owners: &OwnerChain,
-    actor: Uuid,
-    columns: &std::collections::BTreeMap<(i64, i64), BTreeSet<String>>,
-) -> Result<(), Status> {
-    for level in &owners.levels {
+    #[cfg(feature = "custom_eshop")]
+    for level in &_owners.levels {
         let table_id = level.table_id;
         let target = dynamic_table(&level.source, table_id)?;
         for row in &level.rows {
-            #[cfg(feature = "custom_eshop")]
-            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision, row.version).await?;
-            #[cfg(not(feature = "custom_eshop"))]
-            let shared = false;
-            let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();
-            changed.insert(CHILDREN.to_owned());
-            if shared || row_versioning::version_has_copied_references(
-                tx, table_id, row.id, row.version, changed,
-            ).await? {
+            if crate::modules::eshop::shared_revision(_tx, table_id, row.id, row.revision, row.version).await? {
                 row_versioning::preserve(
-                    tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,
+                    _tx, &target, &level.source, row.id, _actor, SnapshotPurpose::BeforeChange,
                 ).await?;
             }
         }

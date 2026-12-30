@@ -1,6 +1,6 @@
 use super::*;
 use crate::auth::rbac;
-use crate::tables_data::operations::{owner_move, put_table_data::put_table_data_attempt, row_history, row_versioning};
+use crate::tables_data::operations::{owner_move, put_table_data::put_table_data_attempt, record_versions, row_history, row_versioning};
 use common::proto::kompress::tables_data::{
     GetTableDataVersionRequest, OwnerMoveReview, SaveRowVersionRequest, TableUpdateImpactRequest,
 };
@@ -117,7 +117,7 @@ impl Fixture {
                 ],
             )
             .await;
-        // Pin both rows so any business edit must preserve them.
+        // Both rows are referenced independently of user history.
         self.define(
             "pins",
             vec![
@@ -176,17 +176,16 @@ async fn saving_the_owner_captures_the_settled_line_once(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn quantity_edit_preserves_the_line_and_owner_once(pool: sqlx::PgPool) {
+async fn quantity_edit_does_not_save_history_for_referenced_lines_or_owners(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let rows @ [_, order, line] = f.order(true).await;
     f.price_change(rows).await;
     f.update("line", line, vec![("quantity", int(3))]).await;
     for (table, id) in [("line", line), ("orders", order)] {
         let history = f.history(table, id).await;
-        assert_eq!((history.version, history.saved), (2, 1));
+        assert_eq!(history.saved, 0);
     }
-    assert_eq!(f.saved_int("line", line, 1, "amount").await, 24);
-    assert_eq!(f.saved_int("orders", order, 1, "total").await, 24);
+    assert_eq!(f.read("line", line, "amount").await, "36");
     assert_eq!(f.read("orders", order, "total").await, "36");
 }
 
@@ -477,4 +476,103 @@ async fn linked_basis_date_refreshes_the_record_rate_without_review(pool: sqlx::
         &f.pool, edit, &f.indexer, "UTC", None, false, &[], None, Some(Uuid::nil()), None,
     ).await.unwrap();
     assert_eq!(f.read("quote", quote, "rate").await, "4");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::CreateRecordVersionRequest;
+    let f = Fixture::new(pool).await;
+    let [product, order, _] = f.order(true).await;
+    let actor = editor(&f).await;
+    let table = f.ids("orders").await.1;
+    let request = CreateRecordVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
+        expected_revision: f.revision("orders", order).await,
+        operation_id: Uuid::new_v4().to_string(), name: "Offer".into(),
+    };
+    assert!(record_versions::manual(&f.pool, actor, "accountant", request.clone()).await.is_err());
+    record_versions::configure(&f.pool, common::proto::kompress::tables_data::VersionHook {
+        profile_name: PROFILE.into(), table_name: "orders".into(),
+        script: "(create-version)".into(), revision: 0,
+    }, true).await.unwrap();
+    let first = record_versions::manual(&f.pool, actor, "accountant", request.clone()).await.unwrap();
+    assert_eq!((first.number, first.actor.as_str()), (1, "editor"));
+    assert_eq!(request.expected_revision, f.revision("orders", order).await);
+    assert_eq!(f.history("orders", order).await.saved, 0);
+    f.update("product", product, vec![("price", int(13))]).await;
+    let retry = record_versions::manual(&f.pool, actor, "accountant", request.clone()).await.unwrap();
+    assert_eq!(first, retry);
+    let read = GetTableDataVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order, version: 1,
+    };
+    let graph = record_versions::open(&f.pool, "accountant", table, read.clone()).await.unwrap();
+    let amount = graph.members[0].fields.iter().find(|field| field.name == "total").unwrap();
+    assert_eq!(amount.value.as_ref().unwrap().kind, Some(Kind::Integer(20)));
+    assert_eq!(f.read("orders", order, "total").await, "26");
+    assert!(!graph.members[0].calculations[0].contributor_indices.is_empty());
+    let conflict = CreateRecordVersionRequest { name: "Other".into(), ..request.clone() };
+    assert!(record_versions::manual(&f.pool, actor, "accountant", conflict).await.is_err());
+    let stale = CreateRecordVersionRequest {
+        operation_id: Uuid::new_v4().to_string(), expected_revision: i64::MAX, ..request
+    };
+    assert!(record_versions::manual(&f.pool, actor, "accountant", stale).await.is_err());
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'read'")
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
+        .bind(rbac::table_object(PROFILE, "orders")).execute(&f.pool).await.unwrap();
+    rbac::reload(&f.pool).await.unwrap();
+    let error = record_versions::open(&f.pool, "accountant", table, read).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+}
+
+#[sqlx::test(migrations = false)]
+async fn version_events_capture_only_settled_transitions_and_rollback_with_the_write(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::VersionHook;
+    let f = Fixture::new(pool).await;
+    f.define("requests", vec![column("status", "text"), column("note", "text")]).await;
+    let id = f.insert("requests", vec![("status", text("draft"))]).await;
+    let table = f.ids("requests").await.1;
+    let read = GetTableDataRequest { profile_name: PROFILE.into(), table_name: "requests".into(), id };
+    let initial = record_versions::list(&f.pool, table, read.clone()).await.unwrap();
+    assert!(!initial.manual && initial.buttons.is_empty() && initial.versions.is_empty());
+    let hook = VersionHook {
+        profile_name: PROFILE.into(), table_name: "requests".into(), revision: 0,
+        script: r#"(create-version "Quotation")
+            (when (changed-to? "status" "ok") (create-version "Approved"))"#.into(),
+    };
+    let mut configured = record_versions::configure(&f.pool, hook.clone(), true).await.unwrap();
+    assert!(record_versions::configure(&f.pool, hook, true).await.is_err());
+    let db = f.pool.pool();
+    let source = table_source::load(db, table).await.unwrap();
+    let column: String = sqlx::query_scalar(
+        "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = 'status'",
+    ).bind(table).fetch_one(db).await.unwrap();
+    let sql = format!("UPDATE {} SET {} = $1 WHERE id = $2",
+        source.physical_relation(), crate::catalog::shared::table_source::quote(&column));
+    for (states, expected) in [(["ok", "draft"], 0), (["pending", "ok"], 1)] {
+        let mut tx = write_transaction::begin(db).await.unwrap();
+        for status in states {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(status).bind(id)
+                .execute(&mut *tx).await.unwrap();
+        }
+        write_transaction::commit(tx, None).await.unwrap();
+        let list = record_versions::list(db, table, read.clone()).await.unwrap();
+        assert_eq!(list.buttons, ["Quotation"]);
+        assert_eq!(list.versions.len(), expected);
+    }
+    f.update("requests", id, vec![("note", text("unrelated"))]).await;
+    f.update("requests", id, vec![("status", text("draft"))]).await;
+    let mut tx = write_transaction::begin(db).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind("ok").bind(id).execute(&mut *tx).await.unwrap();
+    record_versions::finish(&mut tx, None).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(f.read("requests", id, "status").await, "draft");
+    configured.script.clear();
+    record_versions::configure(db, configured, true).await.unwrap();
+    f.update("requests", id, vec![("status", text("ok"))]).await;
+    let list = record_versions::list(db, table, read).await.unwrap();
+    assert!(list.buttons.is_empty());
+    assert_eq!(list.versions.len(), 1);
+    assert_eq!(list.versions[0].name, "Approved");
 }

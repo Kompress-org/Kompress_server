@@ -248,16 +248,7 @@ pub(super) async fn before_unlock(
                 }
             }
         }
-        if source.storage.is_some() {
-            let target = crate::catalog::shared::table_resolution::resolve_visible_table(
-                &mut **tx, &source.schema, &source.relation,
-            ).await?;
-            for &id in &ids {
-                super::put_table_data::before_server_edit(
-                    tx, &target, &source, id, columns[&(table, id)].clone(), actor.unwrap_or_default(),
-                ).await?;
-            }
-        } else {
+        if source.storage.is_none() {
             let chain = row_locks::guard_owner_chain(tx, table, ids.clone()).await?;
             for (depth, mut level) in chain.levels.into_iter().rev().enumerate() {
                 level.rows.retain(|row| seen.insert((level.table_id, row.id)));
@@ -273,5 +264,5 @@ pub(super) async fn before_unlock(
     }
     levels.sort_by_key(|(depth, level)| (*depth, level.table_id));
     let chain = OwnerChain { levels: levels.into_iter().map(|(_, level)| level).collect() };
-    super::owned_history::before_changes(tx, &chain, actor.unwrap_or_default(), columns).await
+    super::owned_history::before_change(tx, &chain, actor.unwrap_or_default()).await
 }

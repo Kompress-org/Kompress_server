@@ -1053,10 +1053,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
     )
     .await
     .unwrap();
-    assert_eq!(
-        impact.affected_profiles,
-        [first_profile.clone(), second_profile.clone()]
-    );
+    assert!(impact.affected_profiles.is_empty());
 
     let late_profile = unique_profile_name();
     post_table_definition(
