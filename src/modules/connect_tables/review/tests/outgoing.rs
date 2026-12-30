@@ -1136,6 +1136,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
 #[serial_test::serial]
 async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use rows::tables_data_server::TablesData;
 
     const ISSUED: &str = "Evidencia_vydanych_faktur";
     const RECEIVED: &str = "Evidencia_prijatych_faktur";
@@ -1221,6 +1222,32 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     assert!(f.records(issued_table.table_definition_id, 10).await.is_empty());
     assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
     balance(RECEIVED, received, "13.00", "90.00").await;
+
+    // A row added by hand has no total. Move the payment to it from the year.
+    let credit = f.insert("global", "received_invoices", &[
+        ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+        ("Number", text("381")), ("Seller name", text("Supplier")), ("Type code", text("381")),
+        ("Currency code", text("EUR")), ("Issue date", Cell::Temporal("2027-01-03".into())),
+        ("Tax inclusive total", money("12.30")), ("Payable amount", money("12.30")),
+    ]).await;
+    let other = f.insert(YEAR, RECEIVED, &[("Faktura", link(credit))]).await;
+    assert_eq!(get(&f, RECEIVED, other).await.data["Spolu"], "");
+    balance(RECEIVED, other, "0.00", "0.00").await;
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
+    };
+    let sources = service.list_ledger_sources(request(f.actor, rows::LedgerSourcesRequest {
+        profile_name: YEAR.into(), table_name: RECEIVED.into(), id: received, offset: 0,
+    })).await.unwrap().into_inner().rows;
+    let mut correction = rows::LedgerCorrectionRequest {
+        profile_name: YEAR.into(), table_name: RECEIVED.into(), id: received, destination_id: other,
+        selections: sources.into_iter().filter_map(|row| row.source).collect(), ..Default::default()
+    };
+    correction.preview_token = service.preview_ledger_correction(request(f.actor, correction.clone()))
+        .await.unwrap().into_inner().preview_token;
+    service.apply_ledger_correction(request(f.actor, correction)).await.unwrap();
+    balance(RECEIVED, received, "0.00", "103.00").await;
+    balance(RECEIVED, other, "13.00", "-13.00").await;
 }
 
 #[sqlx::test(migrations = false)]
