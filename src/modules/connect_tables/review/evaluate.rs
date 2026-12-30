@@ -37,10 +37,11 @@ pub(super) struct Eval<'a, 'db> {
 }
 
 pub(super) fn usable(values: &Values) -> bool {
-    !values.is_empty()
-        && values
-            .values()
-            .all(|v| !v.is_empty() && !v.link_id().is_some_and(|id| id < 0))
+    !values.is_empty() && !values.values().any(Cell::is_empty) && resolved_links(values)
+}
+
+pub(super) fn resolved_links(values: &Values) -> bool {
+    !values.values().any(|v| v.link_id().is_some_and(|id| id < 0))
 }
 
 pub(super) fn fit(mut value: Cell, c: &TableColumnMapping) -> Result<Cell> {

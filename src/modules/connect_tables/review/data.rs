@@ -122,6 +122,15 @@ impl Filter {
         let mut filled = vec![];
         for (id, values) in self.tests {
             let column = relation.column(id)?;
+            if matches!(values.as_slice(), [Cell::Empty]) && !self.loose {
+                let name = quote(&column.physical_name);
+                if Storage::of(&column.field_type) == Some(Storage::Text) {
+                    sql.push_str(&format!(" AND (r.{name} IS NULL OR r.{name} = '')"));
+                } else {
+                    sql.push_str(&format!(" AND r.{name} IS NULL"));
+                }
+                continue;
+            }
             let bound = BoundColumn {
                 label: &column.display_name,
                 storage: Storage::of(&column.field_type).ok_or_else(invalid)?,
