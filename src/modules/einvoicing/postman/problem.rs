@@ -272,7 +272,7 @@ fn one_failure_has_one_meaning_and_never_blames_our_server() {
         assert_eq!(status.code(), tonic::Code::FailedPrecondition);
         assert_eq!(Problem::in_status(&status), Some(problem));
         let unsent = problem.sending(false).message;
-        assert!(unsent.starts_with("Not sent. You can send it again"), "{unsent}");
+        assert!(unsent.starts_with("Not sent. Review the provider’s response."), "{unsent}");
         assert_eq!(wait.is_some(), unsent.contains(" s."), "{unsent}");
         assert!(!problem.sending(true).message.contains("Not sent"));
     }
