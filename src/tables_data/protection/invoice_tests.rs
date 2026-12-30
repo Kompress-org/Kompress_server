@@ -352,3 +352,95 @@ async fn followed_invoice_line_requires_the_source_for_deletion_only(pool: sqlx:
     assert!(case.tables().apply_protected_change(case.asks(case.actor, request)).await.is_err());
     try_type_over(&case.db, YEAR, "orders", order.id, &[("Number", "F-EDIT")]).await.unwrap();
 }
+
+impl Case {
+    async fn issued_order(&self, number: &str) -> Order {
+        let order = self.order(YEAR, number).await;
+        let preview = self.preview(self.actor, order.invoice, None).await.unwrap();
+        let mut issue = reviewed(order.invoice, &preview);
+        issue.confirm_missing_file = true;
+        self.issue(self.actor, &issue).await.unwrap();
+        order
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn correction_skips_a_second_connection_into_the_issued_posting(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    use serde_json::json;
+    let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();
+    year["tables"].as_array_mut().unwrap().push(json!({
+        "name": "dates", "columns": [
+            {"name": "Order", "field_type": "link(orders)", "required": true, "unique": true},
+            {"name": "Number", "field_type": "text"}, {"name": "State", "field_type": "text"}
+        ]
+    }));
+    let connections = year["profile"]["table_connections"].as_array_mut().unwrap();
+    connections[0]["groups"][0]["targets"].as_array_mut().unwrap().push(json!({
+        "key": "posted", "table": {"name": "dates"},
+        "find": [{"pairs": [{"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}}]}],
+        "on_issue": [{"column": {"name": "State"}, "value": {"kind": {"Fixed": {"kind": {"Text": "issued"}}}}}]
+    }));
+    connections.push(json!({
+        "name": "Order dates", "source": {"name": "orders"}, "follow": true,
+        "groups": [{"key": "dates", "main": "entry", "targets": [{
+            "key": "entry", "table": {"name": "dates"}, "can_create": true,
+            "pairs": [
+                {"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}},
+                {"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Number"}}}}
+            ]
+        }]}]
+    }));
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    let order = case.issued_order("F-DATES").await;
+    let dates: i64 = sqlx::query_scalar(
+        "SELECT r.target_id FROM table_connection_reviews r JOIN table_definitions t ON t.id = r.target_table
+         WHERE t.table_name = 'dates' AND r.source_id = $1",
+    ).bind(order.id).fetch_one(&pool).await.unwrap();
+    let before = values(&case.db, YEAR, "dates", dates, &["Number", "State", "row_revision"]).await;
+    assert_eq!(&before[..2], ["F-DATES", "issued"]);
+    let save = case.correction("orders", order.id, "Number", Cell::Text("F-NEW".into())).await;
+    case.tables().apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    assert_eq!(values(&case.db, YEAR, "orders", order.id, &["Number"]).await, ["F-NEW"]);
+    assert_eq!(values(&case.db, YEAR, "dates", dates, &["Number", "State", "row_revision"]).await, before);
+    assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-DATES"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn discarded_reviews_cannot_issue_another_invoice_with_or_without_a_pass(pool: sqlx::PgPool) {
+    use crate::capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin};
+    use crate::catalog::shared::cell::Cell;
+    use crate::tables_data::operations::row_batch::TransactionScope;
+
+    let case = Case::new(&pool).await;
+    sqlx::query("UPDATE table_connections SET definition = definition #- '{groups,0,targets,3,on_issue}'")
+        .execute(&pool).await.unwrap();
+    let order = case.issued_order("F-ONCE").await;
+    assert_eq!(case.state(order).await, "k");
+    let (connection, table): (i64, i64) = sqlx::query_as(
+        "SELECT c.id, c.source_id FROM table_connections c JOIN table_connection_reviews r ON r.connection_id = c.id
+         WHERE r.target_id = $1 AND r.source_id = $2",
+    ).bind(order.invoice).bind(order.id).fetch_one(&pool).await.unwrap();
+    // Changing the groups discards column locks and reviews, leaving the source freeze.
+    sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND lock_level = 'columns' AND owner_ref LIKE $2")
+        .bind(crate::modules::connect_tables::ID).bind(format!("{connection}:%")).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM table_connection_reviews WHERE connection_id = $1")
+        .bind(connection).execute(&pool).await.unwrap();
+    let save = case.correction("orders", order.id, "Number", Cell::Text("F-REVISED".into())).await;
+    case.tables().apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    let count = "SELECT count(*) FROM table_connection_reviews WHERE connection_id = $1";
+    assert_eq!(sqlx::query_scalar::<_, i64>(count).bind(connection).fetch_one(&pool).await.unwrap(), 0);
+
+    let mut tx = write_transaction::begin(&pool).await.unwrap();
+    let event = RecordEvent::Saved {
+        issued_sources: &[], mutation: RowMutation::Update, origin: SaveOrigin::Direct,
+        previous: None, pool: &pool, actor: Some(case.actor), indexer: &case.service.indexer_tx,
+    };
+    crate::capabilities::registry().record_event(&mut TransactionScope::Borrowed(&mut tx), table, order.id, event)
+        .await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>(count).bind(connection).fetch_one(&mut *tx).await.unwrap(), 0);
+    tx.rollback().await.unwrap();
+    assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-ONCE"]);
+}

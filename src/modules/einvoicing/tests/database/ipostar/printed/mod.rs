@@ -19,6 +19,7 @@ mod warehouse;
 #[path = "../../../../../../tables_data/protection/invoice_tests.rs"]
 mod invoice_copy;
 
+const YEAR_BLUEPRINT: &str = include_str!("year.json");
 const YEAR: &str = "rok_2027";
 const NEXT: &str = "rok_2028";
 const SENDER: &str = "0245:1234567890";
@@ -160,7 +161,7 @@ async fn detach(db: &DatabaseContext, year: &str, name: &str, version: i64) {
 
 impl Case {
     async fn new(pool: &sqlx::PgPool) -> Self {
-        Self::with_year(pool, include_str!("year.json")).await
+        Self::with_year(pool, YEAR_BLUEPRINT).await
     }
 
     async fn with_year(pool: &sqlx::PgPool, blueprint: &str) -> Self {
@@ -262,7 +263,8 @@ impl Case {
         .await;
         let invoice = sqlx::query_scalar(
             "SELECT r.target_id FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
-             JOIN schemas s ON s.id = c.schema_id WHERE s.name = $1 AND r.source_id = $2",
+             JOIN schemas s ON s.id = c.schema_id JOIN table_definitions t ON t.id = r.target_table
+             WHERE s.name = $1 AND r.source_id = $2 AND t.table_name = 'einvoices'",
         ).bind(year).bind(id).fetch_one(&*self.db).await.unwrap();
         Order {
             year,

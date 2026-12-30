@@ -60,7 +60,7 @@ impl Owner {
         }
     }
 
-    pub(super) async fn parse(db: &mut PgConnection, lock: &RowLockRecord) -> Result<Self, Status> {
+    pub(crate) async fn parse(db: &mut PgConnection, lock: &RowLockRecord) -> Result<Self, Status> {
         use RowLockLevel::*;
         let reference = lock.owner_ref.as_str();
         let number = |prefix| {

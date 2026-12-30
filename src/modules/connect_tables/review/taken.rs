@@ -15,7 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
-use crate::tables_data::operations::row_lifecycle;
+use crate::tables_data::{operations::row_lifecycle, protection::LockOwner};
 use api::value::Kind;
 use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
@@ -468,8 +468,7 @@ pub(crate) async fn protection(
     lock: &RowLockRecord,
     connection: i64,
     source: i64,
-) -> Result<Option<crate::tables_data::protection::LockOwner>> {
-    use crate::tables_data::protection::LockOwner;
+) -> Result<Option<LockOwner>> {
     let saved: Option<(Json<api::Connection>, i64, i64, Json<Taken>)> = sqlx::query_as(
         "SELECT c.definition, r.target_table, r.target_id, r.taken FROM table_connection_reviews r
          JOIN table_connections c ON c.id = r.connection_id
@@ -726,6 +725,55 @@ fn child_changed(
     Ok(false)
 }
 
+type RecordKey = (i64, i64);
+
+// A setup change can discard the review. The issue lock on the source survives it.
+async fn already_issued(
+    store: &mut Store<'_>,
+    source: RecordKey,
+    def: &api::Connection,
+    issued: &[(RecordKey, RecordKey)],
+) -> Result<bool> {
+    let group = def.groups.first().ok_or_else(invalid)?;
+    let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
+    let table = need(&main.table)?.id;
+    if issued.iter().any(|&(from, target)| from == source && target.0 == table) {
+        return Ok(true);
+    }
+    let schema = store.relation(source.0).await?.source.schema_id;
+    for lock in row_locks::list_row_locks(store.db, schema, source.0, source.1).await? {
+        if lock.lock_level == RowLockLevel::Frozen
+            && let LockOwner::Connected(target) = LockOwner::parse(store.db, &lock).await?
+            && target.0 == table
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// A second connection can fill a posting that the issued document now holds.
+async fn held_by_issued(
+    store: &mut Store<'_>,
+    source: RecordKey,
+    target: RecordKey,
+    issued: &[(RecordKey, RecordKey)],
+) -> Result<bool> {
+    if !issued.iter().any(|&(from, _)| from == source) {
+        return Ok(false);
+    }
+    let schema = store.relation(target.0).await?.source.schema_id;
+    for lock in row_locks::list_row_locks(store.db, schema, target.0, target.1).await? {
+        if lock_owner(&lock).is_some()
+            && let LockOwner::Taken(document) = LockOwner::parse(store.db, &lock).await?
+            && issued.contains(&(source, document))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Split the rare seal path out of the hot saved-row future so
 // its stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
@@ -835,7 +883,12 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let tx = transaction.as_mut();
                 let taken = {
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                    store.lock(need(&def.source)?.id, source).await?;
+                    let from = (need(&def.source)?.id, source);
+                    store.lock(from.0, source).await?;
+                    if already_issued(&mut store, from, &def, issued_sources).await? {
+                        relations = store.into_relations();
+                        continue;
+                    }
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
                          WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
@@ -851,8 +904,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
                     if let Some((target, id, Json(saved))) = saved {
-                        // A correction of the source never follows into its issued document.
-                        if saved.sealed && issued_sources.contains(&((need(&def.source)?.id, source), (target, id))) {
+                        if held_by_issued(&mut store, from, (target, id), issued_sources).await? {
                             relations = store.into_relations();
                             continue;
                         }
