@@ -68,20 +68,15 @@ pub(crate) async fn version_links(
 ) -> Result<Vec<VersionLink>, tonic::Status> {
     sqlx::query_as(
         r#"WITH adjacent AS (
-               SELECT e.target_table, e.target_id, false AS incoming, e.main, c.name
-               FROM table_connection_version_links e JOIN table_connections c ON c.id = e.connection_id
-               WHERE c.schema_id = $1 AND ($4 OR NOT e.main)
-                 AND e.source_table = $2 AND e.source_id = $3
+               SELECT e.target_table, e.target_id, false AS incoming, e.main, e.connection_name AS name
+               FROM table_connection_version_links e
+               WHERE e.schema_id = $1 AND ($4 OR NOT e.main)
+                 AND ((e.source_table = $2 AND e.source_id = $3) OR (e.root_table = $2 AND e.root_id = $3))
                UNION
-               SELECT e.target_table, e.target_id, false, e.main, c.name
-               FROM table_connections c JOIN table_connection_version_links e ON e.connection_id = c.id
-               WHERE c.schema_id = $1 AND ($4 OR NOT e.main)
-                 AND c.source_id = $2 AND e.root_id = $3
-               UNION
-               SELECT s.table_id, s.row_id, true, true, c.name
-               FROM table_connection_version_links e JOIN table_connections c ON c.id = e.connection_id
-               CROSS JOIN LATERAL (VALUES (c.source_id, e.root_id), (e.source_table, e.source_id)) s(table_id, row_id)
-               WHERE $4 AND e.main AND c.schema_id = $1 AND e.target_table = $2 AND e.target_id = $3
+               SELECT s.table_id, s.row_id, true, true, e.connection_name
+               FROM table_connection_version_links e
+               CROSS JOIN LATERAL (VALUES (e.root_table, e.root_id), (e.source_table, e.source_id)) s(table_id, row_id)
+               WHERE $4 AND e.main AND e.schema_id = $1 AND e.target_table = $2 AND e.target_id = $3
            )
            SELECT a.target_table AS "table", a.target_id AS "row", a.incoming, a.main, a.name AS label
            FROM adjacent a JOIN active_table_definitions d ON d.id = a.target_table

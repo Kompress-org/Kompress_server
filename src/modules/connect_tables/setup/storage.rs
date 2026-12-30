@@ -66,20 +66,6 @@ fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
         }))
 }
 
-fn keeps_review_outputs(saved: &api::Connection, next: &api::Connection) -> bool {
-    if next.follow || saved.source.as_ref().map(|t| t.id) != next.source.as_ref().map(|t| t.id) {
-        return false;
-    }
-    saved.groups.iter().all(|group| {
-        let Some(new) = next.groups.iter().find(|g| g.key == group.key) else { return false };
-        same_path(group, new) && group.main == new.main
-            && group.link_back.as_ref().map(|c| c.id) == new.link_back.as_ref().map(|c| c.id)
-            && group.targets.iter().all(|target| new.targets.iter().any(|t| {
-                t.key == target.key && t.table.as_ref().map(|v| v.id) == target.table.as_ref().map(|v| v.id)
-            }))
-    })
-}
-
 pub(super) async fn protect_links(
     conn: &mut PgConnection,
     id: i64,
@@ -96,8 +82,6 @@ pub(super) async fn protect_links(
                      AND owner_ref LIKE $2")
             .bind(super::super::ID).bind(format!("{id}:%"))
             .execute(&mut *conn).await.map_err(database)?;
-        sqlx::query("DELETE FROM table_connection_version_links WHERE connection_id = $1")
-            .bind(id).execute(&mut *conn).await.map_err(database)?;
         sqlx::query("DELETE FROM table_connection_reviews WHERE connection_id = $1")
             .bind(id).execute(conn).await.map_err(database)?;
         return Ok(());
@@ -119,10 +103,6 @@ pub(super) async fn protect_links(
         if used {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-in-use"));
         }
-    }
-    if replacement.is_some_and(|next| !keeps_review_outputs(saved, next)) {
-        sqlx::query("DELETE FROM table_connection_version_links WHERE connection_id = $1")
-            .bind(id).execute(conn).await.map_err(database)?;
     }
     Ok(())
 }

@@ -169,12 +169,16 @@ impl VersionRow {
         }
         sqlx::query(
             "INSERT INTO table_connection_version_links
-                 (connection_id, root_id, source_table, source_id, target_table, target_id, main, back_column)
-             SELECT $1, root_id, source_table, source_id, target_table, target_id, bool_or(main), max(back_column)
-             FROM jsonb_to_recordset($2) AS e(root_id bigint, source_table bigint, source_id bigint,
+                 (connection_id, schema_id, connection_name, root_table, root_id, source_table, source_id,
+                  target_table, target_id, main, back_column)
+             SELECT c.id, c.schema_id, c.name, c.source_id, e.root_id, e.source_table, e.source_id,
+                    e.target_table, e.target_id, bool_or(e.main), max(e.back_column)
+             FROM table_connections c
+             CROSS JOIN jsonb_to_recordset($2) AS e(root_id bigint, source_table bigint, source_id bigint,
                  target_table bigint, target_id bigint, main boolean, back_column bigint)
-             GROUP BY root_id, source_table, source_id, target_table, target_id
-             ON CONFLICT (connection_id, root_id, source_table, source_id, target_table, target_id)
+             WHERE c.id = $1
+             GROUP BY c.id, e.root_id, e.source_table, e.source_id, e.target_table, e.target_id
+             ON CONFLICT (connection_id, root_table, root_id, source_table, source_id, target_table, target_id)
              DO UPDATE SET main = excluded.main, back_column = excluded.back_column",
         )
         .bind(connection).bind(Json(rows)).execute(db).await.map_err(database)?;
@@ -182,7 +186,8 @@ impl VersionRow {
     }
 
     pub(super) async fn clear(db: &mut PgConnection, connection: i64, root: i64) -> Result<()> {
-        sqlx::query("DELETE FROM table_connection_version_links WHERE connection_id = $1 AND root_id = $2")
+        sqlx::query("DELETE FROM table_connection_version_links WHERE connection_id = $1 AND root_id = $2
+                     AND root_table = (SELECT source_id FROM table_connections WHERE id = $1)")
             .bind(connection).bind(root).execute(db).await.map_err(database)?;
         Ok(())
     }
@@ -192,7 +197,7 @@ pub(super) async fn remove_links(db: &mut PgConnection, table: i64, row: i64) ->
     sqlx::query(
         "DELETE FROM table_connection_version_links
          WHERE (source_table = $1 AND source_id = $2) OR (target_table = $1 AND target_id = $2)
-            OR (root_id = $2 AND connection_id IN (SELECT id FROM table_connections WHERE source_id = $1))",
+            OR (root_table = $1 AND root_id = $2)",
     )
     .bind(table).bind(row).execute(db).await.map_err(database)?;
     Ok(())

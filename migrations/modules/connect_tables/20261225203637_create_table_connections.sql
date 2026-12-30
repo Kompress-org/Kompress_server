@@ -42,16 +42,20 @@ CREATE TABLE table_connection_reviews (
 CREATE INDEX table_connection_reviews_latest ON table_connection_reviews (connection_id, saved_at DESC);
 
 -- Applied connections only. One-shot reviews and buttons do not keep a draft.
+-- Keep the actual source and output even when the setup is replaced or removed.
 CREATE TABLE table_connection_version_links (
-    connection_id BIGINT NOT NULL REFERENCES table_connections(id) ON DELETE CASCADE,
+    connection_id BIGINT NOT NULL,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    connection_name TEXT NOT NULL,
+    root_table BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     root_id BIGINT NOT NULL,
     source_table BIGINT NOT NULL,
     source_id BIGINT NOT NULL,
     target_table BIGINT NOT NULL,
     target_id BIGINT NOT NULL,
     main BOOLEAN NOT NULL,
-    back_column BIGINT,
-    PRIMARY KEY (connection_id, root_id, source_table, source_id, target_table, target_id)
+    back_column BIGINT REFERENCES table_definition_columns(id) ON DELETE SET NULL,
+    PRIMARY KEY (connection_id, root_table, root_id, source_table, source_id, target_table, target_id)
 );
 CREATE INDEX table_connection_version_source ON table_connection_version_links (source_table, source_id);
 CREATE INDEX table_connection_version_target ON table_connection_version_links (target_table, target_id);
