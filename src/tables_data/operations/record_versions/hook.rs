@@ -24,6 +24,7 @@ use crate::script_support::{
     source_edit::{SourceEdit, apply_edits},
 };
 use crate::table_script::validation::{ScriptFieldTypePolicy, validate_event_condition};
+use crate::tables_data::write_transaction::OnFailure;
 use super::{Trigger, save, stale};
 
 type Bindings = BTreeMap<String, i64>;
@@ -432,11 +433,10 @@ async fn changes(
     }).collect()
 }
 
-pub(crate) async fn finish(
+async fn pending(
     tx: &mut Transaction<'_, Postgres>,
-    actor: Option<Uuid>,
     profile: &str,
-) -> Result<(), Status> {
+) -> Result<Option<Vec<Pending>>, Status> {
     let active = sqlx::query_scalar::<_, bool>(
         "SELECT current_setting('kompress.version_events', true) IS NOT DISTINCT FROM 'on'
              AND current_setting('kompress.reference_refresh', true) IS DISTINCT FROM 'on'
@@ -446,7 +446,7 @@ pub(crate) async fn finish(
     .await
     .map_err(database)?;
     if !active {
-        return Ok(());
+        return Ok(None);
     }
     let pending = sqlx::query_as::<_, Pending>(
         "SELECT e.table_id, e.row_id, h.schema_id AS scope, d.schema_id, s.name AS schema_name,
@@ -459,7 +459,29 @@ pub(crate) async fn finish(
          WHERE h.bindings <> '{}'::jsonb AND e.final_row IS NOT NULL AND COALESCE((e.final_row->>'deleted')::boolean, false) = false
          ORDER BY e.table_id, e.row_id, h.schema_id",
     ).bind(profile).fetch_all(&mut **tx).await.map_err(database)?;
-    for event in pending {
+    Ok(Some(pending))
+}
+
+pub(crate) async fn finish(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    profile: &str,
+) -> Result<(), Status> {
+    finish_events(tx, actor, profile, OnFailure::Abort).await
+}
+
+/// Isolate evaluation per record and capture per name when the write must
+/// survive a missing version. A normal row write still requires every version.
+pub(crate) async fn finish_events(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    profile: &str,
+    mut policy: OnFailure<'_>,
+) -> Result<(), Status> {
+    let Some(events) = policy.run(tx, async |tx| pending(tx, profile).await).await? else {
+        return Ok(());
+    };
+    for event in events {
         let Pending {
             table_id: table,
             row_id: row,
@@ -471,10 +493,14 @@ pub(crate) async fn finish(
             script,
             bindings: Json(bindings),
         } = event;
-        let changes = changes(tx, table, row, &bindings).await?;
-        if !changes.values().any(|change| change.changed) {
-            continue;
-        }
+        let names = policy.run(tx, async move |tx| {
+            let changes = changes(tx, table, row, &bindings).await?;
+            if !changes.values().any(|change| change.changed) {
+                return Ok(BTreeSet::new());
+            }
+            tokio::task::spawn_blocking(move || fired(&script, &bindings, &changes))
+                .await.map_err(internal)?
+        }).await?;
         let target = ResolvedTable {
             schema_id,
             schema_name,
@@ -482,23 +508,18 @@ pub(crate) async fn finish(
             table_name,
             is_global,
         };
-        let names = tokio::task::spawn_blocking(move || fired(&script, &bindings, &changes))
-            .await.map_err(internal)??;
         for name in names {
-            save(
-                tx,
-                scope,
-                &target,
-                row,
-                &name,
-                actor.unwrap_or_else(Uuid::nil),
-                Trigger::Event,
-            )
-            .await?;
+            policy.run(tx, async |tx| {
+                save(tx, scope, &target, row, &name, actor.unwrap_or_else(Uuid::nil), Trigger::Event).await?;
+                Ok(())
+            }).await?;
         }
     }
-    sqlx::query("DELETE FROM pg_temp.record_version_events")
-        .execute(&mut **tx).await.map_err(database)?;
+    // The seal commits immediately and the queue is ON COMMIT DELETE ROWS.
+    if matches!(policy, OnFailure::Abort) {
+        sqlx::query("DELETE FROM pg_temp.record_version_events")
+            .execute(&mut **tx).await.map_err(database)?;
+    }
     Ok(())
 }
 

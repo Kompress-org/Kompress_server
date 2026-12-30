@@ -362,15 +362,20 @@ pub(super) async fn issue(
             &mut tx, current.table, request.record_id, "einvoicing_issue", issued.id.to_string(), actor,
         ).await?;
         // Use the manual issue posting (fv), never the provider's acceptance (fs).
+        let mut workspace = None;
         let event = RecordEvent::Sealed {
             pool: db.pool(),
             at: issued.issued_at.parse().map_err(internal)?,
             by: SealedBy::Document,
+            workspace: &mut workspace,
         };
         crate::capabilities::registry().record_event(
             &mut TransactionScope::Borrowed(&mut tx), current.table, request.record_id, event,
         ).await?;
-        write_transaction::commit_rows(tx, Some(actor), &request.profile_name).await?;
+        // A person is waiting for the result. A missing version refuses the
+        // issue with its reason, exactly like any other save.
+        let workspace = workspace.as_deref().unwrap_or(&request.profile_name);
+        write_transaction::commit_rows(tx, Some(actor), workspace).await?;
         Ok(issued)
     }).await
 }

@@ -3324,6 +3324,7 @@ server-postman-not-sent-wait = Neodesláno. Zkontrolujte odpověď poskytovatele
 server-postman-uncertain = Doručení je nejisté. Ověřte výsledek u iPoštára a zaznamenejte ho v historii doručování.
 server-postman-uncertain-wait = Doručení je nejisté. Ověřte výsledek u iPoštára a zaznamenejte ho v historii doručování. Poskytovatel požádal o přestávku na { $seconds } s.
 server-postman-repeated = Výsledek nebyl jistý, proto se totéž odeslání zopakovalo.
+server-invoice-version-missing = Poskytovatel přijal fakturu, ale verzi záznamu se nepodařilo uložit.
 server-postman-number-used = Neodesláno. iPoštár již má jinou fakturu s tímto číslem. Přidělte této faktuře nové číslo.
 server-postman-number-check = iPoštár už má fakturu s tímto číslem a nedokázal ji porovnat s vaší. Před potvrzením ověřte výsledek u iPoštára.
 server-postman-why-unreadable = iPoštár nedokázal fakturu přečíst. Zkontrolujte ji znovu.

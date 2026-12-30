@@ -1434,6 +1434,166 @@ async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::
     }
 }
 
+async fn version_rule(case: &Case, year: &str, table: &str, script: &str) {
+    use common::proto::kompress::tables_data::VersionHook;
+    crate::tables_data::operations::record_versions::configure(&case.db, VersionHook {
+        profile_name: year.into(), table_name: table.into(), script: script.into(), ..Default::default()
+    }, true).await.unwrap();
+}
+
+async fn saved_order(case: &Case, order: Order, state: &str) {
+    use common::proto::kompress::{common::cell_value::Kind, tables_data::GetRecordVersionRequest};
+    let versions = sqlx::query_as::<_, (i64, i64, i64, String, String)>(
+        "SELECT v.id, v.table_id, v.row_id, s.name, v.name FROM record_versions v JOIN schemas s ON s.id = v.schema_id",
+    ).fetch_all(&*case.db).await.unwrap();
+    let [(snapshot, table, row, workspace, name)] = versions.as_slice() else { panic!("{versions:?}") };
+    assert_eq!((*row, workspace.as_str(), name.as_str()), (order.id, order.year, "Invoiced"));
+    let request = GetRecordVersionRequest {
+        profile_name: order.year.into(), table_name: "orders".into(), id: order.id, snapshot_id: *snapshot,
+    };
+    let graph = crate::tables_data::operations::record_versions::open(&case.db, "accountant", *table, request).await.unwrap();
+    assert_eq!(graph.members[0].table_name, "orders");
+    let field = graph.members[0].fields.iter().find(|f| f.name == "State").unwrap();
+    assert_eq!(field.value.as_ref().unwrap().kind, Some(Kind::Text(state.into())));
+    let posting = graph.members.iter()
+        .find(|m| !m.baseline && m.table_name == "postings" && m.row_id == order.posting).unwrap();
+    let effect = posting.postings.iter().find(|p| p.target_id == Some(order.id) && p.column == "State").unwrap();
+    assert_eq!(effect.value.as_ref().unwrap().kind, Some(Kind::Text(state.into())));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let db = &case.db;
+    configure(db, SENDER, "fixture").await;
+    let order = case.order(YEAR, "F-1").await;
+    version_rule(&case, YEAR, "orders", r#"
+        (when (changed-to? "State" "fs") (create-version "Invoiced"))
+        (when (changed? "State") (create-version "Invoiced"))"#).await;
+    let delivery = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
+    let revision = values(db, YEAR, "postings", order.posting, &["row_revision"]).await[0].parse().unwrap();
+    let frozen = crate::tables_data::freeze_row(
+        db, YEAR, "postings", order.posting, revision, Some(case.actor), "",
+    ).await.unwrap();
+    sqlx::query("ALTER TABLE legal_archive ADD CONSTRAINT archive_unavailable CHECK (FALSE) NOT VALID")
+        .execute(&pool).await.unwrap();
+    case.finish(delivery.id, storage::DeliveryStatus::Accepted).await;
+    assert_eq!(case.state(order).await, "k");
+    assert!(sqlx::query_scalar::<_, bool>("SELECT seal_pending FROM einvoicing_deliveries WHERE id = $1")
+        .bind(delivery.id).fetch_one(&pool).await.unwrap());
+    crate::tables_data::unfreeze_row(
+        db, YEAR, "postings", order.posting, frozen.row_revision, Some(case.actor), "",
+    ).await.unwrap();
+
+    // Sequence increments survive rollback. The first capture must restart the whole seal.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE version_attempt;
+         CREATE FUNCTION retry_version() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('version_attempt') = 1 THEN
+                 RAISE EXCEPTION 'could not serialize access due to concurrent update' USING ERRCODE = '40001';
+             END IF;
+             RETURN NEW;
+         END; $$;
+         CREATE TRIGGER retry_version BEFORE INSERT ON record_versions FOR EACH ROW EXECUTE FUNCTION retry_version();",
+    ).execute(&pool).await.unwrap();
+    storage::retry_pending(db, PROFILE).await;
+    case.closed(order, "fs").await;
+    saved_order(&case, order, "fs").await;
+    // The system finished this delivery. No zero UUID poses as a person.
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT actor_name FROM record_versions").fetch_one(&pool).await.unwrap(), "");
+    assert!(sqlx::query_scalar::<_, bool>("SELECT NOT seal_pending AND archive_id IS NULL FROM einvoicing_deliveries WHERE id = $1")
+        .bind(delivery.id).fetch_one(&pool).await.unwrap());
+    sqlx::query("ALTER TABLE legal_archive DROP CONSTRAINT archive_unavailable").execute(&pool).await.unwrap();
+    storage::retry_pending(db, PROFILE).await;
+    saved_order(&case, order, "fs").await;
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT last_value FROM version_attempt").fetch_one(&pool).await.unwrap(), 2);
+    let accepted = case.deliveries(order).await.remove(0);
+    assert!(accepted.archive_id.is_some() && accepted.submission_advice.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn invoice_version_shared_posting_only_uses_the_originating_year(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let db = &case.db;
+    configure(db, SENDER, "fixture").await;
+    let mut year: serde_json::Value = serde_json::from_str(include_str!("year.json")).unwrap();
+    year["tables"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "register", "global": true, "columns": [
+            {"name": "Number", "field_type": "text"}, {"name": "State", "field_type": "text"}
+        ]
+    }));
+    let targets = year["profile"]["table_connections"][0]["groups"][0]["targets"].as_array_mut().unwrap();
+    let seal = targets[3]["on_seal"].clone();
+    targets.push(serde_json::json!({
+        "key": "entry", "table": {"name": "register", "global": true}, "can_create": true,
+        "pairs": [{"column": {"name": "Number"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Number"}}}}],
+        "on_seal": seal
+    }));
+    let admin = sqlx::query_scalar("SELECT id FROM users WHERE username = 'xml-test'").fetch_one(&pool).await.unwrap();
+    import_blueprint(db, NEXT, &year.to_string(), admin).await;
+    let order = case.order(NEXT, "F-2").await;
+    for profile in [YEAR, NEXT, PROFILE] {
+        version_rule(&case, profile, "register", r#"(when (changed-to? "State" "fs") (create-version "Posted"))"#).await;
+    }
+    let delivery = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
+    case.finish(delivery.id, storage::DeliveryStatus::Accepted).await;
+    let scopes = sqlx::query_scalar::<_, String>(
+        "SELECT s.name FROM record_versions v JOIN schemas s ON s.id = v.schema_id WHERE v.root_table_name = 'register'",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(scopes, [NEXT]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn invoice_version_failure_preserves_acceptance_and_reports_the_missing_version(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let db = &case.db;
+    configure(db, SENDER, "fixture").await;
+    let order = case.order(YEAR, "F-3").await;
+    version_rule(&case, YEAR, "orders", r#"
+        (when (changed-to? "State" "fs") (create-version "Failed"))
+        (when (changed-to? "State" "fs") (create-version "Invoiced"))"#).await;
+    // Fail after the version header and its members were saved.
+    sqlx::query("ALTER TABLE row_audit_events ADD CONSTRAINT refuse_version CHECK (reason <> 'Failed') NOT VALID")
+        .execute(&pool).await.unwrap();
+    let pending = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
+    case.finish(pending.id, storage::DeliveryStatus::Accepted).await;
+    case.closed(order, "fs").await;
+    saved_order(&case, order, "fs").await;
+    deliveries::settle(db, PROFILE, None, pending.id).await;
+    let delivery = case.deliveries(order).await.remove(0);
+    assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
+    assert!(delivery.archive_id.is_some());
+    assert_eq!(delivery.submission_advice, crate::i18n::text("server-invoice-version-missing"));
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT seal_pending FROM einvoicing_deliveries WHERE id = $1")
+        .bind(delivery.id).fetch_one(&pool).await.unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn invoice_version_manual_issue_uses_the_order_year(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let order = case.order(YEAR, "F-4").await;
+    version_rule(&case, YEAR, "orders", r#"(when (changed-to? "State" "fv") (create-version "Invoiced"))"#).await;
+    let preview = case.preview(case.actor, order.invoice, None).await.unwrap();
+    let mut request = reviewed(order.invoice, &preview);
+    request.confirm_missing_file = true;
+    // A person sees the refusal. Neither an issue nor a state without its version remains.
+    sqlx::query("ALTER TABLE row_audit_events ADD CONSTRAINT refuse_version CHECK (reason <> 'Invoiced') NOT VALID")
+        .execute(&pool).await.unwrap();
+    assert!(case.issue(case.actor, &request).await.is_err());
+    assert_eq!(case.state(order).await, "k");
+    assert!(case.issued(case.actor).await.unwrap().invoices.is_empty());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM record_versions").fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("ALTER TABLE row_audit_events DROP CONSTRAINT refuse_version").execute(&pool).await.unwrap();
+    case.issue(case.actor, &request).await.unwrap();
+    case.closed(order, "fv").await;
+    saved_order(&case, order, "fv").await;
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx::PgPool) {
