@@ -335,6 +335,7 @@ async fn link_name_mode(
 async fn resolve_name_from_row(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
+    source_record_id: i64,
     name_column: &AccountingNameColumn,
     row: &sqlx::postgres::PgRow,
 ) -> Result<String, Status> {
@@ -351,25 +352,27 @@ async fn resolve_name_from_row(
             let Some(link_id) = link_id else {
                 return validate_journal_name_value(String::new());
             };
-            let mode = link_name_mode(tx, table_definition_id, column.physical()).await?;
-            let version = if mode == common::proto::kompress::table_definition::LinkMode::Copied {
-                row.try_get::<Option<i64>, _>("journal_name_link_version")
-                    .map_err(|error| {
-                        crate::error::internal(format!(
-                            "Failed to read accounting name link version: {error}"
-                        ))
-                    })?
-                    .unwrap_or(0)
+            let key = column.version_column().ok_or_else(|| crate::error::data_loss("Missing journal link column"))?;
+            if let Some(pin) = crate::tables_data::operations::link_positions::referenced_position(
+                tx, table_definition_id, source_record_id, 0, key,
+            ).await? {
+                if pin.table != column.target_table_id() || pin.id != link_id {
+                    return Err(crate::error::data_loss("Invalid journal name reference"));
+                }
+                let parts = pin.label.unwrap_or_default();
+                if parts.is_empty() { format!("#{link_id}") } else {
+                    crate::catalog::shared::link_paths::joined(&parts)
+                }
             } else {
-                0
-            };
-            crate::catalog::shared::link_paths::row_label_at_version(
-                tx,
-                column.target_table_id(),
-                link_id,
-                version,
-            )
-            .await?
+                if link_name_mode(tx, table_definition_id, column.physical()).await?
+                    == common::proto::kompress::table_definition::LinkMode::Copied
+                {
+                    return Err(crate::error::data_loss("Missing saved journal name"));
+                }
+                crate::catalog::shared::link_paths::row_label_at_version(
+                    tx, column.target_table_id(), link_id, 0,
+                ).await?
+            }
         }
     };
     validate_journal_name_value(journal_name)
@@ -379,14 +382,7 @@ fn name_select_sql(name_column: &AccountingNameColumn) -> String {
     match name_column {
         AccountingNameColumn::Text(column) => format!("{} AS journal_name", column.qualified("source")),
         AccountingNameColumn::Link(column) => {
-            let version_expr = column
-                .version_column()
-                .map(|version| format!("source.{}", quote_identifier(version)))
-                .unwrap_or_else(|| "NULL::BIGINT".to_string());
-            format!(
-                "{} AS journal_name_link_id, {version_expr} AS journal_name_link_version",
-                column.qualified("source"),
-            )
+            format!("{} AS journal_name_link_id", column.qualified("source"))
         }
     }
 }
@@ -419,7 +415,7 @@ pub(super) async fn load_source_name_and_date(
     else {
         return Ok(None);
     };
-    let journal_name = resolve_name_from_row(tx, table_definition_id, &resolved.name, &row).await?;
+    let journal_name = resolve_name_from_row(tx, table_definition_id, source_record_id, &resolved.name, &row).await?;
     let tax_point_date = resolved
         .tax_point_date
         .read_from_row(&row, "tax_point_date")?
@@ -469,7 +465,7 @@ async fn load_source_posting(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
         })?;
 
-    let journal_name = resolve_name_from_row(tx, table_definition_id, &definition.name, &row).await?;
+    let journal_name = resolve_name_from_row(tx, table_definition_id, source_record_id, &definition.name, &row).await?;
     let tax_point_date = definition
         .tax_point_date
         .read_from_row(&row, "tax_point_date")?

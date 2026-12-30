@@ -562,7 +562,7 @@ pub(super) async fn capture(
                 name: records::text(&row, "name")?.to_owned(),
                 policy: binding::load_policy(&mut **tx, schema, id, Some(version)).await?,
             });
-            policy_keys.insert((id, version), key);
+            policy_keys.insert((id, records::id(&row, "row_revision")?), key);
         }
         let binding_ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE ORDER BY name, id",
             schema, selected_tables).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -570,19 +570,18 @@ pub(super) async fn capture(
             let row = records::read(&mut **tx, binding_table, id, None).await?;
             let policy_id = records::id(&row, "policy_id")?;
             let version = records::id(&row, "policy_version")?;
-            let key = match policy_keys.get(&(policy_id, version)) {
+            let policy_row = binding::accepted_policy(&mut **tx, binding_table, id, policy_id, version).await?;
+            let identity = (policy_id, records::id(&policy_row, "row_revision")?);
+            let key = match policy_keys.get(&identity) {
                 Some(key) => *key,
                 None => {
                     let key = result.policies.len() as i64 + 1;
-                    let policy_row =
-                        records::read(&mut **tx, policy_table, policy_id, Some(version)).await?;
                     result.policies.push(SavedPolicy {
                         key,
                         name: records::text(&policy_row, "name")?.to_owned(),
-                        policy: binding::load_policy(&mut **tx, schema, policy_id, Some(version))
-                            .await?,
+                        policy: binding::parse_policy(&policy_row)?,
                     });
-                    policy_keys.insert((policy_id, version), key);
+                    policy_keys.insert(identity, key);
                     key
                 }
             };
@@ -715,6 +714,10 @@ pub(super) async fn apply(
             columns.get(&BindingRole::CustomerLink), columns.get(&BindingRole::Customer), columns.get(&BindingRole::DateLink), columns[&BindingRole::Date], binding.enabled,
         )
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let table = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, tables::BINDINGS)
+            .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+        let storage = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+        crate::tables_data::operations::link_positions::after_write(tx, table, &storage, id, None).await?;
         binding::Binding::load(&mut **tx, schema, id).await?;
     }
     Ok(())

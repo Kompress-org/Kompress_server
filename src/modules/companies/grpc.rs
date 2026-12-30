@@ -687,8 +687,8 @@ async fn store_company(
     company: &CompanyDetails,
     observed_revision: Option<i64>,
 ) -> Result<(i64, i64), Status> {
-    use crate::catalog::shared::{table_resolution::resolve_visible_table, table_source};
-    use crate::tables_data::{operations::row_versioning, row_locks};
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use crate::tables_data::row_locks;
 
     let source = validate_key(key).map_err(Status::invalid_argument)?;
     let status = CompanyStatus::try_from(company.status)
@@ -733,7 +733,6 @@ async fn store_company(
         return Err(crate::modules::stale_change(Status::aborted("The company directory changed")));
     }
     let table = target.table_definition_id;
-    let storage = table_source::load(&mut **tx, table).await?;
     let fields = [
         "name", "registration_number", "country_code", "address", "street", "postal_code", "city",
         "vat_id", "tax_id", "legal_form", "status", "established_on", "terminated_on",
@@ -742,21 +741,18 @@ async fn store_company(
     row_locks::guard_row_mutation(
         tx, schema_id, table, id, &fields, row_locks::RowMutationKind::Update,
     ).await?;
-    // The provider owns these facts. Always preserve the preceding state,
-    // even for two changes in one day and even without a current reference.
-    let saved = row_versioning::save_row_version_in_tx(tx, &target, &storage, id, uuid::Uuid::nil()).await?;
-    sqlx::query(
+    let next = sqlx::query_scalar(
         "UPDATE company_directory SET name = $3, registration_number = $4, country_code = $5,
              address = $6, street = $7, postal_code = $8, city = $9, vat_id = $10, tax_id = $11,
              legal_form = $12, status = $13, established_on = $14, terminated_on = $15,
-             headquarters_address = $16, registration_authority = $17, registry_missing = FALSE
-         WHERE schema_id = $1 AND id = $2",
+             headquarters_address = $16, registration_authority = $17, registry_missing = FALSE, version = version + 1
+         WHERE schema_id = $1 AND id = $2 RETURNING version",
     ).bind(schema_id).bind(id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
         .bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
         .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status)
         .bind(established_on).bind(terminated_on).bind(&company.headquarters_address)
-        .bind(&company.registration_authority).execute(&mut **tx).await.map_err(db)?;
-    Ok((id, saved.current_version))
+        .bind(&company.registration_authority).fetch_one(&mut **tx).await.map_err(db)?;
+    Ok((id, next))
 }
 
 fn required_modules(directory: CompanyDirectory) -> [&'static str; 2] {

@@ -229,8 +229,11 @@ impl Binding {
         .await?;
         let policy_id = row.policy_id;
         let policy_version = row.policy_version;
-        let policy =
-            load_policy(&mut *connection, schema_id, policy_id, Some(policy_version)).await?;
+        let binding_table = crate::catalog::repo::tables::id_in_schema(
+            &mut *connection, schema_id, tables::BINDINGS,
+        ).await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+        let accepted = accepted_policy(connection, binding_table, id, policy_id, policy_version).await?;
+        let policy = parse_policy(&accepted)?;
         let default_list: Option<i64> = row.default_list_id;
         if let Some(list_id) = default_list {
             let valid: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND id = $2 AND source_id = $3 AND deleted = FALSE) AS "exists!""#,
@@ -271,6 +274,20 @@ impl Binding {
     }
 }
 
+pub(super) async fn accepted_policy(
+    connection: &mut PgConnection,
+    table: i64,
+    binding: i64,
+    policy: i64,
+    version: i64,
+) -> Result<PhysicalRow<String>, Status> {
+    let positions = crate::tables_data::operations::link_positions::stored(connection, table, binding).await?;
+    let pin = positions.get("policy_version")
+        .filter(|pin| pin.id == policy && pin.version == version)
+        .ok_or_else(|| crate::error::data_loss("Missing accepted pricing policy"))?;
+    records::accepted(connection, pin).await
+}
+
 pub(super) async fn load_policy(
     connection: &mut PgConnection,
     schema_id: i64,
@@ -283,15 +300,19 @@ pub(super) async fn load_policy(
             .and_then(crate::catalog::repo::required)
             .map_err(crate::error::internal)?;
     let row = records::read(connection, table, policy_id, version).await?;
-    let required = records::text(&row, "require_manual_reason")?
+    parse_policy(&row)
+}
+
+pub(super) fn parse_policy(row: &PhysicalRow<String>) -> Result<Policy, Status> {
+    let required = records::text(row, "require_manual_reason")?
         .parse::<bool>()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b9483a4ab27b"))?;
     Ok(Policy {
-        selection: SelectionStrategy::parse(records::text(&row, "selection_strategy")?)?,
-        missing: MissingPricePolicy::parse(records::text(&row, "missing_price")?)?,
-        manual: ManualPricePolicy::parse(records::text(&row, "manual_price")?)?,
+        selection: SelectionStrategy::parse(records::text(row, "selection_strategy")?)?,
+        missing: MissingPricePolicy::parse(records::text(row, "missing_price")?)?,
+        manual: ManualPricePolicy::parse(records::text(row, "manual_price")?)?,
         require_manual_reason: required,
-        rounding: records::text(&row, "rounding")?.parse().map_err(
+        rounding: records::text(row, "rounding")?.parse().map_err(
             |error: serde::de::value::Error| Status::invalid_argument(error.to_string()),
         )?,
     })

@@ -319,7 +319,7 @@ pub(super) async fn preserve_reviewed_sources(
             tables.insert(table, (target, load(&mut **tx, table).await?));
         }
         let (_, source) = &tables[&table];
-        if record.row_version.is_some() || !locked.insert((table, record.record_id)) {
+        if record.via.is_some() || record.row_version.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
         lock_reviewed_source(tx, source, record.record_id).await?;
@@ -335,9 +335,9 @@ pub(super) async fn preserve_reviewed_sources(
     let mut preserved = HashMap::new();
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
-        // COPIED references can already name an earlier immutable version.
-        // Current-only module data stays in the document's frozen input.
-        if record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
+        // A frozen path is evidence on the origin record. The current target
+        // may have changed or been deleted since this copy was accepted.
+        if record.via.is_none() && record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
             let key = (record.table_def_id, record.record_id);
             record.row_version = Some(match preserved.get(&key) {
                 Some(&version) => version,
@@ -487,9 +487,6 @@ struct SourceIdentity {
 pub(super) struct DocumentSources {
     pub(super) records: Vec<SourceRecord>,
     seen: HashMap<SourceIdentity, u32>,
-    // A nested column need not be part of a link label or projection. Protect
-    // the versions a saved draft actually reads through a COPIED ancestor.
-    pub(super) copied: BTreeSet<(i64, i64, i64)>,
 }
 
 async fn prepare_data(
@@ -766,59 +763,27 @@ async fn source_record(
     Ok(index)
 }
 
-enum ReadVersion {
-    Live,
-    FrozenCurrent(i64),
-    Saved(i64),
-}
-
 async fn read_row(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
     record: i64,
     columns: &[TableColumnMapping],
-    version: Option<i64>,
-) -> Result<(PgRow, ReadVersion)> {
+) -> Result<PgRow> {
     let source = load(&mut **tx, table).await?;
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
-    let frozen = version.filter(|_| source.history() == HistoryPolicy::ManagedVersions);
-    let held = link_paths::suspension_sql(source.schema_id, table, "current_row.id");
-    let row = if let Some(version) = frozen {
-        // Use the record reader's frozen projection even while this version is
-        // still current. Hold it stable until the draft registers its reads.
-        let at_version = link_paths::join_at_version(&source, table, "live", "$2::bigint", "current_row");
-        let relation = source.physical_relation();
-        let scope = source.scope_predicate();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT current_row.*{currencies}, current_row_saved_version.version_number AS __saved_version,
-                    CASE WHEN current_row_saved_version.id IS NULL THEN {held} -> '$links'
-                         ELSE current_row_saved_version.snapshot -> '$suspended_lookups' -> '$links' END AS __lookup_versions
-             FROM (SELECT * FROM {relation} WHERE id = $1 AND {scope} FOR SHARE) live {at_version}
-             WHERE current_row.id IS NOT NULL AND (live.deleted = FALSE OR current_row_saved_version.id IS NOT NULL)"
-        ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
-    } else {
-        let qualified = source.read_sql();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT current_row.*{currencies}, {held} -> '$links' AS __lookup_versions
-             FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE
-               AND ($2::bigint IS NULL OR current_row.version = $2)"
-        ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
-    }
+    let qualified = source.read_sql();
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT current_row.*{currencies} FROM {qualified} current_row
+         WHERE id = $1 AND deleted = FALSE"
+    ))).bind(record).fetch_optional(&mut **tx).await?
     .ok_or_else(|| crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
         "server-document-record-missing",
         &[("record", record.to_string()), ("table", table.to_string())],
     ))?;
-    let read = match frozen {
-        None => ReadVersion::Live,
-        Some(version) => match row.try_get::<Option<i64>, _>("__saved_version")? {
-            Some(saved) => ReadVersion::Saved(saved),
-            None => ReadVersion::FrozenCurrent(version),
-        },
-    };
-    Ok((row, read))
+    Ok(row)
 }
 
 fn cell(
@@ -835,9 +800,7 @@ fn cell(
         if let Some(captured) = pin.cells.get(name) {
             return render(captured.read(column)?);
         }
-        if pin.versioned.as_ref().is_some_and(|names| !names.contains(name)) {
-            return render(Cell::Empty);
-        }
+        return render(Cell::Empty);
     }
     let currency = crate::column_types::row_currency::currency_on_row(
         row, &column.field_type, column.currency.as_deref(), &column.row_currency,
@@ -881,7 +844,7 @@ fn hydrate<'a>(
         let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
-        let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
+        let row = read_row(tx, scope.table, record, &columns).await?;
         let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
@@ -890,7 +853,6 @@ fn hydrate<'a>(
             let mut table = scope.table;
             let mut current = record;
             let mut linked_row = None;
-            let mut parent_frozen = false;
             let mut route = Vec::new();
             let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
             let mut linked_columns;
@@ -898,25 +860,22 @@ fn hydrate<'a>(
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
                 route.push(SourceLink { column_id: column.id, column_name: column.display_name.clone() });
                 let input = linked_row.as_ref().unwrap_or(&row);
-                let held: Option<Value> = input.try_get("__lookup_versions")?;
                 let key = source.version_column.as_str();
-                let frozen = held.and_then(|values| values[key].as_i64());
-                // The path belongs to the first frozen edge. An intermediate
-                // live row may have moved on, or still store a much older
-                // generation from when its LOOKUP was initially selected.
+                // Once we enter a saved branch every further hop must come
+                // from the same accepted copy, including nested LOOKUPs.
+                let frozen = position.is_some() || source.copied;
+                let linked = if let Some(parent) = &position {
+                    parent.cells.get(&column.physical_name)
+                        .map(|cell| cell.read(column)).transpose()?.and_then(|cell| cell.link_id())
+                } else {
+                    input.try_get::<Option<i64>, _>(column.physical_name.as_str())?
+                };
                 position = if let Some(mut parent) = position {
                     parent.links.remove(key)
-                } else if !parent_frozen && (source.copied || frozen.is_some()) {
+                } else {
                     crate::tables_data::operations::link_positions::referenced_position(
                         tx, table, current, 0, key,
                     ).await?
-                } else { None };
-                let linked = match &position {
-                    Some(pin) => {
-                        ensure!(pin.table == source.target.table, "Document link target changed");
-                        Some(pin.id)
-                    }
-                    None => input.try_get::<Option<i64>, _>(column.physical_name.as_str())?,
                 };
                 let Some(id) = linked else {
                     if required_columns(tx, table).await?.contains(&column.physical_name) {
@@ -929,26 +888,11 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
-                let version = match position.as_ref().map(|pin| pin.version).or(frozen) {
-                    Some(version) => Some(version),
-                    None if source.copied || parent_frozen => Some(input.try_get::<i64, _>(source.version_column.as_str())?),
-                    None => None,
-                };
                 table = source.target.table;
                 current = id;
                 linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                let (resolved, read) = read_row(tx, table, current, &linked_columns, version).await?;
-                linked_row = Some(resolved);
-                let saved = match read {
-                    ReadVersion::Saved(version) => Some(version),
-                    ReadVersion::FrozenCurrent(version) if parent_frozen => {
-                        sources.copied.insert((table, current, version));
-                        None
-                    }
-                    _ => None,
-                };
-                parent_frozen = version.is_some();
-                let via = if let Some(pin) = position.as_ref().filter(|pin| has_pinned_values(pin)) {
+                let via = if let Some(pin) = &position {
+                    ensure!(pin.table == table && pin.id == id, "Document link target changed");
                     use sha2::{Digest, Sha256};
                     // Identical balances may be different movements. Bind the reviewed
                     // path to those movements without bypassing ledger read permissions.
@@ -961,9 +905,11 @@ fn hydrate<'a>(
                         origin_index, links: route.clone(), position_version: pin.version, movement_digest,
                     })
                 } else {
+                    ensure!(!frozen, "Missing saved document reference");
+                    linked_row = Some(read_row(tx, table, current, &linked_columns).await?);
                     None
                 };
-                source_record(tx, table, current, sources, saved, via).await?;
+                source_record(tx, table, current, sources, None, via).await?;
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
@@ -991,11 +937,6 @@ fn hydrate<'a>(
         }
         Ok(data)
     })
-}
-
-fn has_pinned_values(position: &crate::tables_data::operations::link_positions::LinkPosition) -> bool {
-    !position.ledger_entry_ids.is_empty() || !position.cells.is_empty()
-        || position.links.values().any(has_pinned_values)
 }
 
 #[cfg(test)]

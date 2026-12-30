@@ -84,6 +84,27 @@ pub(super) async fn read(
     Ok(values)
 }
 
+/// Decode through the captured type and column identity, like the form reader.
+/// In particular, a deleted or changed policy is never re-read for an old binding.
+pub(super) async fn accepted(
+    connection: &mut PgConnection,
+    pin: &crate::tables_data::operations::link_positions::LinkPosition,
+) -> Result<PhysicalRow<String>, Status> {
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection, pin.table, &[],
+    ).await.map_err(crate::error::internal)?;
+    let mut values = PhysicalRow::from_storage(Default::default());
+    for column in columns {
+        if let Some(cell) = pin.cells.get(&column.physical_name) {
+            values.insert(column.physical_name.clone(), cell.read(&column)?.to_string());
+        }
+    }
+    values.insert("id".into(), pin.id.to_string());
+    values.insert("version".into(), pin.version.to_string());
+    values.insert("row_revision".into(), pin.revision.to_string());
+    Ok(values)
+}
+
 pub(super) async fn read_link_target(
     connection: &mut PgConnection,
     row: &PhysicalRow<String>,
@@ -96,7 +117,17 @@ pub(super) async fn read_link_target(
         crate::i18n::status(tonic::Code::DataLoss, "server-f055af7a4c94")
     })?;
     let version = id(row, version_column)?;
-    read(connection, link.target_table_id(), row_id, Some(version))
+    if let Some(source) = optional_id(row, "id")?
+        && let Some(pin) = crate::tables_data::operations::link_positions::referenced_position(
+            connection, link.table_id(), source, 0, version_column,
+        ).await?
+        && pin.id == row_id && pin.version == version && pin.table == link.target_table_id()
+    {
+        return accepted(connection, &pin).await.map(Some);
+    }
+    // A new selection in a preview has not been persisted yet. LOOKUPs
+    // also resolve the live target, even if their baseline is much older.
+    read(connection, link.target_table_id(), row_id, None)
         .await
         .map(Some)
 }
