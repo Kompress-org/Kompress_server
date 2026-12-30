@@ -3,7 +3,6 @@
 use common::proto::kompress::einvoicing as api;
 use tonic::{Code, Status};
 
-use super::offers;
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
 use crate::documents::attached;
@@ -62,10 +61,9 @@ pub(in crate::modules::einvoicing) async fn page(
     })
 }
 
-/// Adds the PDF of each accepted delivery, or what it can be issued with.
+/// Adds the PDF of each accepted delivery.
 pub(in crate::modules::einvoicing) async fn complete(
     db: &DatabaseContext,
-    role: &str,
     deliveries: &mut [api::Delivery],
 ) -> Result<(), Status> {
     let accepted = |delivery: &&mut api::Delivery| {
@@ -95,15 +93,11 @@ pub(in crate::modules::einvoicing) async fn complete(
         let of_table = sources.iter().filter(|source| source.1 == table);
         let records = of_table.clone().map(|source| source.2).collect::<Vec<_>>();
         let mut issued = attached::issued_with(&mut tx, table, &records).await?;
-        let mut offers = offers(&mut tx, role, table, &records).await?;
         for &(id, _, record) in of_table {
             let Some(delivery) = deliveries.iter_mut().find(|delivery| delivery.id == id) else {
                 continue;
             };
-            match issued.remove(&record) {
-                Some(document) => delivery.printed = Some(super::printed(document)),
-                None => delivery.templates = offers.remove(&record).unwrap_or_default().templates,
-            }
+            delivery.printed = issued.remove(&record).map(super::printed);
         }
     }
     tx.rollback().await.map_err(crate::error::internal)

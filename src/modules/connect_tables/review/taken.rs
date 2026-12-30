@@ -98,7 +98,6 @@ impl Line {
         old: Option<&Record>,
         prior: Option<&Self>,
         back: Option<&api::Column>,
-        refresh_dates: bool,
     ) -> Result<Option<(Values, Vec<InputSource>)>> {
         if !target.can_create
             || eval
@@ -167,7 +166,7 @@ impl Line {
             if old.is_some() && !supplied && !reset {
                 continue;
             }
-            if matches!(kind, Kind::Today(_)) && old.is_some() && !refresh_dates {
+            if matches!(kind, Kind::Today(_)) && old.is_some() {
                 self.locked.insert(column.id);
                 continue;
             }
@@ -668,8 +667,8 @@ fn child_changed(
     Ok(false)
 }
 
-// Split the rare prepare/seal paths out of the hot saved-row future so
-// their stack slots are not reserved during every ordinary follow save.
+// Split the rare seal path out of the hot saved-row future so
+// its stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
     transaction: &mut TransactionScope<'_, '_>,
     table: i64,
@@ -684,7 +683,7 @@ pub(in crate::modules::connect_tables) fn record_event(
         actor,
         indexer,
     } = event else {
-        return futures::future::Either::Right(Box::pin(prepare_or_seal(transaction, table, row, event)));
+        return futures::future::Either::Right(Box::pin(seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
         let (posted_by, changed) = match *origin {
@@ -885,7 +884,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let direct = matches!(origin, SaveOrigin::Direct) && need(&def.source)?.id == table
                     && FOLLOWING.try_with(|_| ()).is_err();
                 relations = sync(
-                    transaction, pool, indexer, &scope, connection, source, taken, actor, deleting, None,
+                    transaction, pool, indexer, &scope, connection, source, taken, actor, deleting,
                     direct, relations,
                 )
                 .await?;
@@ -895,7 +894,7 @@ pub(in crate::modules::connect_tables) fn record_event(
     }))
 }
 
-async fn prepare_or_seal(
+async fn seal(
     transaction: &mut TransactionScope<'_, '_>,
     table: i64,
     row: i64,
@@ -915,55 +914,13 @@ async fn prepare_or_seal(
     let Some((connection, profile, name, Json(mut taken))) = found else {
         return Ok(());
     };
-    if let RecordEvent::Prepare { follows, .. } = event {
-        **follows = true;
-    }
     if taken.sealed {
         return Ok(());
     }
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
-    let mut scope = Scope::load(&mut store, &profile, &name).await?;
+    let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
         RecordEvent::Saved { .. } => unreachable!(),
-        RecordEvent::Prepare {
-            pool,
-            today,
-            ..
-        } => {
-            let schema = store.relation(table).await?.source.schema_id;
-            if row_locks::list_row_locks(store.db, schema, table, row)
-                .await?
-                .iter()
-                .any(|l| l.lock_level != RowLockLevel::Columns)
-            {
-                return Ok(());
-            }
-            store
-                .lock(need(&scope.definition.source)?.id, taken.source)
-                .await?;
-            if super::super::remaining(&scope.definition).is_some() {
-                let source = need(&scope.definition.source)?.id;
-                remaining::refresh(&mut store, &mut scope, connection, source, taken.source, None, None, SaveOrigin::Direct).await?;
-            }
-            let relations = store.into_relations();
-            let (indexer, _receiver) = tokio::sync::mpsc::channel(1);
-            let actor = taken.actor;
-            sync(
-                transaction,
-                pool,
-                &indexer,
-                &scope,
-                connection,
-                taken.source,
-                taken,
-                actor,
-                None,
-                Some(*today),
-                false,
-                relations,
-            )
-            .await?;
-        }
         RecordEvent::Sealed { pool, at, by } => {
             let preferences = preferences(store.db, &mut taken.actor).await?;
             let date = at
@@ -1102,20 +1059,16 @@ async fn sync(
     previous: Taken,
     mut actor: uuid::Uuid,
     deleting: Option<(i64, i64)>,
-    today: Option<jiff::civil::Date>,
     direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
     let tx = transaction.as_mut();
     let preferences = preferences(tx, &mut actor).await?;
     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-    store.today = match today {
-        Some(date) => date,
-        None => jiff::Timestamp::now()
-            .in_tz(&preferences.timezone)
-            .map_err(crate::error::internal)?
-            .date(),
-    };
+    store.today = jiff::Timestamp::now()
+        .in_tz(&preferences.timezone)
+        .map_err(crate::error::internal)?
+        .date();
     let request = api::ReviewRequest {
         source,
         ..Default::default()
@@ -1124,7 +1077,6 @@ async fn sync(
     let purpose = plan::Purpose::Follow {
         previous,
         deleting,
-        refresh_dates: today.is_some(),
         direct,
     };
     let mut plan = plan::Plan::compute(&mut store, scope, &request, purpose).await?;

@@ -175,7 +175,6 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::einvoicing::format::Checked;
     use serde_json::json;
     use tonic::Code;
 
@@ -222,24 +221,6 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Report>(incomplete).is_err());
         }
-    }
-
-    #[test]
-    fn stale_local_report_produces_a_warning_without_returning_old_findings() {
-        let mut stale = Report::fixture(Some(Severity::Error));
-        stale.version = match stale.version {
-            Release::Bis3022 => Release::Bis310,
-            Release::Bis310 => Release::Bis3022,
-        };
-        let mut checked = Checked {
-            issues: Vec::new(),
-            requires_provider: true,
-            official: None,
-        };
-        checked.apply_local_report(&super::super::LocalCheck::Attempted(Some(stale)));
-        assert!(checked.can_send());
-        assert!(checked.official.is_none());
-        assert_eq!(checked.issues[0].severity, Severity::Warning);
     }
 
     #[test]

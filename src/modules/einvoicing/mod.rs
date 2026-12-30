@@ -31,7 +31,6 @@ mod providers;
 mod received;
 mod received_files;
 mod received_list;
-mod review;
 pub(crate) mod schema;
 mod sending;
 mod service;
@@ -155,10 +154,7 @@ fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
 }
 
 #[cfg(test)]
-pub(crate) use {
-    service::{check_document as check_document_for_test, reserve_for_test},
-    storage::{DeliveryStatus, FinishDelivery, finish_delivery},
-};
+pub(crate) use tests::database::deliveries;
 
 #[cfg(test)]
 mod tests;

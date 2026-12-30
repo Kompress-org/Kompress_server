@@ -1,5 +1,5 @@
 use super::*;
-use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
+use crate::modules::{connect_tables::setup, einvoicing::{self, deliveries::{self, DeliveryStatus}}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::{BTreeMap, HashMap};
 
@@ -101,21 +101,6 @@ pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn check(f: &Fixture, invoice: i64) {
-    einvoicing::check_document_for_test(
-        &f.api.db,
-        &common::proto::kompress::einvoicing::CheckDocumentRequest {
-            profile_name: "global".into(),
-            channel: POSTMAN.into(),
-            record_id: invoice,
-        },
-        Some(f.actor),
-        jiff::Zoned::now().date(),
-    )
-    .await
-    .unwrap();
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires CONNECT_ERP"]
 #[serial_test::serial]
@@ -128,7 +113,7 @@ async fn outgoing_follow(pool: PgPool) {
 async fn exercise(pool: PgPool) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    // Keep the invoice header for CheckDocument and the amounts supplied by the year.
+    // Keep the invoice header for the delivery and the amounts supplied by the year.
     let mut global = setup::tests::invoice_preset("Peppol invoice");
     let profile = &mut global["profile"];
     profile["einvoicing"]["channels"][0]["name"] = POSTMAN.into();
@@ -595,7 +580,6 @@ async fn exercise(pool: PgPool) {
         get(&f, "einvoices", invoice).await.data["Tax inclusive total"],
         "4.92"
     );
-    check(&f, invoice).await;
 
     assert_eq!(letter("fs").await.unwrap_err().message(), document_message("server-connect-after-send"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
@@ -604,18 +588,10 @@ async fn exercise(pool: PgPool) {
         edit(&f, fields["posting"], posting, &[(fields["order"], link(external).to_proto().into())]).await
     };
     let reserve = async |id, sandbox| {
-        einvoicing::reserve_for_test(&f.api.db, "global", POSTMAN, id, sandbox).await
+        deliveries::seed(&f.api.db, "global", POSTMAN, id, sandbox).await
     };
     let finish = async |id, status| {
-        einvoicing::finish_delivery(&f.api.db, "global", Some(actor), einvoicing::FinishDelivery {
-            billing: None,
-            submission: None,
-            id,
-            status,
-            http_status: if status == DeliveryStatus::Failed { 0 } else { 202 },
-            response: "",
-            provider_document_id: "",
-        }).await.unwrap();
+        deliveries::finish(&f.api.db, "global", Some(actor), id, status, "").await;
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
@@ -644,10 +620,8 @@ async fn exercise(pool: PgPool) {
     assert!(no_draft(external).await);
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["state"]], "k");
     finish(attempt.id, DeliveryStatus::Failed).await;
-    let retry = reserve(invoice, false).await;
-    assert!(retry.retry);
-    assert_eq!(retry.key, attempt.key);
-    finish(retry.id, DeliveryStatus::Rejected).await;
+    assert_eq!(letter("s").await.unwrap_err().message(), sending);
+    finish(attempt.id, DeliveryStatus::Rejected).await;
     assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
 
@@ -762,7 +736,6 @@ async fn exercise(pool: PgPool) {
         ).await.unwrap();
     };
     let retired = retire(YEAR, fields["order"], source).await;
-    check(&f, recreated).await;
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
     unretire(YEAR, fields["order"], source, retired).await;
 
@@ -829,7 +802,7 @@ async fn exercise(pool: PgPool) {
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
         .bind(recreated).bind(uuid::Uuid::new_v4()).execute(&f.api.db).await.unwrap();
-    check(&f, recreated).await;
+    deliveries::settle(&f.api.db, "global", None, delivery.id).await;
     assert!(!pending().await);
     let sealed = tracked(source).await;
     assert!(sealed.sealed);

@@ -218,8 +218,6 @@ impl Summary {
             sent_by,
             xml_sha256: self.xml.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
             pdf_sha256: self.pdf.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
-            xml_unavailable: self.xml_unavailable.clone(),
-            pdf_unavailable: self.pdf_unavailable.clone(),
             state: state.into(),
             draft_kinds: self.draft_kinds.iter().copied().map(Into::into).collect(),
         }

@@ -1,5 +1,5 @@
 //! An issued invoice can only be changed by issuing another document.
-use super::{FreezeState, api, storage, write_transaction, xml};
+use super::{api, storage, xml};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     cell::Cell, column_mapping::load_table_column_mappings, link_paths::LinkDisplayCache,
@@ -15,6 +15,7 @@ use crate::tables_data::{
         post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction},
         record_duplicate,
     },
+    row_locks::FreezeState, write_transaction,
 };
 use common::proto::kompress::{common::CellWrite, tables_data::RecordDuplicateRequest};
 use tokio::sync::mpsc;
@@ -169,7 +170,7 @@ pub(in crate::modules::einvoicing) async fn create(
             (table, record, xml, mapping)
         };
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
-        let (source, state) = storage::lock_source(&mut tx, table, record, false).await?;
+        let (source, state) = storage::lock_source(&mut tx, table, record).await?;
         if state != FreezeState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }

@@ -166,7 +166,6 @@ pub(crate) enum RecordEvent<'a> {
         actor: Option<Uuid>,
         indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     },
-    Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
     Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp, by: SealedBy },
 }
 

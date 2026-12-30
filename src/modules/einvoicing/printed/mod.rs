@@ -1,10 +1,8 @@
 //! Invoice table ownership, available text templates and earlier printed issues.
 
 mod list;
-mod suggestion;
 
 pub(super) use list::{complete, page, source};
-pub(super) use suggestion::of as suggestion;
 
 use std::collections::BTreeMap;
 

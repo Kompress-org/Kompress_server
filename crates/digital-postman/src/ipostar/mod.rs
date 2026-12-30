@@ -17,10 +17,9 @@ use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
-use uuid::Uuid;
 
 use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
-use crate::{DeliveryStatus, Failure, FailureKind, Metadata, Outcome, SubmissionIssue, Test, ValidationResult};
+use crate::{Failure, Test};
 
 pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
 const XML_LIMIT: usize = 10 * 1024 * 1024;
@@ -41,7 +40,6 @@ tokio::task_local! {
 struct Response {
     status: StatusCode,
     body: String,
-    replayed: bool,
     retry_after: Option<u64>,
 }
 
@@ -56,14 +54,7 @@ enum Request<'a> {
     Get,
     Xml,
     Answer(&'a str),
-    Validate(&'a str),
-    Inject(&'a str),
     Threshold(u8),
-    Submit {
-        xml: &'a str,
-        key: Uuid,
-        deadline: Instant,
-    },
 }
 
 // Published default limits apply across companies sharing the same IP.
@@ -99,7 +90,7 @@ impl Pacer {
         *next = Some(next.map_or(until, |pending| pending.max(until)));
     }
 
-    async fn admit(&self, deadline: Option<Instant>) -> Result<SemaphorePermit<'_>, Failure> {
+    async fn admit(&self) -> Result<SemaphorePermit<'_>, Failure> {
         loop {
             let slot = self.connections.acquire().await.map_err(|_| Failure::unavailable())?;
             // Only reserve a start when a connection is available. Another
@@ -109,7 +100,7 @@ impl Pacer {
                 let now = Instant::now();
                 let earliest = next.unwrap_or(now).max(now);
                 let wait = earliest.duration_since(now);
-                if wait > REQUEST_TIMEOUT || deadline.is_some_and(|end| earliest >= end) {
+                if wait > REQUEST_TIMEOUT {
                     // Respect long Retry-After values without blocking a caller
                     // or occupying a connection for the entire interval.
                     return Err(Failure::paused(wait.as_secs() + u64::from(wait.subsec_nanos() != 0)));
@@ -129,7 +120,6 @@ impl Pacer {
 impl Request<'_> {
     fn accepts(self, status: StatusCode) -> bool {
         match self {
-            Self::Inject(_) => status == StatusCode::CREATED,
             Self::Threshold(_) => status.is_success(),
             _ => status == StatusCode::OK,
         }
@@ -167,29 +157,21 @@ impl<'a> Ipostar<'a> {
     async fn request(&self, url: Url, action: Request<'_>) -> Result<Response, Failure> {
         #[cfg(feature = "test-transport")]
         if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
-            let xml = match action {
-                Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } => Some(xml),
+            let sent = match action {
                 Request::Answer(body) => Some(body),
                 _ => None,
             };
-            respond(url.path(), xml)
+            respond(url.path(), sent)
         }) {
             if matches!(action, Request::Xml) && body.len() > XML_LIMIT {
                 return Err(Failure::too_large());
             }
-            let result = Response { status, body, replayed: false, retry_after: None };
-            if !matches!(action, Request::Submit { .. } | Request::Answer(_)) && !action.accepts(status) {
+            let result = Response { status, body, retry_after: None };
+            if !matches!(action, Request::Answer(_)) && !action.accepts(status) {
                 return Err(result.failure());
             }
             return Ok(result);
         }
-        let deadline = match action {
-            Request::Submit { deadline, .. } if Instant::now() >= deadline => {
-                return Err(Failure::unavailable());
-            }
-            Request::Submit { deadline, .. } => Some(deadline),
-            _ => None,
-        };
         let mut secret =
             HeaderValue::from_str(self.api_key).map_err(|_| Failure::local("Invalid API key"))?;
         secret.set_sensitive(true);
@@ -203,15 +185,6 @@ impl<'a> Ipostar<'a> {
             .header("X-API-Key", secret)
             .timeout(REQUEST_TIMEOUT);
         let xml_response = matches!(action, Request::Xml);
-        let submission = matches!(action, Request::Submit { .. } | Request::Answer(_));
-        if let Request::Validate(xml) | Request::Inject(xml) | Request::Submit { xml, .. } = action {
-            if xml.trim().is_empty() || xml.contains('\0') {
-                return Err(Failure::local("Invalid XML input"));
-            }
-            request = request
-                .header(CONTENT_TYPE, "application/xml")
-                .body(xml.to_owned());
-        }
         if let Request::Answer(body) = action {
             request = request.header(CONTENT_TYPE, "application/json").body(body.to_owned());
         }
@@ -219,19 +192,9 @@ impl<'a> Ipostar<'a> {
             request = request.header(CONTENT_TYPE, "application/json")
                 .body(serde_json::json!({"pct": pct}).to_string());
         }
-        if let Request::Submit { key, .. } = action {
-            request = request.header("Idempotency-Key", key.to_string());
-        }
-        let _slot = PACER.admit(deadline).await?;
-        if deadline.is_some_and(|end| Instant::now() >= end) {
-            return Err(Failure::unavailable());
-        }
+        let _slot = PACER.admit().await?;
         let response = request.send().await.map_err(Failure::unreachable)?;
         let status = response.status();
-        let replayed = response
-            .headers()
-            .get("Idempotent-Replayed")
-            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
         let retry_after = response
             .headers()
             .get(RETRY_AFTER)
@@ -253,16 +216,7 @@ impl<'a> Ipostar<'a> {
                 return Err(Failure::invalid_envelope());
             }
         }
-        let body = bounded_body(response, if xml { XML_LIMIT } else { MAX_CONTROL_RESPONSE }).await;
-        // A missing or unsafe diagnostic cannot turn an explicit refusal into
-        // a lost submission. Keep its HTTP decision and full Retry-After.
-        let body = if matches!(action, Request::Submit { .. })
-            && matches!(status.as_u16(), 400 | 401 | 402 | 403 | 422 | 429 | 503)
-        {
-            body.ok().filter(|body| !body.contains(self.api_key)).unwrap_or_default()
-        } else {
-            body?
-        };
+        let body = bounded_body(response, if xml { XML_LIMIT } else { MAX_CONTROL_RESPONSE }).await?;
         if xml
             && (body.contains('\0')
                 || !body
@@ -279,10 +233,9 @@ impl<'a> Ipostar<'a> {
         let result = Response {
             status,
             body,
-            replayed,
             retry_after,
         };
-        if !submission && !action.accepts(status) {
+        if !matches!(action, Request::Answer(_)) && !action.accepts(status) {
             return Err(result.failure());
         }
         Ok(result)
@@ -389,62 +342,5 @@ impl<'a> Ipostar<'a> {
             Err(error) => return Err(error),
         }
         Ok(test)
-    }
-
-    pub(super) async fn validate(&self, xml: &str) -> Result<ValidationResult, Failure> {
-        let response = self
-            .request(self.url(&["validate"]), Request::Validate(xml))
-            .await?;
-        report::validation(&response.body).ok_or_else(Failure::invalid_report)
-    }
-
-    pub(super) async fn send(
-        &self,
-        metadata: &Metadata,
-        xml: &str,
-        key: Uuid,
-        deadline: Instant,
-    ) -> Outcome {
-        let mut url = self.url(&["invoices"]);
-        url.query_pairs_mut().append_pair("attachPdf", "false");
-        let submit = Request::Submit { xml, key, deadline };
-        let mut response = self.request(url.clone(), submit).await;
-        // A lost answer is the only automatic replay. Reuse the exact
-        // request within the user's existing reservation and deadline.
-        let lost = matches!(&response, Err(failure) if failure.kind == FailureKind::Unavailable);
-        if lost && Instant::now() < deadline {
-            response = self.request(url, submit).await;
-        }
-        let mut outcome = match response {
-            Ok(response) => response.outcome(&metadata.document_id),
-            Err(failure) => {
-                let paused = failure.kind == FailureKind::Paused;
-                let mut outcome = failure.outcome();
-                if paused {
-                    outcome.status = DeliveryStatus::Rejected;
-                    outcome.issue = Some(SubmissionIssue::Paused);
-                }
-                outcome
-            }
-        };
-        if outcome.issue == Some(SubmissionIssue::DuplicateUnverified)
-            && !outcome.provider_document_id.is_empty()
-        {
-            match self.outgoing_xml(&outcome.provider_document_id).await {
-                Ok(original) if original == xml => {
-                    // The XML confirms handover, not the current delivery state.
-                    // Ordinary tracking will read that from the original ID.
-                    outcome.status = DeliveryStatus::Accepted;
-                    outcome.issue = None;
-                    outcome.response.clear();
-                }
-                Ok(_) => {
-                    outcome.status = DeliveryStatus::Rejected;
-                    outcome.issue = Some(SubmissionIssue::NumberTaken);
-                }
-                Err(failure) => outcome.retry_after_seconds = failure.retry_after_seconds.or(outcome.retry_after_seconds),
-            }
-        }
-        if lost { outcome.after_lost_answer() } else { outcome }
     }
 }

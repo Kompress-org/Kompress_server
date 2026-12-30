@@ -1,6 +1,5 @@
 //! The one place that decides what a failed question to a digital postman
-//! means for a person. Sending, Check, the customer lookup, receiving and the
-//! background work take their words and their next step from here.
+//! means for a person. Receiving, account changes and the background work take their words and their next step from here.
 
 use std::sync::Arc;
 
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use tonic::{Code, Status};
 
-use super::super::{storage::{self, Channel, DeliveryStatus, History}, submission::Submission};
+use super::super::storage::{self, Channel, History};
 use crate::db::DatabaseContext;
 use crate::i18n::{text, text_args};
 
@@ -89,19 +88,6 @@ impl Problem {
             until: self.until.map(|until| until.to_string()).unwrap_or_default(),
             since: String::new(),
         }
-    }
-
-    /// The same for an invoice that was not handed over because of it. After
-    /// an earlier lost answer nobody may claim that it did not go out.
-    pub fn sending(self, uncertain: bool) -> api::PostmanProblem {
-        let message = match self.issue {
-            Some(_) => Submission { issue: self.issue, wait_until: self.until, ..Default::default() }.advice(
-                if uncertain { DeliveryStatus::Failed } else { DeliveryStatus::Rejected }, Timestamp::now(),
-            ),
-            None if uncertain => self.message(),
-            None => format!("{}\n{}", text("server-postman-nothing-sent"), self.message()),
-        };
-        api::PostmanProblem { message, ..self.to_proto() }
     }
 
     pub fn in_status(status: &Status) -> Option<Self> {
@@ -271,10 +257,6 @@ fn one_failure_has_one_meaning_and_never_blames_our_server() {
         let status = Status::from(problem);
         assert_eq!(status.code(), tonic::Code::FailedPrecondition);
         assert_eq!(Problem::in_status(&status), Some(problem));
-        let unsent = problem.sending(false).message;
-        assert!(unsent.starts_with("Not sent. You can send it again"), "{unsent}");
-        assert_eq!(wait.is_some(), unsent.contains(" s."), "{unsent}");
-        assert!(!problem.sending(true).message.contains("Not sent"));
     }
     // A missing document or an unreadable answer says nothing about the account.
     assert!(Problem::of(&failure(FailureKind::Http, 404, None)).is_none());

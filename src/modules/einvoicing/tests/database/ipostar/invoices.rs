@@ -16,7 +16,6 @@ pub(super) enum Case {
     Full(&'static str),
     Advance,
     Vat(&'static str, &'static str),
-    Invalid,
 }
 
 pub(super) const TYPES: [&str; 12] = [
@@ -41,11 +40,10 @@ pub(super) enum Validator {
 
 pub(super) struct Document {
     validator: Validator,
-    pub channel: &'static str,
     pub id: i64,
     pub lines: Vec<i64>,
     pub vats: Vec<i64>,
-    pub check: api::CheckDocumentResponse,
+    pub preview: api::OutgoingInvoicePreview,
 }
 
 pub(super) async fn invoice(
@@ -136,9 +134,7 @@ pub(super) async fn invoice(
             ("Payee registration scheme", "0060"), ("Note", "Pohľadávka postúpená na Faktor s.r.o."),
         ]);
     }
-    if case != Case::Invalid {
-        fields.push(("Buyer reference", "SANDBOX"));
-    }
+    fields.push(("Buyer reference", "SANDBOX"));
     if matches!(case, Case::Czk | Case::Jpy) {
         fields.extend([("VAT currency code", "EUR"), ("VAT in EUR", if case == Case::Czk { "3.46" } else { "0.21" })]);
     }
@@ -295,53 +291,50 @@ pub(super) async fn invoice(
         values(db, PROFILE, "einvoices", record_id, &TOTALS).await,
         totals
     );
-    let check = check_document(db, CHANNEL, record_id, date, case != Case::Invalid, validator).await;
-    if case != Case::Invalid {
-        if let Case::Correction(original) = case {
-            let number = &values(db, PROFILE, "einvoices", original, &["Number"]).await[0];
-            assert!(check.xml.contains("<cbc:InvoiceTypeCode>384</cbc:InvoiceTypeCode>"));
-            assert!(check.xml.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
-            assert!(check.xml.contains("<cbc:StreetName>Testovacia 3</cbc:StreetName>"));
-        }
-        let domestic = if matches!(case, Case::Vat("K" | "G", _)) { 1 } else { 2 };
-        assert_eq!(check.xml.matches(r#"<cbc:CompanyID schemeID="0158">"#).count(), domestic);
-        let doc = crate::modules::xml::parse(&check.xml).unwrap();
-        for (role, participant) in [
-            ("AccountingSupplierParty", sender),
-            ("AccountingCustomerParty", if matches!(case, Case::Vat("K" | "G", _)) { "0088:9501101530003" } else { receiver }),
-        ] {
-            assert!(postman::routing::participant(&doc, role).unwrap() == participant);
-        }
-        let line = if matches!(code, "381" | "396" | "261") { "<cac:CreditNoteLine>" } else { "<cac:InvoiceLine>" };
-        for tag in [line, "<cac:TaxSubtotal>"] {
-            assert_eq!(check.xml.matches(tag).count(), lines.len());
-        }
-        check_amounts(&check.xml, currency, totals);
+    let preview = review(db, record_id, validator).await;
+    if let Case::Correction(original) = case {
+        let number = &values(db, PROFILE, "einvoices", original, &["Number"]).await[0];
+        assert!(preview.xml.contains("<cbc:InvoiceTypeCode>384</cbc:InvoiceTypeCode>"));
+        assert!(preview.xml.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
+        assert!(preview.xml.contains("<cbc:StreetName>Testovacia 3</cbc:StreetName>"));
+    }
+    let domestic = if matches!(case, Case::Vat("K" | "G", _)) { 1 } else { 2 };
+    assert_eq!(preview.xml.matches(r#"<cbc:CompanyID schemeID="0158">"#).count(), domestic);
+    let doc = crate::modules::xml::parse(&preview.xml).unwrap();
+    for (role, participant) in [
+        ("AccountingSupplierParty", sender),
+        ("AccountingCustomerParty", if matches!(case, Case::Vat("K" | "G", _)) { "0088:9501101530003" } else { receiver }),
+    ] {
+        assert!(postman::routing::participant(&doc, role).unwrap() == participant);
+    }
+    let line = if matches!(code, "381" | "396" | "261") { "<cac:CreditNoteLine>" } else { "<cac:InvoiceLine>" };
+    for tag in [line, "<cac:TaxSubtotal>"] {
+        assert_eq!(preview.xml.matches(tag).count(), lines.len());
+    }
+    check_amounts(&preview.xml, currency, totals);
+    assert_eq!(
+        preview.xml.contains("Oslobodené od dane"),
+        case == Case::Exempt
+    );
+    for text in [
+        "Ďakujeme",
+        "OBJ-12",
+        "20270001",
+        "SK3112000000198742637541",
+        "TATRSKBX",
+    ] {
         assert_eq!(
-            check.xml.contains("Oslobodené od dane"),
-            case == Case::Exempt
+            preview.xml.contains(text),
+            matches!(case, Case::Mixed | Case::Filled)
+                || (case == Case::Sepa && text == "SK3112000000198742637541")
         );
-        for text in [
-            "Ďakujeme",
-            "OBJ-12",
-            "20270001",
-            "SK3112000000198742637541",
-            "TATRSKBX",
-        ] {
-            assert_eq!(
-                check.xml.contains(text),
-                matches!(case, Case::Mixed | Case::Filled)
-                    || (case == Case::Sepa && text == "SK3112000000198742637541")
-            );
-        }
     }
     Document {
         validator,
-        channel: CHANNEL,
         id: record_id,
         lines: line_ids,
         vats,
-        check,
+        preview,
     }
 }
 
@@ -417,36 +410,28 @@ async fn detailed(db: &DatabaseContext, id: i64, case: Case, date: Date, validat
             ("Invoice", &owner), ("Document ID", "URI"), ("Description", "Podmienky"), ("URI", "https://example.org/terms"),
         ]).await;
     }
-    let check = check_document(db, CHANNEL, id, date, true, validator).await;
-    Document { validator, channel: CHANNEL, id, lines, vats, check }
+    let preview = review(db, id, validator).await;
+    Document { validator, id, lines, vats, preview }
 }
 
-async fn check_document(
-    db: &DatabaseContext,
-    channel: &str,
-    record_id: i64,
-    date: Date,
-    valid: bool,
-    validator: Validator,
-) -> api::CheckDocumentResponse {
-    let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: channel.into(), record_id };
+/// The preview of an invoice nothing stands in the way of.
+async fn review(db: &DatabaseContext, record_id: i64, validator: Validator) -> api::OutgoingInvoicePreview {
+    use crate::auth::rbac;
     let result = match validator {
-        Validator::Fixture => super::super::local_gate::fixture_check(db, &request, None, date).await,
-        Validator::Configured => service::check_document(db, &request, None, date).await,
+        Validator::Fixture => preview(db, PROFILE, record_id).await,
+        Validator::Configured => {
+            if rbac::init_rbac(db).await.is_err() {
+                rbac::reload(db).await.unwrap();
+            }
+            crate::modules::einvoicing::outgoing::preview(db, rbac::SUPERADMIN, &api::PreviewOutgoingInvoiceRequest {
+                profile_name: PROFILE.into(), record_id, template: None,
+            }).await
+        }
     };
-    let check = checked("blueprint XML check", result);
-    if valid {
-        assert!(check.requires_provider_validation && !check.already_sent);
-        assert!(
-            check
-                .official_validation
-                .iter()
-                .flat_map(|r| &r.issues)
-                .all(|i| i.severity() != api::Severity::Error),
-            "Official validation failed{}", report::issues(&check)
-        );
-    }
-    check
+    let seen = checked("blueprint XML preview", result);
+    assert!(seen.xml_unavailable.is_empty(), "{}", seen.xml_unavailable);
+    assert!(seen.can_issue && !seen.requires_validation_override, "Preview failed{}", report::issues(&seen));
+    seen
 }
 
 pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date: Date) -> Document {
@@ -481,16 +466,15 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
         ["10.00", "2.30"]
     );
     assert_eq!(values(db, PROFILE, "einvoices", note, &TOTALS).await, totals);
-    let check = check_document(db, CHANNEL, note, date, true, original.validator).await;
-    assert!(check.can_send, "Credit note failed{}", report::issues(&check));
-    let xml = &check.xml;
+    let preview = review(db, note, original.validator).await;
+    let xml = &preview.xml;
     assert!(xml.contains("<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>"));
     assert!(xml.contains(r#"<cbc:CreditedQuantity unitCode="H87">1</cbc:CreditedQuantity>"#));
     let (_, reference) = xml.split_once("<cac:InvoiceDocumentReference>").unwrap();
     let (reference, _) = reference.split_once("</cac:InvoiceDocumentReference>").unwrap();
     assert!(reference.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
     check_amounts(xml, "EUR", totals);
-    Document { validator: original.validator, channel: CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
+    Document { validator: original.validator, id: note, lines: vec![line], vats: vec![vat], preview }
 }
 
 fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {
@@ -528,13 +512,20 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
             validator,
         )
         .await;
-        assert!(sent.check.can_send, "{case:?} failed{}", report::issues(&sent.check));
         if case == Case::Mixed {
-            let id = super::compare::import(&db, actor, &sent.check.xml)
+            let id = super::compare::import(&db, actor, &sent.preview.xml)
                 .await
                 .unwrap();
             super::compare::round_trip(&db, &sent, id).await;
         }
+    }
+    for (category, reason) in [
+        ("Z", ""), ("E", "VATEX-EU-132"), ("AE", "VATEX-EU-AE"),
+        ("K", "VATEX-EU-IC"), ("G", "VATEX-EU-G"), ("O", "VATEX-EU-O"),
+    ] {
+        let sent = invoice(&db, participant, participant, &format!("TEST-VAT-{category}"), today(),
+            Case::Vat(category, reason), validator).await;
+        assert!(sent.preview.issues.is_empty(), "{}", report::issues(&sent.preview));
     }
 }
 
@@ -549,8 +540,7 @@ async fn offline_sandbox_supplied_totals_for_adjustments_and_advances(pool: sqlx
         ("TEST-ADVANCE", Case::Advance, "150.00", "184.50", "184.50"),
     ] {
         let doc = invoice(&db, participant, participant, number, today(), case, Validator::Fixture).await;
-        assert!(doc.check.can_send, "{case:?} failed{}", report::issues(&doc.check));
-        let (_, totals) = doc.check.xml.split_once("<cac:LegalMonetaryTotal>").unwrap();
+        let (_, totals) = doc.preview.xml.split_once("<cac:LegalMonetaryTotal>").unwrap();
         let (totals, _) = totals.split_once("</cac:LegalMonetaryTotal>").unwrap();
         for (tag, amount) in [("LineExtensionAmount", lines), ("TaxInclusiveAmount", gross), ("PayableAmount", payable)] {
             assert!(totals.contains(&format!(r#"<cbc:{tag} currencyID="EUR">{amount}</cbc:{tag}>"#)));
@@ -565,9 +555,7 @@ async fn offline_sandbox_credit_note(pool: sqlx::PgPool) {
     configure(&db, participant, "ipk_test_fixture").await;
     let date = today();
     let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single, Validator::Configured).await;
-    assert!(original.check.can_send);
     credit_note(&db, &original, date).await;
-    let corrected = invoice(&db, participant, participant, "TEST-CORRECTION", date,
+    invoice(&db, participant, participant, "TEST-CORRECTION", date,
         Case::Correction(original.id), Validator::Configured).await;
-    assert!(corrected.check.can_send);
 }

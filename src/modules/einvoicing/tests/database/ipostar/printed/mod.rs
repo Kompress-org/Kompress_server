@@ -366,24 +366,9 @@ impl Case {
             .deliveries
     }
 
-    // Settle an existing reservation directly. There is no provider request.
+    // Give an existing reservation its result. There is no provider request.
     async fn finish(&self, id: i64, status: storage::DeliveryStatus) {
-        storage::finish_delivery(
-            &self.db,
-            PROFILE,
-            Some(self.actor),
-            storage::FinishDelivery {
-                id,
-                status,
-                http_status: 200,
-                provider_document_id: "82",
-                response: "",
-                billing: None,
-                submission: None,
-            },
-        )
-        .await
-        .unwrap();
+        deliveries::finish(&self.db, PROFILE, Some(self.actor), id, status, "82").await;
     }
 
     // The connection can already own locks. A read must leave those intact too.
@@ -523,11 +508,10 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
     let list = case.prepared(actor).await.unwrap();
-    assert!(list.may_issue && !list.may_send);
+    assert!(list.may_issue);
     let [offered] = list.invoices.as_slice() else { panic!("{list:?}") };
     assert_eq!(offered.record_id, order.invoice);
     assert_eq!((offered.number.as_str(), offered.source_profile.as_str()), ("F-1", YEAR));
-    assert_eq!(offered.suggestion(), api::InvoiceSuggestion::SlovakBusiness);
     let template = api::InvoiceTemplate {
         profile_name: YEAR.into(),
         template_name: "Faktúra".into(),
@@ -572,7 +556,6 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
     assert_eq!(issued.invoice.as_ref().unwrap().record_id, order.invoice);
     assert_eq!(issued.xml_sha256, sha256_hex(seen.xml.as_bytes()));
     assert_eq!(issued.pdf_sha256, sha256_hex(PDF));
-    assert!(issued.pdf_unavailable.is_empty() && issued.xml_unavailable.is_empty());
     case.archive(order.invoice, &issued, &seen.xml, PDF).await;
     case.closed(order, "fv").await;
     assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("issued"));
@@ -889,7 +872,7 @@ async fn a_later_template_renders_the_frozen_invoice_and_keeps_the_original_xml(
     let issued = case.issue(actor, &request).await.unwrap();
     case.closed(order, "fv").await;
     assert_eq!(issued.xml_sha256, sha256_hex(seen.xml.as_bytes()));
-    assert!(issued.pdf_sha256.is_empty() && !issued.pdf_unavailable.is_empty());
+    assert!(issued.pdf_sha256.is_empty());
     let data = case.archive(order.invoice, &issued, &seen.xml, &[]).await;
     let missing = case.files(actor, issued.id, None).await.unwrap();
     assert!(missing.pdf.is_empty() && missing.derived_text.is_empty());
@@ -1061,7 +1044,7 @@ async fn a_failed_desktop_render_needs_explicit_confirmation_and_preserves_the_t
     assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
     request.confirm_missing_file = true;
     let issued = case.issue(actor, &request).await.unwrap();
-    assert!(issued.pdf_sha256.is_empty() && !issued.pdf_unavailable.is_empty());
+    assert!(issued.pdf_sha256.is_empty());
     case.archive(order.invoice, &issued, &seen.xml, &[]).await;
     let files = without_live_rows(&case, issued.id, Some(&template)).await;
     assert!(files.pdf.is_empty());
@@ -1086,7 +1069,7 @@ async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::
         let order = case.order(YEAR, number).await;
         let seen = case.preview(actor, order.invoice, None).await.unwrap();
         let request = reviewed(order.invoice, &seen, PDF);
-        let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, false).await;
+        let pending = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
         let blocked = async |state: api::DeliveryStatus| {
             assert_eq!(case.deliveries(order).await[0].status(), state);
             let before = case.footprint().await;
@@ -1114,7 +1097,7 @@ async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx
     let order = case.order(YEAR, "F-1").await;
     let before = case.footprint().await;
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
-    let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, false).await;
+    let pending = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
     // A previous client already chose a template when it submitted the invoice.
     sqlx::query("UPDATE einvoicing_deliveries SET route = route || $2 WHERE id = $1")
         .bind(pending.id)
@@ -1179,7 +1162,7 @@ async fn a_refusal_or_sandbox_result_leaves_manual_issue_available(pool: sqlx::P
         ("F-2", true, storage::DeliveryStatus::Tested, api::DeliveryStatus::Tested),
     ] {
         let order = case.order(YEAR, number).await;
-        let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, sandbox).await;
+        let pending = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, sandbox).await;
         case.finish(pending.id, status).await;
         let history = case.deliveries(order).await;
         assert_eq!(history[0].status(), expected);
@@ -1191,54 +1174,6 @@ async fn a_refusal_or_sandbox_result_leaves_manual_issue_available(pool: sqlx::P
         case.closed(order, "fv").await;
         assert_eq!(case.deliveries(order).await, history);
     }
-}
-
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn retired_check_send_and_print_actions_cannot_change_the_invoice(pool: sqlx::PgPool) {
-    let case = Case::new(&pool).await;
-    let (db, actor) = (&case.db, case.actor);
-    configure(db, SENDER, "fixture").await;
-    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
-    let order = case.order(YEAR, "F-1").await;
-    let template = case.offered(order).await.templates.remove(0);
-    let before = case.footprint().await;
-    let check = api::CheckDocumentRequest {
-        profile_name: PROFILE.into(),
-        channel: CHANNEL.into(),
-        record_id: order.invoice,
-    };
-    let send = api::SendDocumentRequest {
-        profile_name: PROFILE.into(),
-        channel: CHANNEL.into(),
-        record_id: order.invoice,
-        template: Some(template.clone()),
-        xml_sha256: String::new(),
-    };
-    let print = api::CheckPrintedInvoiceRequest {
-        profile_name: PROFILE.into(),
-        template: Some(template),
-        invoice: Some(api::check_printed_invoice_request::Invoice::RecordId(order.invoice)),
-    };
-    let issue = api::IssuePrintedInvoiceRequest {
-        profile_name: PROFILE.into(),
-        revision: None,
-        invoice: Some(api::issue_printed_invoice_request::Invoice::RecordId(order.invoice)),
-    };
-    for error in [
-        case.service.check_document(case.asks(actor, check)).await.unwrap_err(),
-        case.service.send_document(case.asks(actor, send)).await.unwrap_err(),
-    ] {
-        assert_eq!(key(&error), "server-postman-unsupported");
-    }
-    for error in [
-        case.service.check_printed_invoice(case.asks(actor, print)).await.unwrap_err(),
-        case.service.issue_printed_invoice(case.asks(actor, issue)).await.unwrap_err(),
-    ] {
-        assert_eq!(key(&error), "server-outgoing-use-review");
-    }
-    assert_eq!(case.footprint().await, before);
-    assert_eq!(case.state(order).await, "k");
 }
 
 #[sqlx::test(migrations = false)]
@@ -1317,7 +1252,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     let invoices = rbac::table_object(PROFILE, "einvoices");
     let reader = person(db, "citatel", &[("data:*", "read")]).await;
     let list = case.prepared(reader).await.unwrap();
-    assert!(!list.may_issue && !list.may_send && list.invoices.len() == 1);
+    assert!(!list.may_issue && list.invoices.len() == 1);
     let review = case.preview(reader, first.invoice, Some(&foreign)).await.unwrap();
     assert!(!review.can_issue);
     assert_eq!(review.text, expected("F-1"));

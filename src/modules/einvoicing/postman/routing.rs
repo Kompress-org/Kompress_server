@@ -1,9 +1,7 @@
-//! Extract UBL routing and translate provider validation into server issues.
+//! Extract UBL routing and translate failures to receive a document.
 
 use digital_postman::{Failure, FailureKind};
 
-#[cfg(test)]
-use super::super::format::{Issue, Severity};
 use super::super::presets::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
 use super::super::received::{CAC, CBC};
 use super::super::ubl::Node;
@@ -51,7 +49,7 @@ pub(in crate::modules::einvoicing) fn participant(
     Ok(format!("{scheme}:{value}"))
 }
 
-/// Resolve the same sender and recipient for submission, transfer evidence
+/// Resolve the same sender and recipient for transfer evidence
 /// and inbox checks. The legal supplier and customer stay in their UBL roles.
 pub(super) fn participants(document: &XmlElement) -> Result<(String, String), String> {
     let root = Node(document);
@@ -119,60 +117,6 @@ impl Metadata {
             creation_date_time: created,
         }))
     }
-}
-
-#[cfg(test)]
-pub(in crate::modules::einvoicing) struct ValidationResult {
-    pub(in crate::modules::einvoicing) accepted: bool,
-    pub(in crate::modules::einvoicing) issues: Vec<Issue>,
-    pub(in crate::modules::einvoicing) omitted: u32,
-}
-
-#[cfg(test)]
-pub(in crate::modules::einvoicing) async fn validate(
-    provider: &digital_postman::Provider<'_>,
-    participant: &str,
-    xml: &str,
-) -> Result<ValidationResult, tonic::Status> {
-    use super::problem::Problem;
-
-    let report = provider
-        .validate(participant, xml)
-        .await
-        .map_err(|failure| {
-            if provider.capabilities().credit && let Some(problem) = Problem::of(&failure) {
-                return problem.into();
-            }
-            if failure.retry_after_seconds.is_some() {
-                return super::super::provider_status(failure);
-            }
-            let key = match failure.kind {
-                FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
-                _ => "server-invoice-provider-unavailable",
-            };
-            crate::i18n::status(tonic::Code::FailedPrecondition, key)
-        })?;
-    let issues = report
-        .issues
-        .into_iter()
-        .map(|issue| Issue {
-            severity: match issue.severity {
-                digital_postman::Severity::Error => Severity::Error,
-                digital_postman::Severity::Warning => Severity::Warning,
-            },
-            path: issue.path,
-            message: if issue.synthetic {
-                crate::i18n::text("server-invoice-provider-rejected")
-            } else {
-                issue.message
-            },
-        })
-        .collect();
-    Ok(ValidationResult {
-        accepted: report.accepted,
-        issues,
-        omitted: report.omitted,
-    })
 }
 
 pub(in crate::modules::einvoicing) fn receive_error(provider: digital_postman::Kind, failure: Failure) -> String {

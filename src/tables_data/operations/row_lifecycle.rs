@@ -58,33 +58,6 @@ pub async fn freeze_row(
     .await
 }
 
-/// Apply the same source guards as freezing, without creating a manual lock.
-pub(crate) async fn preview_for_check(
-    tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
-    table: &str,
-    row_id: i64,
-) -> Result<FreezeState, Status> {
-    let row = open_row_in_tx(tx, profile, table, row_id, None).await?;
-    invoice_state(tx, &row.source, row_id).await
-}
-
-/// Return the previous state so a failed check can report it after rollback.
-pub(crate) async fn freeze_for_check(
-    tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
-    table: &str,
-    row_id: i64,
-    actor: Option<Uuid>,
-) -> Result<FreezeState, Status> {
-    let row = open_row_in_tx(tx, profile, table, row_id, None).await?;
-    let state = invoice_state(tx, &row.source, row_id).await?;
-    if state == FreezeState::Open {
-        freeze_row_in_tx(tx, &row.source, row.target.table_definition_id, row_id, actor, "").await?;
-    }
-    Ok(state)
-}
-
 pub(crate) async fn invoice_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -95,19 +68,6 @@ pub(crate) async fn invoice_state(
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-retired"));
     }
     Ok(state.freeze_state)
-}
-
-pub(crate) async fn ensure_manual_lock(
-    tx: &mut Transaction<'_, Postgres>,
-    source: &TableSource,
-    table: i64,
-    row_id: i64,
-) -> Result<(), Status> {
-    let locks = row_locks::list_row_locks(tx, source.schema_id, table, row_id).await?;
-    if !locks.iter().any(|lock| lock.owner_module == MANUAL_OWNER && lock.owner_ref == FREEZE_REF) {
-        freeze_row_in_tx(tx, source, table, row_id, None, "").await?;
-    }
-    Ok(())
 }
 
 async fn freeze_row_in_tx(
@@ -323,7 +283,7 @@ async fn open_row(
     expected_revision: i64,
 ) -> Result<(Transaction<'static, Postgres>, OpenedRow), Status> {
     let mut tx = write_transaction::begin(db_pool).await?;
-    let row = open_row_in_tx(&mut tx, profile_name, table_name, row_id, Some(expected_revision)).await?;
+    let row = open_row_in_tx(&mut tx, profile_name, table_name, row_id, expected_revision).await?;
     let (schema, table) = (row.target.schema_id, row.target.table_definition_id);
     let locks = row_locks::list_row_locks(&mut tx, schema, table, row_id).await?;
     use crate::modules::einvoicing::{DeliveryHold, delivery_hold};
@@ -345,9 +305,9 @@ async fn open_row_in_tx(
     profile_name: &str,
     table_name: &str,
     row_id: i64,
-    expected_revision: Option<i64>,
+    expected_revision: i64,
 ) -> Result<OpenedRow, Status> {
-    if expected_revision.is_some_and(|revision| revision < 1) {
+    if expected_revision < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
             "server-a5be743ab7ed",
@@ -381,7 +341,7 @@ async fn open_row_in_tx(
             &[("v0", row_id.to_string())],
         ));
     }
-    if let Some(expected_revision) = expected_revision && revision != expected_revision {
+    if revision != expected_revision {
         return Err(super::row_stale_status(
             "server-detail-1cd51e15d842",
             &[
