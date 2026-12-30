@@ -787,6 +787,28 @@ async fn only_the_recorded_legacy_pdf_issue_is_listed_as_an_invoice(pool: sqlx::
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn unavailable_layout_keeps_the_mapped_date_on_a_data_only_issue(pool: sqlx::PgPool) {
+    use crate::modules::xml::service as xml;
+
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let order = case.order(YEAR, "F-DATE").await;
+    let chosen = "2027-01-09";
+    try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", chosen)]).await.unwrap();
+    let mut mapping = xml::get_mapping(db, PROFILE, MAPPING).await.unwrap();
+    mapping.nodes.retain(|node| node.path != "cbc:InvoiceTypeCode");
+    xml::put_mapping(db, mapping).await.unwrap();
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(seen.xml.is_empty() && seen.text.is_empty() && !seen.xml_unavailable.is_empty());
+    assert_eq!(seen.issue_date, chosen);
+    let mut request = reviewed(order.invoice, &seen, &[]);
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+    assert_eq!(issued.invoice.unwrap().issue_date, chosen);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
