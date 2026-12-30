@@ -2759,7 +2759,6 @@ server-table-deletion-source = { $table } tábla: a(z) { $column } oszlop ebből
 server-table-deletion-script = { $table } tábla: a(z) „{ $column }” parancsfájlja ebből olvas
 server-table-deletion-ledger = { $table } tábla: a(z) „{ $column }” nyilvántartási bejegyzése használja
 server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
-server-table-deletion-navigation = A létrehozott { $table }.{ $column } navigációs oszlop használatban van, vagy a kapcsolata nem ellenőrizhető.
 server-table-deletion-physical-dependency = Egy adatbázisobjektum ettől a táblától függ.
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát

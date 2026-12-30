@@ -2759,7 +2759,6 @@ server-table-deletion-source = tabulka { $table }: sloupec { $column } z ní čt
 server-table-deletion-script = tabulka { $table }: skript pro „{ $column }“ z ní čte
 server-table-deletion-ledger = tabulka { $table }: zápis do evidence pro „{ $column }“ ji používá
 server-table-deletion-carried = tabulka { $table } je z ní přenesena
-server-table-deletion-navigation = Vygenerovaný navigační sloupec { $table }.{ $column } se používá nebo nelze ověřit jeho propojení.
 server-table-deletion-physical-dependency = Na této tabulce závisí databázový objekt.
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace

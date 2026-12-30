@@ -59,7 +59,6 @@ async fn deleting_an_empty_account_catalogue_unregisters_it() {
     delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -123,7 +122,6 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
     let error = delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -171,7 +169,6 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     let error = delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -195,7 +192,6 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
         delete_table(
             &pool,
             DeleteTableRequest {
-                expected_removed_navigations: Vec::new(),
                 expected_table_revision: server::table_definition::get_table_deletion_plan(
                     &pool,
                     common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -215,7 +211,6 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
@@ -535,7 +530,6 @@ async fn deletion_plan_removes_owned_scripts_and_validation_rules() {
     assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::Script as i32 && r.column == "Price" && r.description == "Calculated price"));
     assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::ValidationRule as i32 && r.column == "Price"));
     delete_table(&pool, DeleteTableRequest {
-        expected_removed_navigations: plan.removed_navigations.clone(),
         profile_name: profile,
         table_name: "goods".to_string(),
         expected_table_revision: plan.table_revision,
@@ -565,7 +559,6 @@ async fn incoming_link_blocks_deletion_without_removing_owned_logic() {
     let plan = deletion_plan(&pool, &profile, "goods").await;
     assert!(plan.blockers.iter().any(|b| b.kind == TableDeletionBlockerKind::IncomingLink as i32 && b.table == "invoices" && b.column == "Item" && b.profile_name == profile));
     let error = delete_table(&pool, DeleteTableRequest {
-        expected_removed_navigations: plan.removed_navigations.clone(),
         profile_name: profile.clone(),
         table_name: "goods".to_string(),
         expected_table_revision: plan.table_revision,
@@ -591,7 +584,6 @@ async fn stale_deletion_plan_is_refused() {
     sqlx::query("UPDATE table_definitions SET row_revision = row_revision + 1 WHERE id = $1")
         .bind(id).execute(&pool).await.unwrap();
     let error = delete_table(&pool, DeleteTableRequest {
-        expected_removed_navigations: plan.removed_navigations.clone(),
         profile_name: profile.clone(),
         table_name: "goods".to_string(),
         expected_table_revision: plan.table_revision,
@@ -603,128 +595,42 @@ async fn stale_deletion_plan_is_refused() {
     assert_eq!(after.removals, plan.removals);
 }
 
-async fn outgoing_link_fixture(pool: &DatabaseContext, profile: &str) {
-    for (name, columns) in [
-        ("customers", vec![("Name", "text"), ("Orders", "text")]),
-        ("orders", vec![("Customer", "link(customers)")]),
-        ("quotes", vec![("Customer", "link(customers)")]),
-    ] {
-        post_table_definition(pool, PostTableDefinitionRequest {
-            profile_name: profile.into(), table_name: name.into(),
-            columns: columns.into_iter().map(|(name, kind)| ColumnDefinition {
-                name: name.into(), field_type: kind.into(), ..Default::default()
-            }).collect(),
+#[tokio::test]
+#[parallel(db)]
+async fn deleting_an_empty_reader_keeps_the_populated_source_and_removes_its_backlink() {
+    use common::proto::kompress::table_definition::TableDeletionBlockerKind;
+    let pool = setup_isolated_db().await;
+    let profile = format!("direction_{}", Uuid::new_v4().simple());
+    for (table, name, kind) in [("customers", "Name", "text"), ("orders", "Customer", "link(customers)")] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(),
+            columns: vec![ColumnDefinition { name: name.into(), field_type: kind.into(), ..Default::default() }],
             ..Default::default()
         }).await.unwrap();
     }
-}
-
-#[tokio::test]
-#[parallel(db)]
-async fn deleting_a_reader_removes_only_its_reviewed_navigation_and_keeps_source_data() {
-    let pool = setup_isolated_db().await;
-    let profile = format!("direction_{}", Uuid::new_v4().simple());
-    outgoing_link_fixture(&pool, &profile).await;
-    let columns = sqlx::query_as::<_, (i64, String)>(
-        "SELECT c.id, c.physical_name FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
-         JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND d.table_name = 'customers'
-         AND c.child_link_column_id IS NULL ORDER BY c.ordinal",
-    ).bind(&profile).fetch_all(&pool).await.unwrap();
-    assert_eq!(columns.len(), 2);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile}".customers ("{}", "{}") VALUES ('Anna', 'saved')"#,
-        columns[0].1, columns[1].1,
-    ))).execute(&pool).await.unwrap();
-    let plan = deletion_plan(&pool, &profile, "orders").await;
-    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    assert_eq!(plan.removed_navigations.len(), 1);
-    let nav = &plan.removed_navigations[0];
-    assert_eq!(nav.profile_name, profile);
-    assert_eq!(nav.table_name, "customers");
-    assert_eq!(nav.link_column_name, "Customer");
-    assert!(!columns.iter().any(|(id, _)| *id == nav.column_id));
-    let sibling = deletion_plan(&pool, &profile, "quotes").await.removed_navigations.remove(0);
-    assert_ne!(sibling.column_id, nav.column_id);
+    let (column, backlink): (String, i64) = sqlx::query_as(
+        "SELECT c.physical_name, nav.id FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+         JOIN table_definition_columns c ON c.table_definition_id = d.id AND c.display_name = 'Name'
+         JOIN table_definition_columns nav ON nav.table_definition_id = d.id AND nav.child_link_column_id IS NOT NULL
+         WHERE s.name = $1 AND d.table_name = 'customers'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "{profile}".customers ("{column}") VALUES ('Anna')"#)))
+        .execute(&pool).await.unwrap();
+    let source = deletion_plan(&pool, &profile, "customers").await;
+    assert!(source.blockers.iter().any(|b| b.kind() == TableDeletionBlockerKind::IncomingLink && b.table == "orders"));
+    let reader = deletion_plan(&pool, &profile, "orders").await;
+    assert!(reader.blockers.is_empty(), "{:?}", reader.blockers);
     let request = DeleteTableRequest {
-        profile_name: profile.clone(), table_name: "orders".into(),
-        expected_table_revision: plan.table_revision,
-        expected_removed_navigations: plan.removed_navigations.clone(),
+        profile_name: profile.clone(), table_name: "orders".into(), expected_table_revision: reader.table_revision,
     };
-    for changed in [Vec::new(), vec![sibling.clone()], vec![nav.clone(), nav.clone()]] {
-        let stale = DeleteTableRequest { expected_removed_navigations: changed, ..request.clone() };
-        assert_eq!(delete_table(&pool, stale, false).await.unwrap_err().code(), Code::FailedPrecondition);
-    }
-    sqlx::query("UPDATE table_definitions SET row_revision = row_revision + 1 WHERE id = $1")
-        .bind(nav.table_definition_id).execute(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"CREATE VIEW saved_orders AS SELECT * FROM "{profile}".orders"#)))
+        .execute(&pool).await.unwrap();
     assert_eq!(delete_table(&pool, request.clone(), false).await.unwrap_err().code(), Code::FailedPrecondition);
-    let current = deletion_plan(&pool, &profile, "orders").await;
-    let revision = current.removed_navigations[0].table_revision;
-    delete_table(&pool, DeleteTableRequest {
-        expected_removed_navigations: current.removed_navigations, ..request
-    }, false).await.unwrap();
-    let surviving: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY id",
-    ).bind(nav.table_definition_id).fetch_all(&pool).await.unwrap();
-    assert_eq!(surviving.len(), 3);
-    assert!(columns.iter().all(|(id, _)| surviving.contains(id)));
-    assert!(surviving.contains(&sibling.column_id));
-    let after: (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{}", "{}" FROM "{profile}".customers"#, columns[0].1, columns[1].1,
-    ))).fetch_one(&pool).await.unwrap();
-    assert_eq!(after, ("Anna".into(), "saved".into()));
-    assert!(deletion_plan(&pool, &profile, "customers").await.table_revision > revision);
-}
-
-#[tokio::test]
-#[parallel(db)]
-async fn deleting_a_reader_cannot_cascade_into_a_reverse_navigation_consumer() {
-    let pool = setup_isolated_db().await;
-    let profile = format!("reverse_{}", Uuid::new_v4().simple());
-    outgoing_link_fixture(&pool, &profile).await;
-    let before = deletion_plan(&pool, &profile, "orders").await;
-    let nav = before.removed_navigations[0].clone();
-    sqlx::query("CREATE TABLE saved_navigation (column_id BIGINT REFERENCES table_definition_columns(id) ON DELETE CASCADE)")
-        .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO saved_navigation VALUES ($1)").bind(nav.column_id).execute(&pool).await.unwrap();
-    let after = deletion_plan(&pool, &profile, "orders").await;
-    assert!(after.blockers.iter().any(|blocker| blocker.message.contains(&nav.column_name)));
-    assert!(after.removed_navigations.is_empty());
-    assert_eq!(delete_table(&pool, DeleteTableRequest {
-        profile_name: profile.clone(), table_name: "orders".into(), expected_table_revision: before.table_revision,
-        expected_removed_navigations: before.removed_navigations,
-    }, false).await.unwrap_err().code(), Code::FailedPrecondition);
-    let saved: i64 = sqlx::query_scalar("SELECT column_id FROM saved_navigation").fetch_one(&pool).await.unwrap();
-    assert_eq!(saved, nav.column_id);
-    assert_eq!(deletion_plan(&pool, &profile, "quotes").await.removed_navigations.len(), 1);
-}
-
-#[tokio::test]
-#[parallel(db)]
-async fn recorded_ledger_contributions_protect_both_empty_endpoints() {
-    use common::proto::kompress::table_definition::TableDeletionBlockerKind;
-    let pool = setup_isolated_db().await;
-    let profile = format!("ledger_{}", Uuid::new_v4().simple());
-    outgoing_link_fixture(&pool, &profile).await;
-    let plan = deletion_plan(&pool, &profile, "orders").await;
-    let nav = &plan.removed_navigations[0];
-    // Isolate retained posting activity from the ordinary row and audit guards.
-    sqlx::query(
-        "INSERT INTO boolean_ledger_contributions
-             (source_table_definition_id, source_row_id, posting_column_id, effect_index,
-              target_table_definition_id, target_row_id, target_physical_column, value)
-         VALUES ($1, 1, $2, 0, $3, 1, 'flag', TRUE)",
-    ).bind(nav.link_table_definition_id).bind(nav.link_column_id).bind(nav.table_definition_id)
-        .execute(&pool).await.unwrap();
-    for table in ["orders", "customers"] {
-        let current = deletion_plan(&pool, &profile, table).await;
-        assert!(current.blockers.iter().any(|b| b.kind() == TableDeletionBlockerKind::RowHistory));
-    }
-    let error = delete_table(&pool, DeleteTableRequest {
-        profile_name: profile, table_name: "orders".into(), expected_table_revision: plan.table_revision,
-        expected_removed_navigations: plan.removed_navigations,
-    }, false).await.unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM boolean_ledger_contributions")
+    sqlx::query("DROP VIEW saved_orders").execute(&pool).await.unwrap();
+    delete_table(&pool, request, false).await.unwrap();
+    let value: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(r#"SELECT "{column}" FROM "{profile}".customers"#)))
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(value, "Anna");
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = $1)")
+        .bind(backlink).fetch_one(&pool).await.unwrap());
 }
