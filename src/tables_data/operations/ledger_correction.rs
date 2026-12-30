@@ -223,7 +223,8 @@ async fn contributions(
                 ARRAY(
                     SELECT p.link_column_id FROM table_definition_ledger_postings p
                     JOIN table_definition_columns c ON c.id = p.target_column_id
-                    WHERE p.source_column_id = q.posting_column_id AND c.table_definition_id = $1
+                    WHERE p.source_column_id = q.posting_column_id AND p.link_column_id IS NOT NULL
+                      AND c.table_definition_id = $1
                       AND c.physical_name = q.target_physical_column
                     UNION
                     SELECT d.link_column_id FROM script_dependencies d
@@ -272,7 +273,7 @@ pub(crate) async fn list(
         "SELECT DISTINCT t.id, t.table_name FROM quantity_ledger_contributions q
          JOIN table_definitions t ON t.id = q.source_table_definition_id
          WHERE q.target_table_definition_id = $1 AND q.target_row_id = $2
-           AND t.schema_id = $3 AND NOT t.deleted AND t.table_kind = 'dynamic'",
+           AND t.id <> $1 AND t.schema_id = $3 AND NOT t.deleted AND t.table_kind = 'dynamic'",
     ).bind(target.id).bind(request.id).bind(target.schema)
         .fetch_all(&mut *tx).await.map_err(internal)?;
     let mut tables = BTreeMap::new();

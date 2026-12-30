@@ -398,7 +398,7 @@ fn prepare_table_definition_with_scope(
     modules.require_modules(&required_modules)?;
     let capability_state = modules.prepare_definition(&mut request, global)?;
     let row_display_columns = request.row_display_columns.clone();
-    if global && request.columns.iter().any(is_ledger_backed) {
+    if global && request.columns.iter().any(|c| is_ledger_backed(c) && !c.field_type.is_money()) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-dea7d479fa5c",

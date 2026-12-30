@@ -343,7 +343,7 @@ async fn delete_table_data_attempt_with_transaction(
         .await?;
         crate::ledgers::numeric::reverse_row_effects(
             &mut tx,
-            &request.profile_name,
+            &resolved.schema_name,
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,

@@ -662,6 +662,16 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
         ("into a column that is no ledger", vec![link(), posting("quantity", "int", "name", "")]),
         ("into a missing column", vec![link(), posting("quantity", "int", "missing", "")]),
         ("through a missing link", vec![posting("quantity", "int", "stock", "")]),
+        (
+            "only money can post to the same row",
+            vec![
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition { target_column: "stock".into(), ..Default::default() }],
+                    ..column("quantity", "int")
+                },
+                ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+            ],
+        ),
         ("a date for a quantity", vec![link(), date(true), posting("quantity", "int", "stock", "moved_on")]),
         ("an enum push without a date", vec![link(), posting("stage", "text", "state", "")]),
         ("an optional date", vec![link(), date(false), posting("stage", "text", "state", "moved_on")]),
@@ -702,6 +712,117 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
         let error = define(&pool, "moves", columns).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument, "{case}: {error:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn money_posting_on_its_own_row_tracks_edits_and_reverses_on_delete(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let indexer = indexer_channel();
+    let total = ColumnDefinition {
+        currency: "EUR".into(),
+        ledger_postings: vec![LedgerPostingDefinition { target_column: "due".into(), ..Default::default() }],
+        ..column("total", "money")
+    };
+    let due = ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("due", "money") };
+    let wrong = ColumnDefinition { currency: "USD".into(), ..due.clone() };
+    assert_eq!(define(&db, "moves", vec![total.clone(), wrong]).await.unwrap_err().code(), Code::InvalidArgument);
+    define(&db, "moves", vec![total, due]).await.unwrap();
+    let amount = |value: &str| Cell::Money(common::iso_money::money_from_strings("EUR", value).unwrap()).to_proto();
+    let first = post_move(&db, &indexer, vec![("total", amount("123.00"))]).await.unwrap();
+    let second = post_move(&db, &indexer, vec![("total", amount("42.00"))]).await.unwrap();
+    let balance = async |id| {
+        get_table_data(&db, GetTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "moves".into(), id,
+        }).await.unwrap().data["due"].clone()
+    };
+    let id = first.inserted_id;
+    assert_eq!(balance(id).await, "123.00");
+    let revision = put_move(&db, &indexer, id, first.row_revision, vec![("total", amount("103.00"))]).await;
+    assert_eq!(balance(id).await, "103.00");
+    let (table_id, physical): (i64, String) = sqlx::query_as(
+        "SELECT t.id, c.physical_name FROM active_table_definitions t
+         JOIN schemas s ON s.id = t.schema_id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE s.name = $1 AND t.table_name = 'moves' AND c.display_name = 'due'",
+    ).bind(PROFILE).fetch_one(db.pool()).await.unwrap();
+    let postings = super::posting::details(db.pool(), &[table_id]).await.unwrap();
+    let posting = &postings[&(table_id, "total".to_owned())][0];
+    assert!(posting.link_column.is_empty());
+    assert_eq!(posting.target_column, "due");
+    delete_move(&db, &indexer, id, revision).await;
+    let ledger = super::numeric::column_ledger_name(table_id, id, &physical);
+    let entry = super::numeric::get_current_money(db.pool(), PROFILE, &ledger).await.unwrap();
+    assert!(entry.balance.is_zero());
+    assert!(entry.corrects_entry_id.is_some());
+    assert_eq!(balance(second.inserted_id).await, "42.00");
+}
+
+#[sqlx::test(migrations = false)]
+async fn shared_money_postings_use_the_owning_schema_across_years(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let indexer = indexer_channel();
+    let shared = async |name: &str, columns: Vec<ColumnDefinition>| {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            global: true, table_name: name.into(), columns, ..Default::default()
+        }).await
+    };
+    shared("goods", vec![
+        column("name", "text"),
+        ColumnDefinition {
+            currency: "EUR".into(),
+            ledger_postings: vec![LedgerPostingDefinition { target_column: "balance".into(), ..Default::default() }],
+            ..column("total", "money")
+        },
+        ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("balance", "money") },
+    ]).await.unwrap();
+    let moves = || vec![
+        column("goods", "link(goods)"),
+        ColumnDefinition {
+            currency: "EUR".into(),
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".into(), target_column: "balance".into(),
+                direction: LedgerPostingDirection::Subtract.into(), ..Default::default()
+            }],
+            ..column("amount", "money")
+        },
+    ];
+    shared("moves", moves()).await.unwrap();
+    for year in [PROFILE, "second_year"] {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: year.into(), table_name: "orders".into(), columns: vec![column("number", "text")],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let wrong = define(&db, "local_moves", moves()).await.unwrap_err();
+    assert_eq!(wrong.metadata().get("kompress-message-key").unwrap(), "server-ledger-cross-scope");
+    let amount = |value: &str| Cell::Money(common::iso_money::money_from_strings("EUR", value).unwrap()).to_proto();
+    let id = post_table_data(&db, PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "goods".into(),
+        data: common::cell_input::value_writes([("total".into(), amount("100.00"))]),
+    }, &indexer).await.unwrap().inserted_id;
+    assert_eq!(read(&db, id, "balance").await, "100.00");
+    let first = post_move(&db, &indexer, vec![("goods", link(id)), ("amount", amount("12.34"))]).await.unwrap();
+    assert_eq!(read(&db, id, "balance").await, "87.66");
+    let revision = put_move(&db, &indexer, first.inserted_id, first.row_revision, vec![("amount", amount("10.50"))]).await;
+    let second_year = async || {
+        get_table_data(&db, GetTableDataRequest {
+            profile_name: "second_year".into(), table_name: "goods".into(), id,
+        }).await.unwrap().data["balance"].clone()
+    };
+    assert_eq!(second_year().await, "89.50");
+    let current = get_table_data(&db, GetTableDataRequest {
+        profile_name: "second_year".into(), table_name: "goods".into(), id,
+    }).await.unwrap();
+    put_table_data(&db, PutTableDataRequest {
+        profile_name: "second_year".into(), table_name: "goods".into(), id,
+        expected_revision: current.data["row_revision"].parse().unwrap(),
+        data: common::cell_input::value_writes([("total".into(), amount("110.00"))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(read(&db, id, "balance").await, "99.50");
+    delete_move(&db, &indexer, first.inserted_id, revision).await;
+    assert_eq!(second_year().await, "110.00");
 }
 
 #[sqlx::test(migrations = false)]

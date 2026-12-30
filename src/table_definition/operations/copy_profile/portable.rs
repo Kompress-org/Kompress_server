@@ -2988,6 +2988,7 @@ async fn apply_blueprint(
         crate::table_interaction::repo::replace_for_table(tx, id, &table.interactions).await?;
     }
 
+    let mut global_ledger_inputs_changed = globals_created > 0;
     for (table, operation) in blueprint.tables.iter().zip(&plan.tables) {
         if let TableImportOperation::Reuse {
             id,
@@ -3004,6 +3005,7 @@ async fn apply_blueprint(
                 .await?;
             }
             store_scripts(tx, *id, scripts, &mut script_changes).await?;
+            global_ledger_inputs_changed |= table.global && !scripts.is_empty();
             if !interactions.is_empty() {
                 let mut merged =
                     crate::table_interaction::repo::load_for_table(&mut **tx, *id).await?;
@@ -3030,6 +3032,11 @@ async fn apply_blueprint(
     }
 
     crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
+    if target != GLOBAL_SCHEMA_NAME && global_ledger_inputs_changed {
+        let global = get_schema_id(tx, GLOBAL_SCHEMA_NAME).await?
+            .ok_or_else(|| crate::error::internal("Global schema is missing"))?;
+        crate::table_script::ledger_sources::validate(tx, global).await?;
+    }
     let after_scripts = crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -4500,6 +4507,45 @@ mod tests {
         assert!(validate_contract(&blueprint(vec![source.clone()])).is_ok());
         source.global = true;
         assert!(validate_contract(&blueprint(vec![source])).is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn yearly_import_checks_global_script_postings_without_declared_postings(pool: sqlx::PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let actor = sqlx::query_scalar(
+            "INSERT INTO users (username, phone_country) VALUES ('ledger_import', 'SK') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let mut source = blueprint(vec![
+            table("orders", true),
+            declaration(serde_json::json!({
+                "name": "goods", "global": true, "default_currency": "EUR",
+                "columns": [
+                    {"name": "price", "field_type": "money"},
+                    {"name": "balance", "field_type": "money", "quantity_ledger": true}
+                ]
+            })),
+            declaration(serde_json::json!({
+                "name": "moves", "global": true, "default_currency": "EUR",
+                "columns": [
+                    {"name": "item", "field_type": "link(goods)"},
+                    {"name": "posted", "field_type": "money"}
+                ],
+                "scripts": [{"column": "posted", "script": r#"(quantity-add "item" "balance" (steel_get_column "item" "price"))"#}]
+            })),
+        ]);
+        source.modules.clear();
+        source.profile.settings.clear();
+        let blueprint_json = serde_json::to_string(&source).unwrap();
+        let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+            target_profile_name: "year".into(), blueprint_json: blueprint_json.clone(), ..Default::default()
+        }).await.unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        let error = import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+            target_profile_name: "year".into(), blueprint_json, expected_plan_sha256: plan.plan_sha256,
+            ..Default::default()
+        }, actor).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
     }
 
     #[test]
