@@ -183,6 +183,7 @@ impl Fixture {
     async fn delete_template(&self, id: i64) -> Result<(), Status> {
         DocumentDataServiceImpl { db_pool: self.db.clone() }
             .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_retained_tables: Vec::new(),
                 expected_deletion_tables: Vec::new(),
                 expected_template_version_id: id,
             })).await.map(|_| ())
@@ -529,6 +530,7 @@ async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_rev
     let first = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await.template_version_id;
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let denied = service.delete_document_template(f.request(docs::DeleteDocumentTemplateRequest {
+        expected_retained_tables: Vec::new(),
         expected_deletion_tables: Vec::new(),
         expected_template_version_id: first,
     })).await.unwrap_err();
@@ -581,8 +583,8 @@ async fn another_profiles_attachment_or_detached_draft_protects_every_revision()
     let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
     assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
     apply_invoice_template_table(&f.db, old.clone()).await.unwrap();
-    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
-    assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::Aborted);
     let detach = ApplyInvoiceTemplateTableRequest { existing_tables: None, detach: true, ..old.clone() };
     apply_invoice_template_table(&f.db, detach.clone()).await.unwrap();
     assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
@@ -1397,6 +1399,7 @@ impl Fixture {
     async fn delete_reviewed(&self, review: &docs::DocumentTemplateVersion) -> Result<(), Status> {
         DocumentDataServiceImpl { db_pool: self.db.clone() }
             .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_retained_tables: Vec::new(),
                 expected_template_version_id: review.id,
                 expected_deletion_tables: review.deletion_tables.clone(),
             })).await.map(|_| ())
@@ -1615,4 +1618,137 @@ async fn generated_reader_deletion_reviews_reverse_navigation_and_keeps_the_popu
     assert_eq!(row.data["Zakazka"], "saved");
     assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = $1)")
         .bind(nav.column_id).fetch_one(&f.db).await.unwrap());
+}
+
+impl Fixture {
+    async fn review_retained(&self, version: i64) -> Result<Vec<docs::DocumentTemplateRetainedTable>, Status> {
+        Ok(DocumentDataServiceImpl { db_pool: self.db.clone() }
+            .review_document_template_deletion(test_support::superadmin_request(docs::ReviewDocumentTemplateDeletionRequest {
+                expected_template_version_id: version, profile_name: None,
+            })).await?.into_inner().retained_tables)
+    }
+
+    async fn remove_with_sources(
+        &self,
+        review: &docs::DocumentTemplateVersion,
+        retained: Vec<docs::DocumentTemplateRetainedTable>,
+    ) -> Result<(), Status> {
+        DocumentDataServiceImpl { db_pool: self.db.clone() }
+            .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_template_version_id: review.id,
+                expected_deletion_tables: review.deletion_tables.clone(),
+                expected_retained_tables: retained,
+            })).await.map(|_| ())
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn deleting_an_attachment_requires_fresh_row_presence_and_preserves_every_source_and_link() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
+    let request = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
+    apply_invoice_template_table(&f.db, request.clone()).await.unwrap();
+    let review = f.library(docs::DocumentFormat::PlainText).await.remove(0);
+    assert!(review.can_delete && review.deletion_tables.is_empty());
+    let denied = DocumentDataServiceImpl { db_pool: f.db.clone() }
+        .review_document_template_deletion(f.request(docs::ReviewDocumentTemplateDeletionRequest {
+            expected_template_version_id: review.id, profile_name: None,
+        })).await.unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    let empty = f.review_retained(review.id).await.unwrap();
+    assert_eq!(empty.len(), 2);
+    assert!(empty.iter().all(|t| !t.has_rows && t.attachment_profile_name == f.profile && t.profile_name == f.profile));
+    assert!(empty[0].collection_path.is_empty() && empty[0].parent_link_column_id.is_none());
+    assert_eq!(empty[1].collection_path, "items[]");
+    let link_id = empty[1].parent_link_column_id.unwrap();
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::Aborted);
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    assert_eq!(f.remove_with_sources(&review, empty).await.unwrap_err().code(), Code::Aborted);
+    let only_root = f.review_retained(review.id).await.unwrap();
+    assert!(only_root[0].has_rows && !only_root[1].has_rows);
+    let item = f.insert("Tovar", &[("Name", text("Book")), ("Order", link(order))]).await;
+    assert_eq!(f.remove_with_sources(&review, only_root).await.unwrap_err().code(), Code::Aborted);
+    let mut current = f.review_retained(review.id).await.unwrap();
+    assert!(current.iter().all(|t| t.has_rows));
+    let mut stale = current.clone();
+    stale[1].parent_link_column_id = Some(link_id + 1);
+    assert_eq!(f.remove_with_sources(&review, stale).await.unwrap_err().code(), Code::Aborted);
+    assert_eq!(f.review_retained(review.id).await.unwrap(), current);
+    current.reverse();
+    f.remove_with_sources(&review, current).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::PlainText).await.is_empty());
+    assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
+    let saved: (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = $1),
+                EXISTS (SELECT 1 FROM active_templates WHERE template_id = $2),
+                EXISTS (SELECT 1 FROM doc_bindings WHERE template_version_id = $3)",
+    ).bind(link_id).bind(review.template_id).bind(review.id).fetch_one(&f.db).await.unwrap();
+    assert_eq!(saved, (true, false, false));
+    let row = server::tables_data::get_table_data(&f.db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "Tovar".into(), id: item,
+    }).await.unwrap();
+    assert_eq!(row.data["Name"], "Book");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mixed_profile_removal_requires_both_scopes_and_only_drops_the_generated_family() {
+    let f = Fixture::new().await;
+    let first = f.generate_family().await;
+    let other = f.another_year().await;
+    other.table("Zakazka", &[("Number", Text)]).await;
+    let attached = other.template("generated", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, attached).await.unwrap();
+    let review = f.library(docs::DocumentFormat::PlainText).await.remove(0);
+    assert!(review.can_delete);
+    assert_eq!(review.deletion_tables, first.deletion_tables);
+    let retained = f.review_retained(review.id).await.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].attachment_profile_name, other.profile);
+    assert_eq!(f.delete_reviewed(&review).await.unwrap_err().code(), Code::Aborted);
+    let mut missing = review.clone();
+    missing.deletion_tables.clear();
+    assert_eq!(f.remove_with_sources(&missing, retained.clone()).await.unwrap_err().code(), Code::Aborted);
+    assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
+    f.remove_with_sources(&review, retained).await.unwrap();
+    assert!(!f.has_table("Zakazka").await && !f.has_table("Tovar").await);
+    assert!(other.has_table("Zakazka").await);
+    assert!(f.library(docs::DocumentFormat::PlainText).await.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_insert_during_confirmation_requires_a_new_attached_table_review() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let attachment = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, attachment).await.unwrap();
+    let review = f.library(docs::DocumentFormat::PlainText).await.remove(0);
+    let retained = f.review_retained(review.id).await.unwrap();
+    assert!(!retained[0].has_rows);
+    let mut writer = f.db.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *writer).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "{}"."Zakazka" DEFAULT VALUES"#, f.profile)))
+        .execute(&mut *writer).await.unwrap();
+    let (result, ()) = tokio::join!(f.remove_with_sources(&review, retained), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+                ).bind(pid).fetch_one(&f.db).await.unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("confirmation must wait for the inserting transaction");
+        writer.commit().await.unwrap();
+    });
+    assert_eq!(result.unwrap_err().code(), Code::Aborted);
+    let latest = f.review_retained(review.id).await.unwrap();
+    assert!(latest[0].has_rows);
+    f.remove_with_sources(&review, latest).await.unwrap();
+    assert!(f.has_table("Zakazka").await);
 }

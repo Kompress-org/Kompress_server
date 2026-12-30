@@ -69,15 +69,33 @@ impl DocumentDataService for DocumentDataServiceImpl {
         }))
     }
 
+    async fn review_document_template_deletion(
+        &self,
+        request: Request<ReviewDocumentTemplateDeletionRequest>,
+    ) -> Result<Response<ReviewDocumentTemplateDeletionResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        if request.profile_name.is_some() {
+            return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb"));
+        }
+        let retained_tables = templates::review_library(
+            &self.db_pool, &role, request.expected_template_version_id,
+        ).await?;
+        Ok(Response::new(ReviewDocumentTemplateDeletionResponse { retained_tables }))
+    }
+
     async fn delete_document_template(
         &self,
         request: Request<DeleteDocumentTemplateRequest>,
     ) -> Result<Response<Empty>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor = actor(&request);
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         templates::delete_unused(
-            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables, actor,
+            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables,
+            request.expected_retained_tables, &role, actor,
         ).await?;
         Ok(Response::new(Empty {}))
     }

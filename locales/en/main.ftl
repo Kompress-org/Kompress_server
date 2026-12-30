@@ -629,6 +629,7 @@ server-eaf7a715ee6a = The document changed; reload the latest version before con
 server-009b753047c5 = Template format does not match the profile's document module
 server-d35ccdf171cb = Template not found
 server-document-template-in-use = This template cannot be deleted. Check for saved data, documents, attached tables, permissions and other dependencies.
+server-document-retained-changed = The attached tables or their data changed. Review which tables will be kept before removing the template.
 server-document-template-changed = The template or its tables changed. Refresh the library and review the removal again.
 server-9610f6fca09e = Plain-text documents are rendered by the server; do not supply rendered output
 server-b743e2e42990 = Use the pinned Typst compiler version to finalize this document

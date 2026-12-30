@@ -629,6 +629,7 @@ server-eaf7a715ee6a = Dokument se změnil; před pokračováním načtěte nejno
 server-009b753047c5 = Formát šablony neodpovídá modulu dokumentů profilu
 server-d35ccdf171cb = Šablona nenalezena
 server-document-template-in-use = Šablonu nelze odstranit. Zkontrolujte uložená data, dokumenty, připojené tabulky, oprávnění a další závislosti.
+server-document-retained-changed = Připojené tabulky nebo jejich data se změnily. Před odstraněním šablony zkontrolujte, které tabulky zůstanou zachovány.
 server-document-template-changed = Šablona nebo její tabulky se změnily. Obnovte knihovnu a znovu zkontrolujte, co se odstraní.
 server-9610f6fca09e = Dokumenty v prostém textu vykresluje server; neposílejte vykreslený výstup
 server-b743e2e42990 = K dokončení dokumentu použijte pevně určenou verzi překladače Typst

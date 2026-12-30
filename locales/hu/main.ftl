@@ -629,6 +629,7 @@ server-eaf7a715ee6a = A dokumentum megváltozott; folytatás előtt töltse be a
 server-009b753047c5 = A sablon formátuma nem felel meg a profil dokumentummoduljának
 server-d35ccdf171cb = A sablon nem található
 server-document-template-in-use = A sablon nem törölhető. Ellenőrizze a mentett adatokat, a dokumentumokat, a csatolt táblákat, a jogosultságokat és az egyéb függőségeket.
+server-document-retained-changed = A csatolt táblák vagy az adataik megváltoztak. A sablon törlése előtt ellenőrizze, mely táblák maradnak meg.
 server-document-template-changed = A sablon vagy a táblái megváltoztak. Frissítse a könyvtárat, és ellenőrizze újra a törlendő elemeket.
 server-9610f6fca09e = Az egyszerű szöveges dokumentumokat a szerver állítja elő; ne adjon meg előállított kimenetet
 server-b743e2e42990 = A dokumentum véglegesítéséhez a rögzített Typst-fordítóverziót használja

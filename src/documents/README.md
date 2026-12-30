@@ -33,20 +33,30 @@ history, the frozen input preserves the values used.
    shared library. Identical source, renderer and layout reuse a revision.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
-   The shared library sets `can_delete` and lists every generated table in
-   `deletion_tables` across profiles. An administrator sends the displayed
-   revision ID and the full reviewed list to `DeleteDocumentTemplate`. The
-   server locks and rechecks the selection, table identities, names, revisions
-   and applied layouts. One transaction removes the template, revisions, bindings,
-   installations and those tables. An empty list authorizes no table removal.
+   The shared library sets `can_delete` and lists generated tables across
+   profiles in `deletion_tables`. The ordinary table deletion plan identifies
+   any automatic reverse navigation removed with an outgoing link. Other tables
+   may supply values. They stay intact and their dependents keep their data.
+   An external reader of a generated table or its navigation prevents deletion.
 
    Applying a template can create a root and collection tables or attach to
    existing tables. Only IDs recorded at creation qualify. Copies map those IDs
    to fresh tables. Blueprint imports that reuse family members cannot transfer
-   ownership. Detach existing-table layouts separately to keep the tables, data
-   and history. Any draft, issued document, release, catalog reference or prior
-   committed insert prevents removal, even after rows are deleted. Clear closing
-   rules, direct table grants or denials and external dependencies first.
+   ownership. Any prior committed insert in a generated table prevents removal,
+   even after its rows are deleted. Clear its direct grants or denials first.
+
+   Call `ReviewDocumentTemplateDeletion` before confirmation. It checks read
+   access and returns the attached main and list tables with their profiles,
+   link identities and row presence. Existing rows cannot establish whether the
+   template was used. Warn the user to keep the template if they used it.
+   `DeleteDocumentTemplate` requires the reviewed revision, generated tables
+   and retained sources. The server locks and rechecks both lists, including
+   row presence. One transaction detaches all reviewed installations, removes
+   their mappings and the shared template and drops only reviewed generated
+   tables. An empty list authorizes no corresponding action. Existing source
+   tables keep their user columns, rows and links. Drafts, issues, releases,
+   closing rules and catalog references block deletion. Standalone detach
+   continues to preserve the library entry and document history.
 2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
    The bindings are the data contract. A template shows any subset of them.
    Supplying empty tables and bindings switches an existing installation to

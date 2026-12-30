@@ -1,5 +1,5 @@
 use anyhow::Result;
-use common::proto::kompress::document_data::DocumentTemplateDeletionTable;
+use common::proto::kompress::document_data::{DocumentTemplateDeletionTable, DocumentTemplateRetainedTable};
 use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
@@ -165,7 +165,8 @@ enum LinkTarget {
     DocBindings,
 }
 
-/// Every profile must own a complete family. Uninstalled entries must have no bindings.
+/// Each installation either owns its complete generated family or has a saved
+/// attachment. Bindings outside those installations always block removal.
 async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<HashSet<i64>, Status> {
     if ids.is_empty() {
         return Ok(HashSet::new());
@@ -174,8 +175,8 @@ async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<
         "SELECT t.id FROM doc_templates t
          WHERE t.id = ANY($1)
            AND NOT EXISTS (
-               SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND (
-                   a.existing_tables IS NOT NULL OR NOT (a.root_table_definition_id = ANY(a.generated_table_ids))
+               SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.existing_tables IS NULL AND (
+                   NOT (a.root_table_definition_id = ANY(a.generated_table_ids))
                    OR a.generated_table_ids <> ARRAY(
                        SELECT d.id FROM table_definitions d
                        WHERE d.id = a.root_table_definition_id OR d.root_table_definition_id = a.root_table_definition_id
@@ -192,13 +193,21 @@ async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<
                    )
                )
            )
+           AND NOT EXISTS (
+               SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.existing_tables IS NOT NULL AND (
+                   cardinality(a.generated_table_ids) <> 0 OR EXISTS (
+                       SELECT 1 FROM jsonb_to_recordset(a.existing_tables) saved(link_column_id bigint)
+                       WHERE NOT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = saved.link_column_id)
+                   )
+               )
+           )
            AND NOT EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = t.id)
            AND NOT EXISTS (
                SELECT 1 FROM doc_versions v WHERE v.template_id = t.id AND (
                    EXISTS (
                        SELECT 1 FROM doc_bindings b WHERE b.template_version_id = v.id AND NOT EXISTS (
                            SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.schema_id = b.schema_id
-                             AND b.table_definition_id = ANY(a.generated_table_ids)
+                             AND (a.existing_tables IS NOT NULL OR b.table_definition_id = ANY(a.generated_table_ids))
                        )
                    )
                    OR EXISTS (SELECT 1 FROM doc_snapshots WHERE template_version_id = v.id)
@@ -263,16 +272,53 @@ async fn reviewed_scope(
     Ok(current)
 }
 
+pub(super) async fn review_library(
+    db: &PgPool,
+    role: &str,
+    expected: i64,
+) -> Result<Vec<DocumentTemplateRetainedTable>, Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
+    }
+    let mut tx = db.begin().await.map_err(crate::error::database)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx).await.map_err(crate::error::database)?;
+    let (id, format, current) = sqlx::query_as::<_, (i64, DocumentFormat, i64)>(
+        "SELECT t.id, t.format, COALESCE(head.revision_id, (
+             SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
+         ))
+         FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id
+         LEFT JOIN doc_template_heads head ON head.template_id = t.id WHERE v.id = $1",
+    ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+    require_available(&mut tx, format).await.map_err(super::repo::status)?;
+    if expected != current {
+        return Err(crate::modules::stale_change(crate::i18n::status(
+            Code::Aborted, "server-document-template-changed",
+        )));
+    }
+    let candidates = unused_templates(&mut tx, &[id]).await?;
+    if !super::lifecycle::deletion_scopes(&mut tx, candidates).await?.contains_key(&id) {
+        return Err(in_use());
+    }
+    let retained = super::lifecycle::retained_tables(&mut tx, id, role).await?;
+    tx.commit().await.map_err(crate::error::database)?;
+    Ok(retained)
+}
+
 pub(super) async fn delete_unused(
     db: &crate::db::DatabaseContext,
     expected: i64,
     mut reviewed: Vec<DocumentTemplateDeletionTable>,
+    mut retained: Vec<DocumentTemplateRetainedTable>,
+    role: &str,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
     if expected <= 0 {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
     reviewed.sort_by_key(|table| table.table_definition_id);
+    super::lifecycle::sort_retained(&mut retained);
     for table in &mut reviewed {
         table.removed_navigations.sort_by_key(|nav| (nav.table_definition_id, nav.column_id));
     }
@@ -306,7 +352,14 @@ pub(super) async fn delete_unused(
         }
         let tables = reviewed_scope(&mut tx, id, &reviewed).await?;
         super::lifecycle::lock_generated_tables(&mut tx, id, &tables).await?;
+        super::lifecycle::check_retained(&mut tx, id, role, &retained).await?;
         let tables = reviewed_scope(&mut tx, id, &reviewed).await?;
+        for root in retained.iter().filter(|t| t.parent_link_column_id.is_none()) {
+            super::table_definition::detach(
+                &mut tx, root.attachment_schema_id, id, root.applied_template_version_id,
+            ).await?;
+            super::tables::reindex_configuration(&mut tx, &root.attachment_profile_name).await?;
+        }
         super::lifecycle::remove_generated_tables(&mut tx, id, &tables).await?;
         sqlx::query("DELETE FROM doc_templates WHERE id = $1")
             .bind(id).execute(&mut *tx).await.map_err(deletion_error)?;

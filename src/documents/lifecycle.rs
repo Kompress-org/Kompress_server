@@ -1,4 +1,6 @@
-use common::proto::kompress::document_data::DocumentTemplateDeletionTable as DeletionTable;
+use common::proto::kompress::document_data::{
+    DocumentTemplateDeletionTable as DeletionTable, DocumentTemplateRetainedTable as RetainedTable,
+};
 use sqlx::{Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -364,6 +366,10 @@ pub(super) async fn lock_generated_tables(
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("SELECT id FROM active_templates WHERE template_id = $1 ORDER BY id FOR UPDATE")
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
+    sqlx::query(
+        "SELECT b.id FROM doc_bindings b JOIN doc_versions v ON v.id = b.template_version_id
+         WHERE v.template_id = $1 ORDER BY b.id FOR UPDATE OF b",
+    ).bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
     if reviewed.is_empty() {
         return Ok(());
     }
@@ -429,6 +435,112 @@ pub(super) async fn remove_generated_tables(
     }
     for profile in tables.iter().map(|t| &t.profile_name).collect::<HashSet<_>>() {
         super::tables::reindex_configuration(tx, profile).await?;
+    }
+    Ok(())
+}
+
+/// Attachments never supply deletion targets. Resolve each saved list by its
+/// link identity, including choices retained for earlier layouts. A shared
+/// source has its own schema as well as the profile using the attachment.
+pub(super) async fn retained_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    template: i64,
+    role: &str,
+) -> Result<Vec<RetainedTable>, Status> {
+    let attachments = sqlx::query_as::<_, (i64, i64, String, i64, i64, sqlx::types::Json<Vec<super::repo::StoredList>>)>(
+        "SELECT a.id, a.schema_id, profile.name, a.applied_template_version_id, a.root_table_definition_id, a.existing_tables
+         FROM active_templates a JOIN schemas profile ON profile.id = a.schema_id
+         WHERE a.template_id = $1 AND a.existing_tables IS NOT NULL ORDER BY a.id",
+    ).bind(template).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    let mut result = Vec::new();
+    let mut presence = HashMap::new();
+    for (attachment_id, attachment_schema_id, profile, version, root, sqlx::types::Json(lists)) in attachments {
+        super::autogenerate::authorize_attachment(tx, role, attachment_schema_id, version, root)
+            .await.map_err(super::repo::status)?;
+        let mut paths = HashSet::new();
+        let scopes = std::iter::once((String::new(), None)).chain(
+            lists.into_iter().map(|list| (list.collection_path, Some(list.link_column_id))),
+        );
+        for (collection_path, parent_link_column_id) in scopes {
+            if !paths.insert(collection_path.clone()) {
+                return Err(super::templates::in_use());
+            }
+            let (id, schema_id, profile_name, table_name, table_revision) =
+                sqlx::query_as::<_, (i64, i64, String, String, i64)>(
+                    "SELECT d.id, d.schema_id, s.name, d.table_name, d.row_revision
+                     FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+                     WHERE d.id = CASE WHEN $1::bigint IS NULL THEN $2
+                                        ELSE (SELECT source_table_id FROM table_definition_links WHERE column_id = $1) END
+                       AND (d.schema_id = $3 OR d.is_global) AND NOT d.deleted AND d.table_kind = 'dynamic'
+                       AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)",
+                ).bind(parent_link_column_id).bind(root).bind(attachment_schema_id)
+                    .fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+                    .ok_or_else(super::templates::in_use)?;
+            crate::auth::rbac::authorize_catalogue_read_on(tx, role, id).await?;
+            let has_rows = match presence.get(&id) {
+                Some(&found) => found,
+                None => {
+                    let relation = qualified_table_name(&profile_name, &table_name);
+                    let found = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {relation})"
+                    ))).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+                    presence.insert(id, found);
+                    found
+                }
+            };
+            result.push(RetainedTable {
+                attachment_id, attachment_schema_id, attachment_profile_name: profile.clone(),
+                applied_template_version_id: version, collection_path, parent_link_column_id,
+                table_definition_id: id, schema_id, profile_name, table_name, table_revision, has_rows,
+            });
+        }
+    }
+    sort_retained(&mut result);
+    Ok(result)
+}
+
+pub(super) fn sort_retained(tables: &mut [RetainedTable]) {
+    tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
+}
+
+/// SHARE permits other readers but waits for an insert, update or deletion.
+/// With READ COMMITTED, a second read then sees the writer's committed state.
+pub(super) async fn check_retained(
+    tx: &mut Transaction<'_, Postgres>,
+    template: i64,
+    role: &str,
+    reviewed: &[RetainedTable],
+) -> Result<(), Status> {
+    let stale = || crate::modules::stale_change(crate::i18n::status(
+        tonic::Code::Aborted, "server-document-retained-changed",
+    ));
+    let mut actual = retained_tables(tx, template, role).await?;
+    if actual != reviewed {
+        return Err(stale());
+    }
+    if actual.is_empty() {
+        return Ok(());
+    }
+    let links = actual.iter().filter_map(|t| t.parent_link_column_id).collect::<Vec<_>>();
+    sqlx::query(
+        "SELECT l.column_id FROM table_definition_links l JOIN table_definition_columns c ON c.id = l.column_id
+         WHERE l.column_id = ANY($1) ORDER BY l.column_id FOR SHARE OF l, c",
+    ).bind(links).execute(&mut **tx).await.map_err(crate::error::database)?;
+    let schemas = actual.iter().flat_map(|t| [t.attachment_schema_id, t.schema_id]).collect::<Vec<_>>();
+    sqlx::query("SELECT id FROM schemas WHERE id = ANY($1) ORDER BY id FOR SHARE")
+        .bind(schemas).execute(&mut **tx).await.map_err(crate::error::database)?;
+    actual.sort_by_key(|t| t.table_definition_id);
+    actual.dedup_by_key(|t| t.table_definition_id);
+    let ids = actual.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
+    sqlx::query("SELECT id FROM table_definitions WHERE id = ANY($1) ORDER BY id FOR SHARE")
+        .bind(ids).execute(&mut **tx).await.map_err(crate::error::database)?;
+    for table in &actual {
+        let relation = qualified_table_name(&table.profile_name, &table.table_name);
+        let lock = format!("LOCK TABLE {relation} IN SHARE MODE");
+        sqlx::query(sqlx::AssertSqlSafe(lock)).execute(&mut **tx).await.map_err(crate::error::database)?;
+    }
+    if retained_tables(tx, template, role).await? != reviewed {
+        return Err(stale());
     }
     Ok(())
 }
