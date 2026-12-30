@@ -599,10 +599,10 @@ mod tests {
         let quantity = term("available", "stock");
         let cost = term("purchase", "price");
         let root = json!({
-            "table": 2, "id": 3, "revision": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
+            "table": 2, "table_name": "products", "id": 3, "revision": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
             "cells": {
-                "stock": {"id": 4, "field_type": "int", "value": Cell::Integer(115).to_proto()},
-                "price": {"id": 5, "field_type": "int", "value": Cell::Integer(150).to_proto()}
+                "stock": {"id": 4, "name": "Stock", "field_type": "int", "value": Cell::Integer(115).to_proto()},
+                "price": {"id": 5, "name": "Price", "field_type": "int", "value": Cell::Integer(150).to_proto()}
             }, "links": {}
         });
         let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();

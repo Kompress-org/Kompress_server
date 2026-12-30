@@ -46,6 +46,7 @@ fn copies_share_content_without_losing_their_acceptance_times() {
     let later = jiff::civil::date(2026, 3, 6).at(8, 30, 0, 0).in_tz("UTC").unwrap().timestamp();
     let pin = |time| LinkPosition {
         table: 2,
+        table_name: "products".into(),
         id: 8,
         revision: 3,
         captured_at: Some(time),
@@ -262,6 +263,32 @@ async fn version_keeps_accepted_and_effective_links_after_the_product_changes(po
 }
 
 #[sqlx::test(migrations = false)]
+async fn accepted_and_current_options_keep_their_own_names_labels_and_codes(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let products = define(&db, "products", vec![column("unit", "text")]).await;
+    let orders = define(&db, "orders", vec![column("product", "link(products)")]).await;
+    let product = write(&db, "products", None, &[("unit", Kind::Text("pc".into()))]).await;
+    let key = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias)
+         SELECT id, 'pc', 'Piece', 'piece' FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = 'unit'
+         RETURNING column_id",
+    ).bind(products.table_definition_id).fetch_one(db.pool()).await.unwrap();
+    let order = point(&db, "orders", "product", product).await;
+    sqlx::query("UPDATE column_option_value_aliases SET display_alias = 'Item', canonical_display_alias = 'item' WHERE column_id = $1")
+        .bind(key).execute(db.pool()).await.unwrap();
+    let saved = capture(&db, &orders, order).await;
+    let mut labels = BTreeMap::new();
+    for pin in saved.members.iter().filter(|m| m.table_id == products.table_definition_id) {
+        let field = pin.fields.iter().find(|f| f.key == key).unwrap();
+        assert_eq!(field.name, "unit");
+        assert_eq!(field.value.as_ref().unwrap().kind, Some(Kind::Text("pc".into())));
+        labels.insert(pin.baseline, field.label.as_deref().unwrap());
+    }
+    assert_eq!(labels, BTreeMap::from([(true, "Piece"), (false, "Item")]));
+}
+
+#[sqlx::test(migrations = false)]
 async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(pool: sqlx::PgPool) {
     use crate::table_definition::{add_table_columns, put_table_definition};
     use common::proto::kompress::table_definition::{
@@ -306,8 +333,9 @@ async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(p
     let original = before.members.iter().find(|m| m.table_name == "goods" && m.baseline).unwrap();
     assert!(original.relations.iter().any(|r| r.key == Some(old_id)));
     let accepted = after.members.iter().find(|m| m.table_name == "goods" && m.baseline).unwrap();
-    assert!(!accepted.fields.iter().any(|f| f.name == "detail"));
-    assert!(!accepted.relations.iter().any(|r| r.column == "detail"));
+    assert_eq!(accepted.fields, original.fields);
+    assert_eq!(value(accepted, "detail"), link(customer));
+    assert!(accepted.relations.iter().any(|r| r.key == Some(old_id) && r.column == "detail"));
     let live = after.members.iter().find(|m| m.table_name == "goods" && !m.baseline).unwrap();
     assert_eq!(value(live, "detail"), Kind::Text("New".into()));
     assert!(live.fields.iter().all(|f| f.key != old_id));

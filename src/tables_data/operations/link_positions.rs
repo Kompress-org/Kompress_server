@@ -44,6 +44,15 @@ impl Traversal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CapturedCell {
     pub id: i64,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<common::money::MoneyRounding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<common::proto::kompress::tables_data::ValueOverride>,
     pub field_type: common::field_type::FieldType,
     pub value: common::proto::kompress::common::CellValue,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +88,7 @@ impl CapturedCell {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LinkPosition {
     pub table: i64,
+    pub table_name: String,
     pub id: i64,
     pub revision: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -508,10 +518,15 @@ async fn capture(
     // record in copy_unchanged. Never substitute a later revision for it.
     if requested.is_some_and(|expected| expected != revision) { return Ok(None) }
     let mut position = LinkPosition {
-        table, id, revision, captured_at: None, ledger_entry_ids: BTreeMap::new(), label: None,
+        table, table_name: source.relation.clone(), id, revision, captured_at: None, ledger_entry_ids: BTreeMap::new(), label: None,
         cells: BTreeMap::new(), links: BTreeMap::new(),
     };
     let recurse = path.ancestors.insert((table, id));
+    let edges = edges(conn, table).await?;
+    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *conn, table).await?;
+    let mut overrides = super::value_overrides::records(conn, table, &[id]).await?
+        .remove(&id).unwrap_or_default().into_iter()
+        .map(|entry| (entry.column_id, entry.warning)).collect::<BTreeMap<_, _>>();
     let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
     {
         use crate::catalog::shared::{
@@ -534,15 +549,23 @@ async fn capture(
         for column in &mappings {
             let name = &column.physical_name;
             let Some(cell) = balances.get(name) else { continue };
-            let empty_currency = if matches!(cell, Cell::Empty) && column.row_currency.is_row_money() {
+            let empty_currency = if matches!(cell, Cell::Empty) && column.field_type.is_money() {
                 crate::column_types::row_currency::currency_on_row(
                     &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
                 )?
             } else {
                 None
             };
+            let label = match cell {
+                Cell::Text(text) => aliases.get(&column.display_name).and_then(|options| options.get(text)).cloned(),
+                _ => None,
+            };
             position.cells.insert(name.clone(), CapturedCell {
-                id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
+                id: column.id, name: column.display_name.clone(), label,
+                rounding: column.field_type.is_money().then_some(column.rounding),
+                link_key: edges.iter().find(|edge| &edge.column == name).map(|edge| edge.key.clone()),
+                manual: overrides.remove(&column.id),
+                field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
             });
         }
         let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
@@ -554,7 +577,7 @@ async fn capture(
         }
     }
     if recurse {
-        position.links = Box::pin(capture_links(conn, table, &source, id, path)).await?;
+        position.links = Box::pin(capture_links(conn, table, &source, id, path, edges)).await?;
         path.ancestors.remove(&(table, id));
     }
     use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
@@ -571,8 +594,8 @@ async fn capture_links(
     source: &TableSource,
     row: i64,
     path: &mut Traversal,
+    edges: Vec<Edge>,
 ) -> Result<Positions, Status> {
-    let edges = edges(conn, table).await?;
     if edges.is_empty() {
         return Ok(Positions::new());
     }

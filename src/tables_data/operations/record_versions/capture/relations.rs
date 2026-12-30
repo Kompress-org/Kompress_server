@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{PgConnection, types::Json};
@@ -10,7 +10,7 @@ use crate::catalog::shared::{
     table_source::{self, quote},
 };
 use crate::error::{data_loss, database};
-use crate::tables_data::operations::link_positions::{self, Positions};
+use crate::tables_data::operations::link_positions::{self, CapturedCell, Positions};
 
 struct Incoming {
     key: i64,
@@ -300,21 +300,19 @@ impl Table {
         &self,
         traversal: &mut Traversal,
         index: u32,
+        cells: &BTreeMap<String, CapturedCell>,
         mut pins: Positions,
     ) -> Result<(), Status> {
-        for edge in &self.outgoing {
-            if traversal.excluded.contains(&edge.target) {
+        for (physical, cell) in cells {
+            let Some(key) = &cell.link_key else { continue };
+            let Some(pin) = pins.remove(key) else { continue };
+            if traversal.excluded.contains(&pin.table) || !self.visible_copy(physical, cell) {
                 continue;
             }
-            let Some(column) = self.visible(&edge.column) else {
-                continue;
-            };
-            if let Some(pin) = pins.remove(&edge.key) {
-                if pin.table != edge.target {
-                    return Err(data_loss("Incorrect nested position table"));
-                }
-                traversal.link_copy(index, column.id, &column.display_name, pin, false)?;
+            if self.outgoing.iter().any(|edge| edge.key == *key && edge.target != pin.table) {
+                return Err(data_loss("Incorrect nested position table"));
             }
+            traversal.link_copy(index, cell.id, &cell.name, pin, false)?;
         }
         self.selective(traversal, index, pins)
     }

@@ -105,73 +105,73 @@ impl Table {
         })
     }
 
-    fn append(
-        &self,
-        member: &mut wire::VersionMember,
-        column: &TableColumnMapping,
-        value: &Cell,
-        currency: Option<&str>,
-    ) {
-        let name = &column.display_name;
-        let alias = match value {
-            Cell::Text(text) => self.aliases.get(name).and_then(|options| options.get(text)),
-            _ => None,
-        };
-        member.fields.push(wire::VersionField {
-            key: column.id,
-            name: name.clone(),
-            field_type: record_fields::public_type(&column.field_type).into(),
-            value: Some(match alias {
-                Some(text) => Cell::Text(text.clone()).to_proto(),
-                None => value.to_proto(),
-            }),
-        });
-        if column.field_type.is_money() {
-            member.field_metadata.push(wire::VersionFieldMetadata {
-                key: column.id,
-                currency: currency.or(column.currency.as_deref()).map(str::to_owned),
-                rounding: match column.rounding {
-                    MoneyRounding::None => wire::VersionRounding::None,
-                    MoneyRounding::HalfUp => wire::VersionRounding::HalfUp,
-                }
-                .into(),
-            });
-        }
-    }
-
     pub fn live_fields(
         &self,
         member: &mut wire::VersionMember,
         fields: &[record_fields::Field],
     ) -> Result<(), Status> {
         for field in fields {
-            let column = self
-                .visible(&field.physical)
-                .ok_or_else(|| internal("Missing version field"))?;
-            self.append(
-                member,
-                column,
-                &field.value,
-                field.currency.map(|c| c.iso_alpha_code),
-            );
+            let column = self.visible(&field.physical).ok_or_else(|| internal("Missing version field"))?;
+            let label = match &field.value {
+                Cell::Text(text) => self.aliases.get(&field.name).and_then(|options| options.get(text)).cloned(),
+                _ => None,
+            };
+            member.fields.push(wire::VersionField {
+                key: field.id,
+                name: field.name.clone(),
+                field_type: record_fields::public_type(&field.field_type).into(),
+                value: Some(field.value.to_proto()),
+                label,
+            });
+            if field.field_type.is_money() {
+                money_metadata(member, field.id, field.currency.map(|c| c.iso_alpha_code), column.rounding);
+            }
         }
         Ok(())
+    }
+
+    pub fn visible_copy(&self, physical: &str, cell: &CapturedCell) -> bool {
+        if let Some(column) = self.columns.iter().find(|c| c.id == cell.id) {
+            return self.visible(&column.physical_name).is_some();
+        }
+        // A removed user projection still belongs to the accepted record.
+        // Never reconstruct a module's private storage from retired metadata.
+        self.source.storage.is_none() && !common::system_column::is_internal_column(physical)
     }
 
     pub fn copied_fields(
         &self,
         member: &mut wire::VersionMember,
         cells: &BTreeMap<String, CapturedCell>,
-    ) -> Result<(), Status> {
-        for column in &self.columns {
-            let physical = &column.physical_name;
-            let Some(cell) = cells.get(physical) else {
+    ) {
+        for (physical, cell) in cells {
+            if !self.visible_copy(physical, cell) {
                 continue;
-            };
-            if self.visible(physical).is_some() {
-                self.append(member, column, &cell.read(column)?, cell.currency());
+            }
+            member.fields.push(wire::VersionField {
+                key: cell.id,
+                name: cell.name.clone(),
+                field_type: record_fields::public_type(&cell.field_type).into(),
+                value: Some(cell.value.clone()),
+                label: cell.label.clone(),
+            });
+            if let Some(rounding) = cell.rounding {
+                money_metadata(member, cell.id, cell.currency(), rounding);
+            }
+            if let Some(manual) = &cell.manual {
+                member.overrides.push(manual.clone());
             }
         }
-        Ok(())
     }
+}
+
+fn money_metadata(member: &mut wire::VersionMember, key: i64, currency: Option<&str>, rounding: MoneyRounding) {
+    member.field_metadata.push(wire::VersionFieldMetadata {
+        key,
+        currency: currency.map(str::to_owned),
+        rounding: match rounding {
+            MoneyRounding::None => wire::VersionRounding::None,
+            MoneyRounding::HalfUp => wire::VersionRounding::HalfUp,
+        }.into(),
+    });
 }

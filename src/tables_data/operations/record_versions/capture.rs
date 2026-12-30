@@ -57,7 +57,7 @@ fn fingerprint(pin: &LinkPosition) -> Result<[u8; 32], Status> {
     let children = pin.links.iter()
         .map(|(key, child)| Ok((key, fingerprint(child)?)))
         .collect::<Result<BTreeMap<_, _>, Status>>()?;
-    let content = (pin.table, pin.id, pin.revision, &pin.cells, &pin.ledger_entry_ids, &pin.label, children);
+    let content = (pin.table, &pin.table_name, pin.id, pin.revision, &pin.cells, &pin.ledger_entry_ids, &pin.label, children);
     Ok(Sha256::digest(serde_json::to_vec(&content).map_err(internal)?).into())
 }
 
@@ -276,13 +276,14 @@ async fn materialize(
         };
         if let Some(pin) = pin {
             member.baseline = true;
+            member.table_name = pin.table_name;
             member.row_revision = pin.revision;
             member.label = pin.label.unwrap_or_default();
-            table.copied_fields(&mut member, &pin.cells)?;
+            table.copied_fields(&mut member, &pin.cells);
             table.save_heads(tx, &mut member, pin.ledger_entry_ids).await?;
             // A saved copy already carries the effective links of its own
             // capture. Never fill gaps from a newer generation of the row.
-            table.nested(&mut traversal, index, pin.links)?;
+            table.nested(&mut traversal, index, &pin.cells, pin.links)?;
         } else {
             let live = record_fields::live_fields(
                 tx,
