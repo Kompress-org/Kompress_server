@@ -1058,8 +1058,8 @@ pub(super) async fn lost_column(connection: &mut sqlx::PgConnection, version: i6
 // blueprints need the current public names, never another profile's IDs.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct StoredList {
-    collection_path: String,
-    link_column_id: i64,
+    pub(super) collection_path: String,
+    pub(super) link_column_id: i64,
 }
 
 pub(super) async fn stored_lists(

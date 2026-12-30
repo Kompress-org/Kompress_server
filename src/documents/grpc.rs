@@ -92,15 +92,33 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(Empty {}))
     }
 
+    async fn review_document_template_deletion(
+        &self,
+        request: Request<ReviewDocumentTemplateDeletionRequest>,
+    ) -> Result<Response<ReviewDocumentTemplateDeletionResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let expected = request.get_ref().expected_template_version_id;
+        let retained_tables = if let Some(profile) = request.get_ref().profile_name.as_deref() {
+            let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, profile)?;
+            templates::review_profile(&self.db_pool, &access, profile, expected).await?
+        } else {
+            rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+            templates::review_library(&self.db_pool, &role, expected).await?
+        };
+        Ok(Response::new(ReviewDocumentTemplateDeletionResponse { retained_tables }))
+    }
+
     async fn delete_document_template(
         &self,
         request: Request<DeleteDocumentTemplateRequest>,
     ) -> Result<Response<Empty>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor = actor(&request);
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         templates::delete_unused(
-            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables, actor,
+            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables,
+            request.expected_retained_tables, &role, actor,
         ).await?;
         Ok(Response::new(Empty {}))
     }

@@ -631,6 +631,7 @@ server-d35ccdf171cb = A sablon nem található
 server-document-template-in-use = A sablon nem törölhető. Ellenőrizze a mentett adatokat, a dokumentumokat, a csatolt táblákat, a jogosultságokat és az egyéb függőségeket.
 server-document-local-denied = Ezt a sablont nem módosíthatja. Ellenőrizze a sablonok kezeléséhez és a forrástáblák olvasásához szükséges jogosultságait.
 server-document-local-name = Ez a sablonnév már foglalt. Válasszon másik nevet.
+server-document-retained-changed = A csatolt táblák vagy az adataik megváltoztak. A sablon törlése előtt ellenőrizze, mely táblák maradnak meg.
 server-document-template-changed = A sablon vagy a táblái megváltoztak. Frissítse a könyvtárat, és ellenőrizze újra a törlendő elemeket.
 server-9610f6fca09e = Az egyszerű szöveges dokumentumokat a szerver állítja elő; ne adjon meg előállított kimenetet
 server-b743e2e42990 = A dokumentum véglegesítéséhez a rögzített Typst-fordítóverziót használja
@@ -2758,6 +2759,8 @@ server-table-deletion-source = { $table } tábla: a(z) { $column } oszlop ebből
 server-table-deletion-script = { $table } tábla: a(z) „{ $column }” parancsfájlja ebből olvas
 server-table-deletion-ledger = { $table } tábla: a(z) „{ $column }” nyilvántartási bejegyzése használja
 server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
+server-table-deletion-navigation = A létrehozott { $table }.{ $column } navigációs oszlop használatban van, vagy a kapcsolata nem ellenőrizhető.
+server-table-deletion-physical-dependency = Egy adatbázisobjektum ettől a táblától függ.
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 

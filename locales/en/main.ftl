@@ -631,6 +631,7 @@ server-d35ccdf171cb = Template not found
 server-document-template-in-use = This template cannot be deleted. Check for saved data, documents, attached tables, permissions and other dependencies.
 server-document-local-denied = You cannot change this template. Check your template permissions and read access to the source tables.
 server-document-local-name = This template name is already in use. Choose another name.
+server-document-retained-changed = The attached tables or their data changed. Review which tables will be kept before removing the template.
 server-document-template-changed = The template or its tables changed. Refresh the library and review the removal again.
 server-9610f6fca09e = Plain-text documents are rendered by the server; do not supply rendered output
 server-b743e2e42990 = Use the pinned Typst compiler version to finalize this document
@@ -2758,6 +2759,8 @@ server-table-deletion-source = table { $table }: column { $column } reads it
 server-table-deletion-script = table { $table }: the script for "{ $column }" reads it
 server-table-deletion-ledger = table { $table }: a ledger posting for "{ $column }" uses it
 server-table-deletion-carried = table { $table } is carried from it
+server-table-deletion-navigation = The generated navigation column { $table }.{ $column } is in use or its link cannot be verified.
+server-table-deletion-physical-dependency = A database object depends on this table.
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 

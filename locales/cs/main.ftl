@@ -631,6 +631,7 @@ server-d35ccdf171cb = Šablona nenalezena
 server-document-template-in-use = Šablonu nelze odstranit. Zkontrolujte uložená data, dokumenty, připojené tabulky, oprávnění a další závislosti.
 server-document-local-denied = Tuto šablonu nemůžete změnit. Zkontrolujte oprávnění k práci se šablonami a ke čtení zdrojových tabulek.
 server-document-local-name = Tento název šablony se již používá. Vyberte jiný název.
+server-document-retained-changed = Připojené tabulky nebo jejich data se změnily. Před odstraněním šablony zkontrolujte, které tabulky zůstanou zachovány.
 server-document-template-changed = Šablona nebo její tabulky se změnily. Obnovte knihovnu a znovu zkontrolujte, co se odstraní.
 server-9610f6fca09e = Dokumenty v prostém textu vykresluje server; neposílejte vykreslený výstup
 server-b743e2e42990 = K dokončení dokumentu použijte pevně určenou verzi překladače Typst
@@ -2758,6 +2759,8 @@ server-table-deletion-source = tabulka { $table }: sloupec { $column } z ní čt
 server-table-deletion-script = tabulka { $table }: skript pro „{ $column }“ z ní čte
 server-table-deletion-ledger = tabulka { $table }: zápis do evidence pro „{ $column }“ ji používá
 server-table-deletion-carried = tabulka { $table } je z ní přenesena
+server-table-deletion-navigation = Vygenerovaný navigační sloupec { $table }.{ $column } se používá nebo nelze ověřit jeho propojení.
+server-table-deletion-physical-dependency = Na této tabulce závisí databázový objekt.
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 

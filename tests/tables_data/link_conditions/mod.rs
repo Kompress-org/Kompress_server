@@ -486,6 +486,7 @@ async fn a_table_with_the_buyer_before_the_address_and_its_profile_can_be_delete
     server::table_definition::delete_table(
         &f.pool,
         DeleteTableRequest {
+            expected_removed_navigations: plan.removed_navigations.clone(),
             profile_name: f.profile.clone(),
             table_name: "invoices".into(),
             expected_table_revision: plan.table_revision,

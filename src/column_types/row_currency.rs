@@ -1192,8 +1192,9 @@ pub(crate) async fn guard_table_removal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_definition_id: i64,
     table_name: &str,
+    removing: &[i64],
 ) -> Result<(), Status> {
-    let dependent = sqlx::query!(
+    let dependent = sqlx::query_as::<_, (String, String)>(
         "SELECT owner.table_name, currency.display_name
          FROM table_definition_columns currency
          JOIN table_definitions owner ON owner.id = currency.table_definition_id
@@ -1201,15 +1202,16 @@ pub(crate) async fn guard_table_removal(
            ON link_column.table_definition_id = owner.id
           AND link_column.physical_name = currency.currency_source_link
          JOIN table_definition_links link ON link.column_id = link_column.id
-         WHERE owner.deleted = FALSE AND link.linked_table_id = $1 AND owner.id <> $1
+         WHERE owner.deleted = FALSE AND link.linked_table_id = $1 AND NOT (owner.id = ANY($2))
          LIMIT 1",
-        table_definition_id,
     )
+    .bind(table_definition_id)
+    .bind(removing)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
     match dependent {
-        Some(row) => Err(removal_refused(table_name.to_string(), row.table_name, row.display_name)),
+        Some((owner, column)) => Err(removal_refused(table_name.to_string(), owner, column)),
         None => Ok(()),
     }
 }
