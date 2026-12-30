@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::{Membership, Table, Traversal, wire};
+use super::{Row, Table, Traversal, wire};
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
     column_mapping::TableColumnMapping,
@@ -25,7 +25,7 @@ enum Input {
     Related {
         table: i64,
         query: String,
-        reverse_from: Vec<i64>,
+        required: BTreeSet<i64>,
     },
 }
 
@@ -125,22 +125,10 @@ impl Calculation {
                             None,
                             &sources,
                         )?;
-                        // A formula can cross a reference and then walk
-                        // backwards to other customers' orders. Restrict
-                        // every reverse hop to members of this main group.
-                        let mut reverse_from = Vec::new();
-                        for hop in &path {
-                            if hop.fk_source_table != hop.from_table {
-                                let id = table_ids
-                                    .get(&hop.from_table)
-                                    .ok_or_else(|| data_loss("Unknown aggregate origin"))?;
-                                reverse_from.push(*id);
-                            }
-                        }
                         inputs.push(Input::Related {
                             table: target,
                             query: format!("{sql} ORDER BY 1"),
-                            reverse_from,
+                            required: table_ids.into_values().collect(),
                         });
                     }
                 }
@@ -157,51 +145,60 @@ impl Calculation {
 }
 
 impl Table {
-    pub async fn calculations(
+    pub fn calculations(
         &self,
-        conn: &mut PgConnection,
-        traversal: &mut Traversal,
         index: u32,
-        row: i64,
         links: &HashMap<i64, u32>,
-        membership: Membership,
-    ) -> Result<Vec<wire::VersionCalculation>, Status> {
-        let mut results = Vec::new();
-        for script in &self.scripts {
-            let mut contributors = BTreeSet::new();
-            for input in &script.inputs {
-                match input {
-                    Input::Local => {
-                        contributors.insert(index);
-                    }
-                    Input::Linked(column) => {
-                        if let Some(&member) = links.get(column) {
-                            contributors.insert(member);
-                        }
-                    }
-                    Input::Related {
-                        table,
-                        query,
-                        reverse_from,
-                    } => {
-                        if membership != Membership::Main || reverse_from.iter().any(|table| !traversal.main.contains(table)) {
-                            continue;
-                        }
-                        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
-                            .bind(row).fetch_all(&mut *conn).await.map_err(database)?;
-                        for id in ids {
-                            contributors.insert(traversal.live(*table, id)?);
-                        }
-                    }
-                }
-            }
-            results.push(wire::VersionCalculation {
+    ) -> Vec<wire::VersionCalculation> {
+        self.scripts.iter().map(|script| {
+            let contributors = script.inputs.iter().filter_map(|input| match input {
+                Input::Local => Some(index),
+                Input::Linked(column) => links.get(column).copied(),
+                Input::Related { .. } => None,
+            }).collect::<BTreeSet<_>>();
+            wire::VersionCalculation {
                 key: Some(script.key),
                 column: script.column.clone(),
                 formula: script.formula.clone(),
                 contributor_indices: contributors.into_iter().collect(),
-            });
+            }
+        }).collect()
+    }
+
+    // Only after discovery do we know whether the entire path belongs to
+    // this snapshot. Never add a table just to explain an aggregate.
+    pub async fn related(
+        &self,
+        conn: &mut PgConnection,
+        traversal: &mut Traversal,
+        included: &BTreeSet<i64>,
+        index: u32,
+        member: &wire::VersionMember,
+    ) -> Result<(), Status> {
+        for (script, calculation) in self.scripts.iter().zip(&member.calculations) {
+            let mut contributors = BTreeSet::new();
+            for input in &script.inputs {
+                let Input::Related { table, query, required } = input else { continue };
+                if !required.is_subset(included) { continue }
+                let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
+                    .bind(member.row_id).fetch_all(&mut *conn).await.map_err(database)?;
+                for id in ids {
+                    let row = Row { table: *table, id };
+                    let ordinal = traversal.indices.get(&(row, None))
+                        .ok_or_else(|| data_loss("Missing historical aggregate contributor"))?;
+                    if !calculation.contributor_indices.contains(ordinal) {
+                        contributors.insert(*ordinal);
+                    }
+                }
+            }
+            if !contributors.is_empty() {
+                traversal.supplements.entry(index).or_default().calculations.push(wire::VersionCalculation {
+                    key: calculation.key,
+                    contributor_indices: contributors.into_iter().collect(),
+                    ..Default::default()
+                });
+            }
         }
-        Ok(results)
+        Ok(())
     }
 }

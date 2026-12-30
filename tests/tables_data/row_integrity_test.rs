@@ -109,13 +109,14 @@ async fn named_versions_reject_update_delete_and_truncate() {
             .await,
     );
     assert_immutable(
-        sqlx::query("TRUNCATE record_versions, record_version_tables_map, record_table_versions, record_version_members")
+        sqlx::query("TRUNCATE record_versions, record_version_contexts, record_version_tables_map, record_table_versions, record_version_members")
             .execute(&pool)
             .await,
     );
     for statement in [
         "UPDATE record_states SET content = '{}'::jsonb",
         "DELETE FROM record_paths",
+        "DELETE FROM record_version_contexts",
         "DELETE FROM record_version_tables_map",
         "DELETE FROM record_table_versions",
         "DELETE FROM record_version_members",

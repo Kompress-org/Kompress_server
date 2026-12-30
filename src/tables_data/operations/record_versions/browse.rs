@@ -69,11 +69,14 @@ struct Stored {
     table_version_id: i64,
     row_id: i64,
     variant: Vec<u8>,
+    row_revision: i64,
     table_definition_id: i64,
     content: serde_json::Value,
     context: Vec<u8>,
     evidence: Vec<u8>,
     targets: sqlx::types::Json<Vec<Address>>,
+    extra: Option<Vec<u8>>,
+    extra_targets: Option<sqlx::types::Json<Vec<Address>>>,
 }
 
 impl Stored {
@@ -85,6 +88,7 @@ impl Stored {
             return Err(data_loss("Incorrect table version member"));
         }
         member.table_version_id = self.table_version_id;
+        member.row_revision = self.row_revision;
         if !member.baseline {
             member.captured_at = Some(wire::record_timestamp(view.header.created_at.to_jiff()));
         }
@@ -102,7 +106,13 @@ impl Stored {
         member.movements = details.movements;
         member.postings = details.postings;
         member.include_movements = !member.baseline && view.expanded.contains(&member.table_id);
-        Ok((member, self.targets.0))
+        let mut targets = self.targets.0;
+        if let (Some(extra), Some(bindings)) = (self.extra, self.extra_targets) {
+            let details = wire::VersionMember::decode(extra.as_slice()).map_err(data_loss)?;
+            super::store::apply(&mut member, details, targets.len() as u32)?;
+            targets.extend(bindings.0);
+        }
+        Ok((member, targets))
     }
 }
 
@@ -140,12 +150,14 @@ async fn previews(
     limit: usize,
 ) -> Result<wire::VersionRows, Status> {
     let rows = sqlx::query_as::<_, Stored>(
-        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets
+        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
+                COALESCE(c.row_revision, m.row_revision) AS row_revision, NULL::bytea AS extra, NULL::jsonb AS extra_targets
          FROM record_version_members m
          JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
          JOIN record_version_evidence e ON e.id = m.evidence_id
+         LEFT JOIN record_version_contexts c ON c.snapshot_id = $4 AND c.table_version_id = m.table_version_id AND c.row_id = m.row_id
          WHERE m.table_version_id = $1 AND m.variant = ''::bytea AND m.row_id >= $2 ORDER BY m.row_id LIMIT $3",
-    ).bind(version).bind(start.unwrap_or(i64::MIN)).bind(limit as i64 + 1)
+    ).bind(version).bind(start.unwrap_or(i64::MIN)).bind(limit as i64 + 1).bind(view.header.id)
         .fetch_all(conn).await.map_err(database)?;
     let mut page = wire::VersionRows::default();
     let mut bytes = 0;
@@ -208,12 +220,8 @@ pub(crate) async fn row(
     // A variant key alone would also address copies accepted in other
     // snapshots. Replay only outgoing edges from this authorized active row.
     for &ordinal in &input.relation_path {
-        let (context, targets) = sqlx::query_as::<_, (Vec<u8>, sqlx::types::Json<Vec<Address>>)>(
-            "SELECT context, targets FROM record_version_members
-             WHERE table_version_id = $1 AND row_id = $2 AND variant = $3",
-        ).bind(selected.version).bind(selected.row).bind(&selected.variant)
-            .fetch_optional(&mut *tx).await.map_err(database)?.ok_or_else(missing)?;
-        let member = wire::VersionMember::decode(context.as_slice()).map_err(data_loss)?;
+        let mut rows = load_members(&mut tx, &view, std::slice::from_ref(&selected)).await?;
+        let (member, targets) = rows.pop().ok_or_else(missing)?.decode(&view)?;
         let edge = member.relations.get(ordinal as usize).ok_or_else(missing)?;
         selected = binding(edge, &targets)?.clone();
         view.table(selected.version)?;
@@ -313,14 +321,19 @@ async fn load_members(
 ) -> Result<Vec<Stored>, Status> {
     for address in pending { view.table(address.version)?; }
     let rows = sqlx::query_as::<_, Stored>(
-        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets
+        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
+                COALESCE(c.row_revision, m.row_revision) AS row_revision, c.details AS extra, c.targets AS extra_targets
          FROM unnest($1::bigint[], $2::bigint[], $3::bytea[]) WITH ORDINALITY AS i(version, row_id, variant, ordinal)
          JOIN record_version_members m ON m.table_version_id = i.version AND m.row_id = i.row_id AND m.variant = i.variant
          JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
-         JOIN record_version_evidence e ON e.id = m.evidence_id ORDER BY i.ordinal",
+         JOIN record_version_evidence e ON e.id = m.evidence_id
+         LEFT JOIN record_version_contexts c ON c.snapshot_id = $4 AND c.table_version_id = m.table_version_id
+             AND c.row_id = m.row_id AND m.variant = ''::bytea
+         ORDER BY i.ordinal",
     ).bind(pending.iter().map(|a| a.version).collect::<Vec<_>>())
         .bind(pending.iter().map(|a| a.row).collect::<Vec<_>>())
         .bind(pending.iter().map(|a| a.variant.as_slice()).collect::<Vec<_>>())
+        .bind(view.header.id)
         .fetch_all(&mut *conn).await.map_err(database)?;
     if rows.len() != pending.len() { return Err(missing()) }
     Ok(rows)
@@ -347,7 +360,10 @@ async fn expand(
             "SELECT m.table_version_id, m.row_id FROM record_version_members m
              JOIN record_version_tables_map t ON t.table_version_id = m.table_version_id
              WHERE t.snapshot_id = $1 AND m.variant = ''::bytea AND m.targets @> $2
-             ORDER BY m.table_version_id, m.row_id LIMIT 101",
+             UNION
+             SELECT c.table_version_id, c.row_id FROM record_version_contexts c
+             WHERE c.snapshot_id = $1 AND c.targets @> $2
+             ORDER BY 1, 2 LIMIT 101",
         ).bind(view.header.id).bind(serde_json::json!([{"version": address.version, "row": address.row}]))
             .fetch_all(&mut *conn).await.map_err(database)?;
         result.more_incoming |= incoming.len() > 100;

@@ -151,7 +151,16 @@ impl Table {
             });
             if !copied || super::present(conn, posting.target_table, posting.target_row).await? {
                 let to = traversal.live(posting.target_table, posting.target_row)?;
-                traversal.connect(index, to, &posting.display_name, false);
+                if traversal.version_time.is_none() {
+                    traversal.connect(index, to, &posting.display_name, false);
+                } else {
+                    let edges = &mut traversal.supplements.entry(index).or_default().relations;
+                    if !edges.iter().any(|e| e.member_index == to && e.column == posting.display_name) {
+                        edges.push(wire::VersionRelation {
+                            member_index: to, column: posting.display_name.clone(), ..Default::default()
+                        });
+                    }
+                }
             }
             assignments.push(posting.movement()?);
         }

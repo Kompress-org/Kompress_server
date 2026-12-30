@@ -191,6 +191,7 @@ CREATE TABLE record_version_members (
     table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
     row_id BIGINT NOT NULL,
     variant BYTEA NOT NULL,
+    row_revision BIGINT NOT NULL,
     state_id BIGINT NOT NULL REFERENCES record_states(id),
     evidence_id BIGINT NOT NULL REFERENCES record_version_evidence(id),
     context BYTEA NOT NULL,
@@ -200,6 +201,23 @@ CREATE TABLE record_version_members (
 
 CREATE INDEX record_version_incoming ON record_version_members USING GIN (targets jsonb_path_ops)
     WHERE variant = ''::bytea;
+
+-- Reverse aggregate inputs and ledger assignments belong to the named
+-- capture's scope. Also retain a later revision when the content reverts.
+CREATE TABLE record_version_contexts (
+    snapshot_id BIGINT NOT NULL REFERENCES record_versions(id),
+    table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    row_id BIGINT NOT NULL,
+    row_revision BIGINT NOT NULL,
+    details BYTEA NOT NULL,
+    targets JSONB NOT NULL,
+    PRIMARY KEY (snapshot_id, table_version_id, row_id)
+);
+
+CREATE INDEX record_version_context_incoming ON record_version_contexts USING GIN (targets jsonb_path_ops);
+
+CREATE TRIGGER record_version_contexts_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_contexts
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
 
 CREATE TRIGGER record_table_versions_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_table_versions
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();

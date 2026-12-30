@@ -182,6 +182,9 @@ async fn capture(
         .await
         .unwrap();
     let mut graph = saved.graph;
+    for (index, details) in saved.supplements {
+        super::super::store::apply(&mut graph.members[index as usize], details, 0).unwrap();
+    }
     let states = sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT s.content FROM unnest($1::bigint[]) WITH ORDINALITY AS saved(id, ordinal)
          JOIN record_states s ON s.id = saved.id ORDER BY saved.ordinal",

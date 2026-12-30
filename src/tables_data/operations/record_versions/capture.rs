@@ -85,6 +85,7 @@ struct Traversal {
     excluded: BTreeSet<i64>,
     accepted: HashMap<(u32, u32, i64, bool), jiff::Timestamp>,
     reviewed: BTreeSet<Row>,
+    supplements: BTreeMap<u32, wire::VersionMember>,
     main: BTreeSet<i64>,
     direct_tables: BTreeSet<i64>,
     direct: HashSet<Row>,
@@ -323,6 +324,7 @@ pub(super) struct Snapshot {
     pub graph: wire::RecordVersionGraph,
     pub states: Vec<i64>,
     pub tables: BTreeMap<i64, String>,
+    pub supplements: BTreeMap<u32, wire::VersionMember>,
 }
 
 pub(super) async fn graph(
@@ -519,13 +521,14 @@ async fn materialize(
                 modules.follow(tx, &mut traversal, key, membership).await?;
             }
             if membership != Membership::Reference && (!named || table.has_postings) {
-                member.postings = table
-                    .postings(tx, scope, &mut traversal, index, key.id, &position.cells)
-                    .await?;
+                let postings = table.postings(tx, scope, &mut traversal, index, key.id, &position.cells).await?;
+                if !named {
+                    member.postings = postings;
+                } else if !postings.is_empty() {
+                    traversal.supplements.entry(index).or_default().postings = postings;
+                }
             }
-            member.calculations = table
-                .calculations(tx, &mut traversal, index, key.id, &inputs, membership)
-                .await?;
+            member.calculations = table.calculations(index, &inputs);
         }
         if !named { size += member.encoded_len(); }
         if size > MAX_GRAPH_BYTES {
@@ -533,6 +536,15 @@ async fn materialize(
         }
         graph.members.push(member);
     }
+    if named {
+        let included = tables.keys().copied().collect();
+        for (index, member) in graph.members.iter().enumerate() {
+            if !member.calculations.is_empty() {
+                tables[&member.table_id].related(tx, &mut traversal, &included, index as u32, member).await?;
+            }
+        }
+    }
+    let supplements = std::mem::take(&mut traversal.supplements);
     traversal.finish(&mut graph.members);
     if !named && graph.encoded_len() > MAX_GRAPH_BYTES {
         return Err(crate::i18n::status(Code::ResourceExhausted, "server-version-limit"));
@@ -543,7 +555,7 @@ async fn materialize(
         ledger::validate(tx, &mut graph).await?;
     }
     let tables = tables.into_iter().map(|(id, table)| (id, table.target.table_name.clone())).collect();
-    Ok(Snapshot { graph, states, tables })
+    Ok(Snapshot { graph, states, tables, supplements })
 }
 
 /// A frozen graph can expose inputs through scripts and relationship labels.

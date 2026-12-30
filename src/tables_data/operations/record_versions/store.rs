@@ -70,6 +70,7 @@ struct Entry {
     evidence: Vec<u8>,
     context: Vec<u8>,
     state: i64,
+    revision: i64,
     digest: [u8; 32],
     dependencies: BTreeSet<i64>,
 }
@@ -137,7 +138,7 @@ fn entry(
     for field in &mut member.fields {
         *field = wire::VersionField { key: field.key, ..Default::default() };
     }
-    let mut context = wire::VersionMember {
+    let context = wire::VersionMember {
         table_id: member.table_id,
         table_name: std::mem::take(&mut member.table_name),
         row_id: member.row_id,
@@ -152,20 +153,97 @@ fn entry(
     let evidence = member.encode_to_vec();
     let mut hash = Sha256::new();
     hash.update(state.to_be_bytes());
+    // Two accepted copies of identical values can represent distinct
+    // revisions. The active row instead gets its revision from the snapshot.
+    if context.baseline { hash.update(revision.to_be_bytes()); }
     hash.update(Sha256::digest(&evidence));
     hash.update(Sha256::digest(context.encode_to_vec()));
     hash.update(serde_json::to_vec(&targets).map_err(internal)?);
     let digest: [u8; 32] = hash.finalize().into();
     if context.baseline { address.variant = digest.to_vec() }
-    context.row_revision = revision;
     pending.remove(&index);
     entries.insert(index, Entry {
-        address, targets, evidence, context: context.encode_to_vec(), state, digest, dependencies,
+        address, targets, evidence, context: context.encode_to_vec(), state, revision, digest, dependencies,
     });
     Ok(())
 }
 
+// These targets can point back to a table that merely references this
+// row. Binding them in the table itself would create false dependencies
+// and make the first trigger decide every later snapshot's evidence.
+pub(super) fn apply(
+    member: &mut wire::VersionMember,
+    mut details: wire::VersionMember,
+    offset: u32,
+) -> Result<(), Status> {
+    member.postings = details.postings;
+    for edge in &mut details.relations {
+        edge.member_index += offset;
+    }
+    member.relations.extend(details.relations);
+    for related in details.calculations {
+        let calculation = member.calculations.iter_mut().find(|c| c.key == related.key)
+            .ok_or_else(|| data_loss("Unknown historical calculation"))?;
+        calculation.contributor_indices.extend(related.contributor_indices.into_iter().map(|i| i + offset));
+    }
+    Ok(())
+}
+
 impl Snapshot {
+    async fn persist_contexts(
+        &self,
+        conn: &mut PgConnection,
+        snapshot: i64,
+        versions: &BTreeMap<i64, i64>,
+    ) -> Result<(), Status> {
+        for (page, rows) in self.graph.members.chunks(512).enumerate() {
+            let mut tables = Vec::new();
+            let mut ids = Vec::new();
+            let mut contexts = Vec::new();
+            let mut bindings = Vec::new();
+            let mut revisions = Vec::new();
+            for (offset, member) in rows.iter().enumerate() {
+                if member.baseline { continue }
+                let index = (page * 512 + offset) as u32;
+                let mut details = self.supplements.get(&index).cloned().unwrap_or_default();
+                let mut targets = Vec::new();
+                let resolve = |index: u32| {
+                    let row = &self.graph.members[index as usize];
+                    Address::active(versions[&row.table_id], row.row_id)
+                };
+                for edge in &mut details.relations {
+                    let target = resolve(edge.member_index);
+                    edge.member_index = targets.len() as u32;
+                    edge.table_version_id = target.version;
+                    edge.row_id = target.row;
+                    targets.push(target);
+                }
+                for calculation in &mut details.calculations {
+                    let mut inputs = calculation.contributor_indices.drain(..).map(resolve).collect::<Vec<_>>();
+                    inputs.sort();
+                    for input in inputs {
+                        calculation.contributor_indices.push(targets.len() as u32);
+                        targets.push(input);
+                    }
+                }
+                tables.push(versions[&member.table_id]);
+                ids.push(member.row_id);
+                revisions.push(member.row_revision);
+                contexts.push(details.encode_to_vec());
+                bindings.push(serde_json::to_value(targets).map_err(internal)?);
+            }
+            sqlx::query(
+                "INSERT INTO record_version_contexts (snapshot_id, table_version_id, row_id, row_revision, details, targets)
+                 SELECT $1, i.* FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::bytea[], $6::jsonb[])
+                     AS i(version, row_id, revision, details, targets)
+                 JOIN record_version_members m ON m.table_version_id = i.version AND m.row_id = i.row_id AND m.variant = ''::bytea
+                 WHERE i.details <> ''::bytea OR i.revision <> m.row_revision",
+            ).bind(snapshot).bind(tables).bind(ids).bind(revisions).bind(contexts).bind(bindings)
+                .execute(&mut *conn).await.map_err(database)?;
+        }
+        Ok(())
+    }
+
     // Keep only one batch of encoded contexts at a time. Frozen
     // descendants are emitted alongside the rows that point to them.
     fn entries(
@@ -230,8 +308,8 @@ impl Snapshot {
             ).bind(snapshot).bind(id).bind(version).bind(expanded.contains(&id))
                 .execute(&mut *conn).await.map_err(database)?;
         }
-        if created.is_empty() { return Ok(()) }
         for start in batches {
+            if created.is_empty() { break }
             let entries = self.entries(start, Some(&versions))?;
             let rows = entries.values()
                 .filter(|e| created.contains(&e.address.version) || !e.address.variant.is_empty())
@@ -240,7 +318,7 @@ impl Snapshot {
                 write(conn, batch).await?;
             }
         }
-        Ok(())
+        self.persist_contexts(conn, snapshot, &versions).await
     }
 }
 
@@ -254,12 +332,12 @@ async fn write(conn: &mut PgConnection, rows: &[&Entry]) -> Result<(), Status> {
     let matched = sqlx::query_scalar::<_, i64>(
         "WITH input AS (
              SELECT i.*, e.id AS evidence_id
-             FROM unnest($1::bigint[], $2::bigint[], $3::bytea[], $4::bigint[], $5::bytea[], $6::bytea[], $7::jsonb[])
-                 AS i(version, row_id, variant, state, data, context, targets)
+             FROM unnest($1::bigint[], $2::bigint[], $3::bytea[], $4::bigint[], $5::bytea[], $6::bytea[], $7::jsonb[], $8::bigint[])
+                 AS i(version, row_id, variant, state, data, context, targets, revision)
              JOIN record_version_evidence e ON e.fingerprint = sha256(i.data) AND e.evidence = i.data
          ), saved AS (
-             INSERT INTO record_version_members (table_version_id, row_id, variant, state_id, evidence_id, context, targets)
-             SELECT version, row_id, variant, state, evidence_id, context, targets FROM input
+             INSERT INTO record_version_members (table_version_id, row_id, variant, state_id, evidence_id, context, targets, row_revision)
+             SELECT version, row_id, variant, state, evidence_id, context, targets, revision FROM input
              ORDER BY version, row_id, variant ON CONFLICT DO NOTHING
          )
          SELECT COUNT(*) FROM input",
@@ -271,6 +349,7 @@ async fn write(conn: &mut PgConnection, rows: &[&Entry]) -> Result<(), Status> {
     .bind(&evidence)
     .bind(rows.iter().map(|e| e.context.as_slice()).collect::<Vec<_>>())
     .bind(rows.iter().map(|e| serde_json::to_value(&e.targets)).collect::<Result<Vec<_>, _>>().map_err(internal)?)
+    .bind(rows.iter().map(|e| e.revision).collect::<Vec<_>>())
     .fetch_one(conn).await.map_err(database)?;
     if matched != rows.len() as i64 { return Err(data_loss("Incomplete table version evidence")) }
     Ok(())

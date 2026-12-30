@@ -13,9 +13,13 @@ impl Fixture {
 
     async fn save(&self, actor: Uuid, table: &str, id: i64) -> i64 {
         use common::proto::kompress::tables_data::{CreateRecordVersionRequest, VersionHook};
-        record_versions::configure(&self.pool, VersionHook {
-            profile_name: PROFILE.into(), table_name: table.into(), manual: true, ..Default::default()
-        }, true).await.unwrap();
+        let mut hook = record_versions::configure(&self.pool, VersionHook {
+            profile_name: PROFILE.into(), table_name: table.into(), ..Default::default()
+        }, false).await.unwrap();
+        if !hook.manual {
+            hook.manual = true;
+            record_versions::configure(&self.pool, hook, true).await.unwrap();
+        }
         record_versions::manual(&self.pool, actor, "accountant", CreateRecordVersionRequest {
             profile_name: PROFILE.into(), table_name: table.into(), id,
             name: "Reviewed".into(), operation_id: Uuid::new_v4().to_string(),
@@ -1032,4 +1036,180 @@ async fn deferred_reference_follows_the_accepted_path_after_source_deletion(pool
     assert!(read(vec![0, 0]).await.is_err());
     assert!(read(vec![u32::MAX]).await.is_err());
     assert_eq!(read(vec![0; 65]).await.unwrap_err().code(), Code::ResourceExhausted);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn switching_trigger_tables_reuses_versions_and_rebinds_scoped_evidence(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::{RecordVersionGraph, VersionMember};
+    let f = Fixture::new(pool).await;
+    f.define("vat", vec![
+        column("rate", "int"),
+        ColumnDefinition { quantity_ledger: true, ..column("posted", "int") },
+    ]).await;
+    f.define("customers", vec![column("city", "text"), column("total", "int")]).await;
+    f.define("orders", vec![
+        column("buyer", "link(customers)"), column("tax", "link(vat)"), column("memo", "text"),
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "tax".into(), target_column: "posted".into(),
+                direction: LedgerPostingDirection::Add.into(), ..Default::default()
+            }],
+            ..column("amount", "int")
+        },
+    ]).await;
+    f.define("shipments", vec![column("order", "link(orders)")]).await;
+    f.define("contacts", vec![column("buyer", "link(customers)")]).await;
+    f.formula("customers", "total", r#"(steel_related_aggregate "sum" "orders" "amount" "orders")"#).await;
+    let vat = f.insert("vat", vec![("rate", int(20))]).await;
+    let customer = f.insert("customers", vec![("city", text("Prague"))]).await;
+    let order = async |amount| f.insert("orders", vec![
+        ("buyer", link(customer)), ("tax", link(vat)), ("amount", int(amount)), ("memo", text("draft")),
+    ]).await;
+    let first = order(10).await;
+    let second = order(20).await;
+    let shipment = f.insert("shipments", vec![("order", link(first))]).await;
+    let contact = f.insert("contacts", vec![("buyer", link(customer))]).await;
+    let actor = editor(&f).await;
+    let reopen = async |snapshot_id, table: &str, id| {
+        record_versions::open(&f.pool, "accountant", f.ids(table).await.1, GetRecordVersionRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), id, snapshot_id,
+        }).await.unwrap()
+    };
+    let version = |graph: &RecordVersionGraph, table: &str| {
+        graph.tables.iter().find(|t| t.table_name == table).unwrap().table_version_id
+    };
+    fn active<'a>(graph: &'a RecordVersionGraph, table: &str, id: i64) -> &'a VersionMember {
+        graph.members.iter().find(|m| !m.baseline && m.table_name == table && m.row_id == id).unwrap()
+    }
+    let ids = |graph: &RecordVersionGraph| ["orders", "customers", "vat"].map(|name| version(graph, name));
+    let verify = |graph: &RecordVersionGraph, postings: bool| {
+        let buyer = active(graph, "customers", customer);
+        let mut inputs = buyer.calculations[0].contributor_indices.iter().map(|&index| {
+            let item = &graph.members[index as usize];
+            assert_eq!(item.table_version_id, version(graph, "orders"));
+            item.row_id
+        }).collect::<Vec<_>>();
+        inputs.sort();
+        assert_eq!(inputs, [first, second]);
+        for id in [first, second] {
+            let item = active(graph, "orders", id);
+            assert_eq!(item.postings.len(), if postings { 1 } else { 0 });
+            let edges = |column: &str| item.relations.iter().find(|e| !e.incoming && !e.baseline && e.column == column);
+            assert_eq!(edges("buyer").unwrap().table_version_id, buyer.table_version_id);
+            assert_eq!(edges("tax").unwrap().table_version_id, version(graph, "vat"));
+            assert_eq!(edges("posted").is_some(), postings);
+            if postings {
+                assert_eq!(edges("posted").unwrap().table_version_id, version(graph, "vat"));
+                assert_eq!(item.postings[0].target_id, Some(vat));
+            }
+        }
+    };
+
+    let a = f.save(actor, "orders", first).await;
+    let b = f.save(actor, "customers", customer).await;
+    let c = f.save(actor, "orders", second).await;
+    let d = f.save(actor, "shipments", shipment).await;
+    let e = f.save(actor, "contacts", contact).await;
+    let ledger = f.save(actor, "vat", vat).await;
+    assert_eq!(std::collections::BTreeSet::from([a, b, c, d, e, ledger]).len(), 6);
+    let first_graph = reopen(a, "orders", first).await;
+    let original = ids(&first_graph);
+    for (snapshot, postings) in [(a, true), (b, true), (c, true), (d, false)] {
+        let graph = reopen(snapshot, "orders", first).await;
+        assert_eq!(ids(&graph), original);
+        verify(&graph, postings);
+    }
+    let ledger_graph = reopen(ledger, "vat", vat).await;
+    assert_eq!(ids(&ledger_graph), original);
+    verify(&ledger_graph, true);
+    let stream = &active(&ledger_graph, "vat", vat).movements;
+    assert_eq!(stream.len(), 2);
+    let heads = &active(&first_graph, "vat", vat).movements;
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].entry_id, stream[1].entry_id);
+    assert!(heads[0].added.is_none() && stream[1].added.is_some());
+
+    let narrow = reopen(e, "contacts", contact).await;
+    assert_eq!(version(&narrow, "customers"), original[1]);
+    assert!(narrow.tables.iter().all(|t| t.table_name != "orders"));
+    assert!(active(&narrow, "customers", customer).calculations[0].contributor_indices.is_empty());
+
+    // A changed contributor needs its own binding even if the total stays the same.
+    f.update("orders", first, vec![("memo", text("checked"))]).await;
+    let changed = f.save(actor, "shipments", shipment).await;
+    let from_reference = reopen(changed, "orders", first).await;
+    let changed_ids = ids(&from_reference);
+    assert_ne!(changed_ids[0], original[0]);
+    assert_eq!(changed_ids[1], original[1]);
+    verify(&from_reference, false);
+    let rich = f.save(actor, "customers", customer).await;
+    let from_customer = reopen(rich, "customers", customer).await;
+    assert_eq!(ids(&from_customer), changed_ids);
+    verify(&from_customer, true);
+    verify(&reopen(changed, "orders", first).await, false);
+    let old = reopen(a, "orders", first).await;
+    assert_eq!(ids(&old), original);
+    verify(&old, true);
+
+    // In the opposite order, the first trigger has no Orders table at all.
+    f.update("customers", customer, vec![("city", text("Brno"))]).await;
+    let sparse = f.save(actor, "contacts", contact).await;
+    let from_contact = reopen(sparse, "contacts", contact).await;
+    let next = f.save(actor, "customers", customer).await;
+    let next_graph = reopen(next, "customers", customer).await;
+    assert_eq!(version(&from_contact, "customers"), version(&next_graph, "customers"));
+    assert_ne!(version(&next_graph, "customers"), original[1]);
+    assert_ne!(version(&next_graph, "orders"), changed_ids[0]);
+    verify(&next_graph, true);
+    assert!(active(&reopen(sparse, "contacts", contact).await, "customers", customer)
+        .calculations[0].contributor_indices.is_empty());
+
+    f.update("customers", customer, vec![("city", text("Prague"))]).await;
+    let reverted = f.save(actor, "orders", first).await;
+    let reused = reopen(reverted, "orders", first).await;
+    assert_eq!(ids(&reused), changed_ids);
+    assert_eq!(active(&reused, "customers", customer).row_revision, f.revision("customers", customer).await);
+    let old_revision = active(&first_graph, "customers", customer).row_revision;
+    assert_ne!(active(&reused, "customers", customer).row_revision, old_revision);
+    assert_eq!(active(&reopen(a, "orders", first).await, "customers", customer).row_revision, old_revision);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn copies_accepted_before_and_after_a_revert_keep_their_own_revisions(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::GetVersionRowRequest;
+    let f = Fixture::new(pool).await;
+    f.define("buyers", vec![column("city", "text")]).await;
+    f.define("orders", vec![copied("buyer", "link(buyers)")]).await;
+    let buyer = f.insert("buyers", vec![("city", text("Prague"))]).await;
+    let actor = editor(&f).await;
+    let table = f.ids("orders").await.1;
+    let accept = async || f.insert("orders", vec![("buyer", link(buyer))]).await;
+    let first = accept().await;
+    let before = f.revision("buyers", buyer).await;
+    let initial = f.save(actor, "orders", first).await;
+    f.update("buyers", buyer, vec![("city", text("Brno"))]).await;
+    f.update("buyers", buyer, vec![("city", text("Prague"))]).await;
+    let second = accept().await;
+    let after = f.revision("buyers", buyer).await;
+    assert_ne!(before, after);
+    let next = f.save(actor, "orders", second).await;
+    let request = |snapshot_id| GetRecordVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: first, snapshot_id,
+    };
+    let original = record_versions::open(&f.pool, "accountant", table, request(initial)).await.unwrap();
+    let buyer_version = original.tables.iter().find(|t| t.table_name == "buyers").unwrap().table_version_id;
+    let current = record_versions::open(&f.pool, "accountant", table, request(next)).await.unwrap();
+    for (row_id, revision) in [(first, before), (second, after)] {
+        let graph = record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
+            version: Some(request(next)), table_version_id: current.members[0].table_version_id,
+            row_id, ..Default::default()
+        }).await.unwrap();
+        let edge = graph.members[0].relations.iter().find(|e| !e.incoming && !e.baseline && e.column == "buyer").unwrap();
+        let accepted = &graph.members[edge.member_index as usize];
+        assert!(accepted.baseline);
+        assert_eq!((accepted.table_version_id, accepted.row_id), (buyer_version, buyer));
+        assert_eq!(accepted.row_revision, revision);
+    }
 }
