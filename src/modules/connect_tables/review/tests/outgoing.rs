@@ -1175,6 +1175,7 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
         assert_eq!(rows.len(), 1);
         rows[0].id
     };
+    // The order has no goods, so its invoice has no total and nothing remains to show.
     let payments = resolve_visible_table(&pool, YEAR, PAYMENTS).await.unwrap();
     assert!(payments.is_global);
     assert!(f.records(payments.table_definition_id, 10).await.is_empty());
@@ -1200,12 +1201,12 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     let paid = f.insert(YEAR, PAYMENTS, &[date.clone(), incoming.clone(), payment]).await;
     assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
     balance(RECEIVED, received, "13.00", "90.00").await;
-    balance(ISSUED, issued, "0.00", "0.00").await;
+    balance(ISSUED, issued, "0.00", "").await;
     edit(&f, PAYMENTS, paid, &[(outgoing.0, outgoing.1.to_proto().into())]).await.unwrap();
-    balance(ISSUED, issued, "13.00", "-13.00").await;
+    balance(ISSUED, issued, "13.00", "").await;
     balance(RECEIVED, received, "13.00", "90.00").await;
     edit(&f, PAYMENTS, paid, &[(outgoing.0, Cell::Empty.to_proto().into())]).await.unwrap();
-    balance(ISSUED, issued, "0.00", "0.00").await;
+    balance(ISSUED, issued, "0.00", "").await;
     balance(RECEIVED, received, "13.00", "90.00").await;
     assert!(delete(&f, "Prijata_faktura", bill).await.is_err());
     let refund = f.insert("global", PAYMENTS, &[date.clone(), incoming, ("Suma", money("-3.00"))]).await;
@@ -1213,7 +1214,7 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     delete(&f, PAYMENTS, refund).await.unwrap();
     balance(RECEIVED, received, "13.00", "90.00").await;
     let receipt = f.insert(YEAR, PAYMENTS, &[date, outgoing, ("Suma", money("5.00"))]).await;
-    balance(ISSUED, issued, "5.00", "-5.00").await;
+    balance(ISSUED, issued, "5.00", "").await;
     balance(RECEIVED, received, "13.00", "90.00").await;
     assert!(edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.is_err());
     delete(&f, PAYMENTS, receipt).await.unwrap();
@@ -1232,7 +1233,7 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     ]).await;
     let other = f.insert(YEAR, RECEIVED, &[("Faktura", link(credit))]).await;
     assert_eq!(get(&f, RECEIVED, other).await.data["Spolu"], "");
-    balance(RECEIVED, other, "0.00", "0.00").await;
+    balance(RECEIVED, other, "0.00", "").await;
     let service = tables_data::grpc::TablesDataService {
         db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
     };
@@ -1247,7 +1248,7 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
         .await.unwrap().into_inner().preview_token;
     service.apply_ledger_correction(request(f.actor, correction)).await.unwrap();
     balance(RECEIVED, received, "0.00", "103.00").await;
-    balance(RECEIVED, other, "13.00", "-13.00").await;
+    balance(RECEIVED, other, "13.00", "").await;
 }
 
 #[sqlx::test(migrations = false)]
