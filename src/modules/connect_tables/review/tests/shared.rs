@@ -110,6 +110,90 @@ async fn totals(f: &Fixture, order: i64, expected: &[(Decimal, &str, &str)]) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn generated_lines_join_contributing_orders_only_on_a_generated_invoice(pool: PgPool) {
+    use crate::tables_data::operations::record_versions;
+    use common::proto::kompress::tables_data as rows;
+    use std::collections::BTreeSet;
+
+    let number = json!({
+        "column": {"name": "Number"},
+        "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Batch"}}}
+    });
+    let profile = json!({
+        "format": "kompress-profile-blueprint", "version": 5, "source_profile": "sales",
+        "modules": ["connect_tables"], "module_tables": [], "reports": [],
+        "profile": {"is_active": true, "table_connections": [
+            {
+                "name": "Open", "source": {"name": "orders"}, "follow": true,
+                "conditions": [{"column": {"name": "Action"}, "values": ["open"]}],
+                "groups": [{"key": "document", "main": "header", "targets": [
+                    {"key": "header", "table": {"name": "invoices"}, "can_create": true, "pairs": [number]}
+                ]}]
+            },
+            {
+                "name": "Append", "source": {"name": "orders"}, "follow": true,
+                "conditions": [{"column": {"name": "Action"}, "values": ["append"]}],
+                "groups": [{"key": "lines", "main": "line", "targets": [
+                    {"key": "existing", "table": {"name": "invoices"}, "find": [{"pairs": [number]}]},
+                    {"key": "line", "table": {"name": "invoice_lines"}, "can_create": true, "pairs": [
+                        {"column": {"name": "Invoice"}, "value": {"kind": {"Row": "existing"}}},
+                        {"column": {"name": "Order"}, "value": {"kind": {"ThisRecord": {}}}}
+                    ]}
+                ]}]
+            }
+        ]},
+        "tables": [
+            {"name": "orders", "columns": [{"name": "Batch", "field_type": "text"}, {"name": "Action", "field_type": "text"}]},
+            {"name": "invoices", "columns": [{"name": "Number", "field_type": "text", "unique": true}]},
+            {"name": "invoice_lines", "root_table": "invoices", "lifecycle_policy": {"owner_link_column": "Invoice"},
+             "columns": [{"name": "Invoice", "field_type": "link(invoices)", "required": true},
+                         {"name": "Order", "field_type": "link(orders)"}]}
+        ]
+    });
+    let f = imported(pool, profile.to_string()).await;
+    let order = async |batch: &str, action: &str| {
+        f.insert(YEAR, "orders", &[("Batch", text(batch)), ("Action", text(action))]).await
+    };
+    let first = order("A", "open").await;
+    let second = order("A", "append").await;
+    let third = order("A", "append").await;
+    let header = f.records(table(&f, "invoices").await.0, 10).await[0].id;
+    let other = f.insert(YEAR, "invoices", &[("Number", text("B"))]).await;
+    let separate = order("B", "append").await;
+    order("B", "append").await;
+    let db = f.api.db.pool();
+    for name in ["orders", "invoices"] {
+        record_versions::configure(db, rows::VersionHook {
+            profile_name: YEAR.into(), table_name: name.into(), manual: true, ..Default::default()
+        }, true).await.unwrap();
+    }
+    for (name, id) in [("orders", first), ("orders", second), ("invoices", header), ("orders", separate)] {
+        let table_id = table(&f, name).await.0;
+        let expected_revision = write::revision(&mut db.acquire().await.unwrap(), table_id, id).await.unwrap().unwrap();
+        let saved = record_versions::manual(db, f.actor, "accountant", rows::CreateRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: name.into(), id, name: "Batch".into(),
+            expected_revision,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+        }).await.unwrap();
+        let graph = record_versions::open(db, "accountant", table_id, rows::GetRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: name.into(), id, version: saved.number,
+        }).await.unwrap();
+        let members = |table: &str| graph.members.iter().filter(|m| m.table_name == table)
+            .map(|m| m.row_id).collect::<BTreeSet<_>>();
+        if name == "orders" && id == separate {
+            assert_eq!(members("orders"), BTreeSet::from([separate]));
+            assert_eq!(members("invoices"), BTreeSet::from([other]));
+            assert_eq!(members("invoice_lines").len(), 1);
+        } else {
+            assert_eq!(members("orders"), BTreeSet::from([first, second, third]));
+            assert_eq!(members("invoices"), BTreeSet::from([header]));
+            assert_eq!(members("invoice_lines").len(), 2);
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
     use common::proto::kompress::tables_data::RecordDuplicateRequest;
 
