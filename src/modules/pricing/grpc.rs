@@ -1,5 +1,8 @@
 use common::proto::kompress::pricing::{pricing_server::Pricing, *};
-use common::proto::kompress::tables_data::{PostTableDataResponse, PutTableDataResponse};
+use common::proto::kompress::tables_data::{
+    OwnerMovePreview, PostTableDataResponse, ProtectedChangeResponse, PutTableDataResponse,
+    protected_change_request::Change,
+};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
@@ -14,6 +17,37 @@ use crate::tables_data::grpc::{
 pub struct PricingService {
     pub db_pool: DatabaseContext,
     pub indexer_tx: mpsc::Sender<IndexCommand>,
+}
+
+impl PricingService {
+    async fn protected_change(
+        &self,
+        request: Request<PricedProtectedChangeRequest>,
+        apply: bool,
+    ) -> Result<(ProtectedChangeResponse, OwnerMovePreview), Status> {
+        let (metadata, extensions, input) = request.into_parts();
+        let missing = || crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8");
+        let change = input.change.ok_or_else(missing)?;
+        match change.change.as_ref().ok_or_else(missing)? {
+            Change::Insert(_) => {}
+            Change::Update(update) => {
+                if update.update.as_ref().ok_or_else(missing)?.data.is_empty() {
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fdaa5598fb7"));
+                }
+            }
+            Change::Delete(_) => return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument, "server-protection-priced-delete",
+            )),
+        }
+        let pricing = super::options::SaveOptions::from_proto(input.choices)?;
+        let service = crate::tables_data::grpc::TablesDataService {
+            db_pool: self.db_pool.clone(),
+            indexer_tx: self.indexer_tx.clone(),
+        };
+        crate::tables_data::protection::run(
+            &service, Request::from_parts(metadata, extensions, change), apply, Some(pricing),
+        ).await
+    }
 }
 
 #[tonic::async_trait]
@@ -46,6 +80,22 @@ impl Pricing for PricingService {
         Ok(Response::new(
             super::api::preview(&self.db_pool, &role, request.into_inner()).await?,
         ))
+    }
+
+    async fn apply_priced_protected_change(
+        &self,
+        request: Request<PricedProtectedChangeRequest>,
+    ) -> Result<Response<ProtectedChangeResponse>, Status> {
+        let (response, _) = self.protected_change(request, true).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn preview_priced_protected_change(
+        &self,
+        request: Request<PricedProtectedChangeRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let (_, preview) = self.protected_change(request, false).await?;
+        Ok(Response::new(preview))
     }
 
     async fn get_pricing_history(

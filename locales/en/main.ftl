@@ -3749,3 +3749,4 @@ server-protection-stale = This code no longer matches the record. Review it agai
 server-protection-refused = The record is protected. This change is not allowed.
 server-protection-new-line-columns = Leave the list of fields empty when adding a line.
 server-protection-period = { $start } to { $end }
+server-protection-priced-delete = You cannot choose a price when deleting a line.

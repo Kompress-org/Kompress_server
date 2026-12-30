@@ -1,5 +1,7 @@
 use super::*;
 use crate::{
+    capabilities::RowOptions,
+    modules::pricing,
     catalog::shared::{cell::Cell, row_data::PhysicalRow, table_resolution::ResolvedTable},
     search::{IndexCommand, IndexCommandData, notify_indexer},
     tables_data::{
@@ -144,10 +146,11 @@ fn target(change: &Change) -> Result<(&str, &str, &'static str), Status> {
     })
 }
 
-pub(in crate::tables_data) async fn run(
+pub(crate) async fn run(
     service: &TablesDataService,
     request: Request<ProtectedChangeRequest>,
     apply: bool,
+    pricing: Option<pricing::SaveOptions>,
 ) -> Result<(ProtectedChangeResponse, OwnerMovePreview), Status> {
     let input = request.get_ref();
     let change = input.change.as_ref().ok_or_else(refused)?;
@@ -162,6 +165,10 @@ pub(in crate::tables_data) async fn run(
     .await?;
     let role = rbac::role_of(&service.db_pool, &request).await?;
     let preferences = load_user_table_preferences(&service.db_pool, actor).await?;
+    let options = match pricing {
+        Some(pricing) => Some(pricing::save_options(&service.db_pool, profile, pricing).await?),
+        None => None,
+    };
     let _plans = crate::catalog::shared::read_plan_cache::read_before_save(&service.db_pool).await;
     let saved = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(&service.db_pool).await?;
@@ -179,6 +186,7 @@ pub(in crate::tables_data) async fn run(
             &role,
             actor,
             &preferences,
+            options.clone(),
             change.clone(),
             input.confirmation.as_ref().ok_or_else(stale)?,
             apply,
@@ -220,6 +228,7 @@ async fn attempt(
     role: &str,
     actor: Uuid,
     prefs: &UserTablePreferences,
+    options: Option<RowOptions>,
     change: Change,
     confirmation: &ProtectionConfirmation,
     apply: bool,
@@ -313,7 +322,7 @@ async fn attempt(
                     actor,
                     &prefs.timezone,
                     Some(&prefs.phone_country),
-                    None,
+                    options,
                     input.owner_move.unwrap_or_default(),
                     apply,
                     purpose,
@@ -328,7 +337,7 @@ async fn attempt(
                     indexer,
                     &prefs.timezone,
                     Some(&prefs.phone_country),
-                    None,
+                    options,
                     Some(actor),
                     Some(TransactionScope::Recalculating(tx, pass.clone())),
                     purpose,
@@ -354,9 +363,12 @@ async fn attempt(
                 request,
                 indexer,
                 &mut Default::default(),
-                None,
+                options.clone(),
             ))
             .await?;
+            if let Some(options) = options {
+                options.values().rows_written(tx).await?;
+            }
             let id = result.inserted_id;
             // A line without an aggregate can leave the reviewed owner untouched.
             let owner = table_source::load(&mut **tx, key.0).await?;

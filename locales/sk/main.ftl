@@ -3749,3 +3749,4 @@ server-protection-stale = Tento kód už nezodpovedá záznamu. Skontrolujte ho 
 server-protection-refused = Záznam je chránený. Túto zmenu nemožno vykonať.
 server-protection-new-line-columns = Pri pridávaní riadka nechajte zoznam polí prázdny.
 server-protection-period = { $start } až { $end }
+server-protection-priced-delete = Pri odstraňovaní riadka nemožno vybrať cenu.

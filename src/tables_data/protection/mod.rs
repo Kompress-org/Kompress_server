@@ -3,7 +3,7 @@ mod change;
 mod copy;
 mod owner;
 pub(super) use audit::disclose;
-pub(super) use change::run;
+pub(crate) use change::run;
 pub(crate) use copy::InvoiceDraft;
 pub(super) use copy::copy;
 use owner::Owner;

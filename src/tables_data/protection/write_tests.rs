@@ -696,3 +696,118 @@ async fn header_column_lock_does_not_cover_existing_or_new_lines(pool: sqlx::PgP
     })).await.unwrap();
     assert_eq!(f.read("invoice", root, "total").await, "3.00");
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn priced_protected_insert_and_update_require_both_decisions(pool: sqlx::PgPool) {
+    use crate::modules::pricing::grpc::PricingService;
+    use common::proto::kompress::{
+        pricing::{self, PricingChoiceKind, pricing_server::Pricing},
+        table_definition::{ModuleScope, SetModuleConfigurationRequest, module_scope},
+    };
+
+    let f = Fixture::new(pool).await;
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(PROFILE).execute(&f.pool).await.unwrap();
+    crate::capabilities::runtime::configuration::set_configuration(&f.pool, SetModuleConfigurationRequest {
+        scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(PROFILE.into())) }),
+        enabled_modules: vec!["pricing".into()],
+        ..Default::default()
+    }).await.unwrap();
+    f.define("items", vec![column("name", "text")]).await;
+    f.define("entries", vec![
+        column("list", "link(price_lists)"), column("item", "link(items)"),
+        column("quantity", "numeric"), money("price"),
+    ]).await;
+    f.define("invoice", vec![column("number", "text")]).await;
+    f.define("line", vec![
+        column("invoice", "link(invoice)"), column("item", "link(items)"),
+        column("quantity", "numeric"), column("day", "date"), money("price"),
+    ]).await;
+    f.own("line", "invoice").await;
+    let policy = f.set_up("price_rules", vec![
+        ("name", text("Quoted")), ("selection_strategy", text("customer_then_quantity")),
+        ("missing_price", text("allow_manual")), ("manual_price", text("allowed")),
+        ("require_manual_reason", cell(Kind::Boolean(true))), ("rounding", text("none")),
+    ]).await;
+    let source = f.set_up("sources", vec![
+        ("name", text("Catalog")), ("entry_table_id", int(f.ids("entries").await.1)),
+        ("list_column_id", int(f.column_id("entries", "list").await)),
+        ("item_column_id", int(f.column_id("entries", "item").await)),
+        ("quantity_column_id", int(f.column_id("entries", "quantity").await)),
+        ("price_column_id", int(f.column_id("entries", "price").await)),
+    ]).await;
+    let binding_id = f.set_up("price_links", vec![
+        ("name", text("Unit price")), ("source_id", link(source)), ("policy_id", link(policy)),
+        ("sale_table_id", int(f.ids("line").await.1)),
+        ("item_column_id", int(f.column_id("line", "item").await)),
+        ("quantity_column_id", int(f.column_id("line", "quantity").await)),
+        ("date_column_id", int(f.column_id("line", "day").await)),
+        ("price_column_id", int(f.column_id("line", "price").await)),
+        ("enabled", cell(Kind::Boolean(true))),
+    ]).await;
+    let (api, actor) = user(&f).await;
+    let prices = PricingService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let item = f.insert("items", vec![("name", text("File"))]).await;
+    let invoice = f.invoice("F-PRICE").await;
+    lock(&f, "invoice", invoice, "manual", "freeze", None).await;
+    let review_owner = review_request(&f, &api, actor, "invoice", invoice, &[], true).await.unwrap();
+    let quantity = |value: &str| cell(Kind::Decimal(value.into()));
+    let priced = |change, kind: PricingChoiceKind, reason: &str| pricing::PricedProtectedChangeRequest {
+        change: Some(change),
+        choices: vec![pricing::PricingChoice {
+            binding_id, kind: kind.into(), reason: reason.into(), ..Default::default()
+        }],
+    };
+    let add = priced(wire::ProtectedChangeRequest {
+        confirmation: review_owner.confirmation,
+        change: Some(Change::Insert(wire::PostTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "line".into(),
+            data: [
+                ("invoice".into(), link(invoice)), ("item".into(), link(item)),
+                ("day".into(), cell(Kind::Temporal("2026-11-02".into()))),
+                ("quantity".into(), quantity("2")), ("price".into(), eur("7")),
+            ].into(),
+        })),
+    }, PricingChoiceKind::Manual, "By agreement");
+    let mut invalid = add.clone();
+    invalid.choices[0].reason.clear();
+    let error = prices.apply_priced_protected_change(request(actor, invalid)).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    prices.preview_priced_protected_change(request(actor, add.clone())).await.unwrap();
+    let Some(Written::Inserted(inserted)) = prices.apply_priced_protected_change(request(actor, add))
+        .await.unwrap().into_inner().result else { panic!() };
+    let line = inserted.inserted_id;
+    let r = review(&f, &api, actor, "line", line, &["quantity"]).await;
+    let update = edit(&f, "line", line, vec![("quantity", quantity("3"))], r.clone()).await;
+    let mut save = priced(update, PricingChoiceKind::Keep, "Same agreement");
+    let mut wrong = save.clone();
+    wrong.change.as_mut().unwrap().confirmation.as_mut().unwrap().code = "0000".into();
+    stale(prices.apply_priced_protected_change(request(actor, wrong)).await.unwrap_err());
+    let preview = prices.preview_priced_protected_change(request(actor, save.clone())).await.unwrap().into_inner();
+    assert_eq!(f.read("line", line, "quantity").await, "2");
+    let Some(Change::Update(update)) = &mut save.change.as_mut().unwrap().change else { panic!() };
+    update.owner_move = Some(OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() });
+    let mut changed = save.clone();
+    changed.choices[0].reason = "Different agreement".into();
+    assert!(prices.apply_priced_protected_change(request(actor, changed)).await.is_err());
+    prices.apply_priced_protected_change(request(actor, save)).await.unwrap();
+    assert_eq!(f.read("line", line, "quantity").await, "3");
+    assert_eq!(f.read("line", line, "price").await, "7.00");
+    let history = prices.get_pricing_history(request(actor, pricing::GetPricingHistoryRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), record_id: line, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(history.decisions.len(), 2);
+    assert_eq!(history.decisions[0].origin(), pricing::PriceOrigin::Retained);
+    assert_eq!(history.decisions[0].reason, "Same agreement");
+    assert_eq!(history.decisions[1].origin(), pricing::PriceOrigin::Manual);
+    assert_eq!(history.decisions[1].reason, "By agreement");
+    let delete = priced(wire::ProtectedChangeRequest {
+        confirmation: r.confirmation,
+        change: Some(Change::Delete(DeleteTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "line".into(), record_id: line,
+            expected_revision: f.revision("line", line).await,
+        })),
+    }, PricingChoiceKind::Keep, "Delete");
+    assert_eq!(prices.apply_priced_protected_change(request(actor, delete.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(prices.preview_priced_protected_change(request(actor, delete)).await.unwrap_err().code(), Code::InvalidArgument);
+}

@@ -688,14 +688,14 @@ impl TablesData for TablesDataService {
     async fn apply_protected_change(
         &self, request: Request<wire::ProtectedChangeRequest>,
     ) -> Result<Response<wire::ProtectedChangeResponse>, Status> {
-        let (response, _) = super::protection::run(self, request, true).await?;
+        let (response, _) = super::protection::run(self, request, true, None).await?;
         Ok(Response::new(response))
     }
 
     async fn preview_protected_change(
         &self, request: Request<wire::ProtectedChangeRequest>,
     ) -> Result<Response<OwnerMovePreview>, Status> {
-        let (_, preview) = super::protection::run(self, request, false).await?;
+        let (_, preview) = super::protection::run(self, request, false, None).await?;
         Ok(Response::new(preview))
     }
 

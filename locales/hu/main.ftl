@@ -3749,3 +3749,4 @@ server-protection-stale = Ez a kód már nem érvényes a bejegyzéshez. Ellenő
 server-protection-refused = A bejegyzés védett. Ez a módosítás nem engedélyezett.
 server-protection-new-line-columns = Új sor hozzáadásakor hagyja üresen a mezők listáját.
 server-protection-period = { $start } és { $end } között
+server-protection-priced-delete = Sor törlésekor nem választhat árat.

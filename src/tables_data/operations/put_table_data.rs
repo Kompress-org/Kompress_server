@@ -569,7 +569,9 @@ async fn prepare_put(
         stock.finish(&mut tx, &touched_ledger_targets.rows).await?;
     }
 
-    if (owns_transaction || review.is_some()) && let Some(options) = &capability_options {
+    if (owns_transaction || review.is_some() || matches!(purpose, UpdatePurpose::Protected(_)))
+        && let Some(options) = &capability_options
+    {
         options.values().rows_written(tx).await?;
         touched_ledger_targets.extend(super::live_results::follow(
             tx, Vec::new(), Default::default(), selected_by_user_id, None, &mut follow_review,
