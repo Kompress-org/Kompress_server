@@ -460,7 +460,8 @@ pub(super) fn tree(
     Ok((root, guards))
 }
 
-pub(super) fn render(
+#[cfg(test)]
+fn render(
     data: &mut Snapshot, table: i64, record: i64, mapping: &Template,
 ) -> Result<(String, Guards), Status> {
     let (root, guards) = tree(data, table, record, mapping)?;

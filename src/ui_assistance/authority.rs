@@ -33,6 +33,9 @@ fn resource(object: &str, profile: &str) -> Option<g::PermissionResource> {
     if object.starts_with("journal:") {
         return Some(bare(ResourceKind::Journal));
     }
+    if object.starts_with("templates:") {
+        return Some(bare(ResourceKind::Templates));
+    }
     if object.starts_with("exchange-rates:") {
         return Some(bare(ResourceKind::ExchangeRates));
     }
@@ -62,6 +65,7 @@ pub(super) fn permissions(
             ResourceKind::Table
                 | ResourceKind::Profile
                 | ResourceKind::Journal
+                | ResourceKind::Templates
                 | ResourceKind::ExchangeRates
         );
         if scoped && !ctx.visible {
@@ -106,6 +110,7 @@ async fn object(
         },
         ResourceKind::Profile => Some(rbac::profile_object(profile)),
         ResourceKind::Journal => Some(rbac::journal_object(profile)),
+        ResourceKind::Templates => Some(rbac::templates_object(profile)).filter(|o| rbac::is_grantable_object(o)),
         ResourceKind::ExchangeRates => Some(rbac::exchange_rate_object(profile)),
         ResourceKind::Diagnostics => Some(rbac::INTERNAL_ERROR_DETAILS.to_owned()),
         ResourceKind::AllData => Some(rbac::ALL_DATA.to_owned()),
@@ -144,6 +149,12 @@ pub(super) async fn explain(
     }
     let Some(object) = object(pool, ctx, profile, resource).await? else {
         return Ok(empty());
+    };
+    // Administrators manage templates through their table authority.
+    let (policy_object, policy_action) = if resource.kind == ResourceKind::Templates && rbac::is_structural(target.as_str()) {
+        (rbac::area::TABLE, rbac::MANAGE)
+    } else {
+        (object.as_str(), action.as_str())
     };
     let allowed = match resource.kind {
         ResourceKind::Table => {
@@ -188,13 +199,14 @@ pub(super) async fn explain(
             rbac::may_lookup_internal_errors(target.as_str())?
         }
         ResourceKind::StructuralArea
+        | ResourceKind::Templates
         | ResourceKind::ExchangeRates
         | ResourceKind::Diagnostics
         | ResourceKind::AllExchangeRates => {
-            rbac::enforce(target.as_str(), &object, action.as_str()).map_err(internal)?
+            rbac::enforce(target.as_str(), policy_object, policy_action).map_err(internal)?
         }
     };
-    let direct = rbac::policy::direct_decision(target.as_str(), &object, action.as_str(), allowed)
+    let direct = rbac::policy::direct_decision(target.as_str(), policy_object, policy_action, allowed)
         .map_err(internal)?;
     let origin = match direct {
         Some(true) => DecisionOrigin::Direct,
@@ -220,6 +232,12 @@ mod ui_guide_tests {
     use super::*;
     #[test]
     fn rules_are_scoped_and_profile_is_stripped() {
+        let templates = resource("templates:current", "current").unwrap();
+        assert_eq!(templates.kind, ResourceKind::Templates);
+        assert!(templates.accepts(PermissionAction::CreateDelete));
+        assert_eq!(PermissionAction::CreateDelete.as_str(), rbac::action::CREATE_DELETE);
+        assert!(!templates.accepts(PermissionAction::Delete));
+        assert!(resource("templates:other", "current").is_none());
         assert!(resource("data:other/secret", "current").is_none());
         assert!(resource("malformed", "current").is_none());
         let output = resource("data:current/table", "current").unwrap();

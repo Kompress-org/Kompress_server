@@ -26,9 +26,11 @@ invoices. Kompress never picks an account based on its name.
 You can use the Slovak preset without connecting a postman. The same steps
 apply to invoices entered by hand, imported records and invoices from orders.
 
-1. Select the draft. Choose a PDF template if several are available. Review or
-   download the PDF and XML. This leaves the invoice and its order editable.
-   It creates no Documents draft, takes no issue lock and contacts no postman.
+1. Select the draft. Check **Issue date** and edit it on the invoice if needed.
+   A connected order can set the initial date. Subsequent changes to the order
+   preserve your choice. Choose a PDF template if several are available.
+   Preview or download the PDF and XML. Preview creates no Documents draft,
+   takes no issue lock and contacts no postman.
 2. Choose **Mark as issued** and review the confirmation. An unavailable file has a
    reason. Confirm explicitly to issue with only XML, only PDF or the invoice
    data alone. Errors from [local validation](peppol_validation.md) require
@@ -36,11 +38,23 @@ apply to invoices entered by hand, imported records and invoices from orders.
    requires another review.
 3. Issuance freezes the data and archives it together with the original files
    that were available. The issued record, its source closure and the archive
-   entries commit together. For a connected order this uses `on_issue`.
+   entries commit together. A connection with `seal_source` seals the order.
+   Only a configured `on_issue` posting changes its status or posting date.
    A failed closure leaves the order open and creates no issue.
 4. Send the invoice outside Kompress. After doing so, choose **Mark as sent**.
    Kompress records who marked it and when. Repeating the action preserves
    the first declaration. The provider delivery history is unchanged.
+
+### Other documents on the same invoice
+
+A profile can use an attached template to issue a delivery note or another
+document from the same invoice rows, before or after invoice issue. Each
+document keeps its own output. These actions leave the invoice status, order,
+archived originals and provider history unchanged.
+
+Earlier PDF-only invoices remain in their own history through the original
+document reference. A template choice on an old provider submission does
+not identify an issued PDF. Look up independent copies in Documents.
 
 ### Download an issued invoice
 

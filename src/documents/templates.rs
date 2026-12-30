@@ -1,11 +1,12 @@
 use anyhow::Result;
-use common::proto::kompress::document_data::ReviewDocumentTemplateDeletionResponse as Review;
+use common::proto::kompress::document_data::{ReviewDocumentTemplateDeletionResponse as Review, SaveProfileDocumentTemplateRequest};
 use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::DocumentFormat;
+use super::{DocumentFormat, repo};
+use crate::auth::rbac;
 use crate::tables_data::write_transaction;
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,9 @@ pub struct DocumentTemplateVersionInput {
 pub struct DocumentTemplateVersionRow {
     pub id: i64,
     pub template_id: i64,
+    pub(super) profile_id: Option<i64>,
+    pub(super) owner: Option<Uuid>,
+    pub(super) has_issued_documents: bool,
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
@@ -73,7 +77,7 @@ pub async fn register_document_template_version(
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         require_available(&mut tx, input.format).await.map_err(super::repo::status)?;
-        let version = register_on(&mut tx, &input).await.map_err(super::repo::status)?;
+        let version = register_on(&mut tx, &input, Registration::Library).await.map_err(super::repo::status)?;
         write_transaction::commit(tx, input.created_by).await?;
         Ok(version)
     }).await.map_err(Into::into)
@@ -86,9 +90,16 @@ async fn lock_template(connection: &mut PgConnection, format: DocumentFormat, na
     Ok(())
 }
 
-pub(crate) async fn register_on(
+#[derive(Clone, Copy)]
+enum Registration {
+    Library,
+    Profile { schema: i64, editing: Option<i64> },
+}
+
+async fn register_on(
     connection: &mut PgConnection,
     input: &DocumentTemplateVersionInput,
+    registration: Registration,
 ) -> Result<DocumentTemplateVersionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {
@@ -110,25 +121,36 @@ pub(crate) async fn register_on(
         crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Template input table" },
     )?;
     lock_template(connection, input.format, name).await?;
-    let existing = sqlx::query!(
-        "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
-        name,
-        input.format as _,
-    ).fetch_optional(&mut *connection).await?;
+    let schema = match registration {
+        Registration::Library => None,
+        Registration::Profile { schema, .. } => Some(schema),
+    };
+    let existing = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, input_table_name FROM doc_templates
+         WHERE schema_id = COALESCE($3, doc_library_schema_id())
+           AND canonical_template_name = lower(btrim($1)) AND format = $2",
+    ).bind(name).bind(input.format).bind(schema).fetch_optional(&mut *connection).await?;
+    if let Registration::Profile { editing, .. } = registration
+        && editing != existing.as_ref().map(|(id, _)| *id)
+    {
+        return Err(template_conflict().into());
+    }
     let template_id = match existing {
-        Some(row) => {
-            if row.input_table_name != table { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
-            row.id
+        Some((id, root)) => {
+            if root != table { return Err(crate::i18n::status(Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
+            id
         }
-        None => sqlx::query_scalar!(
-            "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
-            name, &table, input.format as _, input.created_by,
-        ).fetch_one(&mut *connection).await?,
+        None => sqlx::query_scalar::<_, i64>(
+            "INSERT INTO doc_templates (template_name, input_table_name, format, created_by, schema_id)
+             VALUES ($1, $2, $3, $4, COALESCE($5, doc_library_schema_id())) RETURNING id",
+        ).bind(name).bind(&table).bind(input.format).bind(input.created_by).bind(schema)
+            .fetch_one(&mut *connection).await.map_err(registration_error)?,
     };
     let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
     let existing = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM doc_versions
          WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3
+           AND schema_id = doc_library_schema_id()
            AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5
          ORDER BY version LIMIT 1",
     ).bind(template_id).bind(&hash).bind(&input.source_code).bind(&input.renderer_version)
@@ -137,11 +159,11 @@ pub(crate) async fn register_on(
         Some(id) => id,
         None => sqlx::query_scalar::<_, i64>(
             "INSERT INTO doc_versions
-                 (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout)
-             SELECT $1, COALESCE(MAX(version), 0) + 1, $2, $3, $4, $5, $6
+                 (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout, schema_id)
+             SELECT $1, COALESCE(MAX(version), 0) + 1, $2, $3, $4, $5, $6, COALESCE($7, doc_library_schema_id())
              FROM doc_versions WHERE template_id = $1 RETURNING id",
         ).bind(template_id).bind(&input.source_code).bind(hash).bind(&input.renderer_version)
-            .bind(input.created_by).bind(pdf_layout).fetch_one(&mut *connection).await?,
+            .bind(input.created_by).bind(pdf_layout).bind(schema).fetch_one(&mut *connection).await?,
     };
     sqlx::query(
         "INSERT INTO doc_template_heads (template_id, revision_id) VALUES ($1, $2)
@@ -159,6 +181,7 @@ pub(super) async fn remove(
     db: &crate::db::DatabaseContext,
     role: &str,
     actor: Option<Uuid>,
+    profile: Option<&str>,
     expected: i64,
     mut reviewed: Option<Review>,
 ) -> Result<Review, Status> {
@@ -166,6 +189,7 @@ pub(super) async fn remove(
         return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
     if let Some(review) = &mut reviewed {
+        review.preview_snapshot_ids.sort_unstable();
         review.deletion_tables.sort_by_key(|t| t.table_definition_id);
         review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
     }
@@ -177,8 +201,19 @@ pub(super) async fn remove(
             sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 .execute(&mut *tx).await.map_err(crate::error::database)?;
             crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
-            let id = lock_library_revision(&mut tx, expected).await?;
-            let actual = super::lifecycle::remove(&mut tx, id, role).await?;
+            let id = if let Some(name) = profile {
+                let owner = if rbac::may_manage_area(role, rbac::area::TABLE)? {
+                    None
+                } else {
+                    require_template_grant(role, name)?;
+                    Some((role, actor.ok_or_else(denied)?))
+                };
+                let context = repo::profile_context(&mut tx, name).await.map_err(repo::status)?;
+                lock_profile_revision(&mut tx, context.schema_id, expected, owner).await?
+            } else {
+                lock_library_revision(&mut tx, expected).await?
+            };
+            let actual = super::lifecycle::remove(&mut tx, id, role, profile.is_some()).await?;
             if reviewed.as_ref().is_some_and(|approved| approved != &actual) {
                 return Err(changed());
             }
@@ -204,7 +239,7 @@ pub(super) async fn remove(
 async fn lock_library_revision(tx: &mut PgConnection, expected: i64) -> Result<i64, Status> {
     let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
         "SELECT t.id, t.template_name, t.format FROM doc_templates t
-         JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
+         JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1 AND t.schema_id = doc_library_schema_id()",
     ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
         .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
     require_available(tx, format).await.map_err(super::repo::status)?;
@@ -238,6 +273,117 @@ pub(super) fn deletion_error(error: sqlx::Error) -> Status {
     crate::error::database(error)
 }
 
+fn template_conflict() -> Status {
+    crate::i18n::status(Code::AlreadyExists, "server-document-local-name")
+}
+
+fn registration_error(error: sqlx::Error) -> Status {
+    if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
+        template_conflict()
+    } else {
+        crate::error::database(error)
+    }
+}
+
+fn require_template_grant(role: &str, profile: &str) -> Result<(), Status> {
+    if !rbac::enforce(role, &rbac::templates_object(profile), rbac::action::CREATE_DELETE)
+        .map_err(crate::error::internal)?
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+// The creator stays the owner across administrator edits.
+async fn lock_profile_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    expected: i64,
+    required_owner: Option<(&str, Uuid)>,
+) -> Result<i64, Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
+    }
+    let (id, owner, current, root) = sqlx::query_as::<_, (i64, Option<Uuid>, i64, i64)>(
+        "SELECT t.id, t.created_by, a.applied_template_version_id, a.root_table_definition_id
+         FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id
+         JOIN active_templates a ON a.template_id = t.id AND a.schema_id = t.schema_id
+         WHERE t.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL FOR UPDATE OF t, a",
+    ).bind(schema).bind(expected).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+    if let Some((role, actor)) = required_owner {
+        if owner != Some(actor) {
+            return Err(denied());
+        }
+        // Check source access before reporting any document history.
+        super::autogenerate::authorize_attachment(tx, role, schema, current, root).await.map_err(repo::status)?;
+    }
+    if current != expected {
+        return Err(changed());
+    }
+    Ok(id)
+}
+
+fn denied() -> Status {
+    crate::i18n::status(Code::PermissionDenied, "server-document-local-denied")
+}
+
+pub(super) async fn save_profile(
+    db: &PgPool,
+    role: &str,
+    actor: Uuid,
+    request: SaveProfileDocumentTemplateRequest,
+) -> Result<DocumentTemplateVersionRow, Status> {
+    if !rbac::may_manage_area(role, rbac::area::TABLE)? {
+        if request.expected_template_version_id.is_some() {
+            return Err(denied());
+        }
+        require_template_grant(role, &request.profile_name)?;
+    }
+    let tables = request.existing_tables
+        .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-c490d938d980"))?;
+    let layout = request.pdf_layout.map(common::text_pdf::TextPdfLayout::try_from)
+        .transpose().map_err(pdf_layout_status)?;
+    write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+        let profile = repo::profile_context(&mut tx, &request.profile_name).await.map_err(repo::status)?;
+        let schema = profile.schema_id;
+        let editing = match request.expected_template_version_id {
+            Some(id) => Some(lock_profile_revision(&mut tx, schema, id, None).await?),
+            None => None,
+        };
+        // A profile design can only attach to existing tables owned by this profile.
+        let mut root = None;
+        for name in std::iter::once(&tables.root_table).chain(tables.lists.iter().map(|list| &list.table_name)) {
+            let table = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2
+                 AND NOT is_global AND NOT deleted AND table_kind = 'dynamic'",
+            ).bind(schema).bind(name).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+                .ok_or_else(denied)?;
+            rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
+            root.get_or_insert(table);
+        }
+        let version = register_on(&mut tx, &DocumentTemplateVersionInput {
+            template_name: request.template_name.clone(),
+            input_table_name: tables.root_table.clone(),
+            source_code: request.template_source.clone(),
+            format: profile.format,
+            renderer_version: request.renderer_version.clone(),
+            pdf_layout: layout.clone(),
+            created_by: Some(actor),
+        }, Registration::Profile { schema, editing }).await.map_err(repo::status)?;
+        super::table_definition::attach_profile_template(&mut tx, schema, &version, &tables).await?;
+        // The resolved plan includes projections and every hop of linked fields.
+        super::autogenerate::authorize_attachment(
+            &mut tx, role, schema, version.id, root.ok_or_else(denied)?,
+        ).await.map_err(repo::status)?;
+        super::tables::reindex_configuration(&mut tx, &profile.profile_name).await?;
+        write_transaction::commit(tx, Some(actor)).await?;
+        Ok(version)
+    }).await
+}
+
 /// Serialize first use across profiles. An unused edit never consumes a number.
 pub(super) async fn release(connection: &mut PgConnection, revision: i64) -> Result<()> {
     let template: i64 = sqlx::query_scalar(
@@ -264,6 +410,7 @@ pub(crate) async fn get_on(
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
                   version_row.created_by, version_row.created_at,
+                  NULLIF(template.schema_id, doc_library_schema_id()) AS profile_id, template.created_by AS owner,
                   template.template_name, template.input_table_name, template.format
            FROM doc_versions version_row
            JOIN doc_templates template ON template.id = version_row.template_id
@@ -283,7 +430,8 @@ pub async fn get_document_template_version(
 ) -> Result<Option<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let version = get_on(&mut tx, id).await?;
+    let version = get_on(&mut tx, id).await?
+        .filter(|version| version.profile_id.is_none_or(|schema| schema == context.schema_id));
     if version
         .as_ref()
         .is_some_and(|version| version.format != context.format)
@@ -310,6 +458,7 @@ pub async fn list_document_templates(
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
                   version_row.created_by, version_row.created_at,
+                  NULLIF(template.schema_id, doc_library_schema_id()) AS profile_id, template.created_by AS owner,
                   template.template_name, template.input_table_name, template.format
            FROM doc_templates template
            LEFT JOIN doc_template_heads head ON head.template_id = template.id
@@ -318,7 +467,8 @@ pub async fn list_document_templates(
                  SELECT id FROM doc_versions WHERE template_id = template.id ORDER BY version DESC LIMIT 1
              ))
            LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
-           WHERE template.format = $1 AND ($2 = '' OR template.template_name ILIKE '%' || $2 || '%')
+           WHERE template.schema_id = doc_library_schema_id() AND template.format = $1
+             AND ($2 = '' OR template.template_name ILIKE '%' || $2 || '%')
            ORDER BY template.template_name LIMIT $3"#,
     )
     .bind(format)
@@ -343,12 +493,17 @@ pub async fn list_enabled_document_templates(
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
                   version_row.created_by, version_row.created_at,
+                  NULLIF(template.schema_id, doc_library_schema_id()) AS profile_id, template.created_by AS owner,
+                  template.schema_id = $2 AND EXISTS (
+                      SELECT 1 FROM doc_template_releases WHERE template_id = template.id
+                  ) AS has_issued_documents,
                   template.template_name, template.input_table_name, template.format
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version_row ON version_row.id = enabled.applied_template_version_id
            LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
-           WHERE enabled.schema_id = $2 AND template.format = $1 ORDER BY template.template_name"#,
+           WHERE enabled.schema_id = $2 AND template.schema_id IN (doc_library_schema_id(), $2)
+             AND template.format = $1 ORDER BY template.template_name"#,
     )
     .bind(context.format)
     .bind(context.schema_id)
@@ -409,6 +564,10 @@ pub async fn list_document_template_field_bindings(
 #[derive(sqlx::FromRow)]
 struct TemplateVersionRecord {
     id: i64,
+    profile_id: Option<i64>,
+    owner: Option<Uuid>,
+    #[sqlx(default)]
+    has_issued_documents: bool,
     template_id: i64,
     template_name: String,
     input_table_name: String,
@@ -426,6 +585,9 @@ fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
     DocumentTemplateVersionRow {
         id: row.id,
         template_id: row.template_id,
+        profile_id: row.profile_id,
+        owner: row.owner,
+        has_issued_documents: row.has_issued_documents,
         template_name: row.template_name,
         input_table_name: row.input_table_name,
         format: row.format,

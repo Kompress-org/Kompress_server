@@ -1216,7 +1216,9 @@ async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_temp
     assert_eq!(entry.content, doc.preview.xml.as_bytes());
     assert_eq!(record_state(&db, PROFILE, doc.id).await, (RowFreezeState::Sealed, RecordDelivery::Delivered));
     let mut tx = db.begin().await.unwrap();
-    assert!(documents::attached::issued_with(&mut tx, channel.table_id, &[doc.id]).await.unwrap().is_empty());
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM doc_draft_cycles WHERE finalized_at IS NOT NULL")
+        .fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(issued, 0);
     assert!(!crate::modules::einvoicing::issuance::exists(&mut tx, schema, channel.table_id, doc.id).await.unwrap());
 }
 

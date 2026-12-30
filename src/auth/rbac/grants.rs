@@ -28,10 +28,15 @@ pub fn validate_grant_rules(
     action: &str,
 ) -> Result<(), Status> {
     if !is_grantable_action(object, action) {
+        let actions = if object.starts_with("templates:") {
+            &[action::CREATE_DELETE][..]
+        } else {
+            &DATA_ACTIONS[..]
+        };
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-e8512c5c8d73",
-            &[("v0", format!("{:?}", DATA_ACTIONS))],
+            &[("v0", format!("{actions:?}"))],
         ));
     }
     if !is_grantable_object(object) {
@@ -85,6 +90,21 @@ mod tests {
         ALL_EXCHANGE_RATES, INTERNAL_ERROR_DETAILS, WRITE_ACTIONS, area,
     };
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
+
+    #[test]
+    fn one_template_grant_is_scoped_to_one_business_profile() {
+        use crate::auth::rbac::objects::{templates_object, object_profile};
+        let valid = |object: &str, action: &str| validate_grant_rules(ADMIN, "accountant", RoleKind::Data, object, action).is_ok();
+        let object = templates_object("year_2026");
+        assert_eq!(object_profile(&object), Some("year_2026"));
+        assert!(valid(&object, "create_delete"));
+        for other in ["templates:*", "templates:global", "templates:year_2026/*", "data:year_2026/*", "struct:table"] {
+            assert!(!valid(other, "create_delete"));
+        }
+        for action in ["create", "edit_own", "delete_own", "read", "delete", "manage"] {
+            assert!(!valid(&object, action));
+        }
+    }
 
     #[test]
     fn a_superadmin_may_let_an_admin_read_data_but_never_hand_it_a_bare_row_write() {

@@ -387,7 +387,6 @@ impl Einvoicing for EinvoicingService {
         } else {
             0
         };
-        printed::complete(&self.db_pool, &mut deliveries).await?;
         // Only a person who sees a sent invoice needs to know that it is not followed.
         let problem = if input.before_id == 0 && !deliveries.is_empty() {
             service::following_problem(&self.db_pool, &input.profile_name, &input.channel).await?
@@ -464,8 +463,7 @@ impl Einvoicing for EinvoicingService {
         let actor = authorize_table_action(
             &self.db_pool, &request, &input.profile_name, &table, action::UPDATE,
         ).await?;
-        let mut delivery = service::reconcile_delivery(&self.db_pool, input, actor).await?;
-        printed::complete(&self.db_pool, std::slice::from_mut(&mut delivery)).await?;
+        let delivery = service::reconcile_delivery(&self.db_pool, input, actor).await?;
         Ok(Response::new(delivery))
     }
 

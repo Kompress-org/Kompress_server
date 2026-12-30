@@ -194,7 +194,7 @@ async fn record_document_attempt(
     Ok(snapshot)
 }
 
-pub(crate) async fn record_document_on(
+async fn record_document_on(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     actor: Option<Uuid>,
@@ -389,6 +389,9 @@ fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<
 }
 
 pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+    if template.profile_id.is_some_and(|schema| schema != context.schema_id) {
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb").into());
+    }
     if context.format != template.format {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
@@ -476,7 +479,6 @@ async fn finalize_on(
     let draft = lock_latest(tx, &context, run, input.expected_version_number).await?;
     let closure = super::issue::action(tx, &draft, true).await?;
     require_draft(&draft)?;
-    super::attached::require_closed(tx, &draft).await?;
     if closure.as_ref().map(|action| &action.rule) != expected_closure {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-rule-changed").into());
     }

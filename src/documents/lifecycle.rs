@@ -200,20 +200,22 @@ pub(crate) async fn copy(
     format
         .require_on(&mut **tx, context.target_profile_name)
         .await?;
-    let rows = sqlx::query!("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1", context.source_schema_id)
-        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query_as::<_, (i64, i64, String, String, i64, Vec<i64>)>(
+        "SELECT a.template_id, a.applied_template_version_id, a.template_name, a.input_table_name,
+                a.root_table_definition_id, a.generated_table_ids
+         FROM active_templates a JOIN doc_templates t ON t.id = a.template_id
+         WHERE a.schema_id = $1 AND t.schema_id = doc_library_schema_id()",
+    ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
     let shared = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM table_definitions WHERE is_global AND NOT deleted
            AND id IN (SELECT root_table_definition_id FROM active_templates WHERE schema_id = $1)",
     ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for row in rows {
-        let root: i64 = row.root_table_definition_id;
+    for (template, version, name, input, root, owned) in rows {
         // The copied year goes on with the same shared table.
         let is_shared = shared.contains(&root);
         let Some(target_root) = context.table_id_map.get(&root).or_else(|| is_shared.then_some(&root)) else {
             continue;
         };
-        let version: i64 = row.applied_template_version_id;
         let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
         for list in attachment.iter().filter(|_| !is_shared).flat_map(|tables| &tables.lists) {
             let table = super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
@@ -225,18 +227,14 @@ pub(crate) async fn copy(
                 ));
             }
         }
-        let owned = sqlx::query_scalar::<_, Vec<i64>>(
-            "SELECT generated_table_ids FROM active_templates WHERE schema_id = $1 AND template_id = $2",
-        ).bind(context.source_schema_id).bind(row.template_id)
-            .fetch_one(&mut **tx).await.map_err(crate::error::database)?;
         let created = owned.iter().filter_map(|id| context.table_id_map.get(id).copied()).collect::<Vec<_>>();
         super::repo::ensure_enabled_template(
             tx,
             context.target_schema_id,
-            row.template_id,
+            template,
             version,
-            &row.template_name,
-            &row.input_table_name,
+            &name,
+            &input,
             *target_root,
             attachment.as_ref(),
             &created,
@@ -248,12 +246,12 @@ pub(crate) async fn copy(
              JOIN doc_issue_rules r ON r.enabled_id = a.id
              JOIN table_definition_columns c ON c.id = r.posting_column_id
              WHERE a.schema_id = $1 AND a.template_id = $2",
-        ).bind(context.source_schema_id).bind(row.template_id)
+        ).bind(context.source_schema_id).bind(template)
             .fetch_optional(&mut **tx).await.map_err(crate::error::database)?;
         if writer.is_some_and(|id| context.table_id_map.contains_key(&id))
-            && let Some(rule) = super::issue::read(tx, context.source_schema_id, row.template_id).await?
+            && let Some(rule) = super::issue::read(tx, context.source_schema_id, template).await?
         {
-            super::issue::set(tx, context.target_schema_id, row.template_id, Some(&rule)).await?;
+            super::issue::set(tx, context.target_schema_id, template, Some(&rule)).await?;
         }
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;
@@ -276,17 +274,29 @@ pub(super) async fn remove(
     tx: &mut Transaction<'_, Postgres>,
     template: i64,
     role: &str,
+    profile_local: bool,
 ) -> Result<Review, Status> {
     use super::templates::deletion_error;
     sqlx::query("SELECT id FROM doc_versions WHERE template_id = $1 ORDER BY id FOR UPDATE")
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("SELECT id FROM active_templates WHERE template_id = $1 ORDER BY id FOR UPDATE")
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
+    // The local template row is already locked against first issue and its
+    // revisions against new snapshots. Only generated previews can leave.
     if let Some((profile, document)) = sqlx::query_as::<_, (String, i64)>(
         "SELECT s.name, d.document_run_id FROM doc_snapshots d
          JOIN schemas s ON s.id = d.schema_id JOIN doc_versions v ON v.id = d.template_version_id
-         WHERE v.template_id = $1 LIMIT 1",
-    ).bind(template).fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
+         WHERE v.template_id = $1 AND (
+             NOT $2 OR d.schema_id <> v.schema_id OR d.change_kind <> $3
+             OR EXISTS (SELECT 1 FROM doc_runs WHERE id = d.document_run_id AND finalized_at IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM doc_draft_cycles WHERE schema_id = d.schema_id AND document_run_id = d.document_run_id AND finalized_at IS NOT NULL)
+             OR EXISTS (
+                 SELECT 1 FROM doc_snapshots other JOIN doc_versions ov ON ov.id = other.template_version_id
+                 WHERE other.schema_id = d.schema_id AND other.document_run_id = d.document_run_id AND ov.template_id <> $1
+             )
+         ) LIMIT 1",
+    ).bind(template).bind(profile_local).bind(super::DocumentDataChangeKind::Generated)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
         return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-document-delete-history",
             &[("profile", profile), ("document", document.to_string())]));
     }
@@ -379,6 +389,9 @@ pub(super) async fn remove(
     ).bind(template).execute(&mut **tx).await.map_err(deletion_error)?;
     sqlx::query("SELECT set_config('kompress.removing_template', $1, true)")
         .bind(template.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
+    if profile_local {
+        review.preview_snapshot_ids = remove_previews(tx, template).await?;
+    }
     sqlx::query("DELETE FROM active_templates WHERE template_id = $1")
         .bind(template).execute(&mut **tx).await.map_err(deletion_error)?;
     sqlx::query("DELETE FROM doc_templates WHERE id = $1")
@@ -387,6 +400,30 @@ pub(super) async fn remove(
         remove_generated(tx, &review.deletion_tables).await?;
     }
     Ok(review)
+}
+
+// A refreshed preview appends a snapshot. Returning the latest immutable ID
+// per document makes a refresh invalidate confirmation even at the same count.
+async fn remove_previews(tx: &mut Transaction<'_, Postgres>, template: i64) -> Result<Vec<i64>, Status> {
+    use super::templates::deletion_error;
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        "WITH removed AS (
+             DELETE FROM doc_snapshots d USING doc_versions v
+             WHERE d.template_version_id = v.id AND d.schema_id = v.schema_id AND v.template_id = $1
+             RETURNING d.document_run_id, d.id, d.version_number
+         )
+         SELECT DISTINCT ON (document_run_id) document_run_id, id
+         FROM removed ORDER BY document_run_id, version_number DESC",
+    ).bind(template).fetch_all(&mut **tx).await.map_err(deletion_error)?;
+    let (runs, mut snapshots): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    if !runs.is_empty() {
+        sqlx::query("DELETE FROM doc_draft_cycles WHERE document_run_id = ANY($1) AND finalized_at IS NULL")
+            .bind(&runs).execute(&mut **tx).await.map_err(deletion_error)?;
+        sqlx::query("DELETE FROM doc_runs WHERE id = ANY($1) AND finalized_at IS NULL")
+            .bind(&runs).execute(&mut **tx).await.map_err(deletion_error)?;
+    }
+    snapshots.sort_unstable();
+    Ok(snapshots)
 }
 
 fn blocked(key: &'static str, table: String) -> Status {

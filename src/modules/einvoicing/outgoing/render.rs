@@ -1,7 +1,7 @@
 //! An export has two independent formats. A missing layout or a failed
 //! rendering leaves the other format and the invoice itself available.
 
-use common::proto::kompress::{einvoicing as api, xml::XmlMapping};
+use common::proto::kompress::einvoicing as api;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
@@ -13,7 +13,7 @@ use crate::modules::xml;
 
 pub(super) struct Mapping {
     pub template: xml::service::Template,
-    pub definition: XmlMapping,
+    pub definition: xml::service::Mapping,
     pub format: Format,
 }
 
@@ -21,7 +21,6 @@ pub(super) struct Mapping {
 /// code from the invoice table.
 pub(super) async fn mapping(
     tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
     schema: i64,
     channel: &storage::Channel,
     record: i64,
@@ -53,7 +52,7 @@ pub(super) async fn mapping(
         next
     };
     let (_, format) = storage::load_format(tx, &layout.format).await?;
-    Ok(Mapping { template, definition: definition.to_proto(profile), format })
+    Ok(Mapping { template, definition, format })
 }
 
 fn missing() -> Status {
@@ -110,8 +109,9 @@ async fn derived_xml(
     if table != channel.table_id {
         return Err(missing());
     }
-    let current = mapping(tx, profile, schema, &channel, record, data).await?;
-    let (xml, _) = snapshot::render(data, table, record, &current.template)?;
+    let current = mapping(tx, schema, &channel, record, data).await?;
+    let (root, _) = snapshot::tree(data, table, record, &current.template)?;
+    let xml = xml::service::render_snapshot(&current.definition, &current.template, &root)?;
     xml::parse(&xml)?;
     Ok(xml)
 }
@@ -134,7 +134,8 @@ pub(in crate::modules::einvoicing) async fn render_missing(
                 files.derived_xml = true;
                 files.xml_unavailable.clear();
             }
-            Err(error) => files.xml_unavailable = error.message().into(),
+            Err(error) if super::unavailable(&error) => files.xml_unavailable = error.message().into(),
+            Err(error) => return Err(error),
         }
     }
     if files.pdf.is_empty() {
@@ -153,7 +154,8 @@ pub(in crate::modules::einvoicing) async fn render_missing(
                 files.pdf_layout = layout.map(Into::into);
                 files.pdf_unavailable.clear();
             }
-            Err(error) => files.pdf_unavailable = error.message().into(),
+            Err(error) if super::unavailable(&error) => files.pdf_unavailable = error.message().into(),
+            Err(error) => return Err(error),
         }
     }
     Ok(())

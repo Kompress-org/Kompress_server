@@ -41,7 +41,7 @@ mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 use local_validation::LocalValidators;
-pub(crate) use storage::{DeliveryHold, delivery_hold, record_delivery};
+pub(crate) use storage::{DeliveryHold, delivery_hold, issue_date_column, record_delivery};
 
 pub(crate) const ID: &str = "einvoicing";
 

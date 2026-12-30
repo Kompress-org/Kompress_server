@@ -150,7 +150,7 @@ impl UiAssistance for UiAssistanceService {
             .map_err(invalid)?;
         let action: PermissionAction = ProtoEnum(payload.action).try_into().map_err(invalid)?;
         // Structural areas take only `manage`, and nothing else does.
-        if (resource.kind == ResourceKind::StructuralArea) != (action == PermissionAction::Manage) {
+        if !resource.accepts(action) {
             return Err(invalid(()));
         }
         let authority = authority::explain(
