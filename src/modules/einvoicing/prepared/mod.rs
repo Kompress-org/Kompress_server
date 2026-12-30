@@ -1,6 +1,6 @@
-//! The send queue is a view of the current mapping's headers, not another
-//! set of invoices. Check and Send always read the complete document again.
-mod addresses;
+//! Invoice headers from the configured tables, including drafts whose current
+//! mapping cannot generate a file. Browsing does not retry any delivery.
+pub(super) mod addresses;
 
 use std::collections::BTreeMap;
 
@@ -17,7 +17,6 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     if request.before_id < 0 {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-postman-page"));
     }
-    storage::release_abandoned(db, &request.profile_name).await;
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let schema = service::require_enabled(&mut tx, &request.profile_name).await?;
     let channel = if request.channel.is_empty() {
@@ -30,32 +29,45 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     let table = channel.table_id;
     rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
     let source = table_source::load(&mut *tx, table).await?;
-    let (_, base) = xml::service::mapping_on(&mut tx, schema, &channel.mapping).await?;
-    // A sandbox keeps numbers too. A tested invoice returns under a new one.
-    let same_number = storage::header_column(&base, "ID").map_or("TRUE".into(), |number| {
-        format!("(d.route->>'number' = h.{}::TEXT) IS NOT FALSE", quote_identifier(number))
-    });
-    // Its PDF can still be issued, so only the list of one account leaves it out.
-    let same_number = if request.channel.is_empty() { "FALSE".into() } else { same_number };
+    // A named sandbox can still show which numbers have been tried. The
+    // account-independent manual list includes every sandbox draft.
+    let same_number = if request.channel.is_empty() {
+        "FALSE".to_owned()
+    } else {
+        match xml::service::mapping_on(&mut tx, schema, &channel.mapping).await {
+            Ok((_, base)) => storage::header_column(&base, "ID").map_or("TRUE".into(), |number| {
+                format!("(d.route->>'number' = h.{}::TEXT) IS NOT FALSE", quote_identifier(number))
+            }),
+            Err(error) if super::outgoing::unavailable(&error) => "TRUE".to_owned(),
+            Err(error) => return Err(error),
+        }
+    };
     let active = if source.has_retirement_columns() { "AND h.retired_at IS NULL" } else { "" };
     let printed_alone = crate::documents::attached::closed_by_document_sql("$2", "$3", "h.id");
-    // A transport failure can only be retried on its original channel
-    // while the same key is still usable. The reservation rechecks this.
     let mut ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT h.id FROM {} h
          WHERE NOT h.deleted {active} AND ($1 = 0 OR h.id < $1) AND NOT {printed_alone}
+           AND NOT EXISTS (SELECT 1 FROM einvoicing_issues i
+                           WHERE i.schema_id = $2 AND i.source_table_id = $3 AND i.record_id = h.id)
            AND NOT EXISTS (
              SELECT 1 FROM einvoicing_deliveries d
              WHERE d.schema_id = $2 AND d.source_table_id = $3 AND d.record_id = h.id AND NOT d.retried
-               AND (d.status IN ('accepted', 'pending', 'submitted', 'unconfirmed')
-                 OR (d.status = 'tested' AND {same_number} AND (SELECT sandbox FROM einvoicing_channels WHERE id = $4))
-                 OR (d.status = 'failed' AND (d.channel_id = $4 AND {key_usable}
-                     AND NOT (SELECT activated FROM einvoicing_channels WHERE id = $4)) IS NOT TRUE)))
-         ORDER BY h.id DESC LIMIT $5", source.read_sql(), key_usable = storage::KEY_USABLE
+               AND (d.status IN ('accepted', 'pending', 'submitted', 'unconfirmed', 'failed')
+                 OR (d.status = 'tested' AND {same_number} AND (SELECT sandbox FROM einvoicing_channels WHERE id = $4))))
+         ORDER BY h.id DESC LIMIT $5", source.read_sql()
     ))).bind(request.before_id).bind(schema).bind(table).bind(channel.id).bind(PAGE as i64 + 1)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if ids.len() > PAGE { ids.truncate(PAGE); ids[PAGE - 1] } else { 0 };
-    let mut invoices = read(&mut tx, role, schema, &channel, &ids, false).await?;
+    let mut invoices = match read(&mut tx, role, schema, &channel, &ids, false).await {
+        Ok(invoices) => invoices,
+        Err(error) if super::outgoing::unavailable(&error) => ids.iter().map(|&record_id| {
+            (record_id, Header {
+                invoice: api::PreparedInvoice { record_id, unreadable: true, ..Default::default() },
+                drafts: Vec::new(),
+            })
+        }).collect(),
+        Err(error) => return Err(error),
+    };
     let mut offers = printed::offers(&mut tx, role, table, &ids).await?;
     for (id, header) in &mut invoices {
         let printed::Offer { source_profile, templates } = offers.remove(id).unwrap_or_default();
@@ -67,7 +79,7 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     Ok(api::ListPreparedInvoicesResponse {
         invoices: invoices.into_values().rev().map(|header| header.invoice).collect(),
         next_before_id,
-        may_send: may_act,
+        may_send: false,
         may_issue: may_act,
     })
 }
@@ -160,7 +172,7 @@ pub(super) fn name<'a>(root: Node<'a>, party: &'static str) -> &'a str {
     }).unwrap_or_default()
 }
 
-fn summary(record_id: i64, document: &xml::XmlElement) -> api::PreparedInvoice {
+pub(super) fn summary(record_id: i64, document: &xml::XmlElement) -> api::PreparedInvoice {
     let root = Node(document);
     let party = recipient(root);
     let total = (|| {

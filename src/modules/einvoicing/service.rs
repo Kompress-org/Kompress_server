@@ -8,13 +8,14 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::format::{Checked, Format, Issue, Severity};
-use super::local_validation::LocalCheck;
+#[cfg(test)]
+use super::{local_validation::LocalCheck, postman::routing, storage::FinishDelivery, transport};
 use super::protocol::Protocol;
-use super::postman::{problem::{self, Problem, Work}, routing};
+use super::postman::problem::{self, Problem, Work};
 use super::storage::{
-    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
+    self, BeginDelivery, Channel, DeliveryStatus, StandaloneDispatch,
 };
-use super::{postman, review, transport};
+use super::{postman, review};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
@@ -536,6 +537,7 @@ pub(crate) async fn check_document(
     }).await
 }
 
+#[cfg(test)]
 pub(crate) async fn check_document_for_role(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
@@ -548,6 +550,7 @@ pub(crate) async fn check_document_for_role(
     }).await
 }
 
+#[cfg(test)]
 pub(super) async fn check_with_validator(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
@@ -608,6 +611,7 @@ pub(super) async fn check_with_validator(
     Ok(response)
 }
 
+#[cfg(test)]
 async fn prepare_send(
     db: &DatabaseContext,
     tx: &mut Transaction<'_, Postgres>,
@@ -634,8 +638,9 @@ pub(crate) async fn reserve_for_test(
     reservation
 }
 
-/// Sends a record unless its check found errors or it was already sent.
-/// Without a delivery in the answer nothing was sent; the check says why.
+/// Legacy provider fixtures only. Production can follow an existing delivery
+/// but cannot validate, submit or replay its XML at the provider.
+#[cfg(test)]
 pub(crate) async fn send_document(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
@@ -712,10 +717,7 @@ pub(crate) async fn send_document(
             return Ok((check, None));
         }
         let reservation = current.reserve(&mut tx, sandbox.unwrap_or(false), &document_sha256, &request_sha256).await?;
-        if let Some(reserved) = &reservation {
-            if let Some(template) = &request.template {
-                super::printed::remember(&mut tx, reserved.id, template, actor).await?;
-            }
+        if reservation.is_some() {
             write_transaction::commit(tx, actor).await?;
         } else {
             check.already_sent = true;

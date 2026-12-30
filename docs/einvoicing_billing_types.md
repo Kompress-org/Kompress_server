@@ -1,13 +1,13 @@
 # Choose an eFaktúra document type
 
-Connect the company's postman under **E-invoicing → Digital Postman**.
-This installs the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
-in **global** for every year. Follow the [sandbox example](einvoicing_providers.md#send-an-invoice-for-two-chairs-to-your-own-sandbox-inbox)
-to try it with sample invoices.
+Use the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
+in **global** for every year. Follow the [sample invoice](einvoicing_providers.md#preview-an-invoice-for-two-chairs)
+to try it without a postman account.
 
 Create a row in `einvoices`. The **Type code** selects the XML layout.
-Choose the invoice under **To send** to check and send it. Review the XML
-and both electronic addresses before sending.
+Open **Outgoing invoices** and review the XML and both electronic addresses.
+[Issue the invoice manually](einvoicing_providers.md#issue-an-outgoing-invoice-manually)
+and handle delivery outside Kompress.
 
 | Document | Type code | Sender |
 |---|---|---|
@@ -25,8 +25,8 @@ Both invoice tables keep **Tax inclusive total** and **Payable amount** as
 shown on the document. In Connected Tables, choose the amount to copy and
 how each document type affects your own records.
 
-If enabled, the [local validator](peppol_validation.md) checks Billing during **Check**.
-The digital postman validates Billing and Self-Billing during **Send**.
+If enabled, the [local validator](peppol_validation.md) checks Billing during preview
+and issue. Self-Billing skips this check.
 
 ## Increase an invoice or assign it to a factor
 
@@ -47,11 +47,11 @@ copies the payee details, which you can edit. This follows the Slovak
 
 ## Start a correction or credit note
 
-On the issued invoice in **Deliveries**, select **New credit note** or
-**New correction**. The first leaves out accounts, attachments and prior
+For an eligible issued invoice with original XML, select **New credit note**
+or **New correction**. The first leaves out accounts, attachments and prior
 references. The second keeps them and is available for Slovak seller
 and buyer addresses. Both open an editable draft with a reference to the
-original. Fill in the number and dates and review the draft before sending.
+original. Fill in the number and dates and review the draft before issuing.
 For self-billing, correct a wrong detail with a full 261 and a new 389.
 
 ## Issue on the supplier’s behalf
@@ -61,8 +61,8 @@ after agreeing the arrangement in writing with the supplier. The parties
 manage the agreement outside Kompress. Confirm that the provider and the
 supplier can exchange Self-Billing documents.
 
-1. As the buyer, use the current postman. The saved
-   participant ID must match the buyer’s electronic address.
+1. As the buyer, check the buyer’s electronic address against the ID
+   you will use for delivery.
 2. Keep the supplier in **Seller** and your company in **Buyer**. Enter the
    explicit type code from the table. For 527 and 261, identify the
    original invoice.

@@ -67,7 +67,10 @@ pub(crate) fn live_source(
     let printed = crate::documents::attached::closed_by_document_sql(&schema.to_string(), &table.to_string(), "invoice.id");
     let status = format!(
         "(CASE WHEN invoice.freeze_state = 'open' THEN '{draft}'
-               WHEN invoice.freeze_state = 'sealed' AND {printed} THEN 'issued'
+               WHEN invoice.freeze_state = 'sealed' AND ({printed}
+                    OR EXISTS (SELECT 1 FROM einvoicing_issues i
+                               WHERE i.schema_id = {schema} AND i.source_table_id = {table} AND i.record_id = invoice.id))
+                    THEN 'issued'
                ELSE CASE (
                    SELECT effective_delivery FROM einvoicing_current_delivery
                    WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id

@@ -1,12 +1,12 @@
 //! Extract UBL routing and translate provider validation into server issues.
 
-use digital_postman::{Failure, FailureKind, Provider};
+use digital_postman::{Failure, FailureKind};
 
+#[cfg(test)]
 use super::super::format::{Issue, Severity};
 use super::super::presets::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
 use super::super::received::{CAC, CBC};
 use super::super::ubl::Node;
-use super::problem::Problem;
 use crate::modules::xml::XmlElement;
 
 pub(crate) struct Metadata(digital_postman::Metadata);
@@ -121,17 +121,21 @@ impl Metadata {
     }
 }
 
+#[cfg(test)]
 pub(in crate::modules::einvoicing) struct ValidationResult {
     pub(in crate::modules::einvoicing) accepted: bool,
     pub(in crate::modules::einvoicing) issues: Vec<Issue>,
     pub(in crate::modules::einvoicing) omitted: u32,
 }
 
+#[cfg(test)]
 pub(in crate::modules::einvoicing) async fn validate(
-    provider: &Provider<'_>,
+    provider: &digital_postman::Provider<'_>,
     participant: &str,
     xml: &str,
 ) -> Result<ValidationResult, tonic::Status> {
+    use super::problem::Problem;
+
     let report = provider
         .validate(participant, xml)
         .await

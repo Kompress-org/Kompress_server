@@ -1,17 +1,16 @@
-//! An invoice made from an order is closed by the company's own PDF, alone or
-//! together with the eFaktúra.
+//! Manual eFaktúra from a linked order, through the same RPCs the desktop uses.
 
 use super::super::{try_type_over, values};
 use super::*;
 use crate::auth::rbac;
 use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
-use crate::modules::einvoicing::{grpc::EinvoicingService, printed};
+use crate::modules::einvoicing::grpc::EinvoicingService;
+use crate::modules::legal_archive::service as archive;
 use crate::table_definition as definitions;
 use api::einvoicing_server::Einvoicing;
 use common::proto::kompress::{
     document_data as docs, table_definition as td, tables_data::GetTableDataRequest,
 };
-use reqwest::StatusCode;
 use tonic::{Code, Request, Status};
 
 const YEAR: &str = "rok_2027";
@@ -85,7 +84,10 @@ async fn attach_to(
             format: DocumentFormat::PlainText,
             source_code: source.into(),
             renderer_version: common::text_template::VERSION.into(),
-            pdf_layout: None,
+            pdf_layout: Some(common::text_pdf::TextPdfLayout {
+                font_size_pt: 12,
+                ..Default::default()
+            }),
             created_by: None,
         },
     )
@@ -141,6 +143,11 @@ async fn detach(db: &DatabaseContext, year: &str, name: &str, version: i64) {
 impl Case {
     async fn new(pool: &sqlx::PgPool) -> Self {
         let (db, admin) = profile(pool).await;
+        // A host-installed validator must never see these fixtures by accident.
+        sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE")
+            .execute(pool)
+            .await
+            .unwrap();
         import_blueprint(&db, YEAR, include_str!("year.json"), admin).await;
         let everything = ["read", "insert", "update", "delete"].map(|action| ("data:*", action));
         let actor = person(&db, "accountant", &everything).await;
@@ -272,22 +279,20 @@ impl Case {
             .unwrap()
     }
 
-    async fn check(
+    async fn preview(
         &self,
         person: Uuid,
-        order: Order,
-        template: &api::InvoiceTemplate,
-    ) -> Result<api::CheckPrintedInvoiceResponse, Status> {
-        let request = api::CheckPrintedInvoiceRequest {
+        record_id: i64,
+        template: Option<&api::InvoiceTemplate>,
+    ) -> Result<api::OutgoingInvoicePreview, Status> {
+        let request = api::PreviewOutgoingInvoiceRequest {
             profile_name: PROFILE.into(),
-            template: Some(template.clone()),
-            invoice: Some(api::check_printed_invoice_request::Invoice::RecordId(
-                order.invoice,
-            )),
+            record_id,
+            template: template.cloned(),
         };
         Ok(self
             .service
-            .check_printed_invoice(self.asks(person, request))
+            .preview_outgoing_invoice(self.asks(person, request))
             .await?
             .into_inner())
     }
@@ -295,121 +300,59 @@ impl Case {
     async fn issue(
         &self,
         person: Uuid,
-        order: Order,
-        revision: &docs::DocumentRevisionRequest,
-    ) -> Result<api::PrintedInvoice, Status> {
-        let request = api::IssuePrintedInvoiceRequest {
-            profile_name: PROFILE.into(),
-            revision: Some(revision.clone()),
-            invoice: Some(api::issue_printed_invoice_request::Invoice::RecordId(
-                order.invoice,
-            )),
-        };
+        request: &api::IssueOutgoingInvoiceRequest,
+    ) -> Result<api::IssuedInvoice, Status> {
         Ok(self
             .service
-            .issue_printed_invoice(self.asks(person, request))
+            .issue_outgoing_invoice(self.asks(person, request.clone()))
             .await?
             .into_inner())
     }
 
-    /// Check and Issue, as a person clicks them.
-    async fn print(&self, order: Order) -> Result<api::PrintedInvoice, Status> {
-        let template = self.offered(order).await.templates.remove(0);
-        let checked = self.check(self.actor, order, &template).await?;
-        self.issue(self.actor, order, &checked.revision.unwrap())
-            .await
-    }
-
-    async fn check_sent(
-        &self,
-        delivery: &api::Delivery,
-        template: &api::InvoiceTemplate,
-    ) -> Result<docs::DocumentRevisionRequest, Status> {
-        let request = api::CheckPrintedInvoiceRequest {
+    async fn issued(&self, person: Uuid) -> Result<api::ListIssuedInvoicesResponse, Status> {
+        let request = api::ListIssuedInvoicesRequest {
             profile_name: PROFILE.into(),
-            template: Some(template.clone()),
-            invoice: Some(api::check_printed_invoice_request::Invoice::DeliveryId(
-                delivery.id,
-            )),
+            before_id: 0,
         };
-        let checked = self
+        Ok(self
             .service
-            .check_printed_invoice(self.asks(self.actor, request))
-            .await?;
-        Ok(checked.into_inner().revision.unwrap())
+            .list_issued_invoices(self.asks(person, request))
+            .await?
+            .into_inner())
     }
 
-    async fn issue_sent(
+    async fn files(
         &self,
-        delivery: &api::Delivery,
-        revision: docs::DocumentRevisionRequest,
-    ) -> Result<api::PrintedInvoice, Status> {
-        let request = api::IssuePrintedInvoiceRequest {
+        person: Uuid,
+        issue_id: i64,
+        template: Option<&api::InvoiceTemplate>,
+    ) -> Result<api::IssuedInvoiceFiles, Status> {
+        let request = api::IssuedInvoiceRequest {
             profile_name: PROFILE.into(),
-            revision: Some(revision),
-            invoice: Some(api::issue_printed_invoice_request::Invoice::DeliveryId(
-                delivery.id,
-            )),
+            issue_id,
+            template: template.cloned(),
         };
-        let issued = self
+        Ok(self
             .service
-            .issue_printed_invoice(self.asks(self.actor, request))
-            .await?;
-        Ok(issued.into_inner())
+            .get_issued_invoice(self.asks(person, request))
+            .await?
+            .into_inner())
     }
 
-    async fn text(&self, printed: &api::PrintedInvoice) -> String {
-        let output = documents::get_document_output(
-            &self.db,
-            &printed.profile_name,
-            printed.document_id,
-            printed.version_number,
-        );
-        String::from_utf8(output.await.unwrap().content).unwrap()
-    }
-
-    /// Sends with the template that the call settles on, as the service does.
-    async fn send(&self, order: Order, respond: Respond) -> Result<api::Delivery, Status> {
-        let request = api::CheckDocumentRequest {
+    async fn mark_sent(&self, person: Uuid, issue_id: i64) -> Result<api::IssuedInvoice, Status> {
+        let request = api::IssuedInvoiceRequest {
             profile_name: PROFILE.into(),
-            channel: CHANNEL.into(),
-            record_id: order.invoice,
-        };
-        let check =
-            super::super::local_gate::fixture_check(&self.db, &request, Some(self.actor), today())
-                .await?;
-        assert!(check.can_send, "{:?}", check.issues);
-        let mut request = api::SendDocumentRequest {
-            profile_name: PROFILE.into(),
-            channel: CHANNEL.into(),
-            record_id: order.invoice,
-            xml_sha256: check.xml_sha256,
+            issue_id,
             template: None,
         };
-        request.template = printed::for_sending(&self.db, "accountant", &request).await?;
-        let sent = digital_postman::IPOSTAR_TRANSPORT
-            .scope(
-                respond,
-                service::send_document(&self.db, &request, Some(self.actor), today()),
-            )
-            .await?;
-        Ok(sent.delivery.unwrap())
+        Ok(self
+            .service
+            .mark_invoice_sent(self.asks(person, request))
+            .await?
+            .into_inner())
     }
 
-    async fn settle(&self, delivery: i64, sandbox: bool) {
-        let (schema, channel) = service::load_channel(&self.db, PROFILE, CHANNEL)
-            .await
-            .unwrap();
-        let sent = digital_postman::TransferStatus::Sent;
-        let settled = postman::apply_test_transfer(
-            &self.db, PROFILE, schema, &channel, delivery, sent, sandbox, None, false,
-        )
-        .await
-        .unwrap();
-        storage::settle_submission(&self.db, PROFILE, None, delivery, settled).await;
-    }
-
-    async fn delivery(&self, order: Order) -> api::Delivery {
+    async fn deliveries(&self, order: Order) -> Vec<api::Delivery> {
         let request = api::ListDeliveriesRequest {
             profile_name: PROFILE.into(),
             record_id: order.invoice,
@@ -421,7 +364,80 @@ impl Case {
             .unwrap()
             .into_inner()
             .deliveries
-            .remove(0)
+    }
+
+    // Settle an existing reservation directly. There is no provider request.
+    async fn finish(&self, id: i64, status: storage::DeliveryStatus) {
+        storage::finish_delivery(
+            &self.db,
+            PROFILE,
+            Some(self.actor),
+            storage::FinishDelivery {
+                id,
+                status,
+                http_status: 200,
+                provider_document_id: "82",
+                response: "",
+                billing: None,
+                submission: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    // The connection can already own locks. A read must leave those intact too.
+    async fn footprint(&self) -> serde_json::Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object(
+                'locks', (SELECT jsonb_agg(l ORDER BY id) FROM table_row_locks l),
+                'runs', (SELECT count(*) FROM doc_runs),
+                'revisions', (SELECT count(*) FROM doc_snapshots),
+                'archive', (SELECT count(*) FROM legal_archive),
+                'issues', (SELECT count(*) FROM einvoicing_issues),
+                'deliveries', (SELECT count(*) FROM einvoicing_deliveries))",
+        )
+        .fetch_one(&*self.db)
+        .await
+        .unwrap()
+    }
+
+    async fn archive(
+        &self,
+        record_id: i64,
+        issue: &api::IssuedInvoice,
+        xml: &str,
+        pdf: &[u8],
+    ) -> serde_json::Value {
+        let data = archive::get_entry(&self.db, PROFILE, issue.archive_id).await.unwrap();
+        assert_eq!(data.media_type, "application/json");
+        assert_eq!(data.archived_by, self.actor.to_string());
+        assert_eq!(data.archived_at, issue.issued_at);
+        let source = data.source.unwrap();
+        assert_eq!((source.table_name.as_str(), source.record_id), ("einvoices", record_id));
+        let snapshot: serde_json::Value = serde_json::from_slice(&data.content).unwrap();
+        let originals: Vec<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT a.media_type, a.content FROM legal_archive a
+             JOIN table_definitions t ON t.id = a.source_table_id
+             JOIN schemas s ON s.id = a.schema_id
+             WHERE s.name = $1 AND t.table_name = 'einvoices' AND a.source_record_id = $2 AND a.id <> $3
+             ORDER BY a.media_type",
+        )
+        .bind(PROFILE)
+        .bind(record_id)
+        .bind(issue.archive_id)
+        .fetch_all(&*self.db)
+        .await
+        .unwrap();
+        let mut expected = Vec::new();
+        if !pdf.is_empty() {
+            expected.push(("application/pdf".to_owned(), pdf.to_vec()));
+        }
+        if !xml.is_empty() {
+            expected.push(("application/xml".to_owned(), xml.as_bytes().to_vec()));
+        }
+        assert_eq!(originals, expected);
+        snapshot
     }
 
     /// Nothing of the order or its invoice can change any more.
@@ -466,34 +482,23 @@ impl Case {
     }
 }
 
-type Respond = fn(&str, Option<&str>) -> (StatusCode, String);
-
-fn answer<const ID: u32, const SANDBOX: bool>(path: &str, _: Option<&str>) -> (StatusCode, String) {
-    match path {
-        "/api/v1/account" => (
-            StatusCode::OK,
-            format!(r#"{{"dic":"1234567890","sandbox":{SANDBOX}}}"#),
-        ),
-        "/api/v1/validate" => (
-            StatusCode::OK,
-            r#"{"valid":true,"errors":0,"issues":[]}"#.into(),
-        ),
-        "/api/v1/invoices" => (
-            StatusCode::ACCEPTED,
-            format!(r#"{{"id":{ID},"invoiceRef":"F-{ID}","status":"QUEUED","sandbox":{SANDBOX}}}"#),
-        ),
-        _ => panic!("Unexpected request {path}"),
-    }
-}
-
-fn refuses(path: &str, body: Option<&str>) -> (StatusCode, String) {
-    match path {
-        "/api/v1/invoices" => (StatusCode::UNPROCESSABLE_ENTITY, "{}".into()),
-        _ => answer::<0, false>(path, body),
-    }
-}
-
 const TEXT: &str = include_str!("faktura.txt");
+const PDF: &[u8] = b"%PDF-1.7\r\n%\xff\x00\xfd\xfe\r\n% reviewed desktop output\r\n%%EOF\r\n";
+
+fn reviewed(
+    record_id: i64,
+    preview: &api::OutgoingInvoicePreview,
+    pdf: &[u8],
+) -> api::IssueOutgoingInvoiceRequest {
+    api::IssueOutgoingInvoiceRequest {
+        profile_name: PROFILE.into(),
+        record_id,
+        template: preview.template.clone(),
+        review_sha256: preview.review_sha256.clone(),
+        pdf: pdf.to_vec(),
+        ..Default::default()
+    }
+}
 
 fn expected(number: &str) -> String {
     let day = today();
@@ -511,35 +516,17 @@ Spolu 45.60 EUR
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_reviewed_pdf_can_be_issued_without_buyer_details(pool: sqlx::PgPool) {
-    let case = Case::new(&pool).await;
-    attach(&case.db, YEAR, "Faktúra", TEXT).await.unwrap();
-    let order = case.order(YEAR, "F-1").await;
-    try_type_over(&case.db, YEAR, "orders", order.id, &[("Customer", "")])
-        .await
-        .unwrap();
-    let template = case.offered(order).await.templates.remove(0);
-    let review = case.check(case.actor, order, &template).await.unwrap();
-    assert!(review.can_issue && review.issues.is_empty());
-    case.issue(case.actor, order, &review.revision.unwrap()).await.unwrap();
-    case.closed(order, "fv").await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: sqlx::PgPool) {
+#[serial_test::serial]
+async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
-
-    // The list needs no postman and says what can be done with the invoice.
     let list = case.prepared(actor).await.unwrap();
-    assert!(list.may_send && list.may_issue);
-    let offered = case.offered(order).await;
-    assert_eq!(
-        (offered.number.as_str(), offered.source_profile.as_str()),
-        ("F-1", YEAR)
-    );
+    assert!(list.may_issue && !list.may_send);
+    let [offered] = list.invoices.as_slice() else { panic!("{list:?}") };
+    assert_eq!(offered.record_id, order.invoice);
+    assert_eq!((offered.number.as_str(), offered.source_profile.as_str()), ("F-1", YEAR));
     assert_eq!(offered.suggestion(), api::InvoiceSuggestion::SlovakBusiness);
     let template = api::InvoiceTemplate {
         profile_name: YEAR.into(),
@@ -548,142 +535,96 @@ async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: 
         may_use: true,
     };
     assert_eq!(offered.templates, [template.clone()]);
-
-    // The order changes between Check and Issue. The person looks at it again.
-    let old = case.check(actor, order, &template).await.unwrap();
-    assert!(old.can_issue, "{:?}", old.issues);
-    try_type_over(db, YEAR, "orders", order.id, &[("Number", "F-2")])
-        .await
-        .unwrap();
-    let error = case
-        .issue(actor, order, &old.revision.unwrap())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        (error.code(), key(&error)),
-        (Code::Aborted, "server-document-review-again")
-    );
-    let revision = case
-        .check(actor, order, &template)
-        .await
-        .unwrap()
-        .revision
-        .unwrap();
-
-    // On the record page the document alone would leave the order open.
-    let ordinary = || documents::finalize_document(db, revision.clone().into(), actor, None, None);
-    let error = documents::status(ordinary().await.unwrap_err());
-    assert_eq!(key(&error), "server-document-invoice-page");
-
-    // The order cannot be finished, so the document and both locks are undone too.
-    let saved: serde_json::Value = sqlx::query_scalar("SELECT definition FROM table_connections")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE table_connections SET definition = definition #- '{groups,0,targets,3,on_issue}'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let error = case.issue(actor, order, &revision).await.unwrap_err();
-    assert_eq!(key(&error), "server-connect-issue-missing");
+    let before = case.footprint().await;
+    let revision = values(db, PROFILE, "einvoices", order.invoice, &["row_revision"]).await;
+    let old = case.preview(actor, order.invoice, Some(&template)).await.unwrap();
+    assert!(old.can_issue && !old.requires_validation_override, "{old:?}");
+    assert_eq!(old.template.as_ref(), Some(&template));
+    assert_eq!(old.text, expected("F-1"));
+    assert_eq!(old.pdf_layout.as_ref().unwrap().font_size_pt, 12);
+    assert!(old.xml.contains("<cbc:ID>F-1</cbc:ID>") && old.xml.contains(CHAIRS));
+    assert!(old.xml_unavailable.is_empty() && old.pdf_unavailable.is_empty());
+    assert_eq!(old.review_sha256.len(), 64);
+    assert_eq!(case.preview(actor, order.invoice, Some(&template)).await.unwrap(), old);
+    assert_eq!(case.mark_sent(actor, order.invoice).await.unwrap_err().code(), Code::NotFound);
+    assert!(case.issued(actor).await.unwrap().invoices.is_empty());
+    assert_eq!(case.footprint().await, before);
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["row_revision"]).await, revision);
     assert_eq!(case.state(order).await, "k");
-    let left: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM table_row_locks WHERE lock_level = 'sealed') + (SELECT count(*) FROM doc_runs WHERE finalized_at IS NOT NULL)",
-    ).fetch_one(&pool).await.unwrap();
-    assert_eq!(left, 0);
-    sqlx::query("UPDATE table_connections SET definition = $1")
-        .bind(&saved)
-        .execute(&pool)
+
+    // A changed line invalidates the first review, even with both confirmations.
+    try_type_over(db, YEAR, "order_lines", order.line, &[("Item", "Nová kniha")])
         .await
         .unwrap();
-
-    // Nobody chooses the final value by hand, and two people issue it only once.
-    assert!(
-        try_type_over(db, YEAR, "postings", order.posting, &[("State", "fv")])
-            .await
-            .is_err()
-    );
-    let colleague = person(
-        db,
-        "kolega",
-        &["read", "insert", "update"].map(|action| ("data:*", action)),
-    )
-    .await;
-    let (left, right) = tokio::join!(
-        case.issue(actor, order, &revision),
-        case.issue(colleague, order, &revision)
-    );
-    assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
-    let printed = left.or(right).unwrap();
-    assert_eq!(case.text(&printed).await, expected("F-2"));
+    let mut stale = reviewed(order.invoice, &old, PDF);
+    stale.accept_validation_errors = true;
+    stale.confirm_missing_file = true;
+    assert_eq!(case.issue(actor, &stale).await.unwrap_err().code(), Code::Aborted);
+    let seen = case.preview(actor, order.invoice, Some(&template)).await.unwrap();
+    assert_ne!(seen.review_sha256, old.review_sha256);
+    assert!(seen.text.contains("Nová kniha") && seen.xml.contains("Nová kniha"));
+    let request = reviewed(order.invoice, &seen, PDF);
+    let issued = case.issue(actor, &request).await.unwrap();
+    assert_eq!(issued.state(), api::ManualInvoiceState::Issued);
+    assert_eq!(issued.issued_by, "accountant");
+    let at = issued.issued_at.parse::<Timestamp>().unwrap();
+    assert!(issued.sent_by.is_empty() && issued.sent_at.is_empty());
+    assert_eq!(issued.invoice.as_ref().unwrap().record_id, order.invoice);
+    assert_eq!(issued.xml_sha256, sha256_hex(seen.xml.as_bytes()));
+    assert_eq!(issued.pdf_sha256, sha256_hex(PDF));
+    assert!(issued.pdf_unavailable.is_empty() && issued.xml_unavailable.is_empty());
+    case.archive(order.invoice, &issued, &seen.xml, PDF).await;
     case.closed(order, "fv").await;
-    let error = case.issue(actor, order, &revision).await.unwrap_err();
-    assert_eq!(key(&error), "server-printed-issued");
-    assert_eq!(
-        key(&documents::status(ordinary().await.unwrap_err())),
-        "server-2c06c3a6c5f8"
-    );
-
-    // It left the one list for the other.
+    assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("issued"));
     assert!(case.prepared(actor).await.unwrap().invoices.is_empty());
-    let request = api::ListPrintedInvoicesRequest {
-        profile_name: PROFILE.into(),
-        before_id: 0,
-    };
-    let closed = case
-        .service
-        .list_printed_invoices(case.asks(actor, request))
-        .await
-        .unwrap()
-        .into_inner()
-        .invoices
-        .remove(0);
-    assert_eq!(closed.document.as_ref(), Some(&printed));
-    assert_eq!(closed.invoice.unwrap().number, "F-2");
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-duplicate");
+    let list = case.issued(actor).await.unwrap();
+    assert!(list.may_mark_sent);
+    assert_eq!(list.invoices, [issued.clone()]);
+    assert_eq!(list.next_before_id, 0);
     assert_eq!(
-        closed.draft_kinds,
-        [
-            api::DraftKind::CreditNote as i32,
-            api::DraftKind::Correction as i32
-        ]
+        issued.draft_kinds,
+        [api::DraftKind::CreditNote as i32, api::DraftKind::Correction as i32]
     );
-    let status: Option<String> = tables_status(db, order.invoice).await;
-    assert_eq!(status.as_deref(), Some("issued"));
 
-    // Connecting a postman later does not bring it back.
-    configure(db, SENDER, "fixture").await;
-    let request = api::CheckDocumentRequest {
-        profile_name: PROFILE.into(),
-        channel: CHANNEL.into(),
-        record_id: order.invoice,
-    };
-    let check = super::super::local_gate::fixture_check(db, &request, Some(actor), today())
-        .await
-        .unwrap();
-    assert!(!check.can_send);
-    assert!(
-        check
-            .issues
-            .iter()
-            .any(|issue| issue.message == crate::i18n::text("server-printed-issued"))
-    );
-    let sent = service::send_document(
-        db,
-        &api::SendDocumentRequest {
-            profile_name: PROFILE.into(),
-            channel: CHANNEL.into(),
-            record_id: order.invoice,
-            xml_sha256: check.xml_sha256,
-            template: None,
-        },
-        Some(actor),
-        today(),
+    let after = case.footprint().await;
+    assert_eq!(after["runs"], before["runs"]);
+    assert_eq!(after["revisions"], before["revisions"]);
+    assert_eq!(after["deliveries"], before["deliveries"]);
+    let originals = case.files(actor, issued.id, None).await.unwrap();
+    assert_eq!(originals.issue.as_ref(), Some(&issued));
+    assert_eq!(originals.xml.as_bytes(), seen.xml.as_bytes());
+    assert_eq!(originals.pdf, PDF);
+    assert!(!originals.derived_xml && originals.derived_text.is_empty());
+
+    // A different person records the send. It must leave the provider history alone.
+    let colleague = person(db, "kolega", &[("data:*", "read"), ("data:*", "update")]).await;
+    let sent = case.mark_sent(colleague, issued.id).await.unwrap();
+    assert_eq!(sent.state(), api::ManualInvoiceState::MarkedSent);
+    assert_eq!(sent.sent_by, "kolega");
+    assert!(sent.sent_at.parse::<Timestamp>().unwrap() >= at);
+    assert_eq!(sent.issued_by, issued.issued_by);
+    assert_eq!(sent.issued_at, issued.issued_at);
+    assert_eq!(sent.archive_id, issued.archive_id);
+    assert_eq!(case.mark_sent(actor, issued.id).await.unwrap(), sent);
+    let (by, when): (Uuid, jiff_sqlx::Timestamp) = sqlx::query_as(
+        "SELECT sent_by, sent_at FROM einvoicing_manual_sends WHERE issue_id = $1",
     )
+    .bind(issued.id)
+    .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(sent.delivery.is_none());
+    assert_eq!(by, colleague);
+    assert_eq!(when.to_jiff().to_string(), sent.sent_at);
+    assert_eq!(case.issued(actor).await.unwrap().invoices, [sent.clone()]);
+    assert!(case.deliveries(order).await.is_empty());
+    let again = case.files(actor, issued.id, None).await.unwrap();
+    assert_eq!(again.issue, Some(sent));
+    assert_eq!(again.xml, originals.xml);
+    assert_eq!(again.pdf, originals.pdf);
+    assert_eq!(case.footprint().await, after);
+    assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("issued"));
+    case.closed(order, "fv").await;
 
     // A mistake is corrected by another document.
     let draft = case
@@ -713,6 +654,170 @@ async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: 
     assert_eq!(by_hand.templates, [template]);
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn standalone_preview_stays_editable_and_a_pdf_only_issue_keeps_its_bytes(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let invoice = super::super::fill_invoice(db, PROFILE, "2020123456").await;
+    let before = case.footprint().await;
+    let old = case.preview(actor, invoice, None).await.unwrap();
+    assert!(old.xml.contains("FA-2027-0001") && old.text.contains("FA-2027-0001"));
+    assert_eq!(tables_status(db, invoice).await.as_deref(), Some("draft"));
+    assert_eq!(case.footprint().await, before);
+
+    // Only the XML uses this field. The PDF preview stays the same.
+    try_type_over(db, PROFILE, "einvoices", invoice, &[("Note", "A\u{b}B")])
+        .await
+        .unwrap();
+    let seen = case.preview(actor, invoice, None).await.unwrap();
+    assert_eq!(seen.text, old.text);
+    assert!(seen.xml.is_empty() && !seen.xml_unavailable.is_empty());
+    assert_ne!(seen.review_sha256, old.review_sha256);
+    let mut request = reviewed(invoice, &seen, PDF);
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+    assert_eq!(issued.pdf_sha256, sha256_hex(PDF));
+    assert!(issued.xml_sha256.is_empty());
+    assert_eq!(tables_status(db, invoice).await.as_deref(), Some("issued"));
+    case.archive(invoice, &issued, "", PDF).await;
+    let files = without_live_rows(&case, issued.id, None).await;
+    assert_eq!(files.pdf, PDF);
+    assert!(files.xml.is_empty() && !files.xml_unavailable.is_empty());
+    assert!(files.derived_text.is_empty() && !files.derived_xml);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_shared_documents_draft_cannot_issue_or_replace_the_invoice_review(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let mut tx = write_transaction::begin(db).await.unwrap();
+    let draft = documents::record_document_on(
+        &mut tx,
+        "accountant",
+        Some(actor),
+        &docs::PrepareDocumentRequest {
+            profile_name: YEAR.into(),
+            template_name: "Faktúra".into(),
+            expected_template_version_id: version,
+            record_id: order.invoice,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    write_transaction::commit(tx, Some(actor)).await.unwrap();
+    let input = documents::FinalizeDocumentInput {
+        profile_name: YEAR.into(),
+        document_run_id: draft.document_run_id,
+        expected_version_number: draft.version_number,
+    };
+    let error = documents::finalize_document(db, input, actor, None, None).await.unwrap_err();
+    assert_eq!(key(&documents::status(error)), "server-document-invoice-page");
+
+    try_type_over(db, YEAR, "orders", order.id, &[("Number", "F-2")])
+        .await
+        .unwrap();
+    let before = case.footprint().await;
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert_eq!(seen.text, expected("F-2"));
+    assert_eq!(case.footprint().await, before);
+    case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap();
+    let kept = documents::get_latest_snapshot_for_run(db, YEAR, draft.document_run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kept.is_working_draft());
+    assert_eq!(kept.id, draft.id);
+    assert_eq!(kept.data, draft.data);
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_failed_order_closure_rolls_back_the_archive_and_concurrent_issue_wins_once(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let template = case.offered(order).await.templates.remove(0);
+    let seen = case.preview(actor, order.invoice, Some(&template)).await.unwrap();
+    let request = reviewed(order.invoice, &seen, PDF);
+    let before = case.footprint().await;
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT definition FROM table_connections")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE table_connections SET definition = definition #- '{groups,0,targets,3,on_issue}'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-connect-issue-missing");
+    assert_eq!(case.state(order).await, "k");
+    assert!(case.issued(actor).await.unwrap().invoices.is_empty());
+    assert_eq!(case.footprint().await, before);
+    sqlx::query("UPDATE table_connections SET definition = $1")
+        .bind(&saved)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(
+        try_type_over(db, YEAR, "postings", order.posting, &[("State", "fv")])
+            .await
+            .is_err()
+    );
+    let colleague = person(
+        db,
+        "kolega",
+        &["read", "insert", "update"].map(|action| ("data:*", action)),
+    )
+    .await;
+    let other = case.preview(colleague, order.invoice, Some(&template)).await.unwrap();
+    let second = reviewed(order.invoice, &other, PDF);
+    let (left, right) = tokio::join!(case.issue(actor, &request), case.issue(colleague, &second));
+    assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
+    let issued = left.or(right).unwrap();
+    assert_eq!(case.issued(actor).await.unwrap().invoices, [issued]);
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_replaced_template_invalidates_the_review_without_creating_a_draft(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let before = case.offered(order).await.templates.remove(0);
+    let old = case.preview(actor, order.invoice, Some(&before)).await.unwrap();
+    let unchanged = case.footprint().await;
+    attach(db, YEAR, "Faktúra", "OPRAVENA {{ einvoices.Number }}")
+        .await
+        .unwrap();
+    let error = case.issue(actor, &reviewed(order.invoice, &old, PDF)).await.unwrap_err();
+    assert_eq!(key(&error), "server-printed-template");
+    assert_eq!(case.state(order).await, "k");
+    let corrected = case.offered(order).await.templates.remove(0);
+    let seen = case.preview(actor, order.invoice, Some(&corrected)).await.unwrap();
+    assert_eq!(seen.text.trim_end(), "OPRAVENA F-1");
+    assert_ne!(seen.review_sha256, old.review_sha256);
+    assert_eq!(seen.xml, old.xml);
+    let mut swapped = reviewed(order.invoice, &old, PDF);
+    swapped.template = Some(corrected);
+    assert_eq!(case.issue(actor, &swapped).await.unwrap_err().code(), Code::Aborted);
+    assert_eq!(case.footprint().await, unchanged);
+    case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap();
+    case.closed(order, "fv").await;
+}
+
 async fn tables_status(db: &DatabaseContext, invoice: i64) -> Option<String> {
     let column: String = sqlx::query_scalar(
         "SELECT c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
@@ -732,153 +837,412 @@ async fn tables_status(db: &DatabaseContext, invoice: i64) -> Option<String> {
     .remove(&column)
 }
 
+// An issued invoice is sealed, so re-reading it can look deceptively correct.
+// Leave its metadata available, but make SELECT against live rows impossible.
+async fn without_live_rows(
+    case: &Case,
+    id: i64,
+    template: Option<&api::InvoiceTemplate>,
+) -> api::IssuedInvoiceFiles {
+    let mut held = case.db.begin().await.unwrap();
+    for table in ["einvoices", "einvoice_lines", "einvoice_vat", "einvoice_adresar"] {
+        let table_id = sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = $1")
+            .bind(table)
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let source = crate::catalog::shared::table_source::load(&mut *held, table_id)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", source.physical_relation(),
+        )))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        case.files(case.actor, id, template),
+    )
+    .await;
+    held.rollback().await.unwrap();
+    result.expect("Issued files waited for live invoice rows").unwrap()
+}
+
 #[sqlx::test(migrations = false)]
-async fn only_an_accepted_efaktura_brings_its_pdf(pool: sqlx::PgPool) {
+#[serial_test::serial]
+async fn a_later_template_renders_the_frozen_invoice_and_keeps_the_original_xml(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let order = case.order(YEAR, "F-1").await;
+    assert!(case.offered(order).await.templates.is_empty());
+    let before = case.footprint().await;
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(seen.can_issue && !seen.xml.is_empty());
+    assert!(seen.text.is_empty() && seen.template.is_none() && !seen.pdf_unavailable.is_empty());
+    let mut request = reviewed(order.invoice, &seen, &[]);
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
+    assert_eq!(case.footprint().await, before);
+    assert_eq!(case.state(order).await, "k");
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+    case.closed(order, "fv").await;
+    assert_eq!(issued.xml_sha256, sha256_hex(seen.xml.as_bytes()));
+    assert!(issued.pdf_sha256.is_empty() && !issued.pdf_unavailable.is_empty());
+    let data = case.archive(order.invoice, &issued, &seen.xml, &[]).await;
+    let missing = case.files(actor, issued.id, None).await.unwrap();
+    assert!(missing.pdf.is_empty() && missing.derived_text.is_empty());
+    assert!(!missing.pdf_unavailable.is_empty());
+    assert_eq!(missing.xml, seen.xml);
+
+    let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    attach(db, YEAR, "Invoice", "INVOICE {{ einvoices.Number }}").await.unwrap();
+    let after = case.footprint().await;
+    let choices = case.files(actor, issued.id, None).await.unwrap();
+    assert_eq!(choices.templates.len(), 2);
+    let template = choices.templates.iter().find(|t| t.template_version_id == version).unwrap();
+    let later = without_live_rows(&case, issued.id, Some(template)).await;
+    assert_eq!(later.derived_text, expected("F-1"));
+    assert_eq!(later.pdf_layout.as_ref().unwrap().font_size_pt, 12);
+    assert!(later.pdf.is_empty() && later.pdf_unavailable.is_empty());
+    assert_eq!(later.xml.as_bytes(), seen.xml.as_bytes());
+    assert!(!later.derived_xml);
+    assert_eq!(later.issue.as_ref(), Some(&issued));
+    assert_eq!(case.issued(actor).await.unwrap().invoices, [issued.clone()]);
+    assert_eq!(case.archive(order.invoice, &issued, &seen.xml, &[]).await, data);
+    assert_eq!(case.footprint().await, after);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn data_only_issue_survives_missing_files_and_a_later_mapping_can_render_xml(pool: sqlx::PgPool) {
+    use crate::modules::xml::service as xml;
+
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let order = case.order(YEAR, "F-1").await;
+    // The value is valid table text but has no representation in XML 1.0.
+    try_type_over(db, YEAR, "order_lines", order.line, &[("Item", "Kniha\u{b}B")])
+        .await
+        .unwrap();
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(seen.can_issue && seen.xml.is_empty() && seen.text.is_empty(), "{seen:?}");
+    assert!(!seen.xml_unavailable.is_empty() && !seen.pdf_unavailable.is_empty());
+    let mut request = reviewed(order.invoice, &seen, &[]);
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
+    request.confirm_missing_file = true;
+
+    // Even when neither format can show the change, the review covers the data.
+    try_type_over(db, YEAR, "order_lines", order.line, &[("Item", "Kniha\u{b}C")])
+        .await
+        .unwrap();
+    assert_eq!(case.issue(actor, &request).await.unwrap_err().code(), Code::Aborted);
+    let fresh = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(fresh.text.is_empty() && fresh.xml.is_empty());
+    assert_ne!(fresh.review_sha256, seen.review_sha256);
+    request.review_sha256 = fresh.review_sha256;
+    let issued = case.issue(actor, &request).await.unwrap();
+    assert!(issued.xml_sha256.is_empty() && issued.pdf_sha256.is_empty());
+    assert!(issued.draft_kinds.is_empty());
+    let data = case.archive(order.invoice, &issued, "", &[]).await;
+    let tables = data["data"]["tables"].as_object().unwrap();
+    assert!(tables.values()
+        .flat_map(|rows| rows.as_object().unwrap().values())
+        .flat_map(|row| row.as_object().unwrap().values())
+        .any(|value| value == "Kniha\u{b}C"));
+    case.closed(order, "fv").await;
+    assert!(case.prepared(actor).await.unwrap().invoices.is_empty());
+    let sent = case.mark_sent(actor, issued.id).await.unwrap();
+    assert_eq!(sent.state(), api::ManualInvoiceState::MarkedSent);
+    assert!(case.deliveries(order).await.is_empty());
+
+    let mut mapping = xml::get_mapping(db, PROFILE, MAPPING).await.unwrap();
+    mapping.nodes.retain(|node| node.path != "cac:InvoiceLine/cac:Item/cbc:Name");
+    xml::put_mapping(db, mapping).await.unwrap();
+    let after = case.footprint().await;
+    let files = without_live_rows(&case, issued.id, None).await;
+    assert!(files.derived_xml && files.xml_unavailable.is_empty(), "{files:?}");
+    assert!(files.xml.contains("<cbc:ID>F-1</cbc:ID>"));
+    assert_eq!(files.xml.matches("<cac:InvoiceLine>").count(), 2);
+    assert!(files.pdf.is_empty() && files.derived_text.is_empty());
+    assert_eq!(files.issue, Some(sent));
+    assert_eq!(case.archive(order.invoice, &issued, "", &[]).await, data);
+    assert_eq!(case.footprint().await, after);
+}
+
+// The validator catalog comes from the process environment. Isolate that
+// setting from concurrent SQLx tests and use the real loader and RPCs.
+#[cfg(unix)]
+#[test]
+fn local_validation_errors_need_explicit_confirmation() {
+    use crate::modules::einvoicing::LocalValidators;
+
+    const TEST: &str = concat!(module_path!(), "::local_validation_errors_need_explicit_confirmation");
+    const FIXTURE: &str = "KOMPRESS_MANUAL_INVOICE_VALIDATOR_FIXTURE";
+    if let Some(dir) = std::env::var_os(FIXTURE) {
+        let path = std::path::Path::new(&dir).join("validate");
+        assert_eq!(std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").as_deref(), Some(path.as_os_str()));
+        let test: fn(sqlx::PgPool) -> _ = with_validator;
+        return sqlx::testing::TestFn::run_test(test, sqlx::testing::TestArgs::new(TEST));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    LocalValidators::test_helper(
+        dir.path(),
+        r#"while IFS= read -r line; do printf '%s\n' "$line"; done > checked.xml
+printf '%s' "$line" >> checked.xml
+printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id":"BR-07","location":"/Invoice/AccountingCustomerParty","message":"Missing buyer name"}]}' "$1""#,
+    );
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST.split_once("::").unwrap().1])
+        .env(FIXTURE, dir.path())
+        .env("KOMPRESS_PEPPOL_VALIDATORS", dir.path().join("validate"))
+        .status()
+        .unwrap();
+    assert!(child.success() && dir.path().join("checked.xml").is_file());
+
+    async fn with_validator(pool: sqlx::PgPool) {
+        let case = Case::new(&pool).await;
+        let (db, actor) = (&case.db, case.actor);
+        sqlx::query("UPDATE einvoicing_local_validators SET revision = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+        let order = case.order(YEAR, "F-1").await;
+        try_type_over(db, YEAR, "orders", order.id, &[("Customer", "")])
+            .await
+            .unwrap();
+        let before = case.footprint().await;
+        let seen = case.preview(actor, order.invoice, None).await.unwrap();
+        assert!(seen.can_issue && seen.requires_validation_override, "{seen:?}");
+        assert!(!seen.text.is_empty() && !seen.xml.is_empty());
+        let report = seen.official_validation.as_ref().unwrap();
+        assert_eq!(report.issues[0].severity(), api::Severity::Error);
+        assert_eq!(report.issues[0].rule_id, "BR-07");
+        let checked = std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("checked.xml");
+        assert_eq!(std::fs::read(checked).unwrap(), seen.xml.as_bytes());
+
+        let mut request = reviewed(order.invoice, &seen, PDF);
+        request.confirm_missing_file = true;
+        assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-override");
+        assert_eq!(case.footprint().await, before);
+        assert_eq!(case.state(order).await, "k");
+        request.confirm_missing_file = false;
+        request.accept_validation_errors = true;
+        let issued = case.issue(actor, &request).await.unwrap();
+        case.closed(order, "fv").await;
+        case.archive(order.invoice, &issued, &seen.xml, PDF).await;
+        let entry = archive::get_entry(db, PROFILE, issued.archive_id).await.unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
+        assert_eq!(metadata["accepted_validation_errors"], true);
+        assert_eq!(metadata["official_validation"], serde_json::json!(report));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_failed_desktop_render_needs_explicit_confirmation_and_preserves_the_text(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let template = case.offered(order).await.templates.remove(0);
+    let seen = case.preview(actor, order.invoice, Some(&template)).await.unwrap();
+    assert_eq!(seen.text, expected("F-1"));
+    let mut request = reviewed(order.invoice, &seen, b"not a PDF");
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-pdf");
+    request.pdf.clear();
+    request.confirm_missing_file = true;
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-pdf");
+    request.pdf_render_failed = true;
+    request.confirm_missing_file = false;
+    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+    assert!(issued.pdf_sha256.is_empty() && !issued.pdf_unavailable.is_empty());
+    case.archive(order.invoice, &issued, &seen.xml, &[]).await;
+    let files = without_live_rows(&case, issued.id, Some(&template)).await;
+    assert!(files.pdf.is_empty());
+    assert_eq!(files.derived_text, seen.text);
+    assert_eq!(files.pdf_layout, seen.pdf_layout);
+    assert_eq!(files.xml, seen.xml);
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     configure(db, SENDER, "fixture").await;
-
-    // Without a template sending works as before. The PDF can be issued afterwards.
-    let plain = case.order(YEAR, "F-1").await;
-    assert!(case.offered(plain).await.templates.is_empty());
-    let sent = case.send(plain, answer::<1, false>).await.unwrap();
-    case.settle(sent.id, false).await;
-    case.closed(plain, "fs").await;
-    assert!(case.delivery(plain).await.printed.is_none());
-
-    let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
-    let order = case.order(YEAR, "F-2").await;
-    let sent = case.send(order, answer::<2, false>).await.unwrap();
-    assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
-    let template = api::InvoiceTemplate {
-        profile_name: YEAR.into(),
-        template_name: "Faktúra".into(),
-        template_version_id: version,
-        may_use: true,
-    };
-    let error = case.check(actor, order, &template).await.unwrap_err();
-    assert_eq!(key(&error), "server-printed-sending");
-    assert!(case.delivery(order).await.printed.is_none());
-    // The answer comes later, without anybody at the program.
-    case.settle(sent.id, false).await;
-    case.closed(order, "fs").await;
-    let delivery = case.delivery(order).await;
-    let printed = delivery.printed.unwrap();
-    assert!(delivery.templates.is_empty() && delivery.archive_id.is_some());
-    assert_eq!(case.text(&printed).await, expected("F-2"));
-    assert_eq!(
-        key(&case.check(actor, order, &template).await.unwrap_err()),
-        "server-printed-sent"
-    );
-    storage::settle_submission(
-        db,
-        PROFILE,
-        None,
-        delivery.id,
-        storage::DeliveryStatus::Accepted,
-    )
-    .await;
-    assert_eq!(case.delivery(order).await.printed, Some(printed));
-
-    // Refused, the invoice stays open, and then the PDF alone is still possible.
-    let refused = case.order(YEAR, "F-3").await;
-    let answered = case.send(refused, refuses).await.unwrap();
-    assert_eq!(answered.status(), api::DeliveryStatus::Rejected);
-    assert!(case.delivery(refused).await.printed.is_none());
-    assert_eq!(case.state(refused).await, "k");
-    case.print(refused).await.unwrap();
-    case.closed(refused, "fv").await;
-
-    // The template is gone when the acceptance comes. Nothing is lost, a person issues it.
-    let late = case.order(YEAR, "F-4").await;
-    let sent = case.send(late, answer::<4, false>).await.unwrap();
-    detach(db, YEAR, "Faktúra", version).await;
-    case.settle(sent.id, false).await;
-    case.closed(late, "fs").await;
-    assert!(case.delivery(late).await.printed.is_none());
     attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
-    // Two people reviewed it, each with another template. The first PDF is the only one.
-    attach(db, YEAR, "Faktúra EN", "INVOICE {{ einvoices.Number }}")
-        .await
-        .unwrap();
-    let delivery = case.delivery(late).await;
-    let [first, second] = delivery.templates.as_slice() else {
-        panic!("{:?}", delivery.templates)
-    };
-    let seen = case.check_sent(&delivery, first).await.unwrap();
-    let other = case.check_sent(&delivery, second).await.unwrap();
-    let printed = case.issue_sent(&delivery, seen).await.unwrap();
-    assert_eq!(case.text(&printed).await, expected("F-4"));
-    for again in [
-        case.issue_sent(&delivery, other).await.map(|_| ()),
-        case.check_sent(&delivery, second).await.map(|_| ()),
+    for (number, status, expected) in [
+        ("F-1", storage::DeliveryStatus::Unconfirmed, api::DeliveryStatus::Unconfirmed),
+        ("F-2", storage::DeliveryStatus::Submitted, api::DeliveryStatus::Submitted),
+        ("F-3", storage::DeliveryStatus::Failed, api::DeliveryStatus::Failed),
     ] {
-        assert_eq!(key(&again.unwrap_err()), "server-printed-exists");
+        let order = case.order(YEAR, number).await;
+        let seen = case.preview(actor, order.invoice, None).await.unwrap();
+        let request = reviewed(order.invoice, &seen, PDF);
+        let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, false).await;
+        let blocked = async |state: api::DeliveryStatus| {
+            assert_eq!(case.deliveries(order).await[0].status(), state);
+            let before = case.footprint().await;
+            let error = case.preview(actor, order.invoice, None).await.unwrap_err();
+            assert_eq!(key(&error), "server-outgoing-pending");
+            assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-outgoing-pending");
+            assert_eq!(case.footprint().await, before);
+            assert!(case.prepared(actor).await.unwrap().invoices.is_empty());
+            assert!(case.issued(actor).await.unwrap().invoices.is_empty());
+            assert_eq!(case.state(order).await, "k");
+        };
+        blocked(api::DeliveryStatus::Pending).await;
+        case.finish(pending.id, status).await;
+        blocked(expected).await;
     }
-    assert_eq!(case.delivery(late).await.printed, Some(printed));
-    case.closed(late, "fs").await;
-
-    // Two templates and none named. Nothing goes out.
-    let choice = case.order(YEAR, "F-5").await;
-    let error = case
-        .send(choice, |path, _| panic!("Nothing may go out: {path}"))
-        .await
-        .unwrap_err();
-    assert_eq!(key(&error), "server-printed-choose-template");
-    detach(db, YEAR, "Faktúra EN", second.template_version_id).await;
-
-    // The sender lost the right to read the invoice before the acceptance came.
-    let lost = case.order(YEAR, "F-6").await;
-    let sent = case.send(lost, answer::<6, false>).await.unwrap();
-    let reads = async |change: &'static str| {
-        sqlx::query(change).execute(&pool).await.unwrap();
-        rbac::reload(db).await.unwrap();
-    };
-    reads("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'read'").await;
-    case.settle(sent.id, false).await;
-    reads("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')").await;
-    let delivery = case.delivery(lost).await;
-    assert!(delivery.printed.is_none() && delivery.templates.len() == 1);
-    case.closed(lost, "fs").await;
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_corrected_template_is_printed_and_the_old_draft_is_not(pool: sqlx::PgPool) {
+#[serial_test::serial]
+async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
+    configure(db, SENDER, "fixture").await;
     attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
-    let before = case.offered(order).await.templates.remove(0);
-    let seen = case.check(actor, order, &before).await.unwrap();
-
-    attach(db, YEAR, "Faktúra", "OPRAVENA {{ einvoices.Number }}")
+    let before = case.footprint().await;
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, false).await;
+    // A previous client already chose a template when it submitted the invoice.
+    sqlx::query("UPDATE einvoicing_deliveries SET route = route || $2 WHERE id = $1")
+        .bind(pending.id)
+        .bind(serde_json::json!({"printed": {"profile": YEAR, "template": "Faktúra", "actor": actor}}))
+        .execute(&pool)
         .await
         .unwrap();
-    let error = case.issue(actor, order, &seen.revision.unwrap()).await;
-    assert_eq!(key(&error.unwrap_err()), "server-printed-template");
-    assert_eq!(case.state(order).await, "k");
-    let printed = case.print(order).await.unwrap();
-    assert_eq!(case.text(&printed).await.trim_end(), "OPRAVENA F-1");
-    case.closed(order, "fv").await;
+    case.finish(pending.id, storage::DeliveryStatus::Accepted).await;
+    storage::settle_submission(db, PROFILE, None, pending.id, storage::DeliveryStatus::Accepted).await;
+    case.closed(order, "fs").await;
+    let delivery = case.deliveries(order).await.remove(0);
+    assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
+    assert!(delivery.printed.is_none() && delivery.archive_id.is_some());
+    let xml = case.service.get_delivery_xml(case.asks(actor, api::GetDeliveryXmlRequest {
+        profile_name: PROFILE.into(),
+        channel: CHANNEL.into(),
+        delivery_id: delivery.id,
+    })).await.unwrap().into_inner().xml;
+    assert_eq!(xml, seen.xml);
+    assert_eq!(delivery.document_sha256, sha256_hex(xml.as_bytes()));
+    let duplicate = case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap_err();
+    assert_eq!(key(&duplicate), "server-manual-duplicate");
+    assert!(case.issued(actor).await.unwrap().invoices.is_empty());
+    let after = case.footprint().await;
+    assert_eq!(after["runs"], before["runs"]);
+    assert_eq!(after["revisions"], before["revisions"]);
+
+    let (schema, channel) = service::load_channel(db, PROFILE, CHANNEL).await.unwrap();
+    let received = super::super::EXPECTED;
+    storage::keep_received(&mut *db.acquire().await.unwrap(), storage::NewReceived {
+        schema_id: schema,
+        channel_id: channel.id,
+        actor,
+        receiver: &channel.participant_id,
+        provider_document_id: "73",
+        metadata: &serde_json::json!({}),
+        xml: received,
+    }).await.unwrap();
+    let id = sqlx::query_scalar("SELECT id FROM e_inbox WHERE channel_id = $1 AND provider_document_id = '73'")
+        .bind(channel.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let inbox = case.service.get_received_document(case.asks(actor, api::GetReceivedDocumentRequest {
+        profile_name: PROFILE.into(),
+        channel: CHANNEL.into(),
+        id,
+    })).await.unwrap().into_inner();
+    assert_eq!(inbox.document.unwrap().id, id);
+    assert_eq!(inbox.xml, received);
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_sandbox_try_issues_nothing(pool: sqlx::PgPool) {
+#[serial_test::serial]
+async fn a_refusal_or_sandbox_result_leaves_manual_issue_available(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
-    configure(&case.db, SENDER, "fixture").await;
-    attach(&case.db, YEAR, "Faktúra", TEXT).await.unwrap();
-    let order = case.order(YEAR, "F-1").await;
-    let sent = case.send(order, answer::<1, true>).await.unwrap();
-    case.settle(sent.id, true).await;
-    let delivery = case.delivery(order).await;
-    assert_eq!(delivery.status(), api::DeliveryStatus::Tested);
-    assert!(delivery.printed.is_none() && delivery.templates.is_empty());
-    assert_eq!(case.state(order).await, "k");
-    case.print(order).await.unwrap();
-    case.closed(order, "fv").await;
+    let (db, actor) = (&case.db, case.actor);
+    configure(db, SENDER, "fixture").await;
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    for (number, sandbox, status, expected) in [
+        ("F-1", false, storage::DeliveryStatus::Rejected, api::DeliveryStatus::Rejected),
+        ("F-2", true, storage::DeliveryStatus::Tested, api::DeliveryStatus::Tested),
+    ] {
+        let order = case.order(YEAR, number).await;
+        let pending = service::reserve_for_test(db, PROFILE, CHANNEL, order.invoice, sandbox).await;
+        case.finish(pending.id, status).await;
+        let history = case.deliveries(order).await;
+        assert_eq!(history[0].status(), expected);
+        assert!(history[0].printed.is_none());
+        assert_eq!(case.state(order).await, "k");
+        let preview = case.preview(actor, order.invoice, None).await.unwrap();
+        let issued = case.issue(actor, &reviewed(order.invoice, &preview, PDF)).await.unwrap();
+        case.mark_sent(actor, issued.id).await.unwrap();
+        case.closed(order, "fv").await;
+        assert_eq!(case.deliveries(order).await, history);
+    }
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn retired_check_send_and_print_actions_cannot_change_the_invoice(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    configure(db, SENDER, "fixture").await;
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    let template = case.offered(order).await.templates.remove(0);
+    let before = case.footprint().await;
+    let check = api::CheckDocumentRequest {
+        profile_name: PROFILE.into(),
+        channel: CHANNEL.into(),
+        record_id: order.invoice,
+    };
+    let send = api::SendDocumentRequest {
+        profile_name: PROFILE.into(),
+        channel: CHANNEL.into(),
+        record_id: order.invoice,
+        template: Some(template.clone()),
+        xml_sha256: String::new(),
+    };
+    let print = api::CheckPrintedInvoiceRequest {
+        profile_name: PROFILE.into(),
+        template: Some(template),
+        invoice: Some(api::check_printed_invoice_request::Invoice::RecordId(order.invoice)),
+    };
+    let issue = api::IssuePrintedInvoiceRequest {
+        profile_name: PROFILE.into(),
+        revision: None,
+        invoice: Some(api::issue_printed_invoice_request::Invoice::RecordId(order.invoice)),
+    };
+    for error in [
+        case.service.check_document(case.asks(actor, check)).await.unwrap_err(),
+        case.service.send_document(case.asks(actor, send)).await.unwrap_err(),
+    ] {
+        assert_eq!(key(&error), "server-postman-unsupported");
+    }
+    for error in [
+        case.service.check_printed_invoice(case.asks(actor, print)).await.unwrap_err(),
+        case.service.issue_printed_invoice(case.asks(actor, issue)).await.unwrap_err(),
+    ] {
+        assert_eq!(key(&error), "server-outgoing-use-review");
+    }
+    assert_eq!(case.footprint().await, before);
+    assert_eq!(case.state(order).await, "k");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
@@ -934,13 +1298,14 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
         );
     }
     let foreign = case.offered(first).await.templates.remove(0);
-    assert_eq!(
-        key(&case.check(actor, next, &foreign).await.unwrap_err()),
-        "server-printed-template"
-    );
-    let printed = case.print(next).await.unwrap();
-    assert_eq!(printed.profile_name, NEXT);
-    assert_eq!(case.text(&printed).await, expected("F-9"));
+    let own = case.offered(next).await.templates.remove(0);
+    let seen = case.preview(actor, next.invoice, Some(&own)).await.unwrap();
+    assert_eq!(seen.text, expected("F-9"));
+    let mut wrong_year = reviewed(next.invoice, &seen, PDF);
+    wrong_year.template = Some(foreign.clone());
+    assert_eq!(key(&case.issue(actor, &wrong_year).await.unwrap_err()), "server-printed-template");
+    let issued = case.issue(actor, &reviewed(next.invoice, &seen, PDF)).await.unwrap();
+    assert_eq!(issued.invoice.as_ref().unwrap().source_profile, NEXT);
     case.closed(next, "fv").await;
     assert_eq!(case.state(first).await, "k");
     let imported: i64 = sqlx::query_scalar(
@@ -953,26 +1318,30 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     let reader = person(db, "citatel", &[("data:*", "read")]).await;
     let list = case.prepared(reader).await.unwrap();
     assert!(!list.may_issue && !list.may_send && list.invoices.len() == 1);
-    let own = case.offered(first).await.templates.remove(0);
-    assert_eq!(
-        case.check(reader, first, &own).await.unwrap_err().code(),
-        Code::PermissionDenied
-    );
-    // A person who may not read a table the template takes cannot use the template.
-    let revision = case
-        .check(actor, first, &own)
-        .await
-        .unwrap()
-        .revision
-        .unwrap();
+    let review = case.preview(reader, first.invoice, Some(&foreign)).await.unwrap();
+    assert!(!review.can_issue);
+    assert_eq!(review.text, expected("F-1"));
+    let request = reviewed(first.invoice, &review, PDF);
+    assert_eq!(case.issue(reader, &request).await.unwrap_err().code(), Code::PermissionDenied);
+    let history = case.issued(reader).await.unwrap();
+    assert!(!history.may_mark_sent);
+    assert_eq!(history.invoices, [issued.clone()]);
+    assert_eq!(case.files(reader, issued.id, None).await.unwrap().pdf, PDF);
+    assert_eq!(case.mark_sent(reader, issued.id).await.unwrap_err().code(), Code::PermissionDenied);
+
+    // Updating the header cannot grant access to line, VAT or address data.
     let stranger = person(db, "cudzi", &[(&invoices, "read"), (&invoices, "update")]).await;
-    assert_eq!(
-        case.issue(stranger, first, &revision)
-            .await
-            .unwrap_err()
-            .code(),
-        Code::PermissionDenied
-    );
+    for denied in [
+        case.preview(stranger, first.invoice, Some(&foreign)).await.unwrap_err(),
+        case.issue(stranger, &request).await.unwrap_err(),
+        case.files(stranger, issued.id, None).await.unwrap_err(),
+        case.mark_sent(stranger, issued.id).await.unwrap_err(),
+    ] {
+        assert_eq!(denied.code(), Code::PermissionDenied);
+    }
+    let hidden = case.issued(stranger).await.unwrap();
+    assert!(hidden.invoices.is_empty() && !hidden.may_mark_sent);
+    assert_eq!(case.state(first).await, "k");
 
     // Only the tables that e-invoicing issues documents from, not every shared one.
     let error = attach_to(
@@ -1007,5 +1376,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     }
     held().await.unwrap();
     // An issued document stays readable.
-    assert_eq!(case.text(&printed).await, expected("F-9"));
+    let files = case.files(actor, issued.id, None).await.unwrap();
+    assert_eq!(files.xml, seen.xml);
+    assert_eq!(files.pdf, PDF);
 }

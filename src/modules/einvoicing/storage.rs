@@ -1254,10 +1254,7 @@ pub(super) async fn settle_submission(
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
     }
     if status == DeliveryStatus::Accepted {
-        // Until it is archived, `retry_pending` tries both again.
-        if !super::printed::after_acceptance(db, id).await {
-            return None;
-        }
+        // A saved print choice on an old delivery must never issue a PDF during settlement.
         return super::archive::archive_accepted(db, profile, id, actor).await;
     }
     None
@@ -1280,6 +1277,9 @@ pub(super) async fn accepted(
     channel: &Channel,
 ) -> Result<bool, Status> {
     let Some(record_id) = record_id else { return Ok(false) };
+    if super::issuance::exists(connection, schema_id, table_id, record_id).await? {
+        return Ok(true);
+    }
     if crate::documents::attached::closed_by_document(connection, schema_id, table_id, record_id).await?.is_some() {
         return Ok(true);
     }

@@ -16,7 +16,9 @@ mod capability;
 mod checklist;
 mod format;
 pub mod grpc;
+mod issuance;
 mod local_validation;
+mod outgoing;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;
@@ -153,7 +155,10 @@ fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
 }
 
 #[cfg(test)]
-pub(crate) use {service::reserve_for_test, storage::{DeliveryStatus, FinishDelivery, finish_delivery}};
+pub(crate) use {
+    service::{check_document as check_document_for_test, reserve_for_test},
+    storage::{DeliveryStatus, FinishDelivery, finish_delivery},
+};
 
 #[cfg(test)]
 mod tests;

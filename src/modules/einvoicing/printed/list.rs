@@ -117,6 +117,9 @@ pub(in crate::modules::einvoicing) async fn source(
     record: i64,
 ) -> Result<Option<(i64, i64, String, String)>, Status> {
     let channel = storage::setup(tx, schema).await?;
+    if let Some((xml, mapping)) = super::super::issuance::original(tx, schema, channel.table_id, record).await? {
+        return Ok(Some((channel.table_id, record, xml, mapping)));
+    }
     if attached::closed_by_document(tx, schema, channel.table_id, record)
         .await?
         .is_none()

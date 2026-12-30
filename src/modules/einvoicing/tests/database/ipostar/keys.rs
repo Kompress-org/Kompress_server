@@ -107,7 +107,7 @@ async fn a_second_key_needs_a_clear_refusal_or_a_new_number(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
-async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx::PgPool) {
+async fn an_interrupted_send_stays_out_of_manual_issuance_and_keeps_its_key(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     if crate::auth::rbac::init_rbac(&pool).await.is_err() {
         crate::auth::rbac::reload(&pool).await.unwrap();
@@ -140,7 +140,10 @@ async fn an_interrupted_send_returns_to_the_list_and_repeats_its_key(pool: sqlx:
     // A restart ends the work and leaves only the saved reservation.
     let key = reservation.key;
     drop(reservation);
-    assert_eq!(listed().await, ["KEY-4", "KEY-3"]);
+    // A list read neither releases the reservation nor offers manual issuance.
+    assert_eq!(listed().await, ["KEY-4"]);
+    storage::release_abandoned(&db, PROFILE).await;
+    assert_eq!(listed().await, ["KEY-4"]);
     let checked = super::super::local_gate::fixture_check(&db, &request, Some(actor), date).await.unwrap();
     assert!(checked.can_send);
     assert_eq!(checked.delivery_state(), RecordDelivery::SendAgain);

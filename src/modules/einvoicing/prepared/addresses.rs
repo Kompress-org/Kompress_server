@@ -76,34 +76,75 @@ fn value<'r>(record: &'r Record, column: &str) -> &'r str {
 
 /// The link the address is copied through, the linked table and its column
 /// that takes the DIČ from the company directory.
+const TAX_SOURCE: &str =
+        "FROM table_definition_columns address
+         JOIN table_definition_link_projections copied ON copied.output_column_id = address.id
+         JOIN table_definition_columns link ON link.id = copied.link_column_id
+         JOIN table_definition_links linked ON linked.column_id = link.id
+         JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
+         JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
+         JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
+         JOIN table_definitions directory ON directory.id = source.table_definition_id
+              AND directory.canonical_table_name = $2";
+
 async fn tax_number(
     tx: &mut PgConnection,
     table: i64,
     party: &Party<'_>,
 ) -> Result<Option<(String, i64, String, super::AddressBook)>, Status> {
-    let row = sqlx::query_as(
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT link.physical_name, linked.linked_table_id, number.physical_name,
                 book.table_name, origin.overridable, address.display_name, scheme.display_name
-         FROM table_definition_columns address
+         {TAX_SOURCE}
+         JOIN table_definitions book ON book.id = linked.linked_table_id
          JOIN table_definition_columns scheme ON scheme.table_definition_id = address.table_definition_id
               AND scheme.physical_name = $4
-         JOIN table_definition_link_projections copied ON copied.output_column_id = address.id
-         JOIN table_definition_columns link ON link.id = copied.link_column_id
-         JOIN table_definition_links linked ON linked.column_id = link.id
-         JOIN table_definitions book ON book.id = linked.linked_table_id
-         JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
-         JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
-         JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
-         JOIN table_definitions directory ON directory.id = source.table_definition_id
-              AND directory.canonical_table_name = $3
-         WHERE address.table_definition_id = $1 AND address.physical_name = $2
-         ORDER BY number.id LIMIT 1",
-    )
-    .bind(table).bind(party.address).bind(common::company_registry::DIRECTORY_TABLE).bind(party.scheme)
+         WHERE address.table_definition_id = $1 AND address.physical_name = $3
+         ORDER BY number.id LIMIT 1"
+    )))
+    .bind(table).bind(common::company_registry::DIRECTORY_TABLE).bind(party.address).bind(party.scheme)
     .fetch_optional(tx).await.map_err(crate::error::internal)?;
     Ok(row.map(|(link, id, column, name, tax_id_overridable, draft_address, draft_scheme)| {
         (link, id, column, super::AddressBook { name, tax_id_overridable, draft_address, draft_scheme })
     }))
+}
+
+#[derive(sqlx::FromRow)]
+pub(in crate::modules::einvoicing) struct TaxSource {
+    pub link: String,
+    pub table_id: i64,
+    pub column_name: String,
+    pub outputs: Vec<String>,
+}
+
+/// A layout chosen after issue can use any of the party's projected fields
+/// as its address. Keep the association with the same DIČ source as above.
+pub(in crate::modules::einvoicing) async fn tax_sources(
+    tx: &mut PgConnection, table: i64,
+) -> Result<Vec<TaxSource>, Status> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT ON (link.id) link.physical_name AS link,
+                linked.linked_table_id AS table_id, number.physical_name AS column_name,
+                array_agg(address.physical_name::TEXT ORDER BY address.id) AS outputs
+         {TAX_SOURCE}
+         WHERE address.table_definition_id = $1
+         GROUP BY link.id, linked.linked_table_id, number.id
+         ORDER BY link.id, number.id"
+    ))).bind(table).bind(common::company_registry::DIRECTORY_TABLE)
+        .fetch_all(tx).await.map_err(crate::error::internal)
+}
+
+pub(in crate::modules::einvoicing) fn complete_frozen<'a>(
+    template: &Template, record: &mut Record, number: impl Fn(&str) -> Option<&'a str>,
+) {
+    for role in ["AccountingSupplierParty", "AccountingCustomerParty"] {
+        if let Some(party) = Party::of(&template.root, role)
+            && party.incomplete(record)
+            && let Some(number) = number(party.address)
+        {
+            party.fill(record, number.trim());
+        }
+    }
 }
 
 /// Without the right to read the linked records the addresses stay as they are.

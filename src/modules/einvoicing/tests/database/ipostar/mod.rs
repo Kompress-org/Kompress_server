@@ -1278,64 +1278,149 @@ async fn provider_warnings_follow_the_import_into_record_review(pool: sqlx::PgPo
     assert!(warnings.iter().any(|warning| matches!(&warning.kind, Some(Kind::RejectedDocument(_)))));
 }
 
+async fn grant_invoice_access(pool: &sqlx::PgPool, actor: Uuid) {
+    use crate::auth::rbac;
+
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES
+                 ('accountant', 'data:*', 'read'), ('accountant', 'data:*', 'update') ON CONFLICT DO NOTHING")
+        .execute(pool).await.unwrap();
+    if rbac::init_rbac(pool).await.is_err() { rbac::reload(pool).await.unwrap(); }
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn participant_lookup_requires_the_same_grants_as_check(pool: sqlx::PgPool) {
-    use api::einvoicing_server::Einvoicing;
-    use crate::auth::rbac;
-    fn directory(path: &str, body: Option<&str>) -> (reqwest::StatusCode, String) {
-        assert!(body.is_none());
-        let reply = match path {
-            "/api/v1/account" => r#"{"dic":"1234567890","sandbox":true}"#,
-            "/api/v1/participants/2020123456" => r#"{"peppolId":"0245:2020123456","registered":false,
-                "receivesInvoices":false,"checkedAt":"2026-12-05T18:00:00Z"}"#,
-            _ => panic!("Unexpected request {path}"),
-        };
-        (reqwest::StatusCode::OK, reply.into())
-    }
+async fn outgoing_rpcs_reject_before_freezing_or_contacting_the_provider(pool: sqlx::PgPool) {
+    use api::{add_sandbox_invoice_request::Source, einvoicing_server::Einvoicing};
+    use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState};
 
     let (db, actor) = profile(&pool).await;
     configure(&db, "0245:1234567890", "ipk_mock_only").await;
     let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let record_id = super::fill_invoice(&db, PROFILE, "1234567890").await;
+    let account = api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id };
+    grant_invoice_access(&pool, actor).await;
     let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
-    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db, indexer_tx };
-    let lookup = |id: &str| user_request(actor, api::LookupParticipantRequest {
-        account: Some(api::PostmanAccount { profile_name: PROFILE.into(), channel: CHANNEL.into(), channel_id: channel.id }),
-        participant_id: id.into(),
-    });
-    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(actor).execute(&pool).await.unwrap();
-    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant'").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'read')")
-        .execute(&pool).await.unwrap();
-    if rbac::init_rbac(&pool).await.is_err() { rbac::reload(&pool).await.unwrap(); }
-    digital_postman::IPOSTAR_TRANSPORT.scope(|_, _| panic!("Unexpected provider request"), async {
-        let error = server.lookup_participant(lookup("2020123456")).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db.clone(), indexer_tx };
+    digital_postman::IPOSTAR_TRANSPORT.scope(|path, _| panic!("Unexpected provider request {path}"), async {
+        let listed = server.list_channels(user_request(actor, api::ListChannelsRequest {
+            profile_name: PROFILE.into(), include_history: false,
+        })).await.unwrap().into_inner();
+        let current = listed.channels.into_iter().find_map(|row| row.account.filter(|a| a.id == channel.id)).unwrap();
+        assert!(current.may_read_account && !current.may_lookup_participant);
+
+        assert_disabled(server.check_document(user_request(actor, api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id,
+        })).await.unwrap_err());
+        assert_disabled(server.send_document(user_request(actor, api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id,
+            xml_sha256: sha256_hex(super::EXPECTED.as_bytes()), ..Default::default()
+        })).await.unwrap_err());
+        assert_disabled(server.lookup_participant(user_request(actor, api::LookupParticipantRequest {
+            account: Some(account.clone()), participant_id: "0245:2020654321".into(),
+        })).await.unwrap_err());
+        for source in [Source::Xml(super::EXPECTED.into()), Source::IssuedRecord(record_id)] {
+            assert_disabled(server.add_sandbox_invoice(user_request(actor, api::AddSandboxInvoiceRequest {
+                account: Some(account.clone()), source: Some(source),
+            })).await.unwrap_err());
+        }
     }).await;
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', 'update')")
-        .execute(&pool).await.unwrap();
-    rbac::reload(&pool).await.unwrap();
-    let result = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
-        server.lookup_participant(lookup("2020123456"))).await.unwrap();
-    assert_eq!(result.into_inner().registered, Some(false));
-    let invalid = digital_postman::IPOSTAR_TRANSPORT.scope(directory,
-        server.lookup_participant(lookup("2020x"))).await.unwrap_err();
-    assert_eq!(invalid.message(), crate::i18n::text("server-postman-lookup-id"));
-    let incomplete = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
-        if path.contains("/participants/") {
-            return (reqwest::StatusCode::OK, "{}".into());
-        }
-        directory(path, body)
-    }, server.lookup_participant(lookup("2020123456"))).await.unwrap_err();
-    assert_eq!(incomplete.message(), crate::i18n::text("server-postman-invalid-response"));
-    // Nobody answering must never read as "not registered".
-    let outage = digital_postman::IPOSTAR_TRANSPORT.scope(|path, body| {
-        if path.contains("/participants/") {
-            return (reqwest::StatusCode::SERVICE_UNAVAILABLE, "{}".into());
-        }
-        directory(path, body)
-    }, server.lookup_participant(lookup("2020123456"))).await.unwrap().into_inner();
-    assert_eq!((outage.registered, outage.receives_invoices), (None, None));
+    assert!(service::list_deliveries(&db, PROFILE, CHANNEL, record_id).await.unwrap().is_empty());
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(row_lifecycle::preview_for_check(&mut tx, PROFILE, "einvoices", record_id).await.unwrap(), FreezeState::Open);
+}
+
+fn assert_disabled(error: tonic::Status) {
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-unsupported");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn interrupted_delivery_stays_locked_without_background_or_rpc_replay(pool: sqlx::PgPool) {
+    use api::einvoicing_server::Einvoicing;
+
+    let (db, actor) = profile(&pool).await;
+    grant_invoice_access(&pool, actor).await;
+    let sender = "0245:1234567890";
+    configure(&db, sender, "ipk_mock_only").await;
+    let doc = invoice(&db, sender, sender, "INTERRUPTED", today(), Case::Single, invoices::Validator::Fixture).await;
+    let reservation = service::reserve_for_test(&db, PROFILE, CHANNEL, doc.id, false).await;
+    let (id, key) = (reservation.id, reservation.key);
+    drop(reservation);
+
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let server = crate::modules::einvoicing::grpc::EinvoicingService { db_pool: db.clone(), indexer_tx };
+    digital_postman::IPOSTAR_TRANSPORT.scope(|path, _| panic!("Unexpected provider request {path}"), async {
+        let mut schedule = Default::default();
+        postman::poll(&db, &mut schedule, true).await.unwrap();
+        assert_disabled(server.send_document(user_request(actor, api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
+            xml_sha256: doc.check.xml_sha256.clone(), ..Default::default()
+        })).await.unwrap_err());
+        postman::poll(&db, &mut schedule, true).await.unwrap();
+    }).await;
+    let history = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    let original = &history[0];
+    assert_eq!((original.id, original.status()), (id, api::DeliveryStatus::Failed));
+    assert_eq!(original.submission_key, key.to_string());
+    assert!(original.can_reconcile && !original.retried);
+    let rev = super::values(&db, PROFILE, "einvoices", doc.id, &["row_revision"]).await[0].parse().unwrap();
+    let error = crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", doc.id, rev, Some(actor), "").await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-waiting");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_template(pool: sqlx::PgPool) {
+    use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
+    use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState};
+    use common::proto::kompress::{document_data::TextTemplateAttachment, table_definition::ApplyInvoiceTemplateTableRequest};
+
+    let (db, writer) = setup(&pool, &["documents_text"]).await;
+    import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
+    grant_invoice_access(&pool, writer.actor).await;
+    let sender = "0245:1234567890";
+    configure(&db, sender, "ipk_mock_only").await;
+    let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let doc = invoice(&db, sender, sender, "LEGACY", today(), Case::Single, invoices::Validator::Fixture).await;
+    let name = "Legacy invoice";
+    let version = documents::register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: name.into(), input_table_name: "einvoices".into(), format: DocumentFormat::PlainText,
+        source_code: "Invoice {{ einvoices.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    crate::table_definition::apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: super::PROFILE.into(), template_name: name.into(), template_version_id: version.id,
+        existing_tables: Some(TextTemplateAttachment { root_table: "einvoices".into(), lists: vec![] }),
+        ..Default::default()
+    }).await.unwrap();
+
+    // An earlier server saved the template at reservation. Acceptance arrived later.
+    let id = service::reserve_for_test(&db, PROFILE, CHANNEL, doc.id, false).await.id;
+    let choice = serde_json::json!({"profile": super::PROFILE, "template": name, "actor": writer.actor});
+    sqlx::query("UPDATE einvoicing_deliveries SET route = route || jsonb_build_object('printed', $2::jsonb) WHERE id = $1")
+        .bind(id).bind(choice).execute(&pool).await.unwrap();
+    storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+        id, status: storage::DeliveryStatus::Submitted, http_status: 202, response: "QUEUED",
+        provider_document_id: "27", submission: None, billing: None,
+    }).await.unwrap();
+    let status = postman::apply_test_transfer(&db, PROFILE, schema, &channel, id,
+        digital_postman::TransferStatus::Sent, false, None, true).await;
+    assert_eq!(status, Some(storage::DeliveryStatus::Accepted));
+    storage::retry_pending(&db, PROFILE).await;
+    let saved = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap().remove(0);
+    let tracking = saved.tracking.unwrap();
+    assert_eq!(tracking.transfer(), api::TransferStatus::Sent);
+    assert!(tracking.has_evidence && tracking.has_receipt);
+    let entry = crate::modules::legal_archive::service::get_entry(&db, PROFILE, saved.archive_id.unwrap()).await.unwrap();
+    assert_eq!(entry.media_type, "application/xml");
+    assert_eq!(entry.content, doc.check.xml.as_bytes());
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(row_lifecycle::preview_for_check(&mut tx, PROFILE, "einvoices", doc.id).await.unwrap(), FreezeState::Sealed);
+    assert!(documents::attached::issued_with(&mut tx, channel.table_id, &[doc.id]).await.unwrap().is_empty());
+    assert!(!crate::modules::einvoicing::issuance::exists(&mut tx, schema, channel.table_id, doc.id).await.unwrap());
 }
 
 #[sqlx::test(migrations = false)]

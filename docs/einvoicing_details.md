@@ -1,6 +1,6 @@
 # Outgoing eFaktúra details
 
-Start with the [sandbox invoice](einvoicing_providers.md#send-an-invoice-for-two-chairs-to-your-own-sandbox-inbox)
+Start with the [sample invoice](einvoicing_providers.md#preview-an-invoice-for-two-chairs)
 in a profile with the [SK eFaktúra preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json).
 The tables below belong to that preset. Enabling the module alone does not
 populate them from your sales orders.
@@ -86,19 +86,18 @@ to `einvoice_references` with **Purpose** set to `advance`.
 
 ## Attach a PDF or another supporting document
 
-Under **To send**, choose the invoice and use **Attach file** before **Check**.
+Under **Outgoing invoices**, choose the draft and use **Attach file** before review.
 The picker takes a PDF, PNG, JPEG, CSV, XLSX or ODS file and an optional
 description. Give each file a distinct name. Repeat for additional files.
-Encoding a file in XML increases its size by about a third. The digital
-postman applies its own size and line limits when validating the invoice
-during **Send**.
+Encoding a file in XML increases its size by about a third. Review the complete
+XML again after adding attachments.
 
 The attachment rows are in `einvoice_attachments`.
 Each has a parent link and **Document ID**. The picker supplies **File name**,
 **MIME type**, base64 **Content** and the **Description**. For an
 external reference use **URI** instead of file fields. A reference can
 also consist of the document ID alone. Leave **Document type code** empty
-for ordinary supporting files. Review the XML before sending. Embedded
+for ordinary supporting files. Review the XML before issuing. Embedded
 documents travel with the invoice and become part of the archived XML.
 
 ## Correct nonfinancial details
@@ -107,4 +106,4 @@ A 384 has its own header and children in the same tables as the accepted
 invoice. Use a new number and issue date and link the accepted original in
 `einvoice_references`. Preserve its earlier references, including advances.
 Edit a name, street or description directly on the draft. Edit accounts and
-attachments on their own rows. Review the full draft before sending.
+attachments on their own rows. Review the full draft before issuing.

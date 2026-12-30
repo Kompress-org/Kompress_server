@@ -101,28 +101,19 @@ pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn check(
-    f: &Fixture,
-    invoice: i64,
-) -> common::proto::kompress::einvoicing::CheckDocumentResponse {
-    use common::proto::kompress::einvoicing::{
-        CheckDocumentRequest, einvoicing_server::Einvoicing,
-    };
-    crate::modules::einvoicing::grpc::EinvoicingService {
-        db_pool: f.api.db.clone(),
-        indexer_tx: f.api.indexer.clone(),
-    }
-    .check_document(request(
-        f.actor,
-        CheckDocumentRequest {
+async fn check(f: &Fixture, invoice: i64) {
+    einvoicing::check_document_for_test(
+        &f.api.db,
+        &common::proto::kompress::einvoicing::CheckDocumentRequest {
             profile_name: "global".into(),
             channel: POSTMAN.into(),
             record_id: invoice,
         },
-    ))
+        Some(f.actor),
+        jiff::Zoned::now().date(),
+    )
     .await
-    .unwrap()
-    .into_inner()
+    .unwrap();
 }
 
 #[sqlx::test(migrations = false)]
