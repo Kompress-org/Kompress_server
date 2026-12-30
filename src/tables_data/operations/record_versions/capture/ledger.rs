@@ -5,7 +5,8 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
-    EXCLUDED_TABLE_IDS, MAX_MEMBERS, Table, Traversal, oversized, row_history::Field, wire,
+    EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Table, Traversal, oversized, row_history::Field,
+    wire,
 };
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use crate::column_types::{money::money_from_decimal, stored_decimal::StoredDecimal};
@@ -96,6 +97,7 @@ impl Table {
         traversal: &mut Traversal,
         index: u32,
         row: i64,
+        membership: Membership,
     ) -> Result<Vec<wire::DuplicateMovement>, Status> {
         // Keep individual effects even when multiple postings share a
         // destination. The traversal separately deduplicates their edges.
@@ -124,7 +126,7 @@ impl Table {
              JOIN active_table_definitions dst ON dst.id = p.target_table_definition_id
              JOIN table_definition_columns c ON c.table_definition_id = dst.id AND c.physical_name = p.target_physical_column
              WHERE ((p.source_table_definition_id = $1 AND p.source_row_id = $2)
-                 OR (p.target_table_definition_id = $1 AND p.target_row_id = $2))
+                 OR ($5 AND p.target_table_definition_id = $1 AND p.target_row_id = $2))
                AND (src.schema_id = $3 OR src.is_global)
                AND (dst.schema_id = $3 OR dst.is_global)
              ORDER BY src.id, p.source_row_id, dst.id, p.target_row_id, c.id, p.script_id, p.posting_column_id, p.effect_index
@@ -134,6 +136,7 @@ impl Table {
         .bind(row)
         .bind(scope)
         .bind(MAX_MEMBERS as i64 + 1)
+        .bind(membership == Membership::Main)
         .fetch_all(conn)
         .await
         .map_err(database)?;
@@ -170,6 +173,7 @@ impl Movements {
         table: &Table,
         member: &mut wire::VersionMember,
         heads: BTreeMap<String, Option<i64>>,
+        membership: Membership,
     ) -> Result<(), Status> {
         // Bound memory even for a single record with a very long stream.
         const MAX_MOVEMENTS: usize = 100_000;
@@ -194,12 +198,14 @@ impl Movements {
                  FROM quantity_ledger entry
                  JOIN schemas profile ON profile.id = entry.schema_id
                  WHERE entry.schema_id = $1 AND entry.name = $2 AND entry.id <= $3
+                   AND ($5 OR entry.id = $3)
                  ORDER BY entry.id LIMIT $4",
             )
             .bind(table.target.schema_id)
             .bind(stream)
             .bind(head)
             .bind((MAX_MOVEMENTS + 1 - self.count) as i64)
+            .bind(membership != Membership::Reference)
             .fetch_all(&mut *conn)
             .await
             .map_err(database)?;
@@ -209,10 +215,17 @@ impl Movements {
             }
             let mut last = None;
             for row in rows {
-                let item = movement(
+                let mut item = movement(
                     column.display_name.clone(),
                     ledger::column_entry_from_row(row)?,
                 );
+                // A reference carries the balance and its exact position.
+                // The change at that position can belong to another order.
+                if membership == Membership::Reference {
+                    item.added = None;
+                    item.subtracted = None;
+                    item.corrects = None;
+                }
                 last = item.entry_id;
                 member.movements.push(item);
             }

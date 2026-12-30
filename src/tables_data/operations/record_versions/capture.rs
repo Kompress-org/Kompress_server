@@ -8,7 +8,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use common::proto::kompress::tables_data as wire;
@@ -41,8 +41,18 @@ struct Row {
     id: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Membership {
+    Main,
+    Direct,
+    Reference,
+}
+
 #[derive(Default)]
 struct Traversal {
+    connections_enabled: bool,
+    main: HashSet<Row>,
+    direct: HashSet<Row>,
     // Within a single row generation different callers may have accepted
     // different prices or balances. Even their nested positions may differ.
     indices: HashMap<(Row, Option<[u8; 32]>), u32>,
@@ -52,6 +62,16 @@ struct Traversal {
 }
 
 impl Traversal {
+    fn membership(&self, row: Row) -> Membership {
+        if self.main.contains(&row) {
+            Membership::Main
+        } else if self.direct.contains(&row) {
+            Membership::Direct
+        } else {
+            Membership::Reference
+        }
+    }
+
     fn visit(&mut self, row: Row, position: Option<LinkPosition>) -> Result<u32, Status> {
         let fingerprint = position
             .as_ref()
@@ -133,7 +153,19 @@ pub(super) async fn graph(
         .map_err(database)?
         .to_jiff();
     let mut size = 0;
-    traversal.live(target.table_definition_id, row)?;
+    // Resolve ownership and actual production before materializing any
+    // values. A row first encountered as a reference may also be a main
+    // record. The result cannot depend on column order or discovery order.
+    traversal
+        .discover(
+            tx,
+            scope,
+            Row {
+                table: target.table_definition_id,
+                id: row,
+            },
+        )
+        .await?;
     // FIFO order gives a stable index immediately, including for a back edge
     // to an ancestor whose capture has not yet finished.
     while let Some((key, pin)) = traversal.pending.pop_front() {
@@ -160,7 +192,13 @@ pub(super) async fn graph(
             member.label = pin.label.unwrap_or_default();
             table.copied_fields(&mut member, &pin.cells)?;
             ledger
-                .append(tx, &table, &mut member, pin.ledger_entry_ids)
+                .append(
+                    tx,
+                    &table,
+                    &mut member,
+                    pin.ledger_entry_ids,
+                    Membership::Reference,
+                )
                 .await?;
             // A saved copy already carries the effective links of its own
             // capture. Never fill gaps from a newer generation of the row.
@@ -205,17 +243,24 @@ pub(super) async fn graph(
                 .map(|entry| entry.warning)
                 .collect();
             let heads = table.heads(tx, key.id, &live.fields).await?;
-            ledger.append(tx, &table, &mut member, heads).await?;
+            let membership = traversal.membership(key);
+            ledger
+                .append(tx, &table, &mut member, heads, membership)
+                .await?;
             let inputs = table
                 .outgoing(tx, &mut traversal, index, key.id, &live.fields, &modules)
                 .await?;
-            table.incoming(tx, &mut traversal, index, &member).await?;
-            modules.follow(tx, &mut traversal, key).await?;
-            member.postings = table
-                .postings(tx, scope, &mut traversal, index, key.id)
-                .await?;
+            if traversal.connections_enabled && membership != Membership::Main {
+                traversal.shared_references(tx, scope, key, index).await?;
+            }
+            modules.follow(tx, &mut traversal, key, membership).await?;
+            if membership != Membership::Reference {
+                member.postings = table
+                    .postings(tx, scope, &mut traversal, index, key.id, membership)
+                    .await?;
+            }
             member.calculations = table
-                .calculations(tx, &mut traversal, index, key.id, &inputs)
+                .calculations(tx, &mut traversal, index, key.id, &inputs, membership)
                 .await?;
         }
         size += member.encoded_len();

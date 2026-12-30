@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Table, Traversal, wire};
+use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Table, Traversal, wire};
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
     column_mapping::TableColumnMapping,
@@ -22,7 +22,11 @@ use crate::table_script::{
 enum Input {
     Local,
     Linked(i64),
-    Related { table: i64, query: String },
+    Related {
+        table: i64,
+        query: String,
+        reverse_from: Vec<i64>,
+    },
 }
 
 pub(super) struct Calculation {
@@ -82,6 +86,7 @@ impl Calculation {
                     ScriptDependencyContext::LedgerEffect { .. } => {}
                     ScriptDependencyContext::RelatedAggregate { path, .. } => {
                         let mut sources = HashMap::new();
+                        let mut table_ids = HashMap::new();
                         let mut excluded = false;
                         for table_name in std::iter::once(&table.table_name)
                             .chain(path.iter().map(|hop| &hop.to_table))
@@ -101,6 +106,7 @@ impl Calculation {
                             }
                             let source =
                                 table_source::load(&mut **tx, resolved.table_definition_id).await?;
+                            table_ids.insert(table_name.clone(), resolved.table_definition_id);
                             sources.insert(table_name.clone(), source.read_sql());
                         }
                         if excluded {
@@ -108,7 +114,7 @@ impl Calculation {
                         }
                         // Request ids from Steel's own DISTINCT join, including
                         // rows with null amounts that can make a sum incomplete.
-                        let sql = crate::steel::snapshot::reachable_rows_sql(
+                        let mut sql = crate::steel::snapshot::reachable_rows_sql(
                             &table.schema_name,
                             &table.table_name,
                             &name,
@@ -117,9 +123,24 @@ impl Calculation {
                             None,
                             &sources,
                         )?;
+                        // A formula can cross a reference and then walk
+                        // backwards to other customers' orders. Restrict
+                        // every reverse hop to members of this main group.
+                        let mut reverse_from = Vec::new();
+                        for (index, hop) in path.iter().enumerate() {
+                            if hop.fk_source_table != hop.from_table {
+                                let id = table_ids
+                                    .get(&hop.from_table)
+                                    .ok_or_else(|| data_loss("Unknown aggregate origin"))?;
+                                reverse_from.push(*id);
+                                let arg = reverse_from.len() + 2;
+                                sql.push_str(&format!(" AND t{index}.id = ANY(${arg}::bigint[])"));
+                            }
+                        }
                         inputs.push(Input::Related {
                             table: target,
                             query: format!("{sql} ORDER BY 1 LIMIT $2"),
+                            reverse_from,
                         });
                     }
                 }
@@ -142,6 +163,7 @@ impl Table {
         index: u32,
         row: i64,
         links: &HashMap<i64, u32>,
+        membership: Membership,
     ) -> Result<Vec<wire::VersionCalculation>, Status> {
         let mut results = Vec::new();
         for script in &self.scripts {
@@ -156,13 +178,28 @@ impl Table {
                             contributors.insert(member);
                         }
                     }
-                    Input::Related { table, query } => {
-                        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
-                            .bind(row)
-                            .bind(MAX_MEMBERS as i64 + 1)
-                            .fetch_all(&mut *conn)
-                            .await
-                            .map_err(database)?;
+                    Input::Related {
+                        table,
+                        query,
+                        reverse_from,
+                    } => {
+                        if membership != Membership::Main {
+                            continue;
+                        }
+                        let mut statement =
+                            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
+                                .bind(row)
+                                .bind(MAX_MEMBERS as i64 + 1);
+                        for origin in reverse_from {
+                            let permitted = traversal
+                                .main
+                                .iter()
+                                .filter(|item| item.table == *origin)
+                                .map(|item| item.id)
+                                .collect::<Vec<_>>();
+                            statement = statement.bind(permitted);
+                        }
+                        let ids = statement.fetch_all(&mut *conn).await.map_err(database)?;
                         for id in ids {
                             contributors.insert(traversal.live(*table, id)?);
                         }

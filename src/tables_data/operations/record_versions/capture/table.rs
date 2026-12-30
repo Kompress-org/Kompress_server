@@ -4,9 +4,7 @@ use common::money::MoneyRounding;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{
-    EXCLUDED_TABLE_IDS, calculations::Calculation, relations::Incoming, row_history, wire,
-};
+use super::{EXCLUDED_TABLE_IDS, calculations::Calculation, row_history, wire};
 use crate::auth::rbac;
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
@@ -30,7 +28,6 @@ pub(super) struct Table {
     aliases: OutputAliases,
     pub balances: BTreeSet<String>,
     pub outgoing: Vec<Edge>,
-    pub incoming: Vec<Incoming>,
     pub scripts: Vec<Calculation>,
 }
 
@@ -89,7 +86,6 @@ impl Table {
         let aliases = option_aliases::load_output_aliases(&mut **tx, id).await?;
         let balances = row_versioning::ledger_column_names(tx, id, &columns).await?;
         let outgoing = link_positions::edges(tx, id).await?;
-        let incoming = Incoming::load(tx, scope, id).await?;
         let scripts = Calculation::load(tx, &target, &columns, &visibility).await?;
         Ok(Self {
             target,
@@ -99,7 +95,6 @@ impl Table {
             aliases,
             balances,
             outgoing,
-            incoming,
             scripts,
         })
     }

@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{PgConnection, types::Json};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Table, Traversal, row_history::Field, wire};
+use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Row, Table, Traversal, row_history::Field};
 use crate::catalog::shared::{
     link_paths::field_position_key,
     table_source::{self, quote},
@@ -12,7 +12,8 @@ use crate::catalog::shared::{
 use crate::error::{data_loss, database};
 use crate::tables_data::operations::link_positions::{self, Positions};
 
-pub(super) struct Incoming {
+struct Incoming {
+    owner: bool,
     table: i64,
     column: String,
     query: String,
@@ -22,8 +23,9 @@ impl Incoming {
     pub async fn load(conn: &mut PgConnection, scope: i64, id: i64) -> Result<Vec<Self>, Status> {
         // A shared global product can have dependents in several profiles.
         // Discover only the edges belonging to the initiating profile.
-        let links = sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT l.source_table_id, c.physical_name, c.display_name
+        let links = sqlx::query_as::<_, (i64, String, String, bool)>(
+            "SELECT l.source_table_id, c.physical_name, c.display_name,
+                    (d.lifecycle_policy ->> 'owner_link_column') IS NOT DISTINCT FROM c.physical_name
              FROM table_definition_links l
              JOIN active_table_definitions d ON d.id = l.source_table_id
              JOIN table_definition_columns c ON c.id = l.column_id
@@ -36,7 +38,7 @@ impl Incoming {
         .await
         .map_err(database)?;
         let mut incoming = Vec::new();
-        for (table, physical, column) in links {
+        for (table, physical, column, owner) in links {
             if EXCLUDED_TABLE_IDS.contains(&table) {
                 continue;
             }
@@ -47,6 +49,7 @@ impl Incoming {
                 quote(&physical)
             );
             incoming.push(Self {
+                owner,
                 table,
                 column,
                 query,
@@ -56,34 +59,113 @@ impl Incoming {
     }
 }
 
-impl Table {
-    pub async fn incoming(
-        &self,
+impl Traversal {
+    /// The main records are exactly the root, owned descendants and records
+    /// actually made from one another. Only they expand backwards. Keep the
+    /// other direct pointing rows without making them new roots.
+    pub(super) async fn discover(
+        &mut self,
         conn: &mut PgConnection,
-        traversal: &mut Traversal,
-        index: u32,
-        member: &wire::VersionMember,
+        scope: i64,
+        root: Row,
     ) -> Result<(), Status> {
-        for link in &self.incoming {
-            let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(link.query.as_str()))
-                .bind(member.row_id)
-                .bind(MAX_MEMBERS as i64 + 1)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(database)?;
-            for id in ids {
-                let from = traversal.live(link.table, id)?;
-                // A COPIED link is navigated through its accepted position.
-                // Its current source still has the referencing row as a
-                // dependent, even if it is now at a different price.
-                traversal
-                    .incoming
-                    .insert((index, from, link.column.clone(), false));
+        if EXCLUDED_TABLE_IDS.contains(&root.table) {
+            return Err(super::row_history::missing());
+        }
+        self.connections_enabled = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM profile_modules m JOIN schemas s ON s.name = m.scope_name
+             WHERE s.id = $1 AND m.module_id = $2)",
+        )
+        .bind(scope)
+        .bind(crate::modules::connect_tables::ID)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(database)?;
+        let mut incoming = HashMap::new();
+        let mut main = VecDeque::from([root]);
+        self.main.insert(root);
+        while let Some(row) = main.pop_front() {
+            let index = self.live(row.table, row.id)?;
+            if let std::collections::hash_map::Entry::Vacant(slot) = incoming.entry(row.table) {
+                slot.insert(Incoming::load(conn, scope, row.table).await?);
+            }
+            for link in &incoming[&row.table] {
+                let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(link.query.as_str()))
+                    .bind(row.id)
+                    .bind(MAX_MEMBERS as i64 + 1)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(database)?;
+                for id in ids {
+                    let child = Row {
+                        table: link.table,
+                        id,
+                    };
+                    let from = self.live(child.table, child.id)?;
+                    self.incoming
+                        .insert((index, from, link.column.clone(), false));
+                    if link.owner {
+                        if self.main.insert(child) {
+                            main.push_back(child);
+                        }
+                    } else {
+                        self.direct.insert(child);
+                    }
+                }
+            }
+            if !self.connections_enabled {
+                continue;
+            }
+            for link in
+                crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, true)
+                    .await?
+            {
+                if EXCLUDED_TABLE_IDS.contains(&link.table) || (!link.main && link.incoming) {
+                    continue;
+                }
+                let other = Row {
+                    table: link.table,
+                    id: link.row,
+                };
+                let target = self.live(link.table, link.row)?;
+                if link.main && self.main.insert(other) {
+                    main.push_back(other);
+                }
+                let (from, to) = if link.incoming {
+                    (target, index)
+                } else {
+                    (index, target)
+                };
+                self.connect(from, to, &link.label, false);
             }
         }
         Ok(())
     }
 
+    /// Shared matches belong to the outgoing side only. A shared customer's
+    /// other orders are never discovered through this path.
+    pub(super) async fn shared_references(
+        &mut self,
+        conn: &mut PgConnection,
+        scope: i64,
+        row: Row,
+        index: u32,
+    ) -> Result<(), Status> {
+        for link in
+            crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, false)
+                .await?
+        {
+            if link.incoming || link.main || EXCLUDED_TABLE_IDS.contains(&link.table) {
+                continue;
+            }
+            let target = self.live(link.table, link.row)?;
+            self.connect(index, target, &link.label, false);
+        }
+        Ok(())
+    }
+}
+
+impl Table {
     pub async fn outgoing(
         &self,
         conn: &mut PgConnection,
@@ -164,20 +246,9 @@ impl Table {
                 }
             };
             let effective = if let Some(saved) = frozen {
-                // Capture the source's other relationships as well. A deleted
-                // source cannot invalidate the self-contained accepted value.
-                let source = table_source::load(&mut *conn, edge.target).await?;
-                let present = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {} src WHERE src.id = $1 AND NOT src.deleted)",
-                    source.read_sql()
-                )))
-                .bind(id)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(database)?;
-                if present {
-                    traversal.live(edge.target, id)?;
-                }
+                // A frozen reference already owns its values and outgoing
+                // links. Following the source again would introduce data
+                // the user never accepted, including replacement links.
                 saved
             } else {
                 traversal.live(edge.target, id)?

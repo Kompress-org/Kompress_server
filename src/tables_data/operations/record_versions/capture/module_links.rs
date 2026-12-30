@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlx::{PgConnection, types::Json};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Row, Traversal, oversized};
+use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Row, Traversal, oversized};
 use crate::catalog::shared::{
     schema_qualifier::qualified_table_name,
     table_source::{self, quote},
@@ -170,7 +170,7 @@ impl ModuleLinks {
                         {destination} AS target_table, src.{key} AS target_row, {}::int AS rule
                  FROM {} src
                  WHERE src.schema_id = $1 AND src.{key} IS NOT NULL{extra}
-                   AND (({source}::bigint = $2 AND src.id = $3) OR ({destination} = $2 AND src.{key} = $3))",
+                   AND (({source}::bigint = $2 AND src.id = $3) OR ($5 AND {destination} = $2 AND src.{key} = $3))",
                 rules.len(), relation,
             );
             rules.push(Rule {
@@ -201,11 +201,16 @@ impl ModuleLinks {
         conn: &mut PgConnection,
         traversal: &mut Traversal,
         row: Row,
+        membership: Membership,
     ) -> Result<(), Status> {
+        let reverse = membership == Membership::Main;
         let branches = self
             .rules
             .iter()
-            .filter(|rule| rule.source == row.table || rule.target.is_none_or(|id| id == row.table))
+            .filter(|rule| {
+                rule.source == row.table
+                    || (reverse && rule.target.is_none_or(|id| id == row.table))
+            })
             .map(|rule| rule.query.as_str())
             .collect::<Vec<_>>();
         if branches.is_empty() {
@@ -223,6 +228,7 @@ impl ModuleLinks {
             .bind(row.table)
             .bind(row.id)
             .bind(MAX_MEMBERS as i64 + 1)
+            .bind(reverse)
             .fetch_all(&mut *conn)
             .await
             .map_err(database)?;
