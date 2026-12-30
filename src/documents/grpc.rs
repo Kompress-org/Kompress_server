@@ -223,6 +223,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 .chain(attachment.iter().flat_map(|saved| &saved.lost_lists))
                 .cloned().collect();
             version.existing_tables = attachment.map(|saved| saved.tables);
+            if version.existing_tables.is_none() && version.lost_fields.is_empty() {
+                version.generated_tables = super::table_definition::generated_tables(&self.db_pool, schema_id, version.id).await?;
+            }
             version.issue_closure = super::issue::read(
                 &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.template_id,
             ).await?;
@@ -323,11 +326,63 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<RenderDocumentPreviewRequest>,
     ) -> Result<Response<DocumentPdf>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        templates::require_available(
-            &mut *self.db_pool.acquire().await.map_err(crate::error::database)?,
-        ).await.map_err(repo::status)?;
-        Ok(Response::new(super::rendering::preview(request.into_inner()).await?))
+        use render_document_preview_request::Source;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut input = request.into_inner();
+        match input.source.take() {
+            Some(Source::Revision(revision)) => {
+                if !input.data_json.is_empty() || !input.profile_name.is_empty() {
+                    return Err(Status::invalid_argument("A stored revision supplies its own profile and input"));
+                }
+                let profile = &revision.profile_name;
+                let id = revision.document_id;
+                let version = revision.expected_version_number;
+                let snapshot = self.require_document(&role, profile, id, version).await?;
+                if snapshot.state == repo::DocumentState::Finalized {
+                    let output = repo::get_document_output(&self.db_pool, profile, id, version).await.map_err(repo::status)?;
+                    if output.format() != DocumentFormat::PlainText {
+                        return Err(Status::failed_precondition("Use the stored PDF for an issued Typst document"));
+                    }
+                    if input.pdf_layout.is_none() && let Some(pdf) = output.printable_pdf {
+                        return Ok(Response::new(pdf));
+                    }
+                    let text = String::from_utf8(output.content)
+                        .map_err(|_| crate::error::data_loss("Invalid text in issued document"))?;
+                    input.source = Some(Source::Text(text));
+                } else {
+                    let template = templates::get_document_template_version(&self.db_pool, profile, snapshot.template_version_id)
+                        .await.map_err(repo::status)?
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
+                    input.source = Some(match template.format {
+                        super::DocumentFormat::PlainText => {
+                            input.pdf_layout = input.pdf_layout.or_else(|| template.pdf_layout.map(Into::into));
+                            Source::Text(crate::modules::documents::template::render(&template.source_code, &snapshot.data)?)
+                        }
+                        super::DocumentFormat::Typst => {
+                            input.data_json = snapshot.data.to_string();
+                            Source::TemplateSource(template.source_code)
+                        }
+                    });
+                }
+            }
+            Some(source) => {
+                let profile = &input.profile_name;
+                let admin = rbac::may_manage_area(&role, rbac::area::TABLE)?;
+                if !admin {
+                    templates::require_template_grant(&role, profile)?;
+                }
+                let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
+                if admin && profile == crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME {
+                    templates::require_available(&mut tx).await.map_err(repo::status)?;
+                } else {
+                    repo::profile_context(&mut tx, profile).await.map_err(repo::status)?;
+                }
+                tx.commit().await.map_err(crate::error::database)?;
+                input.source = Some(source);
+            }
+            None => return Err(Status::invalid_argument("Missing document preview source")),
+        }
+        Ok(Response::new(super::rendering::preview(input).await?))
     }
 
     async fn get_document_output(
@@ -684,6 +739,7 @@ pub(crate) fn template_version_to_proto(
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
         existing_tables: None,
+        generated_tables: None,
         lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,

@@ -284,7 +284,7 @@ fn registration_error(error: sqlx::Error) -> Status {
     }
 }
 
-fn require_template_grant(role: &str, profile: &str) -> Result<(), Status> {
+pub(super) fn require_template_grant(role: &str, profile: &str) -> Result<(), Status> {
     if !rbac::enforce(role, &rbac::templates_object(profile), rbac::action::CREATE_DELETE)
         .map_err(crate::error::internal)?
     {
