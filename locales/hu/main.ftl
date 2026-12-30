@@ -3323,6 +3323,7 @@ server-postman-not-sent-wait = Nincs elküldve. Ellenőrizze a szolgáltató vá
 server-postman-uncertain = A kézbesítés bizonytalan. Ellenőrizze az eredményt az iPoštárnál, és rögzítse a kézbesítési előzményekben.
 server-postman-uncertain-wait = A kézbesítés bizonytalan. Ellenőrizze az eredményt az iPoštárnál, és rögzítse a kézbesítési előzményekben. A szolgáltató { $seconds } másodperc szünetet kért.
 server-postman-repeated = Az eredmény nem volt biztos, ezért ugyanaz a küldés megismétlődött.
+server-invoice-version-missing = A szolgáltató elfogadta a számlát, de a rekord egyik verzióját nem sikerült menteni.
 server-postman-number-used = Nincs elküldve. Az iPoštár már kapott egy másik számlát ezzel a számmal. Adjon új számot ennek a számlának.
 server-postman-number-check = Az iPoštárnál már van ilyen számú számla, de nem sikerült összehasonlítani az Önével. Megerősítés előtt ellenőrizze az eredményt az iPoštárnál.
 server-postman-why-unreadable = Az iPoštár nem tudta beolvasni a számlát. Ellenőrizze újra.

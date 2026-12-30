@@ -166,7 +166,13 @@ pub(crate) enum RecordEvent<'a> {
         actor: Option<Uuid>,
         indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     },
-    Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp, by: SealedBy },
+    Sealed {
+        pool: &'a sqlx::PgPool,
+        at: jiff::Timestamp,
+        by: SealedBy,
+        /// The connection that posts the seal supplies the workspace for version rules.
+        workspace: &'a mut Option<String>,
+    },
 }
 
 /// The two ways in which a record is closed for good.

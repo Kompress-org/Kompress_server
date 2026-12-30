@@ -9,8 +9,9 @@ use tonic::Status;
 
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::db::DatabaseContext;
-use crate::tables_data::operations::{row_batch::TransactionScope, row_lifecycle};
+use crate::tables_data::operations::{live_results, record_versions, row_batch::TransactionScope, row_lifecycle};
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
+use crate::tables_data::write_transaction::OnFailure;
 use super::format::Format;
 use super::protocol::Protocol;
 use super::submission::Submission;
@@ -1059,6 +1060,7 @@ pub(super) async fn settle_submission(
             }
             return Err(crate::error::internal("missing invoice submission lock"));
         };
+        let mut workspace = None;
         if status == DeliveryStatus::Accepted && !sandbox {
             let at = if lock.lock_level == RowLockLevel::Sealed {
                 lock.locked_at
@@ -1069,24 +1071,21 @@ pub(super) async fn settle_submission(
                 row_lifecycle::record_seal(&mut tx, &source, table, record).await?;
                 seal.locked_at
             };
-            let mut savepoint = sqlx::Acquire::begin(&mut tx).await.map_err(crate::error::database)?;
-            let event = crate::capabilities::contracts::RecordEvent::Sealed {
-                pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery,
-            };
-            let posted = crate::capabilities::registry()
-                .record_event(&mut TransactionScope::Borrowed(&mut savepoint), table, record, event).await;
-            let pending = match posted {
-                Ok(()) => {
-                    savepoint.commit().await.map_err(crate::error::database)?;
-                    false
-                }
-                Err(error) if crate::tables_data::retry::is_retryable_transaction_failure(&error) => return Err(error),
-                Err(error) => {
-                    tracing::error!(id, ?error, "Could not post the sealed document to its source");
-                    savepoint.rollback().await.map_err(crate::error::database)?;
-                    true
-                }
-            };
+            let mut errors = Vec::new();
+            workspace = OnFailure::Report(&mut errors).run(&mut tx, async |tx| {
+                let mut posted = None;
+                let event = crate::capabilities::contracts::RecordEvent::Sealed {
+                    pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery,
+                    workspace: &mut posted,
+                };
+                crate::capabilities::registry()
+                    .record_event(&mut TransactionScope::Borrowed(tx), table, record, event).await?;
+                Ok(posted)
+            }).await?;
+            let pending = !errors.is_empty();
+            if pending {
+                tracing::error!(id, ?errors, "Could not post the sealed document to its source");
+            }
             sqlx::query("UPDATE einvoicing_deliveries SET seal_pending = $2 WHERE id = $1 AND seal_pending <> $2")
                 .bind(id).bind(pending).execute(&mut *tx).await.map_err(crate::error::database)?;
         } else if lock.lock_level == RowLockLevel::Sealed {
@@ -1095,6 +1094,9 @@ pub(super) async fn settle_submission(
             row_locks::release_row_lock(&mut tx, &source, schema, table, record, super::ID, &lock.owner_ref, None).await?;
         }
         notify_delivery(&mut tx, id).await?;
+        if let Some(workspace) = workspace {
+            return commit_seal(tx, None, &workspace, record, Some(id)).await;
+        }
         crate::tables_data::write_transaction::commit(tx, None).await
     }).await {
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
@@ -1104,6 +1106,33 @@ pub(super) async fn settle_submission(
         return super::archive::archive_accepted(db, profile, id, actor).await;
     }
     None
+}
+
+/// The invoice can be shared across years. Only the connection that just
+/// posted its final state can request versions, once all results have settled.
+pub(super) async fn commit_seal(
+    mut tx: Transaction<'_, Postgres>,
+    actor: Option<uuid::Uuid>,
+    workspace: &str,
+    record: i64,
+    delivery: Option<i64>,
+) -> Result<(), Status> {
+    live_results::settle(&mut tx, actor).await?;
+    let mut errors = Vec::new();
+    record_versions::hook::finish_events(&mut tx, actor, workspace, OnFailure::Report(&mut errors)).await?;
+    if !errors.is_empty() && let Some(id) = delivery {
+        OnFailure::Report(&mut errors).run(&mut tx, async |tx| {
+            sqlx::query(
+                "UPDATE einvoicing_deliveries SET route = route || jsonb_build_object('version_missing', TRUE) WHERE id = $1",
+            ).bind(id).execute(&mut **tx).await.map_err(crate::error::database)?;
+            Ok(())
+        }).await?;
+    }
+    tx.commit().await.map_err(crate::error::database)?;
+    if !errors.is_empty() {
+        tracing::error!(workspace, record, ?delivery, ?errors, "Could not save a record version after invoice posting");
+    }
+    Ok(())
 }
 
 pub(super) async fn accepted(
@@ -1168,6 +1197,7 @@ pub(super) async fn delivery_sources(
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
     repeatable: bool,
+    version_missing: bool,
     billing: Option<serde_json::Value>,
     submission: Option<sqlx::types::Json<Submission>>,
     channel_name: String,
@@ -1289,6 +1319,7 @@ pub(super) async fn delivery_page(
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
                 delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
+                delivery.route @> jsonb_build_object('version_missing', TRUE) AS version_missing,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -1339,7 +1370,9 @@ pub(super) async fn delivery_page(
             let submission = row.submission.as_deref();
             Ok(api::Delivery {
                 receiver_not_in_peppol: submission.is_some_and(|submission| submission.receiver_not_in_peppol),
-                submission_advice: if row.retried && status == DeliveryStatus::Failed {
+                submission_advice: if row.version_missing && status == DeliveryStatus::Accepted {
+                    crate::i18n::text("server-invoice-version-missing")
+                } else if row.retried && status == DeliveryStatus::Failed {
                     crate::i18n::text("server-postman-repeated")
                 } else {
                     submission_advice(submission, status, row.repeatable)

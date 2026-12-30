@@ -960,7 +960,7 @@ async fn seal(
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
         RecordEvent::Saved { .. } => unreachable!(),
-        RecordEvent::Sealed { pool, at, by } => {
+        RecordEvent::Sealed { pool, at, by, workspace } => {
             let preferences = preferences(store.db, &mut taken.actor).await?;
             let date = at
                 .in_tz(&preferences.timezone)
@@ -1056,6 +1056,9 @@ async fn seal(
                     transaction.as_mut(), root.table, root.id, super::super::ID,
                     format!("sealed:{connection}:{table}:{row}"), taken.actor,
                 ).await?;
+            }
+            if posting {
+                **workspace = Some(profile);
             }
         }
     }

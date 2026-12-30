@@ -55,6 +55,36 @@ pub(crate) async fn commit_rows(
     tx.commit().await.map_err(crate::error::database)
 }
 
+/// Optional work can fail independently of an invoice seal. A transaction
+/// conflict still invalidates the entire attempt, including earlier steps.
+pub(crate) enum OnFailure<'a> {
+    Abort,
+    Report(&'a mut Vec<Status>),
+}
+
+impl OnFailure<'_> {
+    pub(crate) async fn run<T: Default>(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        work: impl AsyncFnOnce(&mut Transaction<'_, Postgres>) -> Result<T, Status>,
+    ) -> Result<T, Status> {
+        let Self::Report(errors) = self else { return work(tx).await };
+        let mut point = sqlx::Acquire::begin(tx).await.map_err(crate::error::database)?;
+        match work(&mut point).await {
+            Ok(value) => {
+                point.commit().await.map_err(crate::error::database)?;
+                Ok(value)
+            }
+            Err(error) if is_retryable_transaction_failure(&error) => Err(error),
+            Err(error) => {
+                point.rollback().await.map_err(crate::error::database)?;
+                errors.push(error);
+                Ok(T::default())
+            }
+        }
+    }
+}
+
 pub(crate) async fn retry<T, Attempt, Running>(mut attempt: Attempt) -> Result<T, Status>
 where
     Attempt: FnMut() -> Running,

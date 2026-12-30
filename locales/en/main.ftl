@@ -3323,6 +3323,7 @@ server-postman-not-sent-wait = Not sent. Review the provider’s response. The p
 server-postman-uncertain = Delivery is uncertain. Check with iPoštár and record the verified outcome in delivery history.
 server-postman-uncertain-wait = Delivery is uncertain. Check with iPoštár and record the verified outcome in delivery history. The provider requested a pause of { $seconds } s.
 server-postman-repeated = The result was not certain, so the same submission was repeated.
+server-invoice-version-missing = The provider accepted the invoice, but a record version could not be saved.
 server-postman-number-used = Not sent. iPoštár already has a different invoice with this number. Give this invoice a new number.
 server-postman-number-check = iPoštár already has an invoice with this number and could not compare it with yours. Verify the outcome with iPoštár before confirming it.
 server-postman-why-unreadable = iPoštár could not read the invoice. Check it again.
