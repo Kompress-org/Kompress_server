@@ -3,7 +3,6 @@ use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::{Result, bail, ensure};
-use common::catalog_storage::HistoryPolicy;
 use common::field_type::FieldType;
 use common::proto::kompress::document_data::{
     PrepareDocumentRequest, PrepareDocumentResponse, SourceLink, SourcePath, SourceRecord,
@@ -16,6 +15,7 @@ use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
+use crate::tables_data::operations::{link_positions::LinkPosition, record_versions::capture};
 use crate::tables_data::row_locks;
 
 use super::{repo, templates};
@@ -201,14 +201,14 @@ fn matches_input(
     data: &Value,
     sources: &DocumentSources,
 ) -> bool {
-    // Issuance adds version numbers to the same records without changing the preview.
+    // Issuance adds graph indices to the same records without changing the preview.
     snapshot.template_version_id == template && &snapshot.data == data
         && snapshot.source_records.len() == sources.records.len()
         && snapshot.source_records.iter().zip(&sources.records).all(|(a, b)| {
             a.table_def_id == b.table_def_id && a.record_id == b.record_id && match (&a.via, &b.via) {
                 (Some(a), Some(b)) => {
                     // A display alias change alone does not create another draft.
-                    a.origin_index == b.origin_index && a.position_version == b.position_version
+                    a.origin_index == b.origin_index && a.source_revision == b.source_revision
                         && a.movement_digest == b.movement_digest
                         && a.links.iter().map(|l| l.column_id).eq(b.links.iter().map(|l| l.column_id))
                 }
@@ -296,6 +296,11 @@ pub(super) async fn lock_reviewed_source(
     Ok(())
 }
 
+pub(super) struct IssuedSources {
+    pub records: Vec<SourceRecord>,
+    pub graph: Vec<u8>,
+}
+
 /// The run is locked. Avoid waiting on a writer that already holds an invoice
 /// or line and is about to refresh this same run. Never issue a stale preview.
 pub(super) async fn preserve_reviewed_sources(
@@ -303,9 +308,9 @@ pub(super) async fn preserve_reviewed_sources(
     profile: &repo::ProfileContext,
     draft: &repo::DocumentDataSnapshotRow,
     actor: uuid::Uuid,
-) -> Result<Option<Vec<SourceRecord>>> {
+) -> Result<Option<IssuedSources>> {
     use crate::catalog::shared::table_resolution::resolve_visible_table;
-    use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
+    use prost::Message;
 
     let mut tables = BTreeMap::new();
     let mut locked = HashSet::new();
@@ -316,15 +321,19 @@ pub(super) async fn preserve_reviewed_sources(
             if target.table_definition_id != table || target.schema_name != record.profile_name {
                 return Err(stale_review().into());
             }
-            tables.insert(table, (target, load(&mut **tx, table).await?));
+            tables.insert(table, load(&mut **tx, table).await?);
         }
-        let (_, source) = &tables[&table];
-        if record.via.is_some() || record.row_version.is_some() || !locked.insert((table, record.record_id)) {
+        let source = &tables[&table];
+        if record.via.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
         lock_reviewed_source(tx, source, record.record_id).await?;
     }
-    let (data, sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
+    let root = draft.source_records.first().ok_or_else(stale_review)?;
+    let plan = load_plan(tx, profile.schema_id, draft.template_version_id, root.table_def_id, MoneyOutput::Text).await?;
+    let mut sources = DocumentSources { positions: Some(Vec::new()), ..Default::default() };
+    let data = hydrate(tx, "", root.record_id, &plan, &mut sources).await?;
+    repo::validate_source_limits(&sources.records)?;
     if !matches_input(draft, draft.template_version_id, &data, &sources) {
         // Persist the replacement preview without issuing or allocating any
         // record or template versions. The user must review this revision.
@@ -332,24 +341,9 @@ pub(super) async fn preserve_reviewed_sources(
         return Ok(None);
     }
     let mut records = sources.records;
-    let mut preserved = HashMap::new();
-    for record in &mut records {
-        let (target, source) = &tables[&record.table_def_id];
-        // A frozen path is evidence on the origin record. The current target
-        // may have changed or been deleted since this copy was accepted.
-        if record.via.is_none() && record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
-            let key = (record.table_def_id, record.record_id);
-            record.row_version = Some(match preserved.get(&key) {
-                Some(&version) => version,
-                None => {
-                    let version = preserve_row_in_tx(tx, target, source, record.record_id, actor).await?;
-                    preserved.insert(key, version);
-                    version
-                }
-            });
-        }
-    }
-    Ok(Some(records))
+    let positions = sources.positions.ok_or_else(stale_review)?;
+    let graph = capture::issued(tx, profile.schema_id, &mut records, positions).await?;
+    Ok(Some(IssuedSources { records, graph: graph.encode_to_vec() }))
 }
 
 #[derive(Clone, Copy)]
@@ -473,13 +467,12 @@ async fn load_plan(
     Ok(DocumentPlan { money, scopes, links, bindings })
 }
 
-// Two lines can read different movements on the same business version.
+// Two lines can read different movements on the same product.
 // Several fields on a single line can share the exact same link.
 #[derive(PartialEq, Eq, Hash)]
 struct SourceIdentity {
     table: i64,
     record: i64,
-    row_version: Option<i64>,
     via: Option<(u32, Vec<i64>)>,
 }
 
@@ -487,6 +480,8 @@ struct SourceIdentity {
 pub(super) struct DocumentSources {
     pub(super) records: Vec<SourceRecord>,
     seen: HashMap<SourceIdentity, u32>,
+    // Only the final review retains source payloads. Drafts carry paths.
+    positions: Option<Vec<Option<LinkPosition>>>,
 }
 
 async fn prepare_data(
@@ -731,11 +726,11 @@ async fn source_record(
     table: i64,
     record: i64,
     sources: &mut DocumentSources,
-    row_version: Option<i64>,
+    position: Option<&LinkPosition>,
     via: Option<SourcePath>,
 ) -> Result<u32> {
     let key = SourceIdentity {
-        table, record, row_version,
+        table, record,
         via: via.as_ref().map(|path| (path.origin_index, path.links.iter().map(|link| link.column_id).collect())),
     };
     if let Some(&index) = sources.seen.get(&key) {
@@ -752,12 +747,15 @@ async fn source_record(
         .and_then(crate::catalog::repo::required)?;
     let index = sources.records.len() as u32;
     sources.seen.insert(key, index);
+    if let Some(positions) = &mut sources.positions {
+        positions.push(position.cloned());
+    }
     sources.records.push(SourceRecord {
         profile_name,
         table_name,
         table_def_id: table,
         record_id: record,
-        row_version,
+        member_index: None,
         via,
     });
     Ok(index)
@@ -790,7 +788,7 @@ fn cell(
     row: &PgRow,
     column: &TableColumnMapping,
     money: MoneyOutput,
-    position: Option<&crate::tables_data::operations::link_positions::LinkPosition>,
+    position: Option<&LinkPosition>,
 ) -> Result<Value> {
     let name = column.physical_name.as_str();
     use crate::catalog::shared::cell::Cell;
@@ -854,7 +852,7 @@ fn hydrate<'a>(
             let mut current = record;
             let mut linked_row = None;
             let mut route = Vec::new();
-            let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
+            let mut position: Option<LinkPosition> = None;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
@@ -874,7 +872,7 @@ fn hydrate<'a>(
                     parent.links.remove(key)
                 } else {
                     crate::tables_data::operations::link_positions::referenced_position(
-                        tx, table, current, 0, key,
+                        tx, table, current, key,
                     ).await?
                 };
                 let Some(id) = linked else {
@@ -902,14 +900,14 @@ fn hydrate<'a>(
                         Sha256::digest(serde_json::to_vec(&pin.ledger_entry_ids)?).to_vec()
                     };
                     Some(SourcePath {
-                        origin_index, links: route.clone(), position_version: pin.version, movement_digest,
+                        origin_index, links: route.clone(), source_revision: pin.revision, movement_digest,
                     })
                 } else {
                     ensure!(!frozen, "Missing saved document reference");
                     linked_row = Some(read_row(tx, table, current, &linked_columns).await?);
                     None
                 };
-                source_record(tx, table, current, sources, None, via).await?;
+                source_record(tx, table, current, sources, position.as_ref(), via).await?;
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }

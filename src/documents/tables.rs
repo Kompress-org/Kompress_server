@@ -29,7 +29,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "root_table_definition_id",
             ])
             .display_by("template_name"),
-        ExposedTable::shared(RUNS).versioned().columns(["created_by", "updated_at", "finalized_at"]),
+        ExposedTable::shared(RUNS).columns(["issue_number", "created_by", "updated_at", "finalized_at"]),
         ExposedTable::shared(SNAPSHOTS).columns([
             "document_run_id",
             "template_version_id",
@@ -56,15 +56,14 @@ pub(crate) async fn require_issued_link(
     connection: &mut sqlx::PgConnection,
     source: &crate::catalog::shared::table_source::TableSource,
     id: i64,
-    version: i64,
 ) -> Result<(), tonic::Status> {
     let Some(storage) = &source.storage else { return Ok(()) };
     let issued: bool = match storage.relation.as_str() {
         RUNS => sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM doc_draft_cycles
-             WHERE schema_id = $1 AND document_run_id = $2 AND document_version = $3::BIGINT
+             WHERE schema_id = $1 AND document_run_id = $2
                AND finalized_at IS NOT NULL AND discarded_at IS NULL)",
-        ).bind(source.schema_id).bind(id).bind(version).fetch_one(connection).await,
+        ).bind(source.schema_id).bind(id).fetch_one(connection).await,
         SNAPSHOTS => sqlx::query_scalar(
             "SELECT EXISTS (
                  SELECT 1 FROM doc_snapshots snapshot

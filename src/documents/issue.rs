@@ -288,7 +288,7 @@ impl Closure {
         let (indexer, _rx) = tokio::sync::mpsc::channel(1);
         let mut transaction = TransactionScope::Borrowed(tx);
         let write = transaction.nested(pool, &indexer, move |mut batch| Box::pin(async move {
-            batch.update(request, actor, &timezone, None, false, &[]).await?;
+            batch.update(request, actor, &timezone, None).await?;
             Ok((batch.finish_nested().await?, ()))
         }));
         row_lifecycle::FINAL_POSTING.scope(permission, write).await?;

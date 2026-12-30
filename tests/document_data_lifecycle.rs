@@ -45,6 +45,32 @@ async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) ->
     server::documents::finalize_document(pool, input, actor, pdf, None).await
 }
 
+async fn issued_graph(
+    db: &sqlx::PgPool,
+    document: &server::documents::DocumentDataSnapshotRow,
+) -> common::proto::kompress::tables_data::RecordVersionGraph {
+    use common::proto::kompress::document_data::{DocumentRevisionRequest, document_data_service_server::DocumentDataService};
+    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let request = DocumentRevisionRequest {
+        profile_name: document.profile_name.clone(),
+        document_id: document.document_run_id,
+        expected_version_number: document.version_number,
+    };
+    service.get_document_sources(test_support::superadmin_request(request)).await.unwrap().into_inner()
+}
+
+fn issued_text(
+    graph: &common::proto::kompress::tables_data::RecordVersionGraph,
+    source: &common::proto::kompress::document_data::SourceRecord,
+    name: &str,
+) -> String {
+    let member = &graph.members[source.member_index.unwrap() as usize];
+    assert_eq!((member.table_id, member.row_id), (source.table_def_id, source.record_id));
+    let field = member.fields.iter().find(|field| field.name == name).unwrap();
+    let Some(Kind::Text(value)) = &field.value.as_ref().unwrap().kind else { panic!() };
+    value.clone()
+}
+
 async fn edit_source(
     db: &server::db::DatabaseContext,
     source: &common::proto::kompress::document_data::SourceRecord,
@@ -2302,8 +2328,9 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         .unwrap();
         let issued = get_latest_snapshot_for_run(&pool, &profile, run_id).await.unwrap().unwrap();
         assert_eq!(issued.data, prepared_data);
-        assert!(issued.source_records[0].row_version.is_some());
-        assert_eq!(issued.source_records[1].row_version, None);
+        let graph = issued_graph(&pool, &issued).await;
+        assert_eq!(issued_text(&graph, &issued.source_records[1], "Company Name"), "Shared customer");
+        assert!(graph.members[issued.source_records[1].member_index.unwrap() as usize].baseline);
         assert_eq!(issued.source_records[1].via.as_ref(), Some(&path));
         post_table_definition(
             &pool,
@@ -2338,14 +2365,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         )
         .await
         .unwrap();
-        assert_eq!(
-            reference.resolved_links["Final document"]
-                .saved
-                .as_ref()
-                .unwrap()
-                .version,
-            1
-        );
+        assert_eq!(reference.resolved_links["Final document"].saved.as_ref().unwrap().data["issue_number"], "1");
         let copied = unique_profile_name();
         copy_profile(
             &pool,
@@ -2775,7 +2795,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
 }
 
 #[tokio::test]
-async fn source_edits_preserve_issued_documents_and_versioned_links() {
+async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::{GetTableDataRequest, PostTableDataRequest};
 
@@ -2896,7 +2916,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert!(discard_document_draft(&pool, revision(1)).await.is_err());
     finalize_document(&pool, revision(1)).await.unwrap();
     let issued = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
-    assert_eq!(issued.source_records[0].row_version, Some(1));
+    assert_eq!(issued.source_records[0].member_index, Some(0));
     assert_eq!(issued.history[0].template_version, Some(1));
     edit_source(&pool, &source, "Number", "F-2").await;
     let edited = get_snapshot_version_for_run(&pool, &profile, draft.document_run_id, Some(2)).await.unwrap().unwrap();
@@ -2955,7 +2975,10 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(original.state, DocumentState::Finalized);
     assert_eq!(original.data, draft.data);
     let second_link = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap();
-    assert_eq!(printable.source_records[0].row_version, Some(2));
+    let first_graph = issued_graph(&pool, &original).await;
+    assert_eq!(issued_text(&first_graph, &original.source_records[0], "Number"), "F-1");
+    let second_graph = issued_graph(&pool, &rows[0]).await;
+    assert_eq!(issued_text(&second_graph, &printable.source_records[0], "Number"), "F-2");
     assert_eq!(printable.history[1].template_version, Some(1));
 
     let layout = |source: &str| DocumentTemplateVersionInput {
@@ -2997,7 +3020,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     finalize_document(&pool, revision(next.version_number)).await.unwrap();
     let third = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(third.document_version, 3);
-    assert_eq!(third.source_records[0].row_version, Some(2));
+    assert_eq!(issued_text(&issued_graph(&pool, &third).await, &third.source_records[0], "Number"), "F-2");
     assert_eq!(third.history[2].template_version, Some(2));
     assert_eq!(read_invoice().await.unwrap().data, protected);
     server::tables_data::unfreeze_row(
@@ -3014,8 +3037,8 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
             profile_name: profile.clone(), table_name: "references_to_documents".into(), id: row.inserted_id,
         }).await.unwrap();
         let link = &linked.resolved_links["Issued document"];
-        assert_eq!(link.saved.as_ref().unwrap().version, issue);
-        assert_eq!(link.newer.as_ref().map(|value| value.version), (issue < 3).then_some(3));
+        assert_eq!(link.saved.as_ref().unwrap().data["issue_number"], issue.to_string());
+        assert_eq!(link.newer.as_ref().map(|value| value.data["issue_number"].as_str()), (issue < 3).then_some("3"));
     }
 
     let latest = register_document_template_version(&pool, layout("Final {{invoice.number}}")).await.unwrap();
@@ -3043,17 +3066,21 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     finalize_document(&pool, revision(updated.version_number)).await.unwrap();
     let fourth = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(fourth.document_version, 4);
-    assert_eq!(fourth.source_records[0].row_version, Some(3));
+    assert_eq!(issued_text(&issued_graph(&pool, &fourth).await, &fourth.source_records[0], "Number"), "F-4");
+    assert_eq!(issued_graph(&pool, &original).await, first_graph);
+    let named: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM record_versions WHERE table_id = $1 AND row_id = $2")
+        .bind(source.table_def_id).bind(source.record_id).fetch_one(pool.pool()).await.unwrap();
+    assert_eq!(named, 0);
     assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, third.version_number)
         .await.unwrap().content, b"New F-2");
     let versions: Vec<_> = fourth.history.iter()
-        .map(|issue| (issue.document_version, issue.row_version, issue.template_version))
+        .map(|issue| (issue.document_version, issue.template_version))
         .collect();
     assert_eq!(versions, [
-        (1, Some(1), Some(1)),
-        (2, Some(2), Some(1)),
-        (3, Some(2), Some(2)),
-        (4, Some(3), Some(3)),
+        (1, Some(1)),
+        (2, Some(1)),
+        (3, Some(2)),
+        (4, Some(3)),
     ]);
     let reused = register_document_template_version(&pool, layout("New {{invoice.number}}")).await.unwrap();
     assert_eq!((reused.id, reused.version), (alternate.id, 2));
@@ -3244,7 +3271,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         }).await.unwrap();
         assert_eq!(read_second().await.unwrap().data, sealed);
         let issued = get_latest_snapshot_for_run(&pool, &profile, other.document_run_id).await.unwrap().unwrap();
-        assert_eq!(issued.source_records[0].row_version, Some(1));
+        assert_eq!(issued.source_records[0].member_index, Some(0));
         let matches = server::documents::list_documents(
             &pool, &profile, None, Some(&profile), Some("invoices"), Some(invoice.record_id), 1,
         ).await.unwrap();
@@ -3361,7 +3388,7 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
         "UPDATE doc_draft_cycles SET issued_output = NULL WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_draft_cycles SET output_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
-        "UPDATE doc_runs SET version = version + 1 WHERE id = $1 AND schema_id = $2",
+        "UPDATE doc_runs SET issue_number = issue_number + 1 WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
         "DELETE FROM doc_runs WHERE id = $1 AND schema_id = $2",
     ] {
@@ -3420,7 +3447,7 @@ async fn insert_source_row(
         table_name: table.into(),
         table_def_id,
         record_id: inserted.inserted_id,
-        row_version: None,
+        member_index: None,
         via: None,
     }
 }
@@ -3534,8 +3561,8 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         let issued = get_latest_snapshot_for_run(&db, &profile, drafts[0].document_run_id)
             .await.unwrap().unwrap();
         assert_eq!(issued.data, expected);
-        assert!(issued.source_records[0].row_version.is_some());
-        assert!(issued.source_records[1..].iter().all(|source| source.row_version.is_none()));
+        let graph = issued_graph(&db, &issued).await;
+        assert!(issued.source_records[1..].iter().all(|source| graph.members[source.member_index.unwrap() as usize].baseline));
         assert_eq!(issued.source_records[3].via, prepared.source_records[3].via);
     }
 }
@@ -3625,10 +3652,11 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(issued.state, DocumentState::Finalized);
     assert_eq!(issued.history[0].template_version, Some(1));
-    assert_eq!(issued.source_records[0].row_version, Some(1));
-    assert_eq!(issued.source_records[1].row_version, Some(1));
+    assert_eq!(issued.source_records[0].member_index, Some(0));
+    assert_eq!(issued.source_records[1].member_index, Some(1));
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     edit_source(&db, &buyer, "Name", "Fourth").await;
+    assert_eq!(issued_text(&issued_graph(&db, &issued).await, &issued.source_records[1], "Name"), "Third");
     let unchanged = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(unchanged.history.len(), 1);
     let next = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
@@ -3881,9 +3909,8 @@ async fn template_design_changes_keep_the_bound_data() {
 }
 
 #[tokio::test]
-async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
+async fn issued_lines_keep_distinct_movements_for_the_same_product() {
     use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection, LinkMode};
-    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, LedgerPositionRequest, tables_data_server::TablesData};
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
@@ -3962,26 +3989,20 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
     assert_eq!(issued.data["items"], json!([{"stock": "3"}, {"stock": "8"}]));
     let products = issued.source_records.iter().filter(|row| row.table_def_id == product.table_def_id).collect::<Vec<_>>();
     assert_eq!(products.len(), 2);
-    assert_eq!(products[0].row_version, products[1].row_version);
+    assert_ne!(products[0].member_index, products[1].member_index);
     assert_ne!(products[0].via.as_ref().unwrap().movement_digest, products[1].via.as_ref().unwrap().movement_digest);
-    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
-    let service = server::tables_data::grpc::TablesDataService { db_pool: db.clone(), indexer_tx };
+    let graph = issued_graph(&db, &issued).await;
     let mut movements = Vec::new();
     for (index, row) in products.iter().enumerate() {
         let via = row.via.as_ref().unwrap();
         let origin = &issued.source_records[via.origin_index as usize];
         assert_eq!(origin.record_id, lines[index].record_id);
         assert_eq!(via.links[0].column_name, "product");
-        let position = service.get_ledger_position(test_support::superadmin_request(LedgerPositionRequest {
-            origin: Some(GetTableDataVersionRequest {
-                profile_name: origin.profile_name.clone(), table_name: origin.table_name.clone(),
-                id: origin.record_id, version: origin.row_version.unwrap(),
-            }),
-            source_path_ids: via.links.iter().map(|link| link.column_id).collect(),
-            ..Default::default()
-        })).await.unwrap().into_inner();
+        let position = &graph.members[row.member_index.unwrap() as usize];
         assert_eq!(position.row_id, product.record_id);
-        assert_eq!(position.row_version, via.position_version);
+        assert_eq!(position.row_revision, via.source_revision);
+        assert!(position.baseline);
+        assert_eq!(position.movements.len(), 1);
         let movement = &position.movements[0];
         assert_eq!(movement.balance, Some(test_support::decimal_cell([3, 8][index])));
         movements.push(movement.entry_id.unwrap());
@@ -4098,7 +4119,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     let issued = get_latest_snapshot_for_run(&db, &profile, run).await.unwrap().unwrap();
     assert_eq!(issued.data, data);
     assert_eq!(issued.version_number, 3);
-    assert_eq!(issued.source_records.iter().map(|source| source.row_version).collect::<Vec<_>>(), vec![Some(1); 3]);
+    assert_eq!(issued_text(&issued_graph(&db, &issued).await, &issued.source_records[2], "label"), "VAT");
     let draft = get_snapshot_version_for_run(&db, &profile, run, Some(4)).await.unwrap().unwrap();
     assert_eq!((draft.document_version, draft.draft_version), (2, 1));
     assert_eq!(draft.data["invoice"]["lines"][0]["details"]["taxes"][0]["label"], "Changed");
@@ -4107,10 +4128,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     }).await.unwrap();
     let second = get_latest_snapshot_for_run(&db, &profile, run).await.unwrap().unwrap();
     assert_eq!(second.data, draft.data);
-    assert_eq!(
-        second.source_records.iter().map(|source| source.row_version).collect::<Vec<_>>(),
-        vec![Some(2); 3],
-    );
+    assert_eq!(issued_text(&issued_graph(&db, &second).await, &second.source_records[2], "label"), "Changed");
 
     let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
     let error = service.prepare_document(test_support::superadmin_request(stale)).await.unwrap_err();
