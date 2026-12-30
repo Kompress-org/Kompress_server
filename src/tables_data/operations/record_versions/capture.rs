@@ -268,6 +268,16 @@ pub(crate) struct FormReview {
 }
 
 impl FormReview {
+    // The limit applies to version creation. A large owned tree must not
+    // prevent the user from opening and editing the ordinary working row.
+    fn new(snapshot: String, review: Result<String, Status>) -> Result<Self, Status> {
+        let token = match review {
+            Err(status) if status.code() == Code::ResourceExhausted => String::new(),
+            result => result?,
+        };
+        Ok(Self { token, snapshot })
+    }
+
     // When no transaction committed while the form was loading, the first
     // read is sufficient. Otherwise compare only this form's dependencies.
     pub async fn concurrent_write(&self, pool: &sqlx::PgPool) -> Result<bool, Status> {
@@ -296,8 +306,8 @@ pub(crate) async fn review_token(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx).await.map_err(database)?;
     let mut traversal = Traversal { excluded: exclusions(&mut tx, scope).await?, ..Default::default() };
-    let token = review(&mut tx, scope, Row { table, id }, readable, &mut traversal).await?;
-    Ok(FormReview { token, snapshot })
+    let result = review(&mut tx, scope, Row { table, id }, readable, &mut traversal).await;
+    FormReview::new(snapshot, result)
 }
 
 pub(super) struct Snapshot {

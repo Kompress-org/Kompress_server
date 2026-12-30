@@ -36,10 +36,10 @@ fn traversal_visits_a_cycle_once_and_refuses_an_oversized_graph() {
         traversal.live(id, 1).unwrap();
     }
     assert_eq!(traversal.live(2, 1).unwrap(), b);
-    assert_eq!(
-        traversal.live(2, 2).unwrap_err().code(),
-        Code::ResourceExhausted
-    );
+    let error = traversal.live(2, 2).unwrap_err();
+    assert_eq!(error.code(), Code::ResourceExhausted);
+    assert!(FormReview::new(String::new(), Err(error)).unwrap().token.is_empty());
+    assert!(FormReview::new(String::new(), Err(super::super::stale())).is_err());
 }
 
 #[test]
