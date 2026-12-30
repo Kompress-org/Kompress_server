@@ -130,7 +130,14 @@ pub(crate) async fn plan_removal(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if history || audit_events {
+    // Recorded activity is history even when both endpoint tables are in
+    // the same removal set. It must not disappear through either cascade.
+    let contributed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM quantity_ledger_contributions WHERE source_table_definition_id = $1 OR target_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM boolean_ledger_contributions WHERE source_table_definition_id = $1 OR target_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM enum_ledger_contributions WHERE source_table_definition_id = $1 OR target_table_definition_id = $1)",
+    ).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+    if history || audit_events || contributed {
         plan.blockers.push(blocker(BlockerKind::RowHistory));
     }
     let row_locks: bool = sqlx::query_scalar(
@@ -157,6 +164,11 @@ pub(crate) async fn plan_removal(
              JOIN table_definition_columns source ON source.id = p.source_column_id
              JOIN table_definition_columns target ON target.id IN (p.target_column_id, p.link_column_id, p.date_column_id)
              WHERE target.table_definition_id = $1
+               AND NOT (source.table_definition_id = ANY($2) AND NOT EXISTS (
+                   SELECT 1 FROM table_definition_columns member
+                   WHERE member.id IN (p.link_column_id, p.target_column_id, p.date_column_id)
+                     AND NOT (member.table_definition_id = ANY($2))
+               ))
              UNION ALL
              SELECT 7, id, NULL FROM table_definitions WHERE root_table_definition_id = $1
              UNION ALL
@@ -408,6 +420,24 @@ pub(crate) async fn lock_navigation_targets(
     ).bind(removing).bind(&targets).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("LOCK TABLE table_scripts, table_interactions, table_validation_rules IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut **tx).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
+/// Only configuration that belongs entirely to the removed definitions can
+/// leave before its link, target and optional date references are deleted.
+pub(crate) async fn remove_internal_postings(
+    tx: &mut Transaction<'_, Postgres>,
+    removing: &[i64],
+) -> Result<(), Status> {
+    sqlx::query(
+        "DELETE FROM table_definition_ledger_postings p USING table_definition_columns source
+         WHERE source.id = p.source_column_id AND source.table_definition_id = ANY($1)
+           AND NOT EXISTS (
+               SELECT 1 FROM table_definition_columns member
+               WHERE member.id IN (p.link_column_id, p.target_column_id, p.date_column_id)
+                 AND NOT (member.table_definition_id = ANY($1))
+           )",
+    ).bind(removing).execute(&mut **tx).await.map_err(crate::error::database)?;
     Ok(())
 }
 

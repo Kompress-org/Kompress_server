@@ -112,6 +112,7 @@ pub async fn delete_table(
     }
 
     super::table_deletion_plan::remove_navigations(&mut transaction, &plan.removed_navigations).await?;
+    super::table_deletion_plan::remove_internal_postings(&mut transaction, &[table_def_id]).await?;
     crate::column_types::row_currency::guard_table_removal(
         &mut transaction,
         table_def_id,

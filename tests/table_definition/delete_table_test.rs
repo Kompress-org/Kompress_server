@@ -697,3 +697,34 @@ async fn deleting_a_reader_cannot_cascade_into_a_reverse_navigation_consumer() {
     assert_eq!(saved, nav.column_id);
     assert_eq!(deletion_plan(&pool, &profile, "quotes").await.removed_navigations.len(), 1);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn recorded_ledger_contributions_protect_both_empty_endpoints() {
+    use common::proto::kompress::table_definition::TableDeletionBlockerKind;
+    let pool = setup_isolated_db().await;
+    let profile = format!("ledger_{}", Uuid::new_v4().simple());
+    outgoing_link_fixture(&pool, &profile).await;
+    let plan = deletion_plan(&pool, &profile, "orders").await;
+    let nav = &plan.removed_navigations[0];
+    // Isolate retained posting activity from the ordinary row and audit guards.
+    sqlx::query(
+        "INSERT INTO boolean_ledger_contributions
+             (source_table_definition_id, source_row_id, posting_column_id, effect_index,
+              target_table_definition_id, target_row_id, target_physical_column, value)
+         VALUES ($1, 1, $2, 0, $3, 1, 'flag', TRUE)",
+    ).bind(nav.link_table_definition_id).bind(nav.link_column_id).bind(nav.table_definition_id)
+        .execute(&pool).await.unwrap();
+    for table in ["orders", "customers"] {
+        let current = deletion_plan(&pool, &profile, table).await;
+        assert!(current.blockers.iter().any(|b| b.kind() == TableDeletionBlockerKind::RowHistory));
+    }
+    let error = delete_table(&pool, DeleteTableRequest {
+        profile_name: profile, table_name: "orders".into(), expected_table_revision: plan.table_revision,
+        expected_removed_navigations: plan.removed_navigations,
+    }, false).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM boolean_ledger_contributions")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+}
