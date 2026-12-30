@@ -1,8 +1,11 @@
 mod audit;
 mod change;
+mod copy;
 mod owner;
 pub(super) use audit::disclose;
 pub(super) use change::run;
+pub(crate) use copy::InvoiceDraft;
+pub(super) use copy::copy;
 use owner::Owner;
 pub(crate) use owner::issue_level;
 
@@ -253,13 +256,21 @@ impl Review {
             current = (t, next.ok_or_else(refused)?);
         }
         // Copying leaves the sealed row's revision alone.
-        if review.reasons.iter().any(|r| r.owner == Owner::Invoice) {
-            let last:Option<i64>=sqlx::query_scalar(
+        if let Some((table, row)) = review.invoice() {
+            let last: Option<i64> = sqlx::query_scalar(
                 "SELECT max(id) FROM row_audit_events WHERE table_definition_id = $1 AND row_id = $2 AND event_kind = 'issued_copied'"
-            ).bind(key.0).bind(key.1).fetch_one(&mut **tx).await.map_err(internal)?;
+            ).bind(table).bind(row).fetch_one(&mut **tx).await.map_err(internal)?;
             serde_json::to_writer(&mut review.fingerprint, &last).map_err(internal)?;
         }
         Ok(review)
+    }
+
+    fn invoice(&self) -> Option<Key> {
+        self.reasons.iter().find_map(|r| match r.owner {
+            Owner::Invoice => Some((r.lock.table_definition_id, r.lock.row_id)),
+            Owner::InvoicePosting(invoice) => Some(invoice),
+            _ => None,
+        })
     }
 
     fn decide(&mut self, columns: &[String]) -> Outcome {

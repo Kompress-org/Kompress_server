@@ -20,6 +20,7 @@ pub(super) enum Owner {
     Connected(Key),
     Document,
     Invoice,
+    InvoicePosting(Key),
     Pending,
     Period,
     SingleEntry,
@@ -43,7 +44,7 @@ impl Owner {
             ),
             Self::Connected(_) => (Cause::ConnectedDocumentIssued, EditOnce),
             Self::Document => (Cause::DocumentIssued, EditOnce),
-            Self::Invoice => (Cause::InvoiceIssued, CreateCopy),
+            Self::Invoice | Self::InvoicePosting(_) => (Cause::InvoiceIssued, CreateCopy),
             Self::Pending => (Cause::DeliveryPending, ResolveFirst),
             Self::Period => (Cause::PeriodClosed, ResolveFirst),
             Self::SingleEntry => (Cause::SingleEntryPeriodClosed, ResolveFirst),
@@ -93,14 +94,16 @@ impl Owner {
                 | (einvoicing::ID, _, Sealed) => Self::Invoice,
                 (documents::ID, _, Frozen) => Self::Document,
                 (documents::ID, _, Columns) => {
-                    let invoice: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'sealed')"
-                ).bind(documents::ID).bind(reference).fetch_one(db).await.map_err(internal)?;
-                    if invoice {
-                        Self::Invoice
-                    } else {
-                        Self::Document
-                    }
+                    let invoice: Option<Key> = sqlx::query_as(
+                        "SELECT table_definition_id, row_id FROM table_row_locks
+                     WHERE owner_module = $1 AND owner_ref = $2 AND lock_level = 'sealed'",
+                    )
+                    .bind(documents::ID)
+                    .bind(reference)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(internal)?;
+                    invoice.map_or(Self::Document, Self::InvoicePosting)
                 }
                 (einvoicing::ID, _, Frozen) => Self::Pending,
                 ("accounting", "profile_approval", Sealed) => Self::Approval,

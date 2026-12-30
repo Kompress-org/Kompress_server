@@ -678,6 +678,12 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn copy_issued_invoice(
+        &self, request: Request<wire::CopyIssuedInvoiceRequest>,
+    ) -> Result<Response<wire::CopyIssuedInvoiceResponse>, Status> {
+        super::protection::copy(self, request).await.map(Response::new)
+    }
+
     async fn apply_protected_change(
         &self, request: Request<wire::ProtectedChangeRequest>,
     ) -> Result<Response<wire::ProtectedChangeResponse>, Status> {
