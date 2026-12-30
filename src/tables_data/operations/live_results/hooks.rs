@@ -128,6 +128,7 @@ impl Results {
         events.sort_by_key(|(_, _, columns, _)| columns.is_empty());
         for (table, row, ledger_columns, previous) in events {
             let event = capabilities::contracts::RecordEvent::Saved {
+                issued_sources: &touched.pass.as_deref().map_or_else(Vec::new, |p| p.issued_sources()),
                 mutation: RowMutation::Update,
                 origin: capabilities::contracts::SaveOrigin::Indirect { writer, ledger_columns: &ledger_columns },
                 previous: Some(&previous),

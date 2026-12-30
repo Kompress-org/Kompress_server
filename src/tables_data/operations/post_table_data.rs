@@ -170,6 +170,7 @@ pub(crate) trait MappedLinks: Send + Sync {
 pub(crate) enum IncomingRow<'a> {
     /// A client request keyed by public column names.
     Public(HashMap<String, CellWrite>),
+    Protected(PhysicalRow<CellWrite>, std::sync::Arc<crate::tables_data::protection::Pass>),
     /// A staged import row, whose matched link columns are looked up in the
     /// linked records.
     Import {
@@ -342,7 +343,7 @@ async fn prepare_post(
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = if let IncomingRow::Import { changes, .. } = &mut input
+    let mut table_def = if let IncomingRow::Import { changes, .. } = &mut input
         && let Some(schema) = changes.schema.take()
     {
         schema
@@ -362,6 +363,10 @@ async fn prepare_post(
             reference_match = mode;
             import_links = Some(links);
             import_changes = Some((changes, row_index));
+            table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
+        }
+        IncomingRow::Protected(data, pass) => {
+            table_def.pass = Some(pass);
             table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
         }
         IncomingRow::Public(data) => {
@@ -571,6 +576,9 @@ async fn prepare_post(
         }
     }
 
+    if let Some(pass) = &table_def.pass {
+        pass.inserted(tx, &table_def.source, table_def.id, inserted_id).await?;
+    }
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
     stored.save_temporal_inputs(tx).await?;
@@ -581,7 +589,7 @@ async fn prepare_post(
     }
     let quantity_reconciliation_started = Instant::now();
     let mut results = super::live_results::Results::default();
-    let mut follow_review = super::live_results::Review { results: Some(&mut results), ..Default::default() };
+    let mut follow_review = super::live_results::Review { pass: table_def.pass.clone(), results: Some(&mut results), ..Default::default() };
     let mut touched_ledger_targets = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
         capability_table, selected_by_user_id, capability_values, &mut follow_review,
@@ -604,6 +612,7 @@ async fn prepare_post(
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
+            pass: table_def.pass.as_deref(),
             result_refresh: false,
             record_id: Some(inserted_id),
             revision: row_revision,
@@ -662,6 +671,10 @@ async fn post_table_data_attempt(
     };
     let transaction_started = Instant::now();
     let pre_transaction_ms = request_started.elapsed().as_millis();
+    let issued_sources = match &input {
+        IncomingRow::Protected(_, pass) => pass.issued_sources(),
+        _ => Vec::new(),
+    };
     let site = input.site();
     let prepared = Box::pin(prepare_post(
         transaction.as_mut(),
@@ -699,6 +712,7 @@ async fn post_table_data_attempt(
     let inserted_id = pending.id;
 
     let event = crate::capabilities::contracts::RecordEvent::Saved {
+        issued_sources: &issued_sources,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         mutation: crate::capabilities::RowMutation::Insert,
         previous: None,

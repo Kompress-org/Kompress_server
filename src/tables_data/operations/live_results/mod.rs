@@ -361,6 +361,7 @@ pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data:
 /// first snapshots through the last round.
 #[derive(Default)]
 pub(crate) struct Review<'a> {
+    pub pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     pub document: Option<TouchedTarget>,
     pub(super) results: Option<&'a mut Results>,
     pub(super) effects: Option<&'a mut super::ledger_review::Effects>,

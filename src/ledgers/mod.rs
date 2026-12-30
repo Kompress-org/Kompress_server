@@ -13,6 +13,7 @@ pub(crate) type TouchedTarget = (i64, i64);
 
 #[derive(Default)]
 pub(crate) struct TouchedTargets {
+    pub pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     pub rows: BTreeSet<TouchedTarget>,
     pub changes: Vec<(TouchedTarget, String, Cell, Cell)>,
 }

@@ -1,4 +1,8 @@
+mod audit;
+mod change;
 mod owner;
+pub(super) use audit::disclose;
+pub(super) use change::run;
 use owner::Owner;
 pub(crate) use owner::issue_level;
 
@@ -317,11 +321,13 @@ async fn names(db: &mut PgConnection, table: i64) -> Result<ColumnNames, Status>
 
 pub(crate) struct Pass {
     review: Review,
+    inserted: std::sync::OnceLock<Key>,
+    explicit: BTreeSet<String>,
 }
 
 impl Pass {
     pub(crate) fn includes(&self, table: i64, row: i64) -> bool {
-        self.review.rows.contains(&(table, row))
+        self.review.rows.contains(&(table, row)) || self.inserted.get() == Some(&(table, row))
     }
     pub(crate) fn covers(&self, lock: &RowLockRecord) -> bool {
         self.review.reasons.iter().any(|r| {

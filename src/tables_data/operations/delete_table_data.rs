@@ -57,13 +57,14 @@ async fn delete_table_data_attempt(
 }
 
 pub(crate) enum DeletePurpose {
+    Protected(std::sync::Arc<crate::tables_data::protection::Pass>),
     Ordinary,
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
     IfUnused,
 }
 
-async fn delete_table_data_attempt_with_transaction(
+pub(crate) async fn delete_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -161,13 +162,18 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         ));
     }
-    crate::tables_data::row_locks::guard_row_mutation(
+    let pass = match &purpose {
+        DeletePurpose::Protected(pass) => Some(pass.clone()),
+        _ => None,
+    };
+    crate::tables_data::row_locks::guard_change(
         &mut tx,
         resolved.schema_id,
         resolved.table_definition_id,
         request.record_id,
         &[],
         crate::tables_data::row_locks::RowMutationKind::Delete,
+        pass.as_deref(),
     )
     .await?;
     let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
@@ -175,15 +181,21 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    crate::tables_data::row_locks::guard_stored_owners(
+    crate::tables_data::row_locks::guard_saved_owners(
         &mut tx,
         &source,
         resolved.table_definition_id,
         &lifecycle,
         request.record_id,
+        pass.as_deref(),
     )
-    .await?;
+    .await.map_err(|status| {
+        if common::grpc_error::protected_record(&status).is_some() {
+            crate::tables_data::protection::refusal(status, &source, request.record_id)
+        } else { status }
+    })?;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
+        issued_sources: &pass.as_deref().map_or_else(Vec::new, |p| p.issued_sources()),
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: None,
@@ -221,6 +233,7 @@ async fn delete_table_data_attempt_with_transaction(
             qualified_table: &qualified_table,
         },
         mutation: crate::capabilities::RowMutation::Delete,
+        pass: pass.as_deref(),
         result_refresh: false,
         record_id: Some(request.record_id),
         revision: current_revision,
@@ -244,7 +257,7 @@ async fn delete_table_data_attempt_with_transaction(
         .await
         .map_err(crate::error::internal)?;
 
-    let mut balances = crate::ledgers::TouchedTargets::default();
+    let mut balances = crate::ledgers::TouchedTargets { pass: pass.clone(), ..Default::default() };
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &resolved.schema_name,
@@ -351,7 +364,7 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
         let mut results = super::live_results::Results::default();
-        let mut follow_review = super::live_results::Review { results: Some(&mut results), ..Default::default() };
+        let mut follow_review = super::live_results::Review { pass: pass.clone(), results: Some(&mut results), ..Default::default() };
         let mut touched_ledger_targets = super::live_results::follow(
             tx,
             Vec::new(),
@@ -372,11 +385,12 @@ async fn delete_table_data_attempt_with_transaction(
     // have dropped it.
     sqlx::query(
         "DELETE FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND $4",
     )
     .bind(resolved.schema_id)
     .bind(resolved.table_definition_id)
     .bind(request.record_id)
+    .bind(pass.is_none())
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

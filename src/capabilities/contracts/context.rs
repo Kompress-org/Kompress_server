@@ -39,6 +39,7 @@ pub(crate) enum RowPhase {
 }
 
 pub(crate) struct RowContext<'a, O> {
+    pub pass: Option<&'a crate::tables_data::protection::Pass>,
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
     /// The after-write hook is saving results reached from another row.
@@ -70,6 +71,7 @@ impl<T> RowContext<'_, T> {
         options: Option<&'a O>,
     ) -> RowContext<'a, O> {
         RowContext {
+            pass: self.pass,
             table: self.table,
             mutation: self.mutation,
             result_refresh: self.result_refresh,
@@ -159,6 +161,7 @@ pub(crate) struct MadeRow {
 pub(crate) enum RecordEvent<'a> {
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
+        issued_sources: &'a [(i64, i64)],
         mutation: RowMutation,
         origin: SaveOrigin<'a>,
         previous: Option<&'a PhysicalRow<Cell>>,

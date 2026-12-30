@@ -160,20 +160,49 @@ pub(crate) async fn run_locked(
     timezone: &str,
     phone_country: Option<&str>,
     options: Option<RowOptions>,
-    mut review: OwnerMoveReview,
+    review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
+    let profile = request.profile_name.clone();
+    let id = request.id;
+    let (response, preview, name) = reviewed_update(
+        &mut tx, pool, indexer, request, actor, timezone, phone_country, options, review, apply, UpdatePurpose::Edit,
+    ).await?;
+    if !apply {
+        tx.rollback().await.map_err(internal)?;
+    } else {
+        write_transaction::commit_rows(tx, Some(actor), &profile).await?;
+        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: profile, table_name: name, row_id: id,
+        }));
+    }
+    Ok((response, preview))
+}
+
+pub(crate) async fn reviewed_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    request: PutTableDataRequest,
+    actor: Uuid,
+    timezone: &str,
+    phone_country: Option<&str>,
+    options: Option<RowOptions>,
+    mut review: OwnerMoveReview,
+    apply: bool,
+    purpose: UpdatePurpose<'_>,
+) -> Result<(PutTableDataResponse, OwnerMovePreview, String), Status> {
     let confirmation = std::mem::take(&mut review.preview_token);
     if apply == confirmation.is_empty() { return Err(stale()) }
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(actor).fetch_one(&mut *tx).await.map_err(internal)?;
+        .bind(actor).fetch_one(&mut **tx).await.map_err(internal)?;
     let profile = request.profile_name.clone();
     let id = request.id;
-    require_data_scope(&mut *tx, &profile).await?;
-    let table = Table::for_edit(&mut tx, &role, &profile, &request.table_name).await?;
-    rbac::authorize_catalogue_on(&mut tx, &role, table.id, action::UPDATE).await?;
-    let before = table.read(&mut tx, id).await?;
-    let original_positions = super::link_positions::stored(&mut tx, table.id, id).await?;
+    require_data_scope(&mut **tx, &profile).await?;
+    let table = Table::for_edit(tx, &role, &profile, &request.table_name).await?;
+    rbac::authorize_catalogue_on(tx, &role, table.id, action::UPDATE).await?;
+    let before = table.read(tx, id).await?;
+    let original_positions = super::link_positions::stored(tx, table.id, id).await?;
     let mut proof = serde_json::to_vec(&(
         "move",
         actor, &profile, table.id, table.revision, id, request.expected_revision,
@@ -184,18 +213,18 @@ pub(crate) async fn run_locked(
     let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country,
-        options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
-        UpdatePurpose::Edit, Some(review), Some(&mut effects),
+        options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(tx)),
+        purpose, Some(review), Some(&mut effects),
     )).await?;
-    if !effects.required { return Err(stale()) }
-    let after = table.read(&mut tx, id).await?;
-    let mut positions = super::link_positions::stored(&mut tx, table.id, id).await?;
+    if !effects.required && !matches!(purpose, UpdatePurpose::Protected(_)) { return Err(stale()) }
+    let after = table.read(tx, id).await?;
+    let mut positions = super::link_positions::stored(tx, table.id, id).await?;
     proof.extend_from_slice(&effects.conversion_proof);
-    let mut changes = table.changes(&mut tx, id, &before, &after, false, &mut proof).await?.changes;
+    let mut changes = table.changes(tx, id, &before, &after, false, &mut proof).await?.changes;
     changes.extend(effects.labels.remove(&(table.id, id)).unwrap_or_default());
     let mut preview = OwnerMovePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
-            &mut tx, table.id, &table.columns, &original_positions, &positions,
+            tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,
         underlying_copies: super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies),
         changes,
@@ -210,16 +239,8 @@ pub(crate) async fn run_locked(
         position.captured_at = None;
     }
     serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
-    sign(&mut tx, &mut preview, proof, apply, &confirmation).await?;
-    if !apply {
-        tx.rollback().await.map_err(internal)?;
-    } else {
-        write_transaction::commit_rows(tx, Some(actor), &profile).await?;
-        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: profile, table_name: table.name, row_id: id,
-        }));
-    }
-    Ok((response, preview))
+    sign(tx, &mut preview, proof, apply, &confirmation).await?;
+    Ok((response, preview, table.name))
 }
 
 async fn sign(

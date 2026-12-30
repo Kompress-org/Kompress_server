@@ -11,7 +11,7 @@
 
 mod lookup;
 use super::protection::{self, Pass};
-pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
+pub(crate) use lookup::{recapture, LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -876,10 +876,17 @@ async fn guard_locks(
             Code::FailedPrecondition, "server-row-lock-columns-delete", &[("owner", lock.owner())],
         ));
     }
-    if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty()
-        && !pass.is_some_and(|p| p.includes(table_definition_id, row_id))
-    {
-        lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, changed_physical_columns).await?;
+    if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty() {
+        let unconfirmed;
+        let columns = if let Some(pass) = pass {
+            unconfirmed = changed_physical_columns.iter().filter(|name| {
+                !pass.picked(table_definition_id, row_id, name)
+            }).cloned().collect::<Vec<_>>();
+            unconfirmed.as_slice()
+        } else { changed_physical_columns };
+        if !columns.is_empty() {
+            lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, columns).await?;
+        }
     }
     Ok(())
 }
@@ -893,7 +900,18 @@ pub(crate) async fn held_columns(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<HashSet<String>, Status> {
-    let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    held_for_save(tx, schema_id, table_definition_id, row_id, None).await
+}
+
+pub(crate) async fn held_for_save(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    pass: Option<&Pass>,
+) -> Result<HashSet<String>, Status> {
+    let mut locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    locks.retain(|lock| !pass.is_some_and(|p| p.covers(lock)));
     let mut held = locks.into_iter().flat_map(|lock| lock.locked_columns).collect::<HashSet<_>>();
     held.extend(lookup::suspended_links(tx, schema_id, table_definition_id, row_id).await?);
     Ok(held)
@@ -906,14 +924,18 @@ pub(crate) async fn guard_result_refresh(
     table_id: i64,
     row_id: i64,
     policy: &TableLifecyclePolicy,
+    pass: Option<&Pass>,
 ) -> Result<Option<OwnerChain>, Status> {
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    reject_frozen(&locks)?;
+    let locks = locks.into_iter().filter(|l| !pass.is_some_and(|p| p.covers(l))).collect::<Vec<_>>();
+    if let Err(status) = reject_frozen(&locks) {
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
+    }
     if policy.owner_link_column.is_none() {
         return Ok(None);
     }
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    guard_stored_owners(tx, &source, table_id, policy, row_id).await
+    guard_saved_owners(tx, &source, table_id, policy, row_id, pass).await
 }
 
 async fn ledger_policy(
@@ -934,10 +956,12 @@ pub(crate) async fn guard_ledger_projection(
     table_definition_id: i64,
     row_id: i64,
     target_physical_columns: &[String],
+    pass: Option<&Pass>,
 ) -> Result<(), Status> {
     let (schema_id, policy) = ledger_policy(tx, table_definition_id).await?;
-    guard_result_refresh(tx, schema_id, table_definition_id, row_id, &policy).await?;
-    guard_row_mutation(tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update).await
+    let pass = pass.filter(|p| p.includes(table_definition_id, row_id));
+    guard_result_refresh(tx, schema_id, table_definition_id, row_id, &policy, pass).await?;
+    guard_change(tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update, pass).await
 }
 
 /// Only the enum ledger's own column may follow postings through a freeze.
@@ -947,18 +971,23 @@ pub(crate) async fn guard_enum_ledger_projection(
     table_id: i64,
     row_id: i64,
     column: &str,
+    pass: Option<&Pass>,
 ) -> Result<(), Status> {
+    let pass = pass.filter(|p| p.includes(table_id, row_id));
     let (schema_id, policy) = ledger_policy(tx, table_id).await?;
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    reject_sealed(&locks)?;
+    if let Err(status) = reject_sealed(&locks) {
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
+    }
     if let Some(lock) = locks.iter().find(|lock| {
-        lock.lock_level == RowLockLevel::Columns && lock.locked_columns.iter().any(|name| name == column)
+        !pass.is_some_and(|p| p.covers(lock)) && lock.lock_level == RowLockLevel::Columns && lock.locked_columns.iter().any(|name| name == column)
     }) {
-        return Err(column_locked(tx, table_id, lock, column).await);
+        let status = column_locked(tx, table_id, lock, column).await;
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
     }
     if policy.owner_link_column.is_some() {
         let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-        lock_stored_owners(tx, &source, table_id, &policy, row_id, OwnerAccess::EnumLedger).await?;
+        lock_stored_owners(tx, &source, table_id, &policy, row_id, OwnerAccess::EnumLedger, None).await?;
     }
     Ok(())
 }
@@ -1217,6 +1246,7 @@ async fn lock_owners(
     mut table_id: i64,
     mut ids: BTreeSet<i64>,
     access: OwnerAccess,
+    pass: Option<&Pass>,
 ) -> Result<Option<OwnerChain>, Status> {
     let mut levels = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1268,7 +1298,15 @@ async fn lock_owners(
                 OwnerAccess::EnumLedger => state == FreezeState::Sealed,
                 OwnerAccess::Reference => false,
             };
-            if retired || blocked {
+            let confirmed = if blocked && state == FreezeState::Frozen
+                && pass.is_some_and(|p| p.includes(table_id, id))
+            {
+                let locks = list_row_locks(tx, source.schema_id, table_id, id).await?;
+                locks.iter().any(|l| l.lock_level == RowLockLevel::Frozen)
+                    && locks.iter().filter(|l| l.lock_level != RowLockLevel::Columns)
+                        .all(|l| pass.is_some_and(|p| p.covers(l)))
+            } else { false };
+            if retired || (blocked && !confirmed) {
                 if access == OwnerAccess::CheckEditable {
                     return Ok(None);
                 }
@@ -1312,7 +1350,7 @@ pub(crate) async fn guard_owner_chain(
     parent: i64,
     ids: BTreeSet<i64>,
 ) -> Result<OwnerChain, Status> {
-    lock_owners(tx, parent, ids, OwnerAccess::Change).await?.ok_or_else(missing_owner)
+    lock_owners(tx, parent, ids, OwnerAccess::Change, None).await?.ok_or_else(missing_owner)
 }
 
 /// A selection may begin midway through an ownership tree. Skip explicitly
@@ -1322,7 +1360,7 @@ pub(crate) async fn owners_editable(
     table_id: i64,
     owner_id: i64,
 ) -> Result<bool, Status> {
-    Ok(lock_owners(tx, table_id, BTreeSet::from([owner_id]), OwnerAccess::CheckEditable)
+    Ok(lock_owners(tx, table_id, BTreeSet::from([owner_id]), OwnerAccess::CheckEditable, None)
         .await?.is_some())
 }
 
@@ -1336,7 +1374,7 @@ pub(crate) async fn guard_reference_owners(
 ) -> Result<(), Status> {
     if source.storage.is_none() && let Some((parent, column)) = owner_link(tx, table_id).await? {
         let id = stored_parent(tx, source, &column, row_id).await?.ok_or_else(missing_owner)?;
-        let _ = lock_owners(tx, parent, BTreeSet::from([id]), OwnerAccess::Reference).await?;
+        let _ = lock_owners(tx, parent, BTreeSet::from([id]), OwnerAccess::Reference, None).await?;
     }
     Ok(())
 }
@@ -1348,7 +1386,18 @@ pub(crate) async fn guard_stored_owners(
     policy: &TableLifecyclePolicy,
     row_id: i64,
 ) -> Result<Option<OwnerChain>, Status> {
-    lock_stored_owners(tx, source, table_id, policy, row_id, OwnerAccess::Change).await
+    guard_saved_owners(tx, source, table_id, policy, row_id, None).await
+}
+
+pub(crate) async fn guard_saved_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    policy: &TableLifecyclePolicy,
+    row_id: i64,
+    pass: Option<&Pass>,
+) -> Result<Option<OwnerChain>, Status> {
+    lock_stored_owners(tx, source, table_id, policy, row_id, OwnerAccess::Change, pass).await
 }
 
 async fn lock_stored_owners(
@@ -1358,13 +1407,14 @@ async fn lock_stored_owners(
     policy: &TableLifecyclePolicy,
     row_id: i64,
     access: OwnerAccess,
+    pass: Option<&Pass>,
 ) -> Result<Option<OwnerChain>, Status> {
     let Some(column) = &policy.owner_link_column else {
         return Ok(None);
     };
     let id = stored_parent(tx, source, column, row_id).await?.ok_or_else(missing_owner)?;
     let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-    lock_owners(tx, parent, BTreeSet::from([id]), access).await
+    lock_owners(tx, parent, BTreeSet::from([id]), access, pass).await
 }
 
 /// Check the final physical cells, including imports and script results. A
@@ -1375,6 +1425,7 @@ pub(crate) async fn guard_write_owners(
     policy: &TableLifecyclePolicy,
     previous: Option<&PhysicalRow<Cell>>,
     changes: &PhysicalRow<Cell>,
+    pass: Option<&Pass>,
 ) -> Result<Option<OwnerChain>, Status> {
     let Some(column) = &policy.owner_link_column else { return Ok(None) };
     let old = previous.and_then(|row| row.get(column));
@@ -1384,7 +1435,10 @@ pub(crate) async fn guard_write_owners(
         ids.insert(id);
     }
     let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-    guard_owner_chain(tx, parent, ids).await.map(Some)
+    if let Some(pass) = pass {
+        pass.check_owner(tx, parent, &ids, previous.is_none()).await?;
+    }
+    lock_owners(tx, parent, ids, OwnerAccess::Change, pass).await
 }
 
 pub(crate) async fn guard_owner_on_delete(

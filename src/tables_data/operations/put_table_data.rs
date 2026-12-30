@@ -149,7 +149,8 @@ pub(crate) async fn put_table_data_attempt(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum UpdatePurpose<'a> {
+pub(crate) enum UpdatePurpose<'a> {
+    Protected(&'a std::sync::Arc<crate::tables_data::protection::Pass>),
     Refresh(&'a super::copied_fields::Plan),
     Edit,
     ModuleOrBatch,
@@ -220,7 +221,10 @@ async fn prepare_put(
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = WriteSchema::load(tx, &resolved).await?;
+    let mut table_def = WriteSchema::load(tx, &resolved).await?;
+    if let UpdatePurpose::Protected(pass) = purpose {
+        table_def.pass = Some(pass.clone());
+    }
     let mut parsed = match purpose {
         UpdatePurpose::Mapped(mapped, _, keep_empty) => table_def.mapped_changes(mapped.data.clone(), keep_empty)?,
         _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
@@ -374,7 +378,7 @@ async fn prepare_put(
     // The owner check below is independent and still applies to every writer.
     let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
-    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::ModuleOrBatch | UpdatePurpose::Mapped(..))
+    if matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::Protected(_) | UpdatePurpose::ModuleOrBatch | UpdatePurpose::Mapped(..))
         && !shop_exchange && !resolved.is_global && source.storage.is_none()
     {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
@@ -416,8 +420,9 @@ async fn prepare_put(
             table_name: parent.source.relation.clone(), old_id, new_id,
         });
     }
-    let document = matches!(purpose, UpdatePurpose::Edit).then(|| {
-        super::live_results::document(table_def.id, record_id, owners.as_ref())
+    let document = matches!(purpose, UpdatePurpose::Edit | UpdatePurpose::Protected(_)).then(|| {
+        table_def.pass.as_ref().map(|p| p.root()).unwrap_or_else(||
+            super::live_results::document(table_def.id, record_id, owners.as_ref()))
     });
     // Explicit acceptance also refreshes pins on paths that need no review.
     let accepted_link_ids = (!accepted_link_versions.is_empty()).then(|| {
@@ -453,13 +458,14 @@ async fn prepare_put(
         changed.sort();
         changed.dedup();
     }
-    crate::tables_data::row_locks::guard_row_mutation(
+    crate::tables_data::row_locks::guard_change(
         &mut tx,
         schema_id,
         table_def.id,
         record_id,
         &changed,
         crate::tables_data::row_locks::RowMutationKind::Update,
+        table_def.pass.as_deref(),
     )
     .await?;
 
@@ -477,6 +483,9 @@ async fn prepare_put(
         bound.persist(tx, &capability_state).await?
     };
     let updated_id = stored.id;
+    if stored.writes_links() && wrote_data && let Some(pass) = &table_def.pass {
+        pass.retarget(tx, &table_def.source, table_def.id, record_id, &current_row_data, stored.effective()).await?;
+    }
     if stored.writes_links() && wrote_data {
         super::link_positions::after_write(tx, table_def.id, source, updated_id, Some(&changed)).await?;
     }
@@ -497,6 +506,7 @@ async fn prepare_put(
     });
     let mut results = super::live_results::Results::default();
     let mut follow_review = super::live_results::Review {
+        pass: table_def.pass.clone(),
         results: Some(&mut results),
         rate_changes: rate_changed.then(Vec::new),
         document, effects: effects_review, ..Default::default()
@@ -532,6 +542,7 @@ async fn prepare_put(
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
+            pass: table_def.pass.as_deref(),
             result_refresh: false,
             record_id: Some(updated_id),
             revision: row_revision,
@@ -603,7 +614,7 @@ async fn prepare_put(
     })))
 }
 
-pub(super) async fn put_table_data_attempt_with_transaction(
+pub(crate) async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -667,7 +678,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         capability_output,
     } = *prepared;
     let updated_id = pending.id;
+    let issued_sources = match purpose {
+        UpdatePurpose::Protected(pass) => pass.issued_sources(),
+        _ => Vec::new(),
+    };
     let event = crate::capabilities::contracts::RecordEvent::Saved {
+        issued_sources: &issued_sources,
         mutation: crate::capabilities::RowMutation::Update,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: Some(&current_row_data),

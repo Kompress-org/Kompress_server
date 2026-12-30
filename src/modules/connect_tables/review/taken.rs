@@ -708,6 +708,7 @@ pub(in crate::modules::connect_tables) fn record_event(
     event: &mut RecordEvent<'_>,
 ) -> impl Future<Output = Result<()>> + Send {
     let RecordEvent::Saved {
+        issued_sources,
         mutation,
         origin,
         previous,
@@ -823,6 +824,11 @@ pub(in crate::modules::connect_tables) fn record_event(
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
                     if let Some((target, id, Json(saved))) = saved {
+                        // A correction of the source never follows into its issued document.
+                        if saved.sealed && issued_sources.contains(&(need(&def.source)?.id, source)) {
+                            relations = store.into_relations();
+                            continue;
+                        }
                         // The seal records its targets before their postings raise this event.
                         if saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))

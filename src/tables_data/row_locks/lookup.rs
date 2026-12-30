@@ -159,7 +159,7 @@ pub(crate) async fn lookup_values(
     let links = links(tx, table_id).await?;
     let outputs = outputs(tx, table_id).await?.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     let source = table_source::load(&mut *tx, table_id).await?;
-    let rows = read_rows(tx, table_id, &source, row_ids, &outputs, &links, false).await?;
+    let rows = read_rows(tx, table_id, &source, row_ids, &outputs, &links, Read::Current).await?;
     let mut result = LookupValues::default();
     for (id, values) in rows {
         for name in &outputs {
@@ -209,7 +209,7 @@ pub(super) async fn capture(
     )
     .bind(source.schema_id).bind(table_id).bind(row_ids).bind(&holds)
     .execute(&mut *tx).await.map_err(internal)?;
-    let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, true).await?;
+    let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, Read::Capture).await?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -269,8 +269,11 @@ pub(crate) async fn live_lookup_values(
     outputs: &[String],
 ) -> Result<BTreeMap<i64, Value>, Status> {
     let source = table_source::load(&mut *tx, table_id).await?;
-    read_rows(tx, table_id, &source, row_ids, outputs, &[], false).await
+    read_rows(tx, table_id, &source, row_ids, outputs, &[], Read::Current).await
 }
+
+#[derive(PartialEq)]
+enum Read { Current, Capture, Retarget }
 
 /// Filtering held rows before resolving targets preserves the first capture across re-locks.
 async fn read_rows(
@@ -280,7 +283,7 @@ async fn read_rows(
     row_ids: &[i64],
     outputs: &[String],
     links: &[Link],
-    capture: bool,
+    mode: Read,
 ) -> Result<BTreeMap<i64, Value>, Status> {
     let selection = links.iter().map(|link| format!(", live.{}", quote(&link.column))).collect::<String>();
     let projected = if outputs.is_empty() {
@@ -302,7 +305,7 @@ async fn read_rows(
     .bind(source.schema_id)
     .bind(table_id)
     .bind(row_ids)
-    .bind(capture)
+    .bind(mode == Read::Capture)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
@@ -310,7 +313,7 @@ async fn read_rows(
     let mut targets = BTreeMap::<i64, Vec<(i64, usize, i64)>>::new();
     for row in rows {
         let id: i64 = row.try_get("id").map_err(internal)?;
-        if let Some(held) = row.try_get::<Option<Value>, _>("lookup_values").map_err(internal)? {
+        if mode == Read::Current && let Some(held) = row.try_get::<Option<Value>, _>("lookup_values").map_err(internal)? {
             values.insert(id, held);
             continue;
         }
@@ -324,7 +327,7 @@ async fn read_rows(
         values.insert(id, fields);
     }
     for (target, references) in targets {
-        if capture {
+        if mode != Read::Current {
             for (row, index, id) in references {
                 let position = crate::tables_data::operations::link_positions::latest(tx, table_id, row, target, id)
                     .await?.ok_or_else(|| crate::error::data_loss("Missing held LOOKUP target"))?;
@@ -347,4 +350,60 @@ async fn read_rows(
         }
     }
     Ok(values)
+}
+
+pub(crate) async fn recapture(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    table: i64,
+    row: i64,
+    changed: &[String],
+) -> Result<(), Status> {
+    let Some(mut held) = sqlx::query_scalar::<_, Value>(
+        "SELECT lookup_values FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 FOR UPDATE",
+    ).bind(source.schema_id).bind(table).bind(row).fetch_optional(&mut *tx).await.map_err(internal)?
+    else { return Ok(()) };
+    let outputs: Vec<(String, Option<String>)> = sqlx::query_as(
+        "WITH RECURSIVE affected AS (
+             SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)
+             UNION
+             SELECT p.output_column_id FROM table_definition_link_projections p JOIN affected a ON p.link_column_id = a.id
+         )
+         SELECT c.physical_name, l.version_column_name FROM affected a
+         JOIN table_definition_columns c ON c.id = a.id
+         JOIN table_definition_link_projections p ON p.output_column_id = a.id AND p.mode = $3
+         LEFT JOIN table_definition_links l ON l.column_id = a.id",
+    ).bind(table).bind(changed).bind(LinkMode::Lookup as i16)
+        .fetch_all(&mut *tx).await.map_err(internal)?;
+    let fields = outputs.into_iter().flat_map(|(name, version)| std::iter::once(name).chain(version)).collect::<Vec<_>>();
+    let mut links = links(tx, table).await?;
+    links.retain(|link| changed.contains(&link.column) || fields.contains(&link.column));
+    if fields.is_empty() && links.is_empty() { return Ok(()) }
+    // Only the selected branch reads live again. Other keys still mask their sources.
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions SET lookup_values = lookup_values - $4::text[]
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    ).bind(source.schema_id).bind(table).bind(row).bind(&fields)
+        .execute(&mut *tx).await.map_err(internal)?;
+    let values = read_rows(tx, table, source, &[row], &fields, &links, Read::Retarget).await?;
+    let fresh = values.get(&row).ok_or_else(|| internal("Missing LOOKUP row"))?;
+    for field in fields {
+        held[&field] = fresh[&field].clone();
+    }
+    for link in links {
+        for bucket in ["$labels", "$link_positions"] {
+            if let Some(value) = fresh[bucket].get(&link.version) {
+                held[bucket][&link.version] = value.clone();
+            } else if let Some(map) = held[bucket].as_object_mut() {
+                map.remove(&link.version);
+            }
+        }
+    }
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions SET lookup_values = $4
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    ).bind(source.schema_id).bind(table).bind(row).bind(held)
+        .execute(tx).await.map_err(internal)?;
+    Ok(())
 }

@@ -77,6 +77,7 @@ struct Script {
 /// Loaded under the table definition lock. Names, storage and the dependency
 /// graph all describe the same schema generation.
 pub(super) struct WriteSchema {
+    pub pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     pub id: i64,
     pub table: ResolvedTable,
     pub source: TableSource,
@@ -204,6 +205,7 @@ impl WriteSchema {
         .collect::<Result<Vec<_>, Status>>()?;
         let script_fetch_ms = start.elapsed().as_millis();
         Ok(Self {
+            pass: None,
             id,
             table: table.clone(),
             source,
@@ -694,8 +696,15 @@ impl<'a> EvaluatedRow<'a> {
             row.module_rules(tx, table, actor, options).await?;
         }
         let owners =
-            row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
-                .await?;
+            match row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes, schema.pass.as_deref()).await {
+                Err(status) if common::grpc_error::protected_record(&status).is_some() => {
+                    if let Some(stored) = row.existing {
+                        return Err(crate::tables_data::protection::refusal(status, &schema.source, stored.id));
+                    }
+                    return Err(status);
+                }
+                result => result?,
+            };
         let moves_owner = schema.lifecycle.owner_link_column.as_deref().is_some_and(|column| {
             let id = row.changes.get(column).and_then(row_locks::linked_row_id);
             id.is_some() && id != previous.and_then(|row| row.get(column)).and_then(row_locks::linked_row_id)
@@ -742,6 +751,7 @@ impl RowWrite<'_> {
                 tx,
                 RowPhase::BeforeWrite,
                 &RowContext {
+                    pass: self.schema.pass.as_deref(),
                     table,
                     mutation: if previous.is_some() {
                         RowMutation::Update

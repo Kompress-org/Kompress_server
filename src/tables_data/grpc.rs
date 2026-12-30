@@ -219,6 +219,8 @@ fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
         RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
         RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
         RowAuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
+        RowAuditEventKind::ProtectedChange => AuditKind::ProtectedChange,
+        RowAuditEventKind::IssuedCopied => AuditKind::IssuedCopied,
     }))
 }
 
@@ -236,6 +238,8 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
             AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
             AuditKind::ProfileApproved => RowAuditEventKind::ProfileApproved,
+            AuditKind::ProtectedChange => RowAuditEventKind::ProtectedChange,
+            AuditKind::IssuedCopied => RowAuditEventKind::IssuedCopied,
         };
         Self {
             id: record.id,
@@ -674,6 +678,20 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn apply_protected_change(
+        &self, request: Request<wire::ProtectedChangeRequest>,
+    ) -> Result<Response<wire::ProtectedChangeResponse>, Status> {
+        let (response, _) = super::protection::run(self, request, true).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn preview_protected_change(
+        &self, request: Request<wire::ProtectedChangeRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let (_, preview) = super::protection::run(self, request, false).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn review_record_protection(
         &self, request: Request<wire::RecordProtectionRequest>,
     ) -> Result<Response<wire::RecordProtection>, Status> {
@@ -849,6 +867,7 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<ListAuditEventsResponse>, Status> {
         let args = request.get_ref();
         require_positive_row_id(args.id)?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         authorize_table_action(
             &self.db_pool,
@@ -861,7 +880,7 @@ impl TablesData for TablesDataService {
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         require_data_scope(&mut *conn, &args.profile_name).await?;
         let table = resolve_visible_table(&mut *conn, &args.profile_name, &args.table_name).await?;
-        let events = list_row_audit_events_limited(
+        let mut events = list_row_audit_events_limited(
             &mut conn,
             table.schema_id,
             table.table_definition_id,
@@ -869,6 +888,7 @@ impl TablesData for TablesDataService {
             args.limit,
         )
         .await?;
+        super::protection::disclose(&mut conn, &role, &mut events).await?;
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))
@@ -908,7 +928,7 @@ impl TablesData for TablesDataService {
         }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         let schema_id = require_data_scope(&mut *conn, &profile).await?;
-        let events = list_schema_audit_events_limited(
+        let mut events = list_schema_audit_events_limited(
             &mut conn,
             schema_id,
             kind,
@@ -917,6 +937,7 @@ impl TablesData for TablesDataService {
             may_read_accounting_events,
         )
         .await?;
+        super::protection::disclose(&mut conn, &role, &mut events).await?;
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))

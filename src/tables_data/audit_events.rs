@@ -15,6 +15,8 @@ pub enum RowAuditEventKind {
     PeriodClosed,
     PeriodReopened,
     ProfileApproved,
+    ProtectedChange,
+    IssuedCopied,
 }
 
 impl RowAuditEventKind {
@@ -30,6 +32,8 @@ impl RowAuditEventKind {
             Self::PeriodClosed => "period_closed",
             Self::PeriodReopened => "period_reopened",
             Self::ProfileApproved => "profile_approved",
+            Self::ProtectedChange => "protected_change",
+            Self::IssuedCopied => "issued_copied",
         }
     }
 
@@ -52,6 +56,8 @@ impl RowAuditEventKind {
             "period_closed" => Ok(Self::PeriodClosed),
             "period_reopened" => Ok(Self::PeriodReopened),
             "profile_approved" => Ok(Self::ProfileApproved),
+            "protected_change" => Ok(Self::ProtectedChange),
+            "issued_copied" => Ok(Self::IssuedCopied),
             _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-2ca8aa2c1021")),
         }
     }

@@ -186,11 +186,12 @@ pub(super) async fn guard(
         model::transition(kind, from, to)?;
         let other_fields =
             changes.is_some_and(|row| row.keys().any(|key| key != state_column.physical()));
+        if context.pass.is_some_and(|p| p.sales(table, record_id)) && from == to {
+            return Ok(());
+        }
         if (from != SaleState::Draft || to != from) && other_fields {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-bfa7fe33634d",
-            ));
+            let status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-bfa7fe33634d");
+            return Err(crate::tables_data::protection::at_row(tx, table, record_id, status).await);
         }
         return Ok(());
     }
@@ -225,6 +226,7 @@ pub(super) async fn guard(
             "server-6fdafa400b0c",
         ));
     }
+    let moving = parents.len() > 1;
     for parent in parents {
         // Lock the authoritative document, not a duplicated status. Acceptance
         // and a line edit serialize on this row even on separate connections.
@@ -240,11 +242,12 @@ pub(super) async fn guard(
         let value = value.flatten().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1")
         })?;
-        if model::state(&value)? != SaleState::Draft {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-6f8bb169a952",
-            ));
+        if model::state(&value)? != SaleState::Draft
+            && (moving || !context.pass.is_some_and(|p| p.sales(documents.table_id(), parent)))
+        {
+            let status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f8bb169a952");
+            let (table, id) = context.record_id.map(|id| (table, id)).unwrap_or((documents.table_id(), parent));
+            return Err(crate::tables_data::protection::at_row(tx, table, id, status).await);
         }
     }
     Ok(())
@@ -360,6 +363,9 @@ pub(super) async fn hold_document_lock(
     let record_id = context
         .record_id
         .ok_or_else(|| crate::error::internal("Missing Sales record identity"))?;
+    if context.pass.is_some_and(|p| p.sales(table, record_id)) {
+        return Ok(None);
+    }
     let state_column = storage::state_column(&mut **tx, table, state_column_id).await?;
     let current = typed_column::read_existing_cell(
         &mut **tx,

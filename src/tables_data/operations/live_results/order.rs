@@ -105,10 +105,11 @@ impl Causes {
 
 #[derive(Default)]
 struct Engine {
+    pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     actor: Option<Uuid>,
     readers: Readers,
     editing: BTreeSet<TouchedTarget>,
-    schemas: HashMap<i64, WriteSchema>,
+    schemas: HashMap<(i64, bool), WriteSchema>,
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
     dirty: BTreeMap<Work, Dirty>,
     causes: Causes,
@@ -116,22 +117,30 @@ struct Engine {
 }
 
 impl Engine {
+    fn schema_key(&self, (table, id): TouchedTarget) -> (i64, bool) {
+        (table, self.pass.as_ref().is_some_and(|p| p.includes(table, id)))
+    }
+
     async fn open(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         work: &Work,
     ) -> Result<bool, Status> {
         let (table, id) = work.row;
-        if !self.schemas.contains_key(&table) {
-            self.schemas
-                .insert(table, refresh::load_schema(tx, table).await?);
+        let key = self.schema_key(work.row);
+        if !self.schemas.contains_key(&key) {
+            let mut schema = refresh::load_schema(tx, table).await?;
+            if key.1 {
+                schema.pass = self.pass.clone();
+            }
+            self.schemas.insert(key, schema);
         }
         if !self.rows.contains_key(&work.row) {
             self.rows.insert(
                 work.row,
                 refresh::open(
                     tx,
-                    &self.schemas[&table],
+                    &self.schemas[&self.schema_key(work.row)],
                     id,
                     self.editing.contains(&work.row),
                 )
@@ -144,7 +153,7 @@ impl Engine {
         Ok(match &work.output {
             Output::Script(name) => !row.held.contains(name),
             Output::Posting(_) => true,
-            Output::Rate => self.schemas[&table].rate.as_ref().is_some_and(|rate| {
+            Output::Rate => self.schemas[&self.schema_key(work.row)].rate.as_ref().is_some_and(|rate| {
                 !row.held.contains(&rate.date) && !row.held.contains(&rate.rate)
             }),
         })
@@ -155,7 +164,7 @@ impl Engine {
             Code::FailedPrecondition,
             "server-live-result-cycle",
             &[
-                ("table", self.schemas[&table].table.table_name.clone()),
+                ("table", self.schemas[&self.schema_key((table, id))].table.table_name.clone()),
                 ("row", id.to_string()),
             ],
         )
@@ -172,7 +181,7 @@ impl Engine {
             plan.inputs.entry(work.clone()).or_default();
             let (table, id) = work.row;
             let row = self.rows[&work.row].as_ref().unwrap();
-            let schema = &self.schemas[&table];
+            let schema = &self.schemas[&self.schema_key(work.row)];
             // A missing quote can become available between two saves.
             if work.output != Output::Rate && !self.editing.contains(&work.row)
                 && let Some(cause) = self.dirty.get(&work)
@@ -227,7 +236,7 @@ impl Engine {
     ) -> Result<bool, Status> {
         let run = self.causes.start(work).ok_or_else(|| self.cycle(work.row))?;
         let (table, id) = work.row;
-        let schema = &self.schemas[&table];
+        let schema = &self.schemas[&self.schema_key(work.row)];
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
         // Copied-field reviews include only the edited row's own postings.
         let mut effects = review.effects.as_deref_mut()
@@ -370,6 +379,7 @@ pub(super) async fn run(
             .iter()
             .all(|change| change.changed == Changed::Whole);
     let mut engine = Engine {
+        pass: review.pass.clone(),
         actor,
         touched: balances,
         editing: saves.keys().copied().collect(),
@@ -446,7 +456,7 @@ pub(super) async fn run(
         };
         let row = engine.rows.remove(&key).unwrap().unwrap();
         let inputs = engine.causes.changed.remove(&key).unwrap();
-        let schema = &engine.schemas[&table];
+        let schema = &engine.schemas[&engine.schema_key(key)];
         if let Err(status) = row.finish(tx, schema, id, actor, review).await {
             return Err(related(
                 tx, actor, table, &schema.table.table_name, CheckSite::Dependent(id), status,
