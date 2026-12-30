@@ -964,6 +964,34 @@ impl TablesData for TablesDataService {
             .await.map(Response::new)
     }
 
+    async fn get_version_rows(
+        &self,
+        request: Request<wire::GetVersionRowsRequest>,
+    ) -> Result<Response<wire::VersionRows>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let version = request.get_ref().version.as_ref().ok_or_else(record_versions::missing)?;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &version.profile_name, &version.table_name,
+        ).await?;
+        record_versions::page(&self.db_pool, &role, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn get_version_row(
+        &self,
+        request: Request<wire::GetVersionRowRequest>,
+    ) -> Result<Response<wire::RecordVersionGraph>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let version = request.get_ref().version.as_ref().ok_or_else(record_versions::missing)?;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &version.profile_name, &version.table_name,
+        ).await?;
+        record_versions::row(&self.db_pool, &role, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
     async fn create_record_version(
         &self,
         request: Request<wire::CreateRecordVersionRequest>,

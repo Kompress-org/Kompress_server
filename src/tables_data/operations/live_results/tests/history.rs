@@ -829,10 +829,151 @@ async fn shared_customer_history_reuses_content_and_opens_from_each_order(pool: 
             profile_name: PROFILE.into(), table_name: "customers".into(), id: john, snapshot_id: version.snapshot_id,
         }).await.unwrap();
         assert_eq!(graph.members[0].row_id, order);
-        assert!(graph.members.iter().all(|member| member.table_name != "orders" || member.row_id == order));
+        assert_eq!(graph.tables.iter().find(|t| t.table_name == "orders").unwrap().row_count, 2);
         let member = &graph.members[graph.member_index as usize];
         assert_eq!((member.table_id, member.row_id, member.baseline), (table, john, false));
         let name = member.fields.iter().find(|field| field.name == "name").unwrap();
         assert_eq!(name.value.as_ref().unwrap().kind, Some(Kind::Text(expected.into())));
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_customers(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::{GetVersionRowRequest, GetVersionRowsRequest, VersionMember};
+    let f = Fixture::new(pool).await;
+    f.define("customers", vec![column("name", "text"), column("city", "text")]).await;
+    f.define("products", vec![column("name", "text")]).await;
+    f.define("discounts", vec![column("rate", "int")]).await;
+    f.define("orders", vec![
+        column("number", "int"), column("buyer", "link(customers)"),
+        column("product", "link(products)"), column("discount", "link(discounts)"),
+    ]).await;
+    let customer = async |name: &str| f.insert("customers", vec![("name", text(name)), ("city", text("Prague"))]).await;
+    let john = customer("John").await;
+    let peter = customer("Peter").await;
+    let anna = customer("Anna").await;
+    let product = f.insert("products", vec![("name", text("Chair"))]).await;
+    let order = async |number, buyer| f.insert("orders", vec![
+        ("number", int(number)), ("buyer", link(buyer)), ("product", link(product)),
+    ]).await;
+    let first = order(101, john).await;
+    let second = order(102, peter).await;
+    let actor = editor(&f).await;
+    let orders = f.ids("orders").await.1;
+    let request = |snapshot_id| GetRecordVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: first, snapshot_id,
+    };
+    let snapshot = async |id| {
+        let snapshot_id = f.save(actor, "orders", id).await;
+        let graph = record_versions::open(&f.pool, "accountant", orders, request(snapshot_id)).await.unwrap();
+        (snapshot_id, graph.tables.into_iter().map(|t| (t.table_name.clone(), t)).collect::<std::collections::BTreeMap<_, _>>())
+    };
+    let page = async |id, version, start| record_versions::page(&f.pool, "accountant", orders, GetVersionRowsRequest {
+        version: Some(request(id)), table_version_id: version, start_row_id: start, limit: 2,
+    }).await;
+    let open = async |id, version, row_id| record_versions::row(&f.pool, "accountant", orders, GetVersionRowRequest {
+        version: Some(request(id)), table_version_id: version, row_id,
+    }).await;
+    let field = |member: &VersionMember, name: &str| {
+        member.fields.iter().find(|field| field.name == name).unwrap().value.as_ref().unwrap().kind.clone()
+    };
+    let state = async |version, id| sqlx::query_scalar::<_, i64>(
+        "SELECT state_id FROM record_version_members WHERE table_version_id = $1 AND row_id = $2 AND variant = ''::bytea",
+    ).bind(version).bind(id).fetch_one(f.pool.pool()).await.unwrap();
+    let (a, v1) = snapshot(first).await;
+    assert_eq!(v1["orders"].row_count, 2);
+    assert_eq!(v1["discounts"].row_count, 0);
+    assert!(page(a, v1["discounts"].table_version_id, None).await.unwrap().rows.is_empty());
+    assert_eq!(v1["customers"].row_count, 3);
+    let discounts = f.ids("discounts").await.1;
+    let context = GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "discounts".into(), id: 0,
+    };
+    let history = record_versions::list(&f.pool, "accountant", discounts, context).await.unwrap();
+    assert_eq!(history.versions[0].snapshot_id, a);
+    let from_empty = record_versions::open(&f.pool, "accountant", discounts, GetRecordVersionRequest {
+        table_name: "discounts".into(), id: 0, ..request(a)
+    }).await.unwrap();
+    assert_eq!(from_empty.members[0].table_id, orders);
+    assert_eq!(from_empty.members[0].row_id, first);
+    f.update("customers", peter, vec![("city", text("Brno"))]).await;
+    f.delete("customers", anna).await;
+    let mark = customer("Mark").await;
+    assert_eq!(f.history("orders", first).await, 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM record_table_versions")
+        .fetch_one(f.pool.pool()).await.unwrap(), v1.len() as i64);
+    let (b, v2) = snapshot(first).await;
+    let old = v1["customers"].table_version_id;
+    let new = v2["customers"].table_version_id;
+    assert_ne!(old, new);
+    assert_ne!(v1["orders"].table_version_id, v2["orders"].table_version_id);
+    assert_eq!(v1["products"], v2["products"]);
+    assert_eq!(v1["discounts"], v2["discounts"]);
+    assert_eq!(state(old, john).await, state(new, john).await);
+    assert_eq!(state(v1["orders"].table_version_id, first).await, state(v2["orders"].table_version_id, first).await);
+    assert_ne!(state(old, peter).await, state(new, peter).await);
+    assert!(page(a, new, None).await.is_err());
+    assert!(open(b, new, anna).await.is_err());
+    for (id, tables, city, last, name) in [(a, &v1, "Prague", anna, "Anna"), (b, &v2, "Brno", mark, "Mark")] {
+        let buyers = tables["customers"].table_version_id;
+        let rows = page(id, buyers, None).await.unwrap();
+        assert_eq!(rows.rows.iter().map(|r| r.row_id).collect::<Vec<_>>(), [john, peter]);
+        assert_eq!(field(&rows.rows[1], "city"), Some(Kind::Text(city.into())));
+        assert_eq!(rows.next_row_id, Some(last));
+        let end = page(id, buyers, rows.next_row_id).await.unwrap();
+        assert_eq!(end.rows.len(), 1);
+        assert_eq!(end.next_row_id, None);
+        let unlinked = open(id, buyers, last).await.unwrap();
+        assert_eq!(field(&unlinked.members[0], "name"), Some(Kind::Text(name.into())));
+        for (row, buyer) in [(first, john), (second, peter)] {
+            let graph = open(id, tables["orders"].table_version_id, row).await.unwrap();
+            let edge = graph.members[0].relations.iter()
+                .find(|e| !e.baseline && !e.incoming && e.column == "buyer").unwrap();
+            assert_eq!((edge.table_version_id, edge.row_id), (buyers, buyer));
+            let target = &graph.members[edge.member_index as usize];
+            assert_eq!((target.table_version_id, target.row_id), (buyers, buyer));
+        }
+    }
+    let (c, v3) = snapshot(second).await;
+    assert_ne!(b, c);
+    assert_eq!(v2, v3);
+    f.update("customers", peter, vec![("city", text("Ostrava"))]).await;
+    assert_ne!(snapshot(first).await.1, v2);
+    f.update("customers", peter, vec![("city", text("Brno"))]).await;
+    assert_eq!(snapshot(first).await.1, v2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn full_table_versions_page_beyond_the_document_graph_limit(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::GetVersionRowsRequest;
+    let f = Fixture::new(pool).await;
+    f.define("items", vec![column("amount", "int")]).await;
+    let root = f.insert("items", vec![("amount", int(0))]).await;
+    for start in (1..=5000).step_by(500) {
+        f.import(vec![("items", (start..start + 500).map(|id| import_row([("amount", int(id))])).collect())]).await.unwrap();
+    }
+    let actor = editor(&f).await;
+    let table = f.ids("items").await.1;
+    let version = GetRecordVersionRequest {
+        profile_name: PROFILE.into(), table_name: "items".into(), id: root,
+        snapshot_id: f.save(actor, "items", root).await,
+    };
+    let view = record_versions::open(&f.pool, "accountant", table, version.clone()).await.unwrap();
+    assert_eq!(view.members.len(), 1);
+    let items = view.tables.iter().find(|t| t.table_id == table).unwrap();
+    assert_eq!(items.row_count, 5001);
+    let mut start = None;
+    let mut ids = std::collections::BTreeSet::new();
+    loop {
+        let page = record_versions::page(&f.pool, "accountant", table, GetVersionRowsRequest {
+            version: Some(version.clone()), table_version_id: items.table_version_id, start_row_id: start, limit: 200,
+        }).await.unwrap();
+        assert!(page.rows.len() <= 200);
+        for row in page.rows { assert!(ids.insert(row.row_id)); }
+        start = page.next_row_id;
+        if start.is_none() { break }
+    }
+    assert_eq!(ids.len(), 5001);
 }

@@ -161,16 +161,50 @@ CREATE TABLE record_version_evidence (
     evidence BYTEA NOT NULL
 );
 
-CREATE TABLE record_version_members (
+-- A global definition can have different visible data in each workspace.
+CREATE TABLE record_table_versions (
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id),
+    table_name TEXT NOT NULL,
+    number BIGINT NOT NULL,
+    fingerprint BYTEA NOT NULL,
+    row_count BIGINT NOT NULL,
+    UNIQUE (schema_id, table_id, number),
+    UNIQUE (schema_id, table_id, fingerprint)
+);
+
+CREATE TABLE record_version_tables_map (
     snapshot_id BIGINT NOT NULL REFERENCES record_versions(id),
-    ordinal INTEGER NOT NULL,
+    table_id BIGINT NOT NULL,
+    table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    PRIMARY KEY (snapshot_id, table_id)
+);
+
+CREATE INDEX record_version_snapshots ON record_version_tables_map (table_version_id);
+CREATE INDEX record_version_history ON record_version_tables_map (table_id, snapshot_id);
+
+-- Only the empty variant is a table row. Other variants preserve accepted
+-- copies, reachable solely by the exact outgoing binding that selected them.
+CREATE TABLE record_version_members (
+    table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    row_id BIGINT NOT NULL,
+    variant BYTEA NOT NULL,
     state_id BIGINT NOT NULL REFERENCES record_states(id),
     evidence_id BIGINT NOT NULL REFERENCES record_version_evidence(id),
     context BYTEA NOT NULL,
-    PRIMARY KEY (snapshot_id, ordinal)
+    targets JSONB NOT NULL,
+    PRIMARY KEY (table_version_id, row_id, variant)
 );
 
-CREATE INDEX record_version_participation ON record_version_members (state_id, snapshot_id);
+CREATE INDEX record_version_incoming ON record_version_members USING GIN (targets jsonb_path_ops)
+    WHERE variant = ''::bytea;
+
+CREATE TRIGGER record_table_versions_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_table_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
+
+CREATE TRIGGER record_version_tables_map_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_tables_map
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
 
 CREATE TRIGGER record_version_members_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_members
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
