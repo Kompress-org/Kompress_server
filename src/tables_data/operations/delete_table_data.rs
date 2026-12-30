@@ -247,7 +247,7 @@ async fn delete_table_data_attempt_with_transaction(
     let mut balances = crate::ledgers::TouchedTargets::default();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
-        &request.profile_name,
+        &resolved.schema_name,
         resolved.table_definition_id,
         request.record_id,
         &mut balances,
@@ -255,7 +255,7 @@ async fn delete_table_data_attempt_with_transaction(
     .await?;
     crate::ledgers::enumeration::reverse_row_effects(
         &mut tx,
-        &request.profile_name,
+        &resolved.schema_name,
         resolved.table_definition_id,
         request.record_id,
         &mut balances,
@@ -343,7 +343,7 @@ async fn delete_table_data_attempt_with_transaction(
         .await?;
         crate::ledgers::numeric::reverse_row_effects(
             &mut tx,
-            &request.profile_name,
+            &resolved.schema_name,
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,

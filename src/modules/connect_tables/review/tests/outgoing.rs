@@ -1041,7 +1041,8 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         ("adresar", buyer), ("adresar", seller), ("company_directory", customer), ("company_directory", supplier),
     ]);
     for name in [
-        "Tovar", "Fakturacia", "Vydaj", "DPH_zakazky", "DPH_polozka", "Evidencia_faktur", "Preprava",
+        "Tovar", "Fakturacia", "Vydaj", "DPH_zakazky", "DPH_polozka", "Preprava",
+        "Evidencia_vydanych_faktur",
         "einvoices", "einvoice_accounts", "einvoice_lines", "einvoice_vat", "einvoice_line_properties",
     ] {
         let table = resolve_visible_table(&pool, YEAR, name).await.unwrap();
@@ -1050,6 +1051,17 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         expected.extend(records.into_iter().map(|record| (name, record.id)));
     }
     let invoice = expected.iter().find(|(name, _)| *name == "einvoices").unwrap().1;
+    let issued = expected.iter().find(|(name, _)| *name == "Evidencia_vydanych_faktur").unwrap().1;
+    let balance = get(&f, "Evidencia_vydanych_faktur", issued).await.data;
+    assert_eq!(balance["Faktura"], invoice.to_string());
+    assert_eq!(balance["Cislo_faktury"], "20270017");
+    assert_eq!(balance["Odberatel"], buyer.to_string());
+    assert_eq!(balance["Nazov_odberatela"], "Buyer");
+    assert_eq!(balance["Spolu"], "24.60");
+    assert_eq!(balance["Zostava"], "24.60");
+    assert_eq!(balance["Stav"], "draft");
+    let payments = resolve_visible_table(&pool, YEAR, "Uhrady").await.unwrap();
+    assert!(f.records(payments.table_definition_id, 10).await.is_empty());
     assert_ne!(order, dispatch("18", "20270018").await);
     assert_eq!(delete(&f, "Skladova_karta", card).await.unwrap_err().code(), Code::FailedPrecondition);
 
@@ -1083,6 +1095,26 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
     })).await.unwrap().into_inner();
     assert!(other.versions.is_empty() && !other.manual);
 
+    let header = resolve_visible_table(&pool, YEAR, "einvoices").await.unwrap();
+    let mut tx = f.api.db.begin().await.unwrap();
+    record_event(
+        &mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
+        header.table_definition_id, invoice,
+        &mut crate::capabilities::contracts::RecordEvent::Sealed {
+            pool: &pool, at: "2027-01-03T11:00:00Z".parse().unwrap(), by: SealedBy::Document,
+        },
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(get(&f, "Zakazka", order).await.data["Stav"], "fv");
+    setup::tests::import(&f.api.db, OTHER, fixture::warehouse_year(), f.actor).await;
+    f.insert(OTHER, "Uhrady", &[
+        ("Vydana_faktura", link(issued)), ("Datum", Cell::Temporal("2028-01-04".into())), ("Suma", money("4.60")),
+    ]).await;
+    let balance = get(&f, "Evidencia_vydanych_faktur", issued).await.data;
+    assert_eq!(balance["Uhradene"], "4.60");
+    assert_eq!(balance["Zostava"], "20.00");
+    assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
+
     // The stocked card also owns its receipt, which alone prevents deletion.
     // Isolate the ordinary Tovar.C.Karty LOOKUP on a card without receipts.
     let empty = f.insert(YEAR, "Skladova_karta", &[
@@ -1097,6 +1129,147 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
     assert_eq!(blocked.code(), Code::FailedPrecondition);
     assert_eq!(blocked.metadata().get("kompress-message-key").unwrap(), "server-row-held-by-record");
     assert!(blocked.message().contains("Tovar"), "{blocked}");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use rows::tables_data_server::TablesData;
+
+    const ISSUED: &str = "Evidencia_vydanych_faktur";
+    const RECEIVED: &str = "Evidencia_prijatych_faktur";
+    const PAYMENTS: &str = "Uhrady";
+    let f = fixture::warehouse(&pool).await;
+    let contact = async |name: &str| {
+        let company = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, name, country_code)
+             SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap();
+        f.insert("global", "adresar", &[("Firma", link(company)), ("Kontakt", text(name))]).await
+    };
+    let seller = contact("Seller").await;
+    let buyer = contact("Buyer").await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let due = Cell::Temporal("2027-01-20".into());
+    let order = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")),
+        ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
+        ("Datum_vystavenia", day.clone()), ("Datum_splatnosti", due.clone()),
+    ]).await;
+    let original = f.insert("global", "received_invoices", &[
+        ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+        ("Number", text("20270017")), ("Seller name", text("Supplier")), ("Type code", text("380")),
+        ("Currency code", text("EUR")), ("Issue date", day.clone()), ("Due date", due.clone()),
+        ("Tax inclusive total", money("123.00")), ("Prepaid amount", money("20.00")),
+        ("Payable amount", money("103.00")),
+    ]).await;
+    let bill = f.insert(YEAR, "Prijata_faktura", &[
+        ("C.Faktury", text("20270017")), ("eFaktura", link(original)), ("Dodavatel", link(buyer)),
+    ]).await;
+    let register = async |name: &str| {
+        let table = resolve_visible_table(&pool, YEAR, name).await.unwrap();
+        assert!(table.is_global);
+        let rows = f.records(table.table_definition_id, 10).await;
+        assert_eq!(rows.len(), 1);
+        rows[0].id
+    };
+    let payments = resolve_visible_table(&pool, YEAR, PAYMENTS).await.unwrap();
+    assert!(payments.is_global);
+    assert!(f.records(payments.table_definition_id, 10).await.is_empty());
+    let issued = register(ISSUED).await;
+    let received = register(RECEIVED).await;
+    let details = get(&f, RECEIVED, received).await.data;
+    assert_eq!(details["Faktura"], original.to_string());
+    assert_eq!(details["Nazov_dodavatela"], "Supplier");
+    assert_eq!(details["Dodavatel"], buyer.to_string());
+    assert_eq!(details["Datum_splatnosti"], "2027-01-20");
+    assert_eq!(details["Spolu"], "103.00");
+    let balance = async |table: &str, id, paid: &str, remaining: &str| {
+        let data = get(&f, table, id).await.data;
+        assert_eq!(data["Uhradene"], paid);
+        assert_eq!(data["Zostava"], remaining);
+    };
+    balance(RECEIVED, received, "0.00", "103.00").await;
+    let outgoing = ("Vydana_faktura", link(issued));
+    let incoming = ("Prijata_faktura", link(received));
+    let payment = ("Suma", money("13.00"));
+    let date = ("Datum", day);
+    assert!(f.try_insert(YEAR, PAYMENTS, &[date.clone(), incoming.clone()]).await.is_err());
+    let paid = f.insert(YEAR, PAYMENTS, &[date.clone(), incoming.clone(), payment]).await;
+    assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    balance(ISSUED, issued, "0.00", "0.00").await;
+    edit(&f, PAYMENTS, paid, &[(outgoing.0, outgoing.1.to_proto().into())]).await.unwrap();
+    balance(ISSUED, issued, "13.00", "-13.00").await;
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    edit(&f, PAYMENTS, paid, &[(outgoing.0, Cell::Empty.to_proto().into())]).await.unwrap();
+    balance(ISSUED, issued, "0.00", "0.00").await;
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    assert!(delete(&f, "Prijata_faktura", bill).await.is_err());
+    let refund = f.insert("global", PAYMENTS, &[date.clone(), incoming, ("Suma", money("-3.00"))]).await;
+    balance(RECEIVED, received, "10.00", "93.00").await;
+    delete(&f, PAYMENTS, refund).await.unwrap();
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    let receipt = f.insert(YEAR, PAYMENTS, &[date, outgoing, ("Suma", money("5.00"))]).await;
+    balance(ISSUED, issued, "5.00", "-5.00").await;
+    balance(RECEIVED, received, "13.00", "90.00").await;
+    assert!(edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.is_err());
+    delete(&f, PAYMENTS, receipt).await.unwrap();
+    edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
+    let issued_table = resolve_visible_table(&pool, YEAR, ISSUED).await.unwrap();
+    assert!(f.records(issued_table.table_definition_id, 10).await.is_empty());
+    assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
+    balance(RECEIVED, received, "13.00", "90.00").await;
+
+    // A row added by hand has no total. Move the payment to it from the year.
+    let credit = f.insert("global", "received_invoices", &[
+        ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+        ("Number", text("381")), ("Seller name", text("Supplier")), ("Type code", text("381")),
+        ("Currency code", text("EUR")), ("Issue date", Cell::Temporal("2027-01-03".into())),
+        ("Tax inclusive total", money("12.30")), ("Payable amount", money("12.30")),
+    ]).await;
+    let other = f.insert(YEAR, RECEIVED, &[("Faktura", link(credit))]).await;
+    assert_eq!(get(&f, RECEIVED, other).await.data["Spolu"], "");
+    balance(RECEIVED, other, "0.00", "0.00").await;
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
+    };
+    let sources = service.list_ledger_sources(request(f.actor, rows::LedgerSourcesRequest {
+        profile_name: YEAR.into(), table_name: RECEIVED.into(), id: received, offset: 0,
+    })).await.unwrap().into_inner().rows;
+    let mut correction = rows::LedgerCorrectionRequest {
+        profile_name: YEAR.into(), table_name: RECEIVED.into(), id: received, destination_id: other,
+        selections: sources.into_iter().filter_map(|row| row.source).collect(), ..Default::default()
+    };
+    correction.preview_token = service.preview_ledger_correction(request(f.actor, correction.clone()))
+        .await.unwrap().into_inner().preview_token;
+    service.apply_ledger_correction(request(f.actor, correction)).await.unwrap();
+    balance(RECEIVED, received, "0.00", "103.00").await;
+    balance(RECEIVED, other, "13.00", "-13.00").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_credit_notes_and_self_billing_do_not_create_supplier_debt(pool: PgPool) {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+
+    let f = fixture::warehouse(&pool).await;
+    for code in ["381", "389"] {
+        let invoice = f.insert("global", "received_invoices", &[
+            ("Specification ID", text("urn:specification")), ("Business process", text("urn:process")),
+            ("Number", text(code)), ("Seller name", text("Supplier")), ("Type code", text(code)),
+            ("Currency code", text("EUR")), ("Issue date", Cell::Temporal("2027-01-03".into())),
+            ("Tax inclusive total", money("12.30")), ("Payable amount", money("12.30")),
+        ]).await;
+        f.insert(YEAR, "Prijata_faktura", &[("C.Faktury", text(code)), ("eFaktura", link(invoice))]).await;
+    }
+    for table in ["Evidencia_prijatych_faktur", "Uhrady"] {
+        let target = resolve_visible_table(&pool, YEAR, table).await.unwrap();
+        assert!(f.records(target.table_definition_id, 10).await.is_empty());
+    }
 }
 
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {

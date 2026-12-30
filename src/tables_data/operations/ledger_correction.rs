@@ -48,7 +48,7 @@ pub(super) struct Table {
     pub(super) name: String,
     pub(super) revision: i64,
     pub(super) source: TableSource,
-    local_dynamic: bool,
+    dynamic: bool,
     pub(super) columns: Vec<TableColumnMapping>,
     types: HashMap<String, FieldType>,
     required: HashSet<String>,
@@ -122,12 +122,12 @@ impl Table {
         name: &str,
     ) -> Result<Self, Status> {
         let table = Self::for_edit(tx, role, profile, name).await?;
-        if !table.local_dynamic { return Err(unsupported()) }
+        if !table.dynamic { return Err(unsupported()) }
         Ok(table)
     }
 
-    /// A formula can also read a global or module record. Only corrections
-    /// and copied-field reviews require a local dynamic table.
+    /// A formula can also read a module record. Only corrections and
+    /// copied-field reviews require a dynamic table.
     pub(super) async fn for_edit(
         tx: &mut Transaction<'_, Postgres>,
         role: &str,
@@ -142,7 +142,7 @@ impl Table {
             "SELECT table_kind, row_revision, columns FROM table_definitions
              WHERE id = $1 AND NOT deleted FOR SHARE",
         ).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
-        let local_dynamic = !table.is_global && source.storage.is_none() && kind == ManagedTableKind::Dynamic;
+        let dynamic = source.storage.is_none() && kind == ManagedTableKind::Dynamic;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
         let hidden = sqlx::query_scalar("SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND hidden_from_forms")
             .bind(id).fetch_all(&mut **tx).await.map_err(internal)?.into_iter().collect();
@@ -166,7 +166,7 @@ impl Table {
         let select = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
         Ok(Self {
             id, name: table.table_name, schema: table.schema_id, revision, source,
-            columns, types, required, select, ledgers, hidden, local_dynamic,
+            columns, types, required, select, ledgers, hidden, dynamic,
         })
     }
 

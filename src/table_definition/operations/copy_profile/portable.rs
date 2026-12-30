@@ -3375,7 +3375,7 @@ async fn create_tables(
                     .ok_or_else(|| crate::error::internal("Missing blueprint posting source"))?;
                 column.ledger_postings = source.to_definition().ledger_postings;
             }
-            let postings = crate::ledgers::posting::declared(&columns, table.global)?;
+            let postings = crate::ledgers::posting::declared(&columns)?;
             crate::ledgers::posting::record_declared(tx, id, &postings, &columns).await?;
         }
         restore_column_order(tx, target, table, id).await?;

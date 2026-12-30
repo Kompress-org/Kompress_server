@@ -63,10 +63,7 @@ pub(crate) struct DeclaredPosting {
 }
 
 /// Reads the postings a request declares.
-pub(crate) fn declared(
-    columns: &[ColumnDeclaration],
-    global: bool,
-) -> Result<Vec<DeclaredPosting>, Status> {
+pub(crate) fn declared(columns: &[ColumnDeclaration]) -> Result<Vec<DeclaredPosting>, Status> {
     let pair = |posting: &LedgerPostingDefinition| {
         (canonical_alias(&posting.link_column), canonical_alias(&posting.target_column))
     };
@@ -78,9 +75,6 @@ pub(crate) fn declared(
             let kind = PostingKind::of(&column.field_type)
                 .filter(|_| !is_ledger_backed(column))
                 .ok_or_else(|| status("server-ledger-posting-source", [column.name.clone()]))?;
-            if global {
-                return Err(status("server-ledger-posting-global", [column.name.clone()]));
-            }
             if column.ledger_postings[..index].iter().any(|earlier| pair(earlier) == pair(definition)) {
                 return Err(status(
                     "server-ledger-posting-duplicate",
@@ -136,8 +130,9 @@ pub(crate) async fn record_declared(
         .map_err(crate::error::internal)?;
 
         let link = sqlx::query!(
-            "SELECT link.column_id, link.linked_table_id
+            "SELECT link.column_id, link.linked_table_id, source.schema_id AS source_schema_id
              FROM table_definition_links link
+             JOIN table_definitions source ON source.id = link.source_table_id
              JOIN table_definition_columns link_column ON link_column.id = link.column_id
              WHERE link.source_table_id = $1 AND link_column.canonical_display_name = $2",
             table_definition_id,
@@ -160,12 +155,15 @@ pub(crate) async fn record_declared(
             )
         };
         let target_table = sqlx::query!(
-            "SELECT table_name, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+            "SELECT table_name, columns, schema_id FROM table_definitions WHERE id = $1 AND deleted = FALSE",
             link.linked_table_id,
         )
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        if target_table.schema_id != link.source_schema_id {
+            return Err(status("server-ledger-cross-scope", []));
+        }
         let target_column =
             sqlx::query!(
                 "SELECT id, display_name, currency FROM table_definition_columns

@@ -1,7 +1,7 @@
 use common::proto::kompress::common::CellValue as Value;
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::table_definition::{
-    BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection,
+    AddTableColumnsRequest, BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection,
     MoneyRounding, PostTableDefinitionRequest, SetColumnLedgerPostingsRequest,
 };
 use common::proto::kompress::table_script::PostTableScriptRequest;
@@ -12,7 +12,7 @@ use common::proto::kompress::tables_data::{
 use crate::catalog::shared::cell::Cell;
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
-use crate::table_definition::{post_table_definition, set_column_ledger_postings};
+use crate::table_definition::{add_table_columns, post_table_definition, set_column_ledger_postings};
 use crate::tables_data::{delete_table_data, get_table_data, post_table_data, put_table_data};
 use tokio::sync::mpsc;
 use tonic::Code;
@@ -702,6 +702,66 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
         let error = define(&pool, "moves", columns).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument, "{case}: {error:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn general_profile_ledgers_follow_postings_across_years(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let indexer = indexer_channel();
+    let shared = async |name: &str, columns| {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            global: true, table_name: name.into(), columns, ..Default::default()
+        }).await.unwrap();
+    };
+    shared("goods", vec![
+        column("name", "text"),
+        ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("balance", "money") },
+        ColumnDefinition { boolean_ledger: BooleanLedgerOperator::Any.into(), ..column("flagged", "boolean") },
+        column("state", "enum_ledger(expected, received, shipped)"),
+    ]).await;
+    for year in [PROFILE, "second_year"] {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: year.into(), table_name: "orders".into(), columns: vec![column("number", "text")],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    add_table_columns(&db, AddTableColumnsRequest {
+        profile_name: PROFILE.into(), table_name: "goods".into(),
+        columns: vec![ColumnDefinition { quantity_ledger: true, ..column("stock", "int") }],
+        ..Default::default()
+    }).await.unwrap();
+    let moves = vec![
+        column("goods", "link(goods)"),
+        ColumnDefinition { currency: "EUR".into(), ..posting("amount", "money", "balance", "") },
+        posting("quantity", "int", "stock", ""),
+        posting("flag", "boolean", "flagged", ""),
+        ColumnDefinition { required: true, ..column("moved_on", "date") },
+        posting("stage", "text", "state", "moved_on"),
+    ];
+    shared("moves", moves.clone()).await;
+    let error = define(&db, "local_moves", moves).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-cross-scope");
+
+    let id = goods(&db, &indexer).await;
+    let balances = async |expected: [&str; 4]| {
+        let row = get_table_data(&db, GetTableDataRequest {
+            profile_name: "second_year".into(), table_name: "goods".into(), id,
+        }).await.unwrap().data;
+        assert_eq!(["balance", "stock", "flagged", "state"].map(|name| row[name].as_str()), expected);
+    };
+    let amount = |value: &str| Cell::Money(common::iso_money::money_from_strings("EUR", value).unwrap()).to_proto();
+    let first = post_move(&db, &indexer, vec![
+        ("goods", link(id)), ("amount", amount("12.34")), ("quantity", integer(2)),
+        ("flag", boolean(false)), ("moved_on", day("2026-11-05")), ("stage", text("received")),
+    ]).await.unwrap();
+    balances(["12.34", "2", "false", "received"]).await;
+    let revision = put_move(&db, &indexer, first.inserted_id, first.row_revision, vec![
+        ("amount", amount("10.50")), ("quantity", integer(3)), ("flag", boolean(true)), ("stage", text("shipped")),
+    ]).await;
+    balances(["10.50", "3", "true", "shipped"]).await;
+    delete_move(&db, &indexer, first.inserted_id, revision).await;
+    balances(["0.00", "0", "false", "expected"]).await;
 }
 
 #[sqlx::test(migrations = false)]

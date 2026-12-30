@@ -11,7 +11,7 @@ use crate::table_definition::managed_table::{
 };
 use crate::table_definition::models::{
     ColumnDeclaration, GeneratedAliases, TableDefinitionRequest,
-    expand_generated_columns_with_modules, is_ledger_backed, validate_ledger_configuration,
+    expand_generated_columns_with_modules, validate_ledger_configuration,
     validate_unique_configuration,
 };
 use common::alias::{canonical_alias, canonical_table_name};
@@ -398,12 +398,6 @@ fn prepare_table_definition_with_scope(
     modules.require_modules(&required_modules)?;
     let capability_state = modules.prepare_definition(&mut request, global)?;
     let row_display_columns = request.row_display_columns.clone();
-    if global && request.columns.iter().any(is_ledger_backed) {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-dea7d479fa5c",
-        ));
-    }
     for column in &request.columns {
         validate_ledger_configuration(column)?;
         validate_unique_configuration(column)?;
@@ -414,7 +408,7 @@ fn prepare_table_definition_with_scope(
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
     modules.definition_column_names(&capability_state, &mut requested_column_names);
-    let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
+    let ledger_postings = crate::ledgers::posting::declared(&request.columns)?;
     let virtual_names = request.columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
