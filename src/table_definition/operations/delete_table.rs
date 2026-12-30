@@ -96,8 +96,11 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
+    super::table_deletion_plan::lock_navigation_targets(&mut transaction, &[table_def_id]).await?;
     let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
-    if plan.table_revision != request.expected_table_revision {
+    let mut reviewed = request.expected_removed_navigations;
+    reviewed.sort_by_key(|nav| (nav.table_definition_id, nav.column_id));
+    if plan.table_revision != request.expected_table_revision || reviewed != plan.removed_navigations {
         return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
             "server-table-deletion-stale", &[("table", table_name.clone())]));
     }
@@ -108,10 +111,12 @@ pub async fn delete_table(
             "server-table-deletion-blocked", &[("reasons", reasons)]));
     }
 
+    super::table_deletion_plan::remove_navigations(&mut transaction, &plan.removed_navigations).await?;
     crate::column_types::row_currency::guard_table_removal(
         &mut transaction,
         table_def_id,
         &table_name,
+        &[table_def_id],
     )
     .await?;
 
@@ -138,16 +143,22 @@ pub async fn delete_table(
         .execute(&mut *transaction).await.map_err(crate::error::internal)?;
 
 
-    // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
+    // Refuse unplanned physical dependencies outside the reviewed table.
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
     let drop_table_sql = format!(
-        r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#,
+        r#"DROP TABLE IF EXISTS "{}"."{}" RESTRICT"#,
         schema_name, table_name
     );
     sqlx::query(sqlx::AssertSqlSafe(drop_table_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|e| crate::error::internal(format!("Table drop failed: {}", e)))?;
+        .map_err(|error| {
+            if error.as_database_error().is_some_and(|db| db.code().as_deref() == Some("2BP01")) {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-table-deletion-physical-dependency")
+            } else {
+                crate::error::database(error)
+            }
+        })?;
 
     // Delete from table_definitions
     sqlx::query!("DELETE FROM table_definitions WHERE id = $1", table_def_id)

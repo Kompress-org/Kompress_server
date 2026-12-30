@@ -2754,6 +2754,8 @@ server-table-deletion-source = tabuľka { $table }: stĺpec { $column } z nej č
 server-table-deletion-script = tabuľka { $table }: skript pre „{ $column }“ z nej číta
 server-table-deletion-ledger = tabuľka { $table }: zápis do evidencie pre „{ $column }“ ju používa
 server-table-deletion-carried = tabuľka { $table } je z nej prenesená
+server-table-deletion-navigation = Vygenerovaný navigačný stĺpec { $table }.{ $column } sa používa alebo sa nedá overiť jeho prepojenie.
+server-table-deletion-physical-dependency = Od tejto tabuľky závisí databázový objekt.
 server-table-deletion-document = tabuľku používa aktívna šablóna dokumentu
 server-table-deletion-shop = tabuľku používa prepojenie internetového obchodu alebo záznam synchronizácie
 
