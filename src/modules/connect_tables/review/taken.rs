@@ -546,6 +546,72 @@ async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connect
     Ok(())
 }
 
+/// A shared movement table can receive the opening amount from a following
+/// connection and subsequent payments from people. A locked posting input
+/// belongs to the connection. Other rows must use a single alternative
+/// amount and a single destination, even when saved outside the form.
+pub(crate) async fn guard_shared_movement(
+    db: &mut PgConnection,
+    table: i64,
+    row: &PhysicalRow<Cell>,
+    postings: &[crate::ledgers::posting::LedgerPosting],
+) -> Result<()> {
+    let amounts = postings.iter().filter_map(|p| p.origin.posting_column_id()).collect::<BTreeSet<_>>();
+    if amounts.len() < 2 {
+        return Ok(());
+    }
+    let rules: Vec<(i64, Json<api::Target>)> = sqlx::query_as(
+        "SELECT c.id, target FROM table_connection_tables t
+         JOIN table_connections c ON c.id = t.connection_id
+         CROSS JOIN LATERAL jsonb_array_elements(c.definition->'groups') g
+         CROSS JOIN LATERAL jsonb_array_elements(g->'targets') target
+         WHERE t.table_id = $1 AND c.definition @> '{\"follow\":true}'
+           AND (target #>> '{table,id}')::bigint = $1",
+    )
+    .bind(table).fetch_all(db).await.map_err(database)?;
+    let mut reserved = BTreeMap::<i64, BTreeSet<i64>>::new();
+    for (connection, Json(target)) in rules {
+        if !target.can_create || !target.pairs.iter().any(|pair| {
+            matches!(pair.value.as_ref().and_then(|v| v.kind.as_ref()), Some(Kind::Row(_)))
+        }) {
+            continue;
+        }
+        for pair in target.pairs.iter().filter(|pair| pair.lock_empty) {
+            let column = need(&pair.column)?.id;
+            if amounts.contains(&column) {
+                reserved.entry(column).or_default().insert(connection);
+            }
+        }
+    }
+    if reserved.is_empty() || reserved.len() == amounts.len() {
+        return Ok(());
+    }
+    let mut links = BTreeSet::new();
+    let mut filled = BTreeSet::new();
+    let mut selected = None;
+    for posting in postings {
+        let linked = row.get(&posting.link).and_then(Cell::link_id).is_some();
+        if linked {
+            links.insert(&posting.link);
+        }
+        if row.get(&posting.source).is_some_and(|value| !value.is_empty()) {
+            filled.insert(&posting.source);
+            if linked {
+                selected = posting.origin.posting_column_id();
+            }
+        }
+    }
+    let Some(column) = selected.filter(|_| links.len() == 1 && filled.len() == 1) else {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-connect-one-movement"));
+    };
+    if let Some(owners) = reserved.get(&column)
+        && !FOLLOWING.try_with(|path| path.keys().any(|id| owners.contains(id))).unwrap_or(false)
+    {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-opening-only"));
+    }
+    Ok(())
+}
+
 // A new line, or a line moved from another document, has no lock of its own yet.
 async fn guard_added(
     db: &mut PgConnection,

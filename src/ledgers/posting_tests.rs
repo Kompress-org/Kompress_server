@@ -705,6 +705,47 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn shared_money_postings_use_the_owning_schema_across_years(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let indexer = indexer_channel();
+    let shared = async |name: &str, columns: Vec<ColumnDefinition>| {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            global: true, table_name: name.into(), columns, ..Default::default()
+        }).await
+    };
+    shared("goods", vec![
+        column("name", "text"),
+        ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("balance", "money") },
+    ]).await.unwrap();
+    let moves = || vec![
+        column("goods", "link(goods)"),
+        ColumnDefinition { currency: "EUR".into(), ..posting("amount", "money", "balance", "") },
+    ];
+    shared("moves", moves()).await.unwrap();
+    for year in [PROFILE, "second_year"] {
+        post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: year.into(), table_name: "orders".into(), columns: vec![column("number", "text")],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let wrong = define(&db, "local_moves", moves()).await.unwrap_err();
+    assert_eq!(wrong.metadata().get("kompress-message-key").unwrap(), "server-ledger-cross-scope");
+    let id = goods(&db, &indexer).await;
+    let amount = |value: &str| Cell::Money(common::iso_money::money_from_strings("EUR", value).unwrap()).to_proto();
+    let first = post_move(&db, &indexer, vec![("goods", link(id)), ("amount", amount("12.34"))]).await.unwrap();
+    let revision = put_move(&db, &indexer, first.inserted_id, first.row_revision, vec![("amount", amount("10.50"))]).await;
+    let second_year = async || {
+        get_table_data(&db, GetTableDataRequest {
+            profile_name: "second_year".into(), table_name: "goods".into(), id,
+        }).await.unwrap().data["balance"].clone()
+    };
+    assert_eq!(second_year().await, "10.50");
+    delete_move(&db, &indexer, first.inserted_id, revision).await;
+    assert_eq!(second_year().await, "0.00");
+}
+
+#[sqlx::test(migrations = false)]
 async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool: sqlx::PgPool) {
     crate::db::migrate(&pool).await.unwrap();
     let raw_pool = pool.clone();

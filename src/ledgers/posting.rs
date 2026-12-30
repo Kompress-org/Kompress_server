@@ -78,9 +78,6 @@ pub(crate) fn declared(
             let kind = PostingKind::of(&column.field_type)
                 .filter(|_| !is_ledger_backed(column))
                 .ok_or_else(|| status("server-ledger-posting-source", [column.name.clone()]))?;
-            if global {
-                return Err(status("server-ledger-posting-global", [column.name.clone()]));
-            }
             if column.ledger_postings[..index].iter().any(|earlier| pair(earlier) == pair(definition)) {
                 return Err(status(
                     "server-ledger-posting-duplicate",
@@ -101,7 +98,19 @@ pub(crate) fn declared(
             });
         }
     }
+    if global {
+        validate_global(&declared)?;
+    }
     Ok(declared)
+}
+
+pub(crate) fn validate_global(postings: &[DeclaredPosting]) -> Result<(), Status> {
+    for posting in postings {
+        if !posting.source_type.is_money() {
+            return Err(status("server-ledger-posting-global", [posting.source_column.clone()]));
+        }
+    }
+    Ok(())
 }
 
 /// Validates and records the declared postings, once the table's columns and
@@ -112,6 +121,24 @@ pub(crate) async fn record_declared(
     declared: &[DeclaredPosting],
     columns: &[ColumnDeclaration],
 ) -> Result<(), Status> {
+    if !declared.is_empty() {
+        // A shared balance belongs to the global schema, even when entered from a year.
+        // Never allow a yearly posting to write into that shared stream.
+        let cross_scope: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definition_links link
+             JOIN table_definitions source ON source.id = link.source_table_id
+             JOIN table_definitions target ON target.id = link.linked_table_id
+             JOIN table_definition_columns col ON col.id = link.column_id
+             WHERE source.id = $1 AND target.schema_id <> source.schema_id
+               AND col.canonical_display_name = ANY($2))",
+        )
+        .bind(table_definition_id)
+        .bind(declared.iter().map(|p| canonical_alias(&p.definition.link_column)).collect::<Vec<_>>())
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if cross_scope {
+            return Err(crate::i18n::status(Code::InvalidArgument, "server-ledger-cross-scope"));
+        }
+    }
     for posting in declared {
         let source = &posting.source_column;
         let definition = &posting.definition;

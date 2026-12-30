@@ -396,7 +396,7 @@ pub(crate) async fn execute_add_columns(
             .columns
             .iter()
             .any(|column| {
-                column.quantity_ledger
+                (column.quantity_ledger && !column.field_type.is_money())
                     || column.boolean_ledger != 0
                     || column.field_type.enum_ledger_options().is_some()
             })
@@ -406,7 +406,10 @@ pub(crate) async fn execute_add_columns(
             "server-dea7d479fa5c",
         ));
     }
-    if prepared.columns.iter().any(|column| column.quantity_ledger) {
+    if resolved.is_global {
+        crate::ledgers::posting::validate_global(&prepared.ledger_postings)?;
+    }
+    if !resolved.is_global && prepared.columns.iter().any(|column| column.quantity_ledger) {
         provision_quantity_ledger_system_table(tx, resolved.schema_id, &resolved.schema_name)
             .await?;
     }
