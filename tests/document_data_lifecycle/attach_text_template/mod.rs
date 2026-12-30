@@ -2000,6 +2000,103 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn creator_maps_added_columns_without_recreating_tables_or_changing_old_bindings() {
+    let f = Fixture::new().await;
+    let created = f.generate_family().await;
+    for (table, name) in [("Zakazka", "Note"), ("Tovar", "Code")] {
+        server::table_definition::add_table_columns(&f.db, td::AddTableColumnsRequest {
+            profile_name: f.profile.clone(), table_name: table.into(),
+            columns: vec![ColumnDefinition { name: name.into(), field_type: "text".into(), ..Default::default() }],
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let enabled = f.service().list_enabled_document_templates(
+        test_support::superadmin_request(docs::ListEnabledDocumentTemplatesRequest { profile_name: f.profile.clone() }),
+    ).await.unwrap().into_inner().templates.remove(0);
+    let family = enabled.generated_tables.unwrap();
+    assert_eq!(family.root_table, "Zakazka");
+    assert_eq!(family.lists, vec![list("lines[]", "Tovar", "Owner")]);
+    let mut revision = f.template("generated", "{{memo}} {{number}} {{#lines}}{{sku}}{{/lines}}", family.lists).await;
+    revision.field_bindings = vec![regular_binding("memo", "", "Note"), regular_binding("lines[].sku", "lines[]", "Code")];
+    let mut invalid = revision.clone();
+    invalid.existing_tables.as_mut().unwrap().root_table = "Tovar".into();
+    assert!(apply_invoice_template_table(&f.db, invalid).await.is_err());
+    let mut invalid = revision.clone();
+    invalid.field_bindings[1].column_name = "Missing".into();
+    assert!(apply_invoice_template_table(&f.db, invalid).await.is_err());
+    assert!(server::documents::list_document_template_field_bindings(
+        &f.db, &f.profile, revision.template_version_id,
+    ).await.unwrap().is_empty());
+    let result = apply_invoice_template_table(&f.db, revision.clone()).await.unwrap();
+    assert!(result.tables.is_empty());
+    let managed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
+                        JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND c.display_name IN ('Note', 'Code')
+                        AND c.invoice_template_managed)",
+    ).bind(&f.profile).fetch_one(&f.db).await.unwrap();
+    assert!(!managed);
+    let review = f.review(revision.template_version_id).await.unwrap();
+    assert_eq!(review.expected_deletion_tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>(),
+        created.expected_deletion_tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>());
+    let earlier = server::documents::list_document_template_field_bindings(
+        &f.db, &f.profile, created.expected_template_version_id,
+    ).await.unwrap();
+    assert_eq!(earlier.len(), 2);
+    apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        template_version_id: created.expected_template_version_id,
+        existing_tables: None, field_bindings: vec![], ..revision.clone()
+    }).await.unwrap();
+    let mut restored = revision.clone();
+    restored.field_bindings.reverse();
+    apply_invoice_template_table(&f.db, restored).await.unwrap();
+    let bindings = server::documents::list_document_template_field_bindings(
+        &f.db, &f.profile, revision.template_version_id,
+    ).await.unwrap();
+    assert_eq!(bindings.len(), 4);
+    let order = f.insert("Zakazka", &[("Number", text("17")), ("Note", text("Sale"))]).await;
+    f.insert("Tovar", &[("Owner", link(order)), ("Item", text("Pen")), ("Code", text("P1"))]).await;
+    let document = f.open(&revision, order).await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&document.data_json).unwrap(),
+        json!({"memo":"Sale", "number":"17", "lines":[{"item":"Pen", "sku":"P1"}]}));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn creator_detach_releases_columns_and_protects_the_owner_until_the_last_consumer_detaches() {
+    let f = Fixture::new().await;
+    let created = f.generate_family().await;
+    let other = mixed_design(&f, DocumentFormat::Typst, "Alternative").await;
+    apply_invoice_template_table(&f.db, other.clone()).await.unwrap();
+    let detach = async |name: &str, version| {
+        apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+            profile_name: f.profile.clone(), template_name: name.into(),
+            template_version_id: version, detach: true, ..Default::default()
+        }).await.unwrap();
+    };
+    let remove_owner = async || {
+        let revision = sqlx::query_scalar(
+            "SELECT d.row_revision FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+             WHERE s.name = $1 AND d.table_name = 'Tovar' AND d.root_table_definition_id IS NOT NULL",
+        ).bind(&f.profile).fetch_one(&f.db).await.unwrap();
+        server::table_definition::set_table_lifecycle_policy(
+            &f.db, &f.profile, "Tovar", Default::default(), revision,
+        ).await
+    };
+    assert!(remove_owner().await.is_err());
+    detach("generated", created.expected_template_version_id).await;
+    let marked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
+                        JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND c.invoice_template_managed)",
+    ).bind(&f.profile).fetch_one(&f.db).await.unwrap();
+    assert!(!marked);
+    assert!(remove_owner().await.is_err());
+    detach("Alternative", other.template_version_id).await;
+    remove_owner().await.unwrap();
+    assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn deleting_a_creator_retains_the_tables_attached_by_another_format() {
     let f = Fixture::new().await;
     let original = f.generate_family().await;

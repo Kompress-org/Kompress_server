@@ -1152,6 +1152,16 @@ pub(super) async fn saved_attachment(
          WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
     ).bind(schema).bind(version).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
     else { return Ok(None) };
+    resolve_attachment(connection, schema, template, root_table, stored).await.map(Some)
+}
+
+pub(super) async fn resolve_attachment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    template: String,
+    root_table: String,
+    stored: Vec<StoredList>,
+) -> Result<SavedAttachment, Status> {
     let mut lists = Vec::with_capacity(stored.len());
     let mut lost_lists = Vec::new();
     if !stored.is_empty() {
@@ -1171,7 +1181,7 @@ pub(super) async fn saved_attachment(
             });
         }
     }
-    Ok(Some(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists }))
+    Ok(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists })
 }
 
 /// Include empty parent collections even if the template has fields only on their children.

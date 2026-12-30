@@ -253,17 +253,20 @@ async fn copy_layout_bindings(
     previous: i64,
     template: &TemplateVersion,
     fields: &[String],
-) -> Result<(), Status> {
+) -> Result<HashMap<String, i32>, Status> {
     // On a revert the destination already has its own field order and bindings.
     // Copying newly introduced fields into it would also change old drafts.
-    let restored: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
-    ).bind(schema).bind(template.version_id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
-    let bound: Vec<String> = sqlx::query_scalar(
-        "SELECT field_path FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
-    ).bind(schema).bind(if restored { template.version_id } else { previous })
-        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let missing = fields.iter().filter(|path| !bound.contains(path)).cloned().collect::<Vec<_>>();
+    let restored: HashMap<_, _> = sqlx::query_as::<_, (String, i32)>(
+        "SELECT field_path, ordinal FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
+    ).bind(schema).bind(template.version_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?
+        .into_iter().collect();
+    let mut missing = fields.iter().filter(|path| !restored.contains_key(*path)).cloned().collect::<Vec<_>>();
+    if restored.is_empty() && !missing.is_empty() {
+        let bound: Vec<String> = sqlx::query_scalar(
+            "SELECT field_path FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
+        ).bind(schema).bind(previous).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        missing.retain(|path| !bound.contains(path));
+    }
     if !missing.is_empty() {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -271,8 +274,8 @@ async fn copy_layout_bindings(
             &[("fields", missing.join(", "))],
         ));
     }
-    if restored {
-        return Ok(());
+    if !restored.is_empty() {
+        return Ok(restored);
     }
     sqlx::query(
         "INSERT INTO doc_bindings
@@ -283,7 +286,24 @@ async fn copy_layout_bindings(
          FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
     ).bind(schema).bind(previous).bind(template.version_id)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
-    Ok(())
+    Ok(restored)
+}
+
+pub(super) async fn generated_tables(
+    db: &DatabaseContext,
+    schema: i64,
+    version: i64,
+) -> Result<Option<TextTemplateAttachment>, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::database)?;
+    let Some((name, root_table, root)) = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT template_name, input_table_name, root_table_definition_id FROM active_templates
+         WHERE schema_id = $1 AND applied_template_version_id = $2 AND existing_tables IS NULL",
+    ).bind(schema).bind(version).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+    else { return Ok(None) };
+    let lists = super::autogenerate::generated_lists(&mut tx, schema, version, root).await.map_err(super::repo::status)?;
+    let saved = super::repo::resolve_attachment(&mut tx, schema, name, root_table, lists).await?;
+    tx.commit().await.map_err(crate::error::database)?;
+    Ok(Some(saved.tables))
 }
 
 async fn attach_existing(
@@ -297,6 +317,49 @@ async fn attach_existing(
         super::DocumentFormat::PlainText => attachment_scopes(&template.source_code)?,
         super::DocumentFormat::Typst => group_fields_by_scope(template.format.fields(&template.source_code)?)?,
     };
+    if let Some((previous, root, name)) = sqlx::query_as::<_, (i64, i64, String)>(
+        "SELECT applied_template_version_id, root_table_definition_id, input_table_name FROM active_templates
+         WHERE schema_id = $1 AND template_id = $2 AND existing_tables IS NULL FOR UPDATE",
+    ).bind(schema).bind(template.template_id).fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
+        // A creator may add fields to its family without changing ownership or
+        // the table and parent link for any collection.
+        let links = super::autogenerate::generated_lists(tx, schema, previous, root).await.map_err(super::repo::status)?;
+        let submitted = super::repo::stored_lists(tx, schema, tables).await?;
+        if tables.root_table != name || submitted.0.iter().any(|link| !links.iter().any(|saved| {
+            saved.collection_path == link.collection_path && saved.link_column_id == link.link_column_id
+        })) {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
+        }
+        let existing = sqlx::query_as::<_, (String, i32)>(
+            "SELECT field_path, ordinal FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
+        ).bind(schema).bind(previous).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+        let missing: Vec<_> = scopes.into_iter().flat_map(|scope| scope.fields)
+            .filter(|field| !existing.iter().any(|(path, _)| path == field)).collect();
+        let mut additions = validate_bindings(&missing, bindings, None)?;
+        if additions.is_empty() || previous == template.version_id {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
+        }
+        let restored = copy_layout_bindings(tx, schema, previous, template, &[]).await?;
+        let mut ordinal = existing.iter().map(|(_, ordinal)| *ordinal).max().unwrap_or(-1);
+        for field in &mut additions {
+            if restored.is_empty() {
+                ordinal = ordinal.checked_add(1)
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-defba8fc1a7d"))?;
+                field.ordinal = ordinal;
+            } else {
+                field.ordinal = *restored.get(&field.field_path)
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"))?;
+            }
+        }
+        group_fields_by_scope(existing.into_iter().map(|(path, _)| path).chain(missing.iter().cloned()).collect())?;
+        // These columns were added separately. The original creation record stays intact.
+        bind_existing_tables(tx, schema, template.version_id, group_fields_by_scope(missing)?, tables, &additions, false).await?;
+        sqlx::query(
+            "UPDATE active_templates SET applied_template_version_id = $3 WHERE schema_id = $1 AND template_id = $2",
+        ).bind(schema).bind(template.template_id).bind(template.version_id)
+            .execute(&mut **tx).await.map_err(crate::error::database)?;
+        return Ok(());
+    }
     if tables.lists.len() + 1 != scopes.len() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
     }
@@ -376,6 +439,7 @@ async fn detach(
     schema: i64,
     template: &TemplateVersion,
 ) -> Result<(), Status> {
+    super::lifecycle::release_columns(tx, template.template_id, Some(schema)).await?;
     sqlx::query("SELECT set_config('kompress.removing_template', $1, true)")
         .bind(template.template_id.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
     let removed = sqlx::query(
