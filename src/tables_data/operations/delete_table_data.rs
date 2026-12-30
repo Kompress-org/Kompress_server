@@ -204,7 +204,6 @@ pub(crate) async fn delete_table_data_attempt_with_transaction(
         } else { status }
     })?;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
-        issued_sources: &pass.as_deref().map_or_else(Vec::new, |p| p.issued_sources()),
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: None,

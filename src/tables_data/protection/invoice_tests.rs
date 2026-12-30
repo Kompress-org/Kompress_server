@@ -509,6 +509,25 @@ async fn correction_skips_a_second_connection_into_the_issued_posting(pool: sqlx
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn issued_order_refuses_an_ordinary_quantity_edit_on_an_unowned_line(pool: sqlx::PgPool) {
+    let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();
+    let lines = year["tables"].as_array_mut().unwrap().iter_mut()
+        .find(|table| table["name"] == "order_lines").unwrap();
+    lines.as_object_mut().unwrap().remove("lifecycle_policy").unwrap();
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    let order = case.issued_order("F-UNOWNED").await;
+    let before = case.footprint().await;
+    let columns = ["Quantity", "row_revision"];
+    let original = values(&case.db, YEAR, "order_lines", order.line, &columns).await;
+    let error = try_type_over(&case.db, YEAR, "order_lines", order.line, &[("Quantity", "3")])
+        .await.unwrap_err();
+    assert_eq!(key(&error), "server-connect-sent");
+    assert_eq!(values(&case.db, YEAR, "order_lines", order.line, &columns).await, original);
+    assert_eq!(case.footprint().await, before);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn discarded_reviews_cannot_issue_another_invoice_with_or_without_a_pass(pool: sqlx::PgPool) {
     use crate::capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin};
     use crate::catalog::shared::cell::Cell;
@@ -535,7 +554,7 @@ async fn discarded_reviews_cannot_issue_another_invoice_with_or_without_a_pass(p
 
     let mut tx = write_transaction::begin(&pool).await.unwrap();
     let event = RecordEvent::Saved {
-        issued_sources: &[], mutation: RowMutation::Update, origin: SaveOrigin::Direct,
+        mutation: RowMutation::Update, origin: SaveOrigin::Direct,
         previous: None, pool: &pool, actor: Some(case.actor), indexer: &case.service.indexer_tx,
     };
     crate::capabilities::registry().record_event(&mut TransactionScope::Borrowed(&mut tx), table, order.id, event)

@@ -828,7 +828,6 @@ impl ImportChanges {
                 if watched {
                     pending_ids.remove(&id);
                     let event = capabilities::contracts::RecordEvent::Saved {
-                        issued_sources: &[],
                         mutation: RowMutation::Insert,
                         origin: capabilities::contracts::SaveOrigin::Import { pending: &pending_ids },
                         previous: None, pool, actor: Some(actor), indexer,

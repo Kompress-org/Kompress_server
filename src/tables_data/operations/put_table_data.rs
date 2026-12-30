@@ -683,12 +683,7 @@ pub(crate) async fn put_table_data_attempt_with_transaction(
         capability_output,
     } = *prepared;
     let updated_id = pending.id;
-    let issued_sources = match purpose {
-        UpdatePurpose::Protected(pass) => pass.issued_sources(),
-        _ => Vec::new(),
-    };
     let event = crate::capabilities::contracts::RecordEvent::Saved {
-        issued_sources: &issued_sources,
         mutation: crate::capabilities::RowMutation::Update,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         previous: Some(&current_row_data),

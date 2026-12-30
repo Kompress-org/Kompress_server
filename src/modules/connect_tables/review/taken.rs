@@ -783,7 +783,6 @@ pub(in crate::modules::connect_tables) fn record_event(
     event: &mut RecordEvent<'_>,
 ) -> impl Future<Output = Result<()>> + Send {
     let RecordEvent::Saved {
-        issued_sources,
         mutation,
         origin,
         previous,
@@ -794,6 +793,7 @@ pub(in crate::modules::connect_tables) fn record_event(
         return futures::future::Either::Right(Box::pin(seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
+        let issued_sources = transaction.recalculation().map_or_else(Vec::new, |pass| pass.issued_sources());
         match *mutation {
             RowMutation::Delete => made::remove_links(&mut **transaction.as_mut(), table, row).await?,
             RowMutation::Update if previous.is_some_and(|old| old.values().any(|v| v.link_id().is_some())) => {
@@ -885,10 +885,6 @@ pub(in crate::modules::connect_tables) fn record_event(
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
                     let from = (need(&def.source)?.id, source);
                     store.lock(from.0, source).await?;
-                    if already_issued(&mut store, from, &def, issued_sources).await? {
-                        relations = store.into_relations();
-                        continue;
-                    }
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
                          WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
@@ -904,7 +900,9 @@ pub(in crate::modules::connect_tables) fn record_event(
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
                     if let Some((target, id, Json(saved))) = saved {
-                        if held_by_issued(&mut store, from, (target, id), issued_sources).await? {
+                        if issued_sources.contains(&(from, (target, id)))
+                            || held_by_issued(&mut store, from, (target, id), &issued_sources).await?
+                        {
                             relations = store.into_relations();
                             continue;
                         }
@@ -972,6 +970,9 @@ pub(in crate::modules::connect_tables) fn record_event(
                                 taken = Some(saved);
                             }
                         }
+                    } else if already_issued(&mut store, from, &def, &issued_sources).await? {
+                        relations = store.into_relations();
+                        continue;
                     }
                     // Only the seal writes its values, also while the source has no document.
                     if taken.is_some() && let Some((posting, record)) = posted_by {

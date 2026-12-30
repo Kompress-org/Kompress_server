@@ -674,10 +674,6 @@ async fn post_table_data_attempt(
     };
     let transaction_started = Instant::now();
     let pre_transaction_ms = request_started.elapsed().as_millis();
-    let issued_sources = match &input {
-        IncomingRow::Protected(_, pass) => pass.issued_sources(),
-        _ => Vec::new(),
-    };
     let site = input.site();
     let prepared = Box::pin(prepare_post(
         transaction.recalculation(),
@@ -716,7 +712,6 @@ async fn post_table_data_attempt(
     let inserted_id = pending.id;
 
     let event = crate::capabilities::contracts::RecordEvent::Saved {
-        issued_sources: &issued_sources,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
         mutation: crate::capabilities::RowMutation::Insert,
         previous: None,

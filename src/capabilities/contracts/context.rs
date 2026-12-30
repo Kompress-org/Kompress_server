@@ -161,7 +161,6 @@ pub(crate) struct MadeRow {
 pub(crate) enum RecordEvent<'a> {
     // Deletions run before reference checks so modules can remove dependent rows.
     Saved {
-        issued_sources: &'a [((i64, i64), (i64, i64))],
         mutation: RowMutation,
         origin: SaveOrigin<'a>,
         previous: Option<&'a PhysicalRow<Cell>>,
