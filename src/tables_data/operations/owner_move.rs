@@ -214,7 +214,7 @@ pub(crate) async fn run_locked(
     if !apply {
         tx.rollback().await.map_err(internal)?;
     } else {
-        write_transaction::commit(tx, Some(actor)).await?;
+        write_transaction::commit_rows(tx, Some(actor), &profile).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

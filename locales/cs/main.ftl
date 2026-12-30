@@ -3772,6 +3772,7 @@ server-postman-checksum = Kontrolní součet faktury se neshoduje
 server-postman-account-mismatch = Účet digitálního pošťáka neodpovídá účastníkovi tohoto připojení
 server-postman-invalid-input = Neplatný vstup XML
 server-postman-validation-rejected = Poskytovatel při ověření zamítl fakturu.
+server-version-virtual-input = Sloupec { $column } se počítá přes odkaz. V podmínce verze použijte uložený sloupec.
 server-version-hook-invalid = Použijte platnou akci verze a v každé podmínce existující sloupec.
 server-version-name-invalid = Zadejte název verze o délce 1 až 160 znaků.
 server-version-stale = Záznam nebo nastavení verzí se změnily. Obnovte data a zkuste to znovu.

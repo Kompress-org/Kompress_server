@@ -297,6 +297,16 @@ async fn prepare_put(
             }
         }
     }
+    // A selective acceptance may recalculate stored formulas. Only a
+    // separate edit submitted with that acceptance can trigger events.
+    if (owns_transaction || review.is_some()) && !accepted_link_versions.is_empty()
+        && parsed.data.iter().all(|(column, value)| {
+            current_row_data.get(column).is_some_and(|old| old.same_value(value))
+        })
+    {
+        sqlx::query("SET LOCAL kompress.reference_refresh = 'on'")
+            .execute(&mut **tx).await.map_err(crate::error::database)?;
+    }
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut tx,
@@ -672,7 +682,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let tx = transaction.as_mut();
     let committed = pending.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
-        write_transaction::commit(tx, selected_by_user_id).await?;
+        write_transaction::commit_rows(tx, selected_by_user_id, &profile_name).await?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

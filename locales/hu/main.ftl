@@ -3772,6 +3772,7 @@ server-postman-checksum = A számla ellenőrző összege nem egyezik
 server-postman-account-mismatch = A digitális postás fiókja nem egyezik a kapcsolat résztvevőjével
 server-postman-invalid-input = Érvénytelen XML-bemenet
 server-postman-validation-rejected = A szolgáltató az ellenőrzés során elutasította a számlát.
+server-version-virtual-input = A(z) { $column } oszlop értékét hivatkozás alapján számítjuk ki. A verzió feltételében használjon tárolt oszlopot.
 server-version-hook-invalid = Használjon érvényes verzióműveletet és minden feltételben létező oszlopot.
 server-version-name-invalid = Adjon meg legalább 1 és legfeljebb 160 karakteres verziónevet.
 server-version-stale = A rekord vagy a verzióbeállítások megváltoztak. Frissítse az adatokat és próbálja újra.

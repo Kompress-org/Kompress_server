@@ -97,7 +97,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                 );
             // Saves that follow the created rows are not the reviewer's own.
             let result = super::taken::FOLLOWING.scope(Default::default(), apply).await?;
-            batch.commit().await?;
+            batch.commit_in_profile(&review.profile).await?;
             Ok(Response::new(result))
         })
         .await
@@ -148,7 +148,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let result = button::press(&mut batch, &role, actor, &preferences, &input).await?;
             // Anything else drops the batch and with it every lock.
             if result.outcome() == api::ButtonOutcome::Completed {
-                batch.commit().await?;
+                batch.commit_in_profile(&input.profile).await?;
             }
             Ok(Response::new(result))
         })

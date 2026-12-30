@@ -177,7 +177,7 @@ impl Fixture {
             })
             .await
             .unwrap();
-        batch.commit().await.unwrap();
+        batch.commit_in_profile(PROFILE).await.unwrap();
         id
     }
 
@@ -221,7 +221,7 @@ impl Fixture {
                 None,
             )
             .await?;
-        batch.commit().await
+        batch.commit_in_profile(PROFILE).await
     }
 
     async fn update(&self, table: &str, id: i64, data: Vec<(&str, CellWrite)>) {

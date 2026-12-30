@@ -488,14 +488,16 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn version_events_capture_only_settled_transitions_and_rollback_with_the_write(pool: sqlx::PgPool) {
     use common::proto::kompress::tables_data::VersionHook;
     let f = Fixture::new(pool).await;
     f.define("requests", vec![column("status", "text"), column("note", "text")]).await;
     let id = f.insert("requests", vec![("status", text("draft"))]).await;
     let table = f.ids("requests").await.1;
+    editor(&f).await;
     let read = GetTableDataRequest { profile_name: PROFILE.into(), table_name: "requests".into(), id };
-    let initial = record_versions::list(&f.pool, table, read.clone()).await.unwrap();
+    let initial = record_versions::list(&f.pool, "accountant", table, read.clone()).await.unwrap();
     assert!(!initial.manual && initial.buttons.is_empty() && initial.versions.is_empty());
     let hook = VersionHook {
         profile_name: PROFILE.into(), table_name: "requests".into(), revision: 0,
@@ -517,8 +519,8 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
             sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(status).bind(id)
                 .execute(&mut *tx).await.unwrap();
         }
-        write_transaction::commit(tx, None).await.unwrap();
-        let list = record_versions::list(db, table, read.clone()).await.unwrap();
+        write_transaction::commit_rows(tx, None, PROFILE).await.unwrap();
+        let list = record_versions::list(db, "accountant", table, read.clone()).await.unwrap();
         assert_eq!(list.buttons, ["Quotation"]);
         assert_eq!(list.versions.len(), expected);
     }
@@ -526,7 +528,7 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
     f.update("requests", id, vec![("status", text("draft"))]).await;
     let mut tx = write_transaction::begin(db).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind("ok").bind(id).execute(&mut *tx).await.unwrap();
-    record_versions::finish(&mut tx, None).await.unwrap();
+    record_versions::finish(&mut tx, None, PROFILE).await.unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(f.read("requests", id, "status").await, "draft");
     // Fail the INSERT at commit time, after the status write and settlement.
@@ -541,7 +543,7 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
     configured.buttons.clear();
     record_versions::configure(db, configured, true).await.unwrap();
     f.update("requests", id, vec![("status", text("ok"))]).await;
-    let list = record_versions::list(db, table, read).await.unwrap();
+    let list = record_versions::list(db, "accountant", table, read).await.unwrap();
     assert!(list.buttons.is_empty());
     assert_eq!(list.versions.len(), 1);
     assert_eq!(list.versions[0].name, "Approved");
@@ -558,13 +560,13 @@ async fn version_event_on_a_steel_total_keeps_the_final_line_and_formula(pool: s
     record_versions::configure(&f.pool, VersionHook {
         profile_name: PROFILE.into(), table_name: "orders".into(), revision: 0,
         buttons: Vec::new(), manual: false,
-        script: r#"(when (changed-to? "total" "24") (create-version "Quoted price"))"#.into(),
+        script: r#"(when (changed-to? "total" 24) (create-version "Quoted price"))"#.into(),
     }, true).await.unwrap();
 
     // A product edit changes the line, which in turn recalculates the order.
     f.update("product", product, vec![("price", int(12))]).await;
     f.update("product", product, vec![("price", int(17))]).await;
-    let versions = record_versions::list(&f.pool, table, GetTableDataRequest {
+    let versions = record_versions::list(&f.pool, "accountant", table, GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
     }).await.unwrap();
     assert_eq!(versions.versions.len(), 1);
@@ -579,4 +581,95 @@ async fn version_event_on_a_steel_total_keeps_the_final_line_and_formula(pool: s
     let amount = contributor.fields.iter().find(|field| field.name == "amount").unwrap();
     assert_eq!(amount.value.as_ref().unwrap().kind, Some(Kind::Integer(24)));
     assert_eq!(f.read("orders", order, "total").await, "34");
+}
+
+#[sqlx::test(migrations = false)]
+async fn version_events_read_typed_booleans_and_money_and_reject_virtual_inputs(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::VersionHook;
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![money("price")]).await;
+    f.define("quote", vec![
+        column("product", "link(product)"), linked_value("live", "product", "price"),
+        money("amount"), column("approved", "boolean"),
+    ]).await;
+    let hook = |source: &str| VersionHook {
+        profile_name: PROFILE.into(), table_name: "quote".into(), script: source.into(),
+        ..Default::default()
+    };
+    for invalid in [
+        r#"(when (changed? "live") (create-version "Projected"))"#,
+        r#"(when (changed-to? "approved" "false") (create-version "Text"))"#,
+        r#"(when (changed-to? "amount" 15) (create-version "Number"))"#,
+        r#"(when (changed-to? "amount" (money-new "USD" 15)) (create-version "Wrong currency"))"#,
+        r#"(when (decimal-gt (steel_get_column "amount") 15) (create-version "Wrong unit"))"#,
+    ] {
+        let error = record_versions::configure(&f.pool, hook(invalid), true).await.unwrap_err();
+        assert_eq!(error.code(), Code::InvalidArgument, "{invalid}");
+    }
+    let script = r#"
+        (when (and (changed-to? "amount" (money-new "EUR" 15)) (steel_get_column "approved"))
+          (create-version "Approved"))
+        (when (and (changed-to? "approved" #true)
+                   (money-gt (steel_get_column "amount") (money-new "EUR" 10)))
+          (create-version "Approved"))
+        (when (changed-to? "approved" #false) (create-version "Withdrawn"))"#;
+    let product = f.insert("product", vec![("price", eur("10.00"))]).await;
+    let quote = f.insert("quote", vec![
+        ("product", link(product)), ("amount", eur("10.00")), ("approved", cell(Kind::Boolean(false))),
+    ]).await;
+    record_versions::configure(&f.pool, hook(script), true).await.unwrap();
+    f.update("quote", quote, vec![("amount", eur("15.00"))]).await;
+    assert_eq!(f.history("quote", quote).await, 0);
+    f.update("quote", quote, vec![("approved", cell(Kind::Boolean(true)))]).await;
+    f.update("quote", quote, vec![("approved", cell(Kind::Boolean(false)))]).await;
+    f.update("quote", quote, vec![("amount", eur("14.00"))]).await;
+    f.update("quote", quote, vec![
+        ("approved", cell(Kind::Boolean(true))), ("amount", eur("15.00")),
+    ]).await;
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT name FROM record_versions WHERE table_id = $1 AND row_id = $2 ORDER BY number",
+    ).bind(f.ids("quote").await.1).bind(quote).fetch_all(f.pool.pool()).await.unwrap();
+    assert_eq!(names, ["Approved", "Withdrawn", "Approved"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn global_version_events_only_use_the_initiating_workspace(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::VersionHook;
+    let f = Fixture::new(pool).await;
+    for profile in [PROFILE, "another_year", "global"] {
+        post_table_definition(&f.pool, PostTableDefinitionRequest {
+            profile_name: profile.into(), global: profile == "global",
+            table_name: if profile == "global" { "shared_orders" } else { "local_orders" }.into(),
+            columns: vec![column("status", "text")], ..Default::default()
+        }).await.unwrap();
+    }
+    for profile in [PROFILE, "another_year"] {
+        record_versions::configure(&f.pool, VersionHook {
+            profile_name: profile.into(), table_name: "shared_orders".into(),
+            script: format!(r#"(when (changed-to? "status" "ok") (create-version "{profile}"))"#),
+            ..Default::default()
+        }, true).await.unwrap();
+    }
+    let id = f.insert("shared_orders", vec![("status", text("ok"))]).await;
+    let records = sqlx::query_as::<_, (String, String)>(
+        "SELECT s.name, v.name FROM record_versions v JOIN schemas s ON s.id = v.schema_id WHERE v.row_id = $1",
+    ).bind(id).fetch_all(f.pool.pool()).await.unwrap();
+    assert_eq!(records, [(PROFILE.to_owned(), PROFILE.to_owned())]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn imports_and_formula_recalculation_do_not_fire_version_events(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::VersionHook;
+    let f = Fixture::new(pool).await;
+    f.define("quote", vec![column("base", "int"), column("amount", "int")]).await;
+    record_versions::configure(&f.pool, VersionHook {
+        profile_name: PROFILE.into(), table_name: "quote".into(),
+        script: r#"(when (changed? "base") (create-version "Imported"))
+                   (when (changed? "amount") (create-version "Recalculated"))"#.into(),
+        ..Default::default()
+    }, true).await.unwrap();
+    f.import(vec![("quote", vec![import_row([("base", int(10))])])]).await.unwrap();
+    f.formula("quote", "amount", r#"(decimal-mul (steel_get_column "base") 2)"#).await;
+    assert_eq!(f.read("quote", 1, "amount").await, "20");
+    assert_eq!(f.history("quote", 1).await, 0);
 }

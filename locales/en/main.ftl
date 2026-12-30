@@ -3772,6 +3772,7 @@ server-postman-checksum = Invoice checksum mismatch
 server-postman-account-mismatch = The provider account does not match the channel participant
 server-postman-invalid-input = Invalid XML input
 server-postman-validation-rejected = The provider rejected the invoice during validation.
+server-version-virtual-input = The column { $column } is calculated through a link. Use a stored column in the version condition.
 server-version-hook-invalid = Use a valid version action and an existing column in each condition.
 server-version-name-invalid = Enter a version name with 1 to 160 characters.
 server-version-stale = The record or version settings changed. Reload and try again.

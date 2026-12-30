@@ -463,7 +463,7 @@ async fn correct_attempt(
         return Ok(result);
     }
     if blocked || digest != confirmation { return Err(stale()) }
-    write_transaction::commit(tx, Some(actor)).await?;
+    write_transaction::commit_rows(tx, Some(actor), &request.profile_name).await?;
     for selection in request.selections {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(), table_name: selection.table_name, row_id: selection.id,

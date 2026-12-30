@@ -759,7 +759,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        write_transaction::commit(tx, selected_by_user_id).await?;
+        write_transaction::commit_rows(tx, selected_by_user_id, &profile_name).await?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

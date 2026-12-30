@@ -1167,6 +1167,21 @@ async fn build_blueprint(
     .collect::<HashMap<_, _>>();
     let mut queue = create_ids.iter().copied().collect::<Vec<_>>();
     queue.extend(module_ids.keys().copied());
+    if selected_names.is_empty() && profile_name != GLOBAL_SCHEMA_NAME {
+        // A shared root may own a profile-specific action even when no
+        // local table has a foreign key to it.
+        let roots = sqlx::query_scalar::<_, i64>(
+            "SELECT d.id FROM record_version_hooks h JOIN active_table_definitions d ON d.id = h.table_id
+             WHERE h.schema_id = $1 AND d.is_global AND (h.manual OR cardinality(h.buttons) > 0 OR h.script <> '')
+               AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)",
+        ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+        for root in roots {
+            let table = load_source_table_by_id(tx, root).await?;
+            globals.insert(root);
+            globals.extend(family_ids(tx, &table).await?);
+        }
+        queue.extend(globals.iter().copied());
+    }
     let mut visited = HashSet::new();
     while let Some(source_id) = queue.pop() {
         if !visited.insert(source_id) {
