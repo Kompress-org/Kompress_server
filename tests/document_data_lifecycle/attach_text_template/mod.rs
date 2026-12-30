@@ -35,6 +35,21 @@ impl Fixture {
         Self { db: self.db.clone(), profile, writer: self.writer }
     }
 
+    async fn import_year(&self) -> String {
+        let blueprint_json = server::table_definition::export_profile_blueprint(&self.db, td::ExportProfileBlueprintRequest {
+            profile_name: self.profile.clone(), table_names: vec![],
+        }).await.unwrap().blueprint_json;
+        let imported = unique_profile_name();
+        let plan = server::table_definition::plan_profile_blueprint_import(&self.db, td::PlanProfileBlueprintImportRequest {
+            target_profile_name: imported.clone(), blueprint_json: blueprint_json.clone(), keep_existing_tables: vec![],
+        }).await.unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        server::table_definition::import_profile_blueprint(&self.db, td::ImportProfileBlueprintRequest {
+            target_profile_name: imported.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+        }, self.writer).await.unwrap();
+        imported
+    }
+
     async fn table(&self, name: &str, columns: &[(&str, FieldType)]) {
         let definition = PostTableDefinitionRequest {
             profile_name: self.profile.clone(),
@@ -1233,17 +1248,7 @@ async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprin
     let error = copy(&["Zakazka", "Buyer", "Country"]).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-31871f2ef07c");
     copy(&[]).await.unwrap();
-    let blueprint_json = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
-        profile_name: f.profile.clone(), table_names: vec![],
-    }).await.unwrap().blueprint_json;
-    let imported = unique_profile_name();
-    let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
-        target_profile_name: imported.clone(), blueprint_json: blueprint_json.clone(), keep_existing_tables: vec![],
-    }).await.unwrap();
-    assert!(plan.can_import, "{:?}", plan.actions);
-    server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
-        target_profile_name: imported.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
-    }, f.writer).await.unwrap();
+    let imported = f.import_year().await;
 
     for year in [copied, imported] {
         let enabled = list_enabled_document_templates(&f.db, &year).await.unwrap();
@@ -1917,9 +1922,19 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
         server::table_definition::copy_profile(&f.db, td::CopyProfileRequest {
             source_profile_name: f.profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
         }).await.unwrap();
-        let copy = list_enabled_document_templates(&f.db, &copied).await.unwrap();
-        assert_eq!(copy.iter().map(|t| t.id).collect::<Vec<_>>(), enabled.iter().map(|t| t.id).collect::<Vec<_>>());
-        assert!(copy.iter().all(|t| t.input_table_name == "Zakazka"));
+        for year in [copied, f.import_year().await] {
+            let restored = list_enabled_document_templates(&f.db, &year).await.unwrap();
+            assert_eq!(restored.len(), 2);
+            for (saved, original) in restored.iter().zip(&enabled) {
+                assert_eq!((saved.id, saved.format), (original.id, original.format));
+                assert_eq!(saved.input_table_name, "Zakazka");
+                let bindings = server::documents::list_document_template_field_bindings(
+                    &f.db, &year, saved.id,
+                ).await.unwrap();
+                assert_eq!(bindings.iter().map(|b| (b.field_path.as_str(), b.column_name.as_str())).collect::<Vec<_>>(),
+                    [("invoice.number", "Number"), ("lines[].item", "Item")]);
+            }
+        }
 
         apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
             profile_name: f.profile.clone(), template_name: create.template_name,
