@@ -64,6 +64,7 @@ fn code_binds_actor_workspace_revision_and_locks() {
         rows: vec![(3, 7)],
         revision: 1,
         reasons: vec![],
+        locks: vec![],
         fingerprint: vec![3, 7, 1],
     };
     let actor = Uuid::new_v4();
@@ -84,5 +85,6 @@ fn code_binds_actor_workspace_revision_and_locks() {
     );
     assert!(review.verify(actor, "other", &confirmation).is_err());
     review.fingerprint.push(2);
-    assert!(review.verify(actor, "year", &confirmation).is_err());
+    let status = review.verify(actor, "year", &confirmation).unwrap_err();
+    assert!(!crate::tables_data::retry::is_retryable_transaction_failure(&status));
 }

@@ -386,7 +386,7 @@ pub(crate) async fn table_preferences_on(
     }))
 }
 
-async fn ensure_pricing_conversion_links(
+pub(super) async fn ensure_pricing_conversion_links(
     db: &DatabaseContext,
     profile_name: &str,
     table_name: &str,

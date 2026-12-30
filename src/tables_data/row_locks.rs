@@ -132,7 +132,7 @@ impl RowLockSpec {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowLockRecord {
     pub id: i64,
     pub schema_id: i64,
@@ -1438,7 +1438,12 @@ pub(crate) async fn guard_write_owners(
     if let Some(pass) = pass {
         pass.check_owner(tx, parent, &ids, previous.is_none()).await?;
     }
-    lock_owners(tx, parent, ids, OwnerAccess::Change, pass).await
+    match lock_owners(tx, parent, ids, OwnerAccess::Change, pass).await {
+        Err(status) if previous.is_none() && common::grpc_error::protected_record(&status).is_some() => {
+            Err(protection::at_row(tx, parent, next, status).await)
+        }
+        result => result,
+    }
 }
 
 pub(crate) async fn guard_owner_on_delete(

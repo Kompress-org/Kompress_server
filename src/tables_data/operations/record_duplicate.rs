@@ -373,6 +373,11 @@ async fn plan(
         if source.storage.is_some() || kind != ManagedTableKind::Dynamic {
             return Err(unsupported());
         }
+        if invoice.is_some() && resolve_visible_table(&mut **tx, &request.profile_name, &source.relation)
+            .await?.table_definition_id != table_id
+        {
+            return Err(unsupported());
+        }
         digest.update(serde_json::to_vec(&(table_id, revision)).map_err(internal)?);
         let (selector, ids) = match &parent {
             Some((column, indices)) => (quote(column), indices.clone()),

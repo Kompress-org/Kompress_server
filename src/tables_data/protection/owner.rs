@@ -3,11 +3,9 @@ use crate::{
     documents,
     modules::{bank_reconciliation, connect_tables, einvoicing, sales, single_entry_accounting},
 };
-use common::proto::kompress::connect_tables::Connection;
-use sqlx::types::Json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Owner {
+pub(crate) enum Owner {
     Manual,
     Retired,
     Sales,
@@ -121,34 +119,9 @@ async fn connection(db: &mut PgConnection, lock: &RowLockRecord) -> Result<Owner
     let Some((id, row)) = connect_tables::lock_owner(lock) else {
         return Ok(Owner::Unknown);
     };
-    let saved: Option<(Json<Connection>,i64,i64,bool,Json<BTreeSet<(String,i64)>>)> = sqlx::query_as(
-        "SELECT c.definition, r.target_table, r.target_id, (r.taken->>'sealed')::boolean, r.taken->'created'
-         FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
-         WHERE r.connection_id = $1 AND r.source_id = $2"
-    ).bind(id).bind(row).fetch_optional(db).await.map_err(internal)?;
-    let Some((Json(def), table, target, sealed, Json(created))) = saved else {
-        return Ok(Owner::Unknown);
-    };
-    let Some(root) = &def.source else {
-        return Ok(Owner::Unknown);
-    };
-    let made = def.groups.iter().flat_map(|g| &g.targets).any(|t| {
-        t.table
-            .as_ref()
-            .is_some_and(|t| t.id == lock.table_definition_id)
-            && created.contains(&(t.key.clone(), lock.row_id))
-    });
-    if !made {
-        return Ok(Owner::Taken((table, target)));
-    }
-    let follows = def.follow && !sealed;
-    let immediate =
-        follows && connect_tables::starts(&def).any(|t| t.id == lock.table_definition_id);
-    Ok(Owner::Filled {
-        source: (root.id, row),
-        follows,
-        immediate,
-    })
+    Ok(connect_tables::protection(db, lock, id, row)
+        .await?
+        .unwrap_or(Owner::Unknown))
 }
 
 pub(crate) async fn issue_level(

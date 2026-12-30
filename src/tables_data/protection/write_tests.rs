@@ -211,6 +211,39 @@ async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(p
     assert_eq!(amount["before"]["kind"]["Money"]["amount"], "20.00");
     assert_eq!(amount["after"]["kind"]["Money"]["amount"], "30.00");
     assert_eq!(amount["after"]["kind"]["Money"]["currency"], "EUR");
+
+    let owner = review(&f, &api, actor, "deal", order, &[]).await;
+    let add = wire::ProtectedChangeRequest {
+        confirmation: owner.confirmation,
+        change: Some(Change::Insert(wire::PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "deal_line".into(),
+            data: [
+                ("deal".into(), link(order)),
+                ("product".into(), link(product)),
+                ("quantity".into(), int(1)),
+                ("amount".into(), eur("13")),
+            ]
+            .into(),
+        })),
+    };
+    let Some(Written::Inserted(added)) = api
+        .apply_protected_change(request(actor, add))
+        .await
+        .unwrap()
+        .into_inner()
+        .result
+    else {
+        panic!()
+    };
+    f.update("product", product, vec![("price", eur("16"))])
+        .await;
+    assert_eq!(
+        f.read("deal_line", added.inserted_id, "price").await,
+        "13.00"
+    );
+    assert_eq!(f.read("deal_line", line, "price").await, "10.00");
+    assert_eq!(f.read("deal", order, "total").await, "43.00");
 }
 
 #[sqlx::test(migrations = false)]
@@ -497,6 +530,17 @@ async fn only_a_confirmed_save_recomputes_a_locked_formula(pool: sqlx::PgPool) {
     lock(&f, "offer", row, "sales", "document_state", Some("sum")).await;
     f.update("product", product, vec![("price", int(8))]).await;
     assert_eq!(f.read("offer", row, "sum").await, "10");
+    let unconfirmed = f
+        .try_update("offer", row, vec![("quantity", int(3))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        common::grpc_error::protected_record(&unconfirmed)
+            .unwrap()
+            .id,
+        row
+    );
+    assert_eq!(f.read("offer", row, "sum").await, "10");
     let r = review(&f, &api, actor, "offer", row, &["sum"]).await;
     let save = edit(
         &f,
@@ -510,4 +554,89 @@ async fn only_a_confirmed_save_recomputes_a_locked_formula(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(f.read("offer", row, "sum").await, "24");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_insert_reviews_the_direct_owner_and_refuses_moves_and_root_deletes(
+    pool: sqlx::PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    f.own("vat_row", "invoice").await;
+    f.own("line", "vat_row").await;
+    let (api, actor) = user(&f).await;
+    let root = f.invoice("A").await;
+    let vat = f.vat_row(root, 20).await;
+    let other = f.vat_row(f.invoice("B").await, 20).await;
+    let product = f.insert("product", vec![("price", eur("5"))]).await;
+    lock(&f, "invoice", root, "manual", "freeze", None).await;
+    let data = vec![
+        ("vat_row", link(vat)),
+        ("product", link(product)),
+        ("quantity", int(2)),
+    ];
+    let mut batch = f.batch().await;
+    let refused = batch
+        .insert(holds::row("line", data.clone()))
+        .await
+        .unwrap_err();
+    drop(batch);
+    let target = common::grpc_error::protected_record(&refused).unwrap();
+    assert_eq!((target.table_name.as_str(), target.id), ("vat_row", vat));
+    let reviewed = review(&f, &api, actor, "vat_row", vat, &[]).await;
+    let insert = wire::ProtectedChangeRequest {
+        confirmation: reviewed.confirmation,
+        change: Some(Change::Insert(wire::PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "line".into(),
+            data: data
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        })),
+    };
+    api.preview_protected_change(request(actor, insert.clone()))
+        .await
+        .unwrap();
+    let Some(Written::Inserted(line)) = api
+        .apply_protected_change(request(actor, insert))
+        .await
+        .unwrap()
+        .into_inner()
+        .result
+    else {
+        panic!()
+    };
+    assert_eq!(f.read("invoice", root, "total").await, "12.00");
+    let r = review(&f, &api, actor, "line", line.inserted_id, &["vat_row"]).await;
+    let moved = edit(
+        &f,
+        "line",
+        line.inserted_id,
+        vec![("vat_row", link(other))],
+        r,
+    )
+    .await;
+    assert!(
+        api.preview_protected_change(request(actor, moved))
+            .await
+            .is_err()
+    );
+    let r = review(&f, &api, actor, "invoice", root, &[]).await;
+    let delete = wire::ProtectedChangeRequest {
+        confirmation: r.confirmation,
+        change: Some(Change::Delete(DeleteTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "invoice".into(),
+            record_id: root,
+            expected_revision: f.revision("invoice", root).await,
+        })),
+    };
+    assert!(
+        api.apply_protected_change(request(actor, delete))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.read("invoice", root, "total").await, "12.00");
 }

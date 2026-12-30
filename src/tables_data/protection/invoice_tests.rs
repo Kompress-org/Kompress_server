@@ -128,3 +128,112 @@ async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_arc
     case.archive(order.invoice, &issued, &preview.xml, &[])
         .await;
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn correcting_a_frozen_order_keeps_the_issued_invoice_and_hides_it_from_nonreaders(
+    pool: sqlx::PgPool,
+) {
+    let case = Case::new(&pool).await;
+    let actor = case.actor;
+    let order = case.order(YEAR, "F-ORIGINAL").await;
+    let preview = case.preview(actor, order.invoice, None).await.unwrap();
+    let mut issue = reviewed(order.invoice, &preview);
+    issue.confirm_missing_file = true;
+    case.issue(actor, &issue).await.unwrap();
+    let service = crate::tables_data::grpc::TablesDataService {
+        db_pool: case.db.clone(),
+        indexer_tx: case.service.indexer_tx.clone(),
+    };
+    let expected_revision = values(&case.db, YEAR, "orders", order.id, &["row_revision"]).await[0]
+        .parse()
+        .unwrap();
+    let request = wire::RecordProtectionRequest {
+        record: Some(wire::ProtectedRecord {
+            profile_name: YEAR.into(),
+            table_name: "orders".into(),
+            id: order.id,
+        }),
+        expected_revision,
+        columns: vec!["Number".into()],
+    };
+    let reader = person(
+        &case.db,
+        "order_reader",
+        &[(&rbac::table_object(YEAR, "orders"), "read")],
+    )
+    .await;
+    let redacted = service
+        .review_record_protection(case.asks(reader, request.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        redacted
+            .reasons
+            .iter()
+            .all(|r| r.source.is_none() && r.source_label.is_empty())
+    );
+    let review = service
+        .review_record_protection(case.asks(actor, request))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(review.outcome(), wire::ProtectionOutcome::EditOnce);
+    let issued = review
+        .reasons
+        .iter()
+        .find(|r| r.cause() == wire::ProtectionCause::ConnectedDocumentIssued)
+        .unwrap();
+    assert_eq!(issued.source.as_ref().unwrap().id, order.invoice);
+    let before = case.footprint().await;
+    let original = values(
+        &case.db,
+        PROFILE,
+        "einvoices",
+        order.invoice,
+        &["Number", "row_revision"],
+    )
+    .await;
+    let save = wire::ProtectedChangeRequest {
+        confirmation: review.confirmation,
+        change: Some(wire::protected_change_request::Change::Update(
+            wire::PutTableDataConfirmedRequest {
+                update: Some(wire::PutTableDataRequest {
+                    profile_name: YEAR.into(),
+                    table_name: "orders".into(),
+                    id: order.id,
+                    expected_revision,
+                    data: [(
+                        "Number".into(),
+                        crate::catalog::shared::cell::Cell::Text("F-CORRECTED".into())
+                            .to_proto()
+                            .into(),
+                    )]
+                    .into(),
+                }),
+                owner_move: None,
+            },
+        )),
+    };
+    service
+        .apply_protected_change(case.asks(actor, save))
+        .await
+        .unwrap();
+    assert_eq!(
+        values(&case.db, YEAR, "orders", order.id, &["Number"]).await,
+        ["F-CORRECTED"]
+    );
+    assert_eq!(
+        values(
+            &case.db,
+            PROFILE,
+            "einvoices",
+            order.invoice,
+            &["Number", "row_revision"]
+        )
+        .await,
+        original
+    );
+    assert_eq!(case.footprint().await["locks"], before["locks"]);
+}

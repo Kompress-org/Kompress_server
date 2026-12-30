@@ -5,7 +5,7 @@ mod review;
 mod setup;
 
 pub(crate) use capability::ConnectTablesCapability;
-pub(crate) use review::lock_owner;
+pub(crate) use review::{lock_owner, protection};
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{
     Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,
@@ -43,7 +43,7 @@ fn row_path(group: &api::Group) -> impl DoubleEndedIterator<Item = &api::Column>
 }
 
 // Saving a record of these tables starts a following connection.
-pub(crate) fn starts(def: &api::Connection) -> impl Iterator<Item = &api::Table> {
+fn starts(def: &api::Connection) -> impl Iterator<Item = &api::Table> {
     let rows = def.groups.iter().filter(|group| group.each_of.is_none()).flat_map(row_path);
     let children = review::child_lookups(def).filter_map(|child| child.via.as_ref());
     std::iter::once(&def.source).chain(rows.chain(children).map(|column| &column.table)).flatten()

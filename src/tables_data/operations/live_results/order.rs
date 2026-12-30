@@ -140,7 +140,7 @@ impl Engine {
                 work.row,
                 refresh::open(
                     tx,
-                    &self.schemas[&self.schema_key(work.row)],
+                    &self.schemas[&key],
                     id,
                     self.editing.contains(&work.row),
                 )
@@ -153,7 +153,7 @@ impl Engine {
         Ok(match &work.output {
             Output::Script(name) => !row.held.contains(name),
             Output::Posting(_) => true,
-            Output::Rate => self.schemas[&self.schema_key(work.row)].rate.as_ref().is_some_and(|rate| {
+            Output::Rate => self.schemas[&key].rate.as_ref().is_some_and(|rate| {
                 !row.held.contains(&rate.date) && !row.held.contains(&rate.rate)
             }),
         })

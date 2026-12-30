@@ -98,7 +98,8 @@ impl<'a> ResolvedRow<'a> {
             {
                 continue;
             }
-            if held.contains(&script.target_column)
+            if (held.contains(&script.target_column)
+                || (schema.pass.is_some() && evaluation == Evaluation::Save))
                 && (evaluation != Evaluation::Save || self.keeps_held_result(&script.target_column))
             {
                 continue;

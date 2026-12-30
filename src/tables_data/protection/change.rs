@@ -39,12 +39,16 @@ impl Pass {
         })
     }
 
-    pub(crate) fn issued_sources(&self) -> Vec<Key> {
+    pub(crate) fn issued_sources(&self) -> Vec<(Key, Key)> {
         self.review
             .reasons
             .iter()
-            .filter(|r| matches!(r.owner, Owner::Connected(_) | Owner::Taken(_)))
-            .map(|r| (r.lock.table_definition_id, r.lock.row_id))
+            .filter_map(|r| match r.owner {
+                Owner::Connected(target) | Owner::Taken(target) => {
+                    Some(((r.lock.table_definition_id, r.lock.row_id), target))
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -59,6 +63,14 @@ impl Pass {
             return Err(stale());
         }
         if ids.len() > 1 {
+            if self
+                .review
+                .reasons
+                .iter()
+                .any(|r| r.lock.table_definition_id != self.review.rows[0].0)
+            {
+                return Err(refused());
+            }
             for &id in ids {
                 let source = table_source::load(&mut *db, table).await?;
                 if !row_locks::list_row_locks(db, source.schema_id, table, id)
@@ -151,11 +163,15 @@ pub(in crate::tables_data) async fn run(
     let role = rbac::role_of(&service.db_pool, &request).await?;
     let preferences = load_user_table_preferences(&service.db_pool, actor).await?;
     let _plans = crate::catalog::shared::read_plan_cache::read_before_save(&service.db_pool).await;
-    write_transaction::retry(|| async {
+    let saved = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(&service.db_pool).await?;
         require_data_scope(&mut *tx, profile).await?;
         let table = resolve_visible_table(&mut *tx, profile, name).await?;
         rbac::authorize_catalogue_on(&mut tx, &role, table.table_definition_id, action).await?;
+        if !apply || matches!(change, Change::Update(update) if update.owner_move.is_some()) {
+            rbac::authorize_catalogue_on(&mut tx, &role, table.table_definition_id, action::READ)
+                .await?;
+        }
         let (response, preview, id) = Box::pin(attempt(
             &mut tx,
             service,
@@ -188,10 +204,16 @@ pub(in crate::tables_data) async fn run(
         }
         Ok((response, preview))
     })
-    .await
+    .await?;
+    if apply && !matches!(change, Change::Delete(_)) {
+        drop(_plans);
+        super::super::grpc::ensure_pricing_conversion_links(&service.db_pool, profile, name)
+            .await?;
+    }
+    Ok(saved)
 }
 
-pub(super) async fn attempt(
+async fn attempt(
     tx: &mut Transaction<'_, Postgres>,
     service: &TablesDataService,
     table: &ResolvedTable,
@@ -207,11 +229,19 @@ pub(super) async fn attempt(
     let names = names(tx, tid).await?;
     let mut insert = None;
     let mut explicit = BTreeSet::new();
+    let mut columns = Vec::new();
     let (key, expected) = match &change {
         Change::Update(input) => {
             let row = input.update.as_ref().ok_or_else(refused)?;
-            for name in row.data.keys() {
-                explicit.insert(names.physical(name)?.to_owned());
+            for (name, value) in &row.data {
+                let physical = names.physical(name)?;
+                columns.push(names.alias(physical)?.to_owned());
+                if matches!(
+                    value.operation,
+                    Some(Operation::Value(_) | Operation::Manual(_))
+                ) {
+                    explicit.insert(physical.to_owned());
+                }
             }
             ((tid, row.id), Some(row.expected_revision))
         }
@@ -241,10 +271,6 @@ pub(super) async fn attempt(
     if matches!(change, Change::Delete(_)) && review.rows.len() < 2 {
         return Err(refused());
     }
-    let columns = explicit
-        .iter()
-        .map(|name| names.alias(name).map(str::to_owned))
-        .collect::<Result<Vec<_>, _>>()?;
     let outcome = review.decide(&columns);
     // Calculated fields are known only after evaluation. The mutation guard checks those too.
     if !matches!(outcome, Outcome::EditOnce | Outcome::Open)
@@ -352,19 +378,12 @@ pub(super) async fn attempt(
         }
     };
     live_results::settle(tx, Some(actor)).await?;
+    let mut locks = Vec::new();
     for &(table, id) in &pass.review.rows {
-        let locks = row_locks::list_row_locks(tx, source.schema_id, table, id).await?;
-        if locks.iter().any(|l| {
-            !pass
-                .review
-                .reasons
-                .iter()
-                .any(|r| r.lock.id == l.id && r.lock.locked_at == l.locked_at)
-        }) || pass.review.reasons.iter().any(|r| {
-            r.lock.table_definition_id == table && !locks.iter().any(|l| l.id == r.lock.id)
-        }) {
-            return Err(refused());
-        }
+        locks.extend(row_locks::list_row_locks(tx, source.schema_id, table, id).await?);
+    }
+    if locks != pass.review.locks {
+        return Err(refused());
     }
     let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision FROM {} WHERE id = $1 AND {}",
@@ -389,12 +408,19 @@ pub(super) async fn attempt(
         row.row_revision = revision;
     }
     let changes = audit::changes(&before, &after);
+    if outcome == Outcome::Open
+        && !pass.review.reasons.iter().any(|r| {
+            r.owner.policy().1 == Outcome::EditOnce
+                && changes.iter().any(|c| r.public.columns.contains(&c.column))
+        })
+    {
+        return Err(refused());
+    }
     if apply {
         audit::record(tx, table, id, revision, actor, &pass, changes).await?;
     } else {
         crate::ledgers::numeric::require_final_balances(tx).await?;
         if !matches!(result, Written::Updated(_)) {
-            rbac::authorize_catalogue_on(tx, role, tid, action::READ).await?;
             preview.changes = changes;
         }
     }

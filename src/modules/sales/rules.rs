@@ -186,10 +186,11 @@ pub(super) async fn guard(
         model::transition(kind, from, to)?;
         let other_fields =
             changes.is_some_and(|row| row.keys().any(|key| key != state_column.physical()));
-        if context.pass.is_some_and(|p| p.sales(table, record_id)) && from == to {
+        let confirmed = context.pass.is_some_and(|p| p.sales(table, record_id));
+        if confirmed && from == to {
             return Ok(());
         }
-        if (from != SaleState::Draft || to != from) && other_fields {
+        if confirmed || ((from != SaleState::Draft || to != from) && other_fields) {
             let status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-bfa7fe33634d");
             return Err(crate::tables_data::protection::at_row(tx, table, record_id, status).await);
         }

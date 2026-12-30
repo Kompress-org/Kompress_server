@@ -7,7 +7,7 @@ pub(super) use change::run;
 pub(crate) use copy::InvoiceDraft;
 pub(super) use copy::copy;
 use owner::Owner;
-pub(crate) use owner::issue_level;
+pub(crate) use owner::{Owner as LockOwner, issue_level};
 
 use super::row_locks::{self, RowLockLevel, RowLockRecord};
 use crate::auth::rbac::{self, action};
@@ -110,6 +110,7 @@ struct Review {
     rows: Vec<Key>,
     revision: i64,
     reasons: Vec<Reason>,
+    locks: Vec<RowLockRecord>,
     fingerprint: Vec<u8>,
 }
 
@@ -135,6 +136,7 @@ impl Review {
             rows: vec![],
             revision: 0,
             reasons: vec![],
+            locks: vec![],
             fingerprint: vec![],
         };
         let mut disclose = true;
@@ -172,6 +174,7 @@ impl Review {
             )
             .map_err(internal)?;
             let locks = row_locks::list_row_locks(tx, source.schema_id, table, id).await?;
+            review.locks.extend_from_slice(&locks);
             for lock in locks {
                 let owner = Owner::parse(tx, &lock).await?;
                 let (cause, outcome) = owner.policy();
@@ -341,15 +344,10 @@ impl Pass {
         self.review.rows.contains(&(table, row)) || self.inserted.get() == Some(&(table, row))
     }
     pub(crate) fn covers(&self, lock: &RowLockRecord) -> bool {
-        self.review.reasons.iter().any(|r| {
-            r.owner.policy().1 == Outcome::EditOnce
-                && r.lock.id == lock.id
-                && r.lock.table_definition_id == lock.table_definition_id
-                && r.lock.row_id == lock.row_id
-                && r.lock.locked_at == lock.locked_at
-                && r.lock.lock_level == lock.lock_level
-                && r.lock.locked_columns == lock.locked_columns
-        })
+        self.review
+            .reasons
+            .iter()
+            .any(|r| r.owner.policy().1 == Outcome::EditOnce && &r.lock == lock)
     }
 }
 
@@ -358,10 +356,17 @@ pub(super) async fn status(
     role: &str,
     table: i64,
     id: i64,
-) -> Result<Vec<ProtectionReason>, Status> {
+) -> Result<(Vec<ProtectionReason>, bool), Status> {
     let mut review = Review::load(tx, role, (table, id), false).await?;
     review.decide(&[]);
-    Ok(review.reasons.into_iter().map(|r| r.public).collect())
+    let manual = review
+        .reasons
+        .iter()
+        .any(|r| r.owner == Owner::Manual && r.lock.table_definition_id == table);
+    Ok((
+        review.reasons.into_iter().map(|r| r.public).collect(),
+        manual,
+    ))
 }
 
 pub(super) async fn review(
