@@ -110,23 +110,20 @@ impl LedgerReview<'_> {
                     ScriptLedgerAmount::Quantity(value) => Cell::Decimal(if subtract { -value } else { value }),
                     ScriptLedgerAmount::Money(value) => Cell::Money(if subtract { -value } else { value }),
                 };
-                pending.push((effect.target_link.as_deref(), &effect.target_column, delta, None));
+                pending.push((&effect.target_table, &effect.target_column, delta, None));
             }
             for effect in &set.boolean {
-                pending.push((Some(effect.target_table.as_str()), &effect.target_column, Cell::Boolean(effect.value), None));
+                pending.push((&effect.target_table, &effect.target_column, Cell::Boolean(effect.value), None));
             }
             for effect in &set.enumeration {
-                pending.push((Some(effect.target_table.as_str()), &effect.target_column, Cell::Text(effect.option.clone()), Some(effect.date.into())));
+                pending.push((&effect.target_table, &effect.target_column, Cell::Text(effect.option.clone()), Some(effect.date.into())));
             }
         }
         let mut movements = Vec::with_capacity(pending.len());
         if !pending.is_empty() {
             let resolver = LinkResolver::load(tx, table).await.map_err(Status::from)?;
             for (link, physical, mut value, effective_on) in pending {
-                let target = match link {
-                    Some(link) => resolver.resolve_stored(link).map_err(Status::from)?,
-                    None => resolver.own_table(),
-                };
+                let target = resolver.resolve_stored(link).map_err(Status::from)?;
                 let id = target.target_table_id;
                 rbac::authorize_catalogue_on(tx, self.role, id, action::READ).await?;
                 let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
@@ -142,12 +139,8 @@ impl LedgerReview<'_> {
                         *option = alias.clone();
                     }
                 }
-                let target_id = if let Some(link) = link {
-                    let row_id = row.get(link).and_then(Cell::link_id).ok_or_else(stale)?;
-                    (!self.generated.rows.contains_key(&(id, row_id))).then_some(row_id)
-                } else {
-                    None
-                };
+                let row_id = row.get(link).and_then(Cell::link_id).ok_or_else(stale)?;
+                let target_id = (!self.generated.rows.contains_key(&(id, row_id))).then_some(row_id);
                 movements.push(DuplicateMovement {
                     table_name: target.target_table, column, target_id,
                     value: Some(value.to_proto()), effective_on,

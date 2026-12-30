@@ -231,8 +231,7 @@ impl ScriptLedgerAmount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuantityLedgerEffect {
     pub operation: QuantityLedgerOperation,
-    /// Scripts always supply a link. A declared money posting may target its own row.
-    pub target_link: Option<String>,
+    pub target_table: String,
     pub target_column: String,
     pub amount: ScriptLedgerAmount,
 }
@@ -368,7 +367,7 @@ impl SteelContext {
             .quantity
             .push(QuantityLedgerEffect {
                 operation,
-                target_link: Some(target_table),
+                target_table,
                 target_column,
                 amount,
             });

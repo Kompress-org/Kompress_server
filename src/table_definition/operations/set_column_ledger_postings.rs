@@ -105,7 +105,7 @@ async fn set_column_ledger_postings_attempt(
         .cloned()
         .ok_or_else(missing_column)?;
     column.ledger_postings = request.ledger_postings;
-    let declared = posting::declared(&[column], resolved.is_global)?;
+    let declared = posting::declared(&[column])?;
 
     sqlx::query!(
         "DELETE FROM table_definition_ledger_postings WHERE source_column_id = $1",

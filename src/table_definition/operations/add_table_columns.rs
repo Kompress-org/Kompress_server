@@ -243,7 +243,7 @@ pub(crate) fn prepare_typed_add_columns(
     // produce are the PHONE and IBAN companions -- which carry their own
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
-    let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
+    let ledger_postings = crate::ledgers::posting::declared(&columns)?;
     let lookup_names = columns.iter().filter(|column| column.is_lookup_value())
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
@@ -391,24 +391,6 @@ pub(crate) async fn execute_add_columns(
     .await?;
     let physical_schema = resolved.schema_name.clone();
     let stored_table_name = resolved.table_name.clone();
-    if resolved.is_global
-        && prepared
-            .columns
-            .iter()
-            .any(|column| {
-                (column.quantity_ledger && !column.field_type.is_money())
-                    || column.boolean_ledger != 0
-                    || column.field_type.enum_ledger_options().is_some()
-            })
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-dea7d479fa5c",
-        ));
-    }
-    if resolved.is_global {
-        crate::ledgers::posting::validate_global(&prepared.ledger_postings)?;
-    }
     if !resolved.is_global && prepared.columns.iter().any(|column| column.quantity_ledger) {
         provision_quantity_ledger_system_table(tx, resolved.schema_id, &resolved.schema_name)
             .await?;

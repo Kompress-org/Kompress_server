@@ -641,7 +641,7 @@ mod tests {
             effects.quantity[0].operation,
             QuantityLedgerOperation::Subtract
         );
-        assert_eq!(effects.quantity[0].target_link.as_deref(), Some("product"));
+        assert_eq!(effects.quantity[0].target_table, "product");
         assert_eq!(effects.quantity[0].target_column, "stock");
         assert_eq!(
             effects.quantity[0].amount,

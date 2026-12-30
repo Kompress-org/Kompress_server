@@ -109,7 +109,7 @@ pub(super) async fn postings(db: &mut PgConnection, button: &api::Button) -> Res
                 p.direction, p.date_column_id IS NOT NULL
          FROM table_definition_ledger_postings p
          JOIN table_definition_columns target ON target.id = p.target_column_id
-         WHERE p.source_column_id = ANY($1) AND p.link_column_id IS NOT NULL",
+         WHERE p.source_column_id = ANY($1)",
     )
     .bind(columns)
     .fetch_all(db)

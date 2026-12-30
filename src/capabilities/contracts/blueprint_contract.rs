@@ -72,7 +72,8 @@ pub(crate) struct ProjectionContract {
     pub overridable: bool,
 }
 
-/// A ledger posting in display names. An empty link targets the same row.
+/// A column posting into a ledger column of the table one of its links
+/// points at, in display names; the target is named within that table.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub(crate) struct LedgerPostingContract {
     pub source_column: String,
