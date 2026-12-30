@@ -49,8 +49,6 @@
       ],
       "formats": [
         {
-          "deadline_days": 15,
-          "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
           "description": "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra.",
           "name": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "namespaces": [
@@ -67,38 +65,9 @@
               "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
             }
           ],
-          "root_element": "Invoice",
-          "rules": [
-            {
-              "allowed_values": [
-                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
-              ],
-              "path": "cbc:CustomizationID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            }
-          ]
+          "root_element": "Invoice"
         },
         {
-          "deadline_days": 0,
           "description": "Peppol BIS Billing 3.0 credit note for Slovak eFaktúra.",
           "name": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
           "namespaces": [
@@ -115,45 +84,9 @@
               "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
             }
           ],
-          "root_element": "CreditNote",
-          "rules": [
-            {
-              "allowed_values": [
-                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
-              ],
-              "path": "cbc:CustomizationID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference",
-              "required": true,
-              "severity": "error"
-            }
-          ]
+          "root_element": "CreditNote"
         },
         {
-          "deadline_days": 15,
-          "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
           "description": "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement.",
           "name": "Peppol BIS Self-Billing 3.0 (SK eFaktúra 2027)",
           "namespaces": [
@@ -170,38 +103,9 @@
               "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
             }
           ],
-          "root_element": "Invoice",
-          "rules": [
-            {
-              "allowed_values": [
-                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
-              ],
-              "path": "cbc:CustomizationID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            }
-          ]
+          "root_element": "Invoice"
         },
         {
-          "deadline_days": 0,
           "description": "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement.",
           "name": "Peppol BIS Self-Billing 3.0 credit note (SK eFaktúra 2027)",
           "namespaces": [
@@ -218,41 +122,7 @@
               "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
             }
           ],
-          "root_element": "CreditNote",
-          "rules": [
-            {
-              "allowed_values": [
-                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0"
-              ],
-              "path": "cbc:CustomizationID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference",
-              "required": true,
-              "severity": "error"
-            }
-          ]
+          "root_element": "CreditNote"
         }
       ]
     },

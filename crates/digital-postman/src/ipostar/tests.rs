@@ -370,6 +370,17 @@ async fn duplicate_reference_requires_the_original_xml_to_match_byte_for_byte() 
 }
 
 #[tokio::test]
+async fn validation_leaves_the_invoice_size_to_the_provider() {
+    let (url, requests) = mock(vec![json(VALIDATION)]).await;
+    let provider = test_provider(&url);
+    let xml = format!("<Invoice>{}</Invoice>", " ".repeat(5_000_000));
+    assert!(provider.validate(COMPANY, &xml).await.unwrap().accepted);
+    let requests = requests.await.unwrap();
+    assert!(requests[0].starts_with("POST /api/v1/validate "));
+    assert!(requests[0].ends_with(xml.as_str()));
+}
+
+#[tokio::test]
 async fn verifies_company_and_sends_exact_bytes_with_stable_key() {
     let (url, requests) = mock(vec![
         json(r#"{"dic":2020123456,"ico":"00123456","name":"Fixture"}"#),

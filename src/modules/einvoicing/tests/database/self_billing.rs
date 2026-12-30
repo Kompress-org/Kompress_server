@@ -1,9 +1,6 @@
 //! The buyer uses the same editable records as a supplier. Reuse all of the
 //! Billing fields but make selecting a self-billed type an explicit choice.
-use super::{
-    PROFILE, api, credit_note_format, peppol_format,
-    presets, service,
-};
+use super::{PROFILE, api, presets, service};
 use crate::modules::xml::service as xml;
 
 pub(super) const INVOICE: (&str, &str, &str) = (
@@ -26,29 +23,21 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
     let (db, _) = super::setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let [id, _, note, _] = fill_credit_note(&db).await;
-    let date = super::date(2027, 2, 4);
-    for ((_, name, mapping), table, record, base, code) in [
-        (INVOICE, "einvoices", id, peppol_format(), "389"),
-        (
-            CREDIT,
-            "einvoices",
-            note,
-            credit_note_format(),
-            "261",
-        ),
-    ] {
+    for ((_, name, mapping), record, code) in [(INVOICE, id, "389"), (CREDIT, note, "261")] {
         let template = xml::template(&db, PROFILE, mapping).await.unwrap();
         let buyer = Format::from_proto(&service::get_format(&db, name).await.unwrap()).unwrap();
-        let supplier = Format::from_proto(&base).unwrap();
         let untyped = xml::export(&db, PROFILE, &template, record).await.unwrap();
         assert!(routing::Metadata::of(&parse(&untyped).unwrap(), jiff::Timestamp::now()).is_err());
-        type_over(&db, table, record, &[("Type code", code)]).await;
+        type_over(&db, "einvoices", record, &[("Type code", code)]).await;
         let xml = xml::export(&db, PROFILE, &template, record).await.unwrap();
         assert!(xml.contains(presets::SELF_BILLING_NOTE));
-        let checked = buyer.check(&parse(&xml).unwrap(), date);
+        let document = parse(&xml).unwrap();
+        let checked = buyer.check(&document);
         assert!(checked.can_send(), "{:?}", checked.issues);
-        assert!(routing::Metadata::of(&parse(&xml).unwrap(), jiff::Timestamp::now()).is_ok());
-        assert!(!supplier.check(&parse(&xml).unwrap(), date).can_send());
+        let now = jiff::Timestamp::now();
+        let route = routing::Metadata::for_sender(&document, now, "0245:2020654321").unwrap();
+        assert_eq!(route.receiver_participant_id, "0245:2020123456");
+        assert!(routing::Metadata::for_sender(&document, now, "0245:2020123456").is_err());
     }
 }
 
