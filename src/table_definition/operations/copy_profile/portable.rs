@@ -930,6 +930,19 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                     ],
                 ));
             }
+            // A global table's link outside the blueprint reaches a provisioned
+            // global system table. Where a local table's link leads is up to the
+            // destination, see `missing_link_targets`.
+            if table.global && !is_provisioned_profile_system_table(true, target) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-extra-ca56fc175d47",
+                    &[
+                        ("v0", format!("{}", table.name)),
+                        ("v1", format!("{}", target)),
+                    ],
+                ));
+            }
         }
     }
     let mut owners = HashMap::new();
@@ -2162,8 +2175,9 @@ async fn plan_in_tx(
     })
 }
 
-/// Resolve outside links at the destination. Shared tables can only reach
-/// other shared tables, including those installed by an earlier preset.
+/// Outside the blueprint, a local table's link reaches a table every profile
+/// gets, which is a customized module table or a provisioned system table, or
+/// a shared table the destination already has.
 async fn missing_link_targets(
     tx: &mut Transaction<'_, Postgres>,
     blueprint: &Blueprint,
@@ -2171,14 +2185,14 @@ async fn missing_link_targets(
     let mut missing = Vec::new();
     let mut external = HashMap::new();
     let need_types = blueprint.tables.iter().any(has_option_settings);
-    for table in &blueprint.tables {
+    for table in blueprint.tables.iter().filter(|table| !table.global) {
         for target in table.link_targets() {
-            let provided = find_declaration(&blueprint.tables, table.global, target).is_some()
+            let provided = find_declaration(&blueprint.tables, false, target).is_some()
+                || blueprint.module_tables.iter().any(|module_table| {
+                    canonical_table_name(&module_table.table) == canonical_table_name(target)
+                })
                 || is_provisioned_profile_system_table(true, target)
-                || (!table.global && (is_provisioned_profile_system_table(false, target)
-                    || blueprint.module_tables.iter().any(|module_table| {
-                        canonical_table_name(&module_table.table) == canonical_table_name(target)
-                    })));
+                || is_provisioned_profile_system_table(false, target);
             if provided { continue }
             let key = (true, canonical_table_name(target));
             if external.contains_key(&key) { continue }
@@ -4485,13 +4499,14 @@ mod tests {
     }
 
     #[test]
-    fn blueprint_defers_external_shared_links_to_the_destination() {
+    fn blueprint_rejects_missing_link_target() {
         let mut source = declaration(serde_json::json!({
             "name": "orders", "columns": [{ "name": "Tax", "field_type": "link(tax_codes)" }],
         }));
+        // A year's table may link to a shared table that the file leaves out.
         assert!(validate_contract(&blueprint(vec![source.clone()])).is_ok());
         source.global = true;
-        assert!(validate_contract(&blueprint(vec![source])).is_ok());
+        assert!(validate_contract(&blueprint(vec![source])).is_err());
     }
 
     #[sqlx::test(migrations = false)]
@@ -4531,19 +4546,6 @@ mod tests {
             ..Default::default()
         }, actor).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn missing_shared_header_is_a_preflight_conflict(pool: sqlx::PgPool) {
-        crate::db::migrate(&pool).await.unwrap();
-        let registers = blueprint(vec![declaration(serde_json::json!({
-            "name": "register", "global": true,
-            "columns": [{"name": "Invoice", "field_type": "link(shared_invoices)"}],
-        }))]);
-        let mut tx = pool.begin().await.unwrap();
-        let missing = missing_link_targets(&mut tx, &registers).await.unwrap();
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0].resource, "global/shared_invoices");
     }
 
     #[test]
