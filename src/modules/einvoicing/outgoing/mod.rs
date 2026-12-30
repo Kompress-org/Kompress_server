@@ -200,10 +200,12 @@ async fn review(
         Ok(plan) => {
             definition = json!({"definition": plan.definition, "format": plan.format.to_proto()});
             name = plan.template.name.clone();
-            if let Some(column) = storage::header_column(&plan.template, "ID") {
-                invoice.number = data.tables.get(&table).and_then(|rows| rows.get(&record))
-                    .and_then(|row| row.get(column)).cloned().unwrap_or_default();
-            }
+            let header = |field| storage::header_column(&plan.template, field)
+                .and_then(|column| data.tables.get(&table)?.get(&record)?.get(column))
+                .cloned().unwrap_or_default();
+            invoice.number = header("ID");
+            invoice.issue_date = header("IssueDate");
+            preview.issue_date = invoice.issue_date.clone();
             // A linked correction still depends on an issued original even
             // when a malformed XML value leaves only the PDF or the data.
             let rendered = match snapshot::tree(&mut data, table, record, &plan.template) {

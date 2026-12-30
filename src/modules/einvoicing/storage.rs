@@ -395,6 +395,36 @@ pub(super) async fn save_channel_if_current(
     Ok(())
 }
 
+/// Only a directly exported CBC IssueDate on the invoice header belongs
+/// to the user. Match namespace bindings, including prefixes chosen by the
+/// installer, and leave an ambiguous or incomplete setup alone.
+pub(crate) async fn issue_date_column(
+    connection: &mut PgConnection,
+    table: i64,
+) -> Result<Option<i64>, Status> {
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('einvoicing_channels') IS NOT NULL")
+        .fetch_one(&mut *connection).await.map_err(crate::error::database)?;
+    if !installed {
+        return Ok(None);
+    }
+    let columns = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT field.id
+         FROM einvoicing_channels channel
+         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
+         JOIN table_definition_columns field ON field.id = node.column_id AND field.table_definition_id = mapping.table_id
+         CROSS JOIN LATERAL jsonb_array_elements(mapping.namespaces) namespace
+         WHERE mapping.table_id = $1 AND namespace->>1 = $2
+           AND node.path = CASE WHEN namespace->>0 = '' THEN 'IssueDate' ELSE (namespace->>0) || ':IssueDate' END
+           AND node.via_column_id IS NULL AND node.repeat_table_id IS NULL AND node.direction IN ('export', 'both')
+         LIMIT 2",
+    ).bind(table).bind(super::received::CBC).fetch_all(connection).await.map_err(crate::error::database)?;
+    Ok(match columns.as_slice() {
+        [column] => Some(*column),
+        _ => None,
+    })
+}
+
 pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> Result<&str, Status> {
     header_column(template, "InvoiceTypeCode").or_else(|| header_column(template, "CreditNoteTypeCode"))
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-header"))
