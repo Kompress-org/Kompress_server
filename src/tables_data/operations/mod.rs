@@ -28,7 +28,6 @@ mod write_pipeline;
 use super::status::{
     computed_value_mismatch as computed_value_mismatch_status,
     row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,
-    versioned_update_confirmation as versioned_update_confirmation_status,
 };
 
 pub use delete_table_data::delete_table_data;

@@ -254,7 +254,7 @@ pub(super) async fn before_unlock(
             ).await?;
             for &id in &ids {
                 super::put_table_data::before_server_edit(
-                    tx, &target, &source, id, columns[&(table, id)].clone(), actor.unwrap_or_default(),
+                    tx, &target, &source, id, actor.unwrap_or_default(),
                 ).await?;
             }
         } else {
@@ -273,5 +273,5 @@ pub(super) async fn before_unlock(
     }
     levels.sort_by_key(|(depth, level)| (*depth, level.table_id));
     let chain = OwnerChain { levels: levels.into_iter().map(|(_, level)| level).collect() };
-    super::owned_history::before_changes(tx, &chain, actor.unwrap_or_default(), columns).await
+    super::owned_history::before_change(tx, &chain, actor.unwrap_or_default()).await
 }

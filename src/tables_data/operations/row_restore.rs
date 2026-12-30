@@ -1121,7 +1121,6 @@ async fn run_attempt(
         let table = &root.member.table;
         row_versioning::needs_snapshot_before_change(
             &mut tx, authorized_table_id, request.id, root.before.version, None, true,
-            BTreeSet::from([owned_history::CHILDREN.to_owned()]),
         ).await?;
         row_versioning::save_before_edit(
             &mut tx, &table.target, &table.source, request.id, actor, Some(request.version),

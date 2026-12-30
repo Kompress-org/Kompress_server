@@ -503,7 +503,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    put_table_data(
+    let updated = put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -547,7 +547,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let accepted = reviewed_update(
         &pool,
         PutTableDataRequest {
-            data: value_writes([("primary.link".into(), selection(source.inserted_id, 3))]),
+            data: value_writes([("primary.link".into(), selection(source.inserted_id, updated.row_revision))]),
             ..request.clone()
         },
     )
@@ -563,8 +563,8 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             .saved
             .as_ref()
             .unwrap()
-            .version,
-        3
+            .revision,
+        updated.row_revision
     );
     assert_eq!(
         refreshed.resolved_links["secondary.link"]
@@ -1412,7 +1412,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
         expected_revision: directory.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    let updated_directory = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
         expected_revision: archived.row_revision,
         data: value_writes([("street".into(), text("New street"))]),
@@ -1424,10 +1424,10 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: adresar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    reviewed_update(&pool, PutTableDataRequest {
+    let updated_address = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: archived.row_revision,
-        data: value_writes([("firma".into(), selection(directory.inserted_id, 2))]),
+        data: value_writes([("firma".into(), selection(directory.inserted_id, updated_directory.row_revision))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
     let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
@@ -1441,7 +1441,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: archived.row_revision,
-        data: value_writes([("odberatel".into(), selection(adresar.inserted_id, 2))]),
+        data: value_writes([("odberatel".into(), selection(adresar.inserted_id, updated_address.row_revision))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
 }
@@ -1488,7 +1488,7 @@ async fn cross_table_lookup_cycle_rolls_back_definition(#[future] pool: Database
 }
 
 #[rstest]
-#[case(LinkMode::Lookup, "New name", ResolvedTableLinkStatus::Current)]
+#[case(LinkMode::Lookup, "New name", ResolvedTableLinkStatus::Superseded)]
 #[case(LinkMode::Copied, "Old name", ResolvedTableLinkStatus::Superseded)]
 #[tokio::test]
 async fn link_mode_controls_values_resolution_and_labels(
@@ -1535,17 +1535,11 @@ async fn link_mode_controls_values_resolution_and_labels(
     let saved = resolved.saved.as_ref().unwrap();
     assert_eq!(saved.data["name"], expected);
     assert_eq!(saved.row_display_values, vec![expected]);
-    match mode {
-        LinkMode::Lookup => {
-            assert_eq!(saved.version, 1);
-            assert!(resolved.newer.is_none());
-        }
-        LinkMode::Copied => {
-            assert_eq!(saved.version, 1);
-            assert_eq!(resolved.newer.as_ref().unwrap().version, 2);
-            assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
-        }
-    }
+    assert_eq!(saved.version, 1);
+    assert_eq!(resolved.baseline.as_ref().unwrap().data["name"], "Old name");
+    let newer = resolved.newer.as_ref().unwrap();
+    assert_eq!(newer.revision, target.row_revision + 1);
+    assert_eq!(newer.data["name"], "New name");
     let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
         profile_name: profile,
     })).await.unwrap().into_inner();
@@ -1680,7 +1674,7 @@ async fn invalid_link_modes_are_rejected(
 #[case(LinkMode::Lookup)]
 #[case(LinkMode::Copied)]
 #[tokio::test]
-async fn deletion_checks_lookup_references_at_any_version(
+async fn deletion_checks_live_lookup_references_only(
     #[future] pool: DatabaseContext,
     #[case] mode: LinkMode,
 ) {
@@ -1709,13 +1703,6 @@ async fn deletion_checks_lookup_references_at_any_version(
         profile_name: profile.clone(), table_name: "targets".into(),
         record_id: target.inserted_id, expected_revision: revision,
     };
-    assert_eq!(server::tables_data::delete_table_data(
-        &pool, delete(target.row_revision), &indexer, None,
-    ).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        expected_revision: target.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     let impact = server::tables_data::table_update_impact(&pool,
         common::proto::kompress::tables_data::TableUpdateImpactRequest {
             profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
@@ -1723,7 +1710,7 @@ async fn deletion_checks_lookup_references_at_any_version(
     ).await.unwrap();
     assert!(!impact.affected_profiles.contains(&profile));
     let deleted = server::tables_data::delete_table_data(
-        &pool, delete(archived.row_revision), &indexer, None,
+        &pool, delete(target.row_revision), &indexer, None,
     ).await;
     match mode {
         LinkMode::Lookup => {
@@ -2233,12 +2220,8 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     }).await.unwrap();
     assert_eq!(saved.row_display_values, ["Midland"]);
     assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().data["country_name"], "Midland");
-    let historical_country = server::tables_data::get_table_data_version_for_timezone(
-        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
-            profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id, version: 2,
-        }, "UTC",
-    ).await.unwrap();
-    assert_eq!(historical_country.data["name"], "Midland");
+    let address = saved.resolved_links["address"].saved.as_ref().unwrap();
+    assert_eq!(address.links["country"].data["name"], "Midland");
     if invoice_value == "country_name" {
         assert_eq!(saved.data["shown_value"], "Midland");
     }
@@ -2507,7 +2490,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
         expected_revision: card.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    let updated_card = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
         expected_revision: archived.row_revision,
         data: value_writes([("price".into(), crate::common::decimal_cell("12"))]),
@@ -2522,7 +2505,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let accepted = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden.row_revision,
-        data: value_writes([("card".into(), selection(card.inserted_id, 2))]),
+        data: value_writes([("card".into(), selection(card.inserted_id, updated_card.row_revision))]),
     }).await.unwrap();
     assert_override(&accepted.value_overrides, "12");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
@@ -2532,7 +2515,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
         expected_revision: copied.row_revision,
         data: value_writes([
-            ("card".into(), selection(card.inserted_id, 2)),
+            ("card".into(), selection(card.inserted_id, updated_card.row_revision)),
             ("total".into(), crate::common::decimal_cell("24")),
         ]),
     }).await.unwrap();

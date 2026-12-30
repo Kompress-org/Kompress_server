@@ -120,7 +120,7 @@ impl Fixture {
                 ],
             )
             .await;
-        // Pin both rows so any business edit must preserve them.
+        // Neither accepted copy should force its source into history.
         self.define(
             "pins",
             vec![
@@ -179,18 +179,17 @@ async fn saving_the_owner_captures_the_settled_line_once(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn quantity_edit_preserves_the_line_and_owner_once(pool: sqlx::PgPool) {
+async fn copies_do_not_archive_the_line_or_owner_on_a_quantity_edit(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let rows @ [_, order, line] = f.order(true).await;
     f.price_change(rows).await;
     f.update("line", line, vec![("quantity", int(3))]).await;
     for (table, id) in [("line", line), ("orders", order)] {
         let history = f.history(table, id).await;
-        assert_eq!((history.version, history.saved), (2, 1));
+        assert_eq!((history.version, history.saved), (1, 0));
         assert!(history.changed.is_some());
     }
-    assert_eq!(f.saved_int("line", line, 1, "amount").await, 24);
-    assert_eq!(f.saved_int("orders", order, 1, "total").await, 24);
+    assert_eq!(f.read("line", line, "amount").await, "36");
     assert_eq!(f.read("orders", order, "total").await, "36");
 }
 
@@ -273,7 +272,7 @@ async fn payment_refusal_uses_only_readable_invoice_display_columns(pool: sqlx::
 async fn review(f: &Fixture, actor: Uuid, id: i64, order: i64) {
     let link = cell(Kind::Link(LinkValue {
         id: order,
-        version: Some(f.history("orders", order).await.version),
+        version: Some(f.revision("orders", order).await),
     }));
     let request = PutTableDataRequest {
         profile_name: PROFILE.into(),

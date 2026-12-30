@@ -2271,7 +2271,12 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             record_id: invoice.record_id,
         })).await.unwrap().into_inner();
         assert_eq!(prepared.linked_records, 1);
-        assert_eq!(prepared.source_records, vec![invoice.clone(), shared.clone()]);
+        assert_eq!(prepared.source_records.len(), 2);
+        assert_eq!(prepared.source_records[0], invoice);
+        let mut copied = prepared.source_records[1].clone();
+        let path = copied.via.take().unwrap();
+        assert_eq!((path.origin_index, path.links.len()), (0, 1));
+        assert_eq!(copied, shared);
         let prepared_data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
         assert_eq!(
             prepared_data,
@@ -2297,7 +2302,9 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         .unwrap();
         let issued = get_latest_snapshot_for_run(&pool, &profile, run_id).await.unwrap().unwrap();
         assert_eq!(issued.data, prepared_data);
-        assert_eq!(issued.source_records[1].row_version, Some(if format == DocumentFormat::Typst { 1 } else { 2 }));
+        assert!(issued.source_records[0].row_version.is_some());
+        assert_eq!(issued.source_records[1].row_version, None);
+        assert_eq!(issued.source_records[1].via.as_ref(), Some(&path));
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
@@ -3499,7 +3506,15 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         })).await.unwrap().into_inner();
         let expected = json!({"orders": {"Buyer": {"Country": {"C.Name": "Slovensko"}}}});
         assert_eq!(serde_json::from_str::<serde_json::Value>(&prepared.data_json).unwrap(), expected);
-        assert_eq!(prepared.source_records, vec![invoice, order.clone(), customer.clone(), country.clone()]);
+        assert_eq!(prepared.source_records.len(), 4);
+        assert_eq!(prepared.source_records[0], invoice);
+        for (index, expected) in [&order, &customer, &country].into_iter().enumerate() {
+            let mut source = prepared.source_records[index + 1].clone();
+            let via = source.via.take().unwrap();
+            assert_eq!(via.origin_index, 0);
+            assert_eq!(via.links.len(), index + 1);
+            assert_eq!(&source, expected);
+        }
         let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].data, expected);
@@ -3519,7 +3534,9 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         let issued = get_latest_snapshot_for_run(&db, &profile, drafts[0].document_run_id)
             .await.unwrap().unwrap();
         assert_eq!(issued.data, expected);
-        assert_eq!(issued.source_records[3].row_version, Some(1));
+        assert!(issued.source_records[0].row_version.is_some());
+        assert!(issued.source_records[1..].iter().all(|source| source.row_version.is_none()));
+        assert_eq!(issued.source_records[3].via, prepared.source_records[3].via);
     }
 }
 

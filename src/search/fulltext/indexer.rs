@@ -1098,8 +1098,10 @@ async fn prepare_index_batch(
         )
         .await?;
     let held = crate::catalog::shared::link_paths::suspension_sql(source.schema_id, resolved.table_definition_id, "t.id");
+    let positions = crate::catalog::shared::link_paths::copied_positions_sql(resolved.table_definition_id, "t.id");
+    let labels = crate::catalog::shared::link_paths::position_labels_sql(&positions);
     let query_str = format!(
-        "SELECT {}, {held} -> '$labels' AS __held_labels FROM {} t WHERE id = ANY($1)",
+        "SELECT {}, {held} -> '$labels' AS __held_labels, {labels} AS __stored_labels FROM {} t WHERE id = ANY($1)",
         indexed_row_select(&columns),
         qualified_table,
     );
@@ -1248,9 +1250,10 @@ async fn load_saved_version_rows(
     columns: &[IndexedColumn],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
+    let labels = crate::catalog::shared::link_paths::position_labels_sql("snapshot.snapshot -> '$link_positions'");
     let query = format!(
         "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {},
-                snapshot.snapshot -> '$suspended_lookups' -> '$labels' AS __held_labels
+                snapshot.snapshot -> '$suspended_lookups' -> '$labels' AS __held_labels, {labels} AS __stored_labels
          FROM table_row_versions snapshot CROSS JOIN LATERAL {} t
          WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2)
          ORDER BY snapshot.source_row_id, snapshot.version_number",
@@ -1278,9 +1281,19 @@ async fn decode_labelled_rows(
         .collect::<anyhow::Result<Vec<_>>>()?;
     let held = rows.iter().map(|row| row.try_get::<Option<serde_json::Value>, _>("__held_labels"))
         .collect::<Result<Vec<_>, _>>()?;
+    let stored = rows.iter().map(|row| row.try_get::<Option<serde_json::Value>, _>("__stored_labels"))
+        .collect::<Result<Vec<_>, _>>()?;
     for (index, column) in columns.iter().enumerate() {
         let Some(link) = column.link.as_ref().filter(|_| !projections.owns(&column.physical_name)) else { continue; };
-        let keys = rows.iter().zip(&decoded).map(|(row, (_, indexed))| -> anyhow::Result<_> {
+        let captured = held.iter().zip(&stored).map(|(held, stored)| {
+            held.as_ref().and_then(|values| values.get(&link.version))
+                .or_else(|| if frozen_link(link.mode, frozen) {
+                    stored.as_ref()?.get(&link.version)
+                } else { None })
+                .map(|parts| serde_json::from_value::<Vec<String>>(parts.clone())).transpose()
+        }).collect::<Result<Vec<_>, _>>()?;
+        let keys = rows.iter().zip(&decoded).zip(&captured).map(|((row, (_, indexed)), label)| -> anyhow::Result<_> {
+            if label.is_some() { return Ok(None) }
             let id = indexed.values.get(&column.physical_name).and_then(|id| id.parse::<i64>().ok());
             let version = if frozen_link(link.mode, frozen) {
                 row.try_get::<Option<i64>, _>(format!("__link_version_{index}").as_str())?
@@ -1291,12 +1304,10 @@ async fn decode_labelled_rows(
             .into_iter().collect::<Vec<_>>();
         let names = link_paths::label_rows(connection, link.target, &requested, None,
             link_paths::MAX_DEPTH - 1, InstantText::Canonical).await?;
-        for (((_, indexed), key), held) in decoded.iter_mut().zip(keys).zip(&held) {
+        for (((_, indexed), key), captured) in decoded.iter_mut().zip(keys).zip(&captured) {
             if let Some(id) = indexed.values.remove(&column.physical_name) {
                 indexed.link_ids.insert(column.physical_name.clone(), id);
             }
-            let captured: Option<Vec<String>> = held.as_ref().and_then(|values| values.get(&link.version))
-                .map(|parts| serde_json::from_value(parts.clone())).transpose()?;
             if let Some(parts) = captured.as_ref().or_else(|| key.and_then(|key| names.get(&key))) {
                 let label = link_paths::joined(parts);
                 if !label.is_empty() { indexed.values.insert(column.physical_name.clone(), label); }

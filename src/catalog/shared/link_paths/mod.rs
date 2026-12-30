@@ -58,12 +58,12 @@ struct CatalogProjection {
     link: String,
     version_column_name: String,
     source: String,
+    source_id: i64,
     target_id: i64,
     field_type: common::field_type::FieldType,
     mode: common::proto::kompress::table_definition::LinkMode,
     row_currency: common::row_currency::RowCurrency,
     currency_target_id: Option<i64>,
-    currency_version: Option<String>,
     source_version: Option<String>,
     overridable: bool,
 }
@@ -128,8 +128,7 @@ async fn load_selected(
                 source_column.currency_column AS "currency_column?", source_column.currency_fill AS "currency_fill?",
                 source_column.currency_source_link AS "currency_source_link?", source_column.currency_source_column AS "currency_source_column?",
                 currency_link.linked_table_id AS "currency_target_id?",
-                currency_link.version_column_name AS "currency_version?",
-                source_column.table_definition_id AS "target_id?",
+                source_column.id AS "source_id?", source_column.table_definition_id AS "target_id?",
                 source_link.version_column_name AS "source_version?",
                 output_link.version_column_name AS "output_version?",
                 projection.overridable AS "overridable?"
@@ -200,6 +199,7 @@ async fn load_selected(
                 link: row.link.ok_or_else(missing)?,
                 version_column_name: row.version_column_name.ok_or_else(missing)?,
                 source: row.source.ok_or_else(missing)?,
+                source_id: row.source_id.ok_or_else(missing)?,
                 target_id: row.target_id.ok_or_else(missing)?,
                 field_type: crate::table_definition::models::decode_field_type(
                     &row.field_type.ok_or_else(missing)?,
@@ -217,7 +217,6 @@ async fn load_selected(
                 )
                 .map_err(crate::error::internal)?,
                 currency_target_id: row.currency_target_id,
-                currency_version: row.currency_version,
                 source_version: row.source_version,
                 overridable: row.overridable.ok_or_else(missing)?,
             };
@@ -360,25 +359,11 @@ fn compile_table<'a>(
             _ => None,
         };
         let owner_alias = format!("link_owner_{table_id}_{}", rows.len());
-        let value = |alias: &str, column: &str, frozen: bool| -> Result<String, Status> {
+        let value = |alias: &str, column: &str| -> Result<String, Status> {
             if row.computed_currency() && column == source {
                 let sources = if let Some(currency_target) = &currency_target {
                     let currency_source = row_currency.amount_source().unwrap();
-                    let relation = if frozen && currency_target.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-                        let version = row.currency_version.clone()
-                            .ok_or_else(|| crate::error::internal("Linked currency has no version column"))?;
-                        format!("(SELECT currency_frozen.* FROM {} currency_current {} WHERE {})",
-                            currency_target.physical_relation(),
-                            join_at_version(currency_target, currency_target_id.unwrap(), "currency_current",
-                                &format!("{alias}.{}", quote(&version)), "currency_frozen"),
-                            currency_target.owner_column().map(|column| format!("currency_current.{} = {}", quote(column), currency_target.schema_id))
-                                .unwrap_or_else(|| "TRUE".into()))
-                    } else if frozen {
-                        let version = row.currency_version.clone()
-                            .ok_or_else(|| crate::error::internal("Linked currency has no version column"))?;
-                        format!("(SELECT * FROM {} currency_current WHERE {alias}.{} = 1)",
-                            currency_target.read_sql(), quote(&version))
-                    } else { currency_target.read_sql() };
+                    let relation = currency_target.read_sql();
                     crate::column_types::row_currency::CurrencySources::from_relation(currency_source.link_column.clone(), relation)
                 } else { crate::column_types::row_currency::CurrencySources::default() };
                 return crate::column_types::row_currency::currency_sql(&row_currency, &format!("{alias}."), &sources)?
@@ -386,11 +371,6 @@ fn compile_table<'a>(
             }
             Ok(format!("{alias}.{}", quote(column)))
         };
-        let target_scope = target.owner_column().map(|column| {
-            format!(" AND current_row.{} = {}", quote(column), target.schema_id)
-        }).unwrap_or_default();
-        // A deleted target reads as NULL unless the link pins a saved
-        // version, which outlives the live row; this matches link labels.
         let copied_mode = mode == common::proto::kompress::table_definition::LinkMode::Copied;
         let position = |frozen: bool| {
             let key = version.replace('\'', "''");
@@ -411,37 +391,11 @@ fn compile_table<'a>(
                   WHERE pos.table_definition_id = {table_id} AND pos.row_id = {owner_alias}.id)"
             )
         };
-        let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
-            if !frozen_link(mode, frozen) {
-                return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row \
-                     WHERE current_row.id = {owner_alias}.{link} AND current_row.deleted = FALSE)",
-                    value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),
-                ));
-            }
-            if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-                return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} \
-                     AND {owner_alias}.{version} = 1 AND current_row.deleted = FALSE)",
-                    value = value("current_row", column, true)?, target = target.read_sql(),
-                    link = quote(&link), version = quote(&version),
-                ));
-            }
-            let mut selected = format!("{owner_alias}.{}", quote(&version));
-            if copied_mode {
-                // A LOOKUP can carry earlier COPIED terms. Saving the live
-                // link's generation must not move those terms forward.
-                selected = format!("COALESCE(({} ->> 'version')::bigint, {selected})", position(frozen));
-            }
+        let lookup = |column: &str, sql_type: &str| -> Result<String, Status> {
             Ok(format!(
-                "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \
-             WHERE current_row.id = {owner_alias}.{link}{target_scope} \
-               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL))",
-                value = value("frozen_row", column, true)?,
-                target = target.physical_relation(),
-                at_version = join_at_version(&target, target_id, "current_row",
-                    &selected, "frozen_row"),
-                link = quote(&link),
+                "(SELECT {value}::{sql_type} FROM {target} current_row \
+                 WHERE current_row.id = {owner_alias}.{link} AND current_row.deleted = FALSE)",
+                value = value("current_row", column)?, target = target.read_sql(), link = quote(&link),
             ))
         };
         let copied = if row.overridable {
@@ -455,13 +409,13 @@ fn compile_table<'a>(
         // key presence keeps that NULL distinct from a missing capture.
         // Never substitute the live suspension into an older row snapshot.
         let projected = |column: &str, output: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
-            let mut resolved = lookup(column, sql_type, frozen)?;
+            let mut resolved = lookup(column, sql_type)?;
             if copied_mode || frozen {
                 let key = column.replace('\'', "''");
                 let pin = position(frozen);
                 if row.source_version.as_deref() == Some(column) {
                     resolved = format!(
-                        "COALESCE(({pin} -> 'links' -> '{key}' ->> 'version')::bigint, {resolved})"
+                        "CASE WHEN {pin} IS NOT NULL THEN ({pin} -> 'links' -> '{key}' ->> 'version')::bigint ELSE {resolved} END"
                     );
                 } else {
                     use crate::column_types::storage::Storage;
@@ -486,8 +440,9 @@ fn compile_table<'a>(
                         format!("{captured} #>> '{{value,kind,{path}}}'")
                     };
                     resolved = format!(
-                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type}
-                              WHEN NOT ({pin} -> 'versioned' ? '{key}') THEN NULL ELSE {resolved} END"
+                        "CASE WHEN {pin} IS NULL THEN {resolved}
+                              WHEN ({captured} ->> 'id')::bigint = {} THEN ({scalar})::{sql_type} END",
+                        row.source_id,
                     );
                 }
             }
@@ -656,6 +611,15 @@ pub(crate) fn copied_positions_sql(table_id: i64, id: &str) -> String {
     format!(
         "(SELECT pos.positions FROM table_row_link_positions pos
           WHERE pos.table_definition_id = {table_id} AND pos.row_id = {id})"
+    )
+}
+
+/// Labels and the search index need only the immediate captions, never the
+/// full set of cells and nested positions of every row in the batch.
+pub(crate) fn position_labels_sql(positions: &str) -> String {
+    format!(
+        "(SELECT jsonb_object_agg(pin.key, pin.value -> 'label') FROM jsonb_each({positions}) pin
+          WHERE pin.value ? 'label')"
     )
 }
 

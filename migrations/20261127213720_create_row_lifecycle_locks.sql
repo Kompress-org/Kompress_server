@@ -30,12 +30,8 @@ CREATE TABLE table_row_link_positions (
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     row_id BIGINT NOT NULL,
     positions JSONB NOT NULL,
-    nested_pins JSONB NOT NULL,
     PRIMARY KEY (table_definition_id, row_id)
 );
-
-CREATE INDEX table_row_link_position_targets
-    ON table_row_link_positions USING GIN (nested_pins jsonb_path_ops);
 
 -- The last unlock reconnects the row to live LOOKUPs in the same transaction.
 -- The snapshot contains physical output names, including captured SQL NULLs.
@@ -46,9 +42,6 @@ CREATE TABLE table_row_lookup_suspensions (
     lookup_values JSONB NOT NULL,
     PRIMARY KEY (schema_id, table_definition_id, row_id)
 );
-
-CREATE INDEX table_row_lookup_targets
-    ON table_row_lookup_suspensions USING GIN ((lookup_values -> '$pins') jsonb_path_ops);
 
 -- A sealed lock is permanent: no writer may change or remove it.
 CREATE FUNCTION public.protect_table_row_locks()

@@ -68,11 +68,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
-        if let Some(versioned) = &mut own.versioned {
-            versioned.retain(|key| key == name);
-        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
+        own.captured_at = None;
         own
     }
 }
@@ -152,7 +150,7 @@ fn source_details(
     let overridden = override_value.is_some();
     RestoreCopy {
         id: position.id,
-        version: position.version,
+        version: position.revision,
         entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
         overridden,
         underlying_value: if overridden { copied.map(|value| output.preview_value(value)) } else { None },
@@ -331,10 +329,10 @@ pub(super) async fn refreshed_sources(
                     || old.cells.get(key) == new.cells.get(key)
             }),
         };
-        if old.version == new.version && before_entry_id == after_entry_id && same_cells { return }
+        if old.revision == new.revision && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
-            before_version: old.version, after_version: new.version,
+            before_version: old.revision, after_version: new.revision,
             before_entry_id, after_entry_id,
         });
     };
@@ -462,8 +460,12 @@ pub(super) async fn restore(
     keep: &HashSet<i64>,
 ) -> Result<Plan, Status> {
     let mut plan = Plan::default();
-    let roots = link_positions::edges(conn, table).await?;
-    if !roots.iter().any(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+    let mut roots = link_positions::edges(conn, table).await?;
+    // A physical LOOKUP has an accepted baseline even with no COPIED
+    // projections. Restore it without freezing what the working row shows.
+    roots.retain(|edge| edge.copied_values || edge.mode == LinkMode::Copied
+        || (!edge.is_owner && snapshot.get(&edge.column).is_some()));
+    if roots.is_empty() {
         return Ok(plan);
     }
     let saved = saved_positions(snapshot)?;
@@ -496,7 +498,7 @@ pub(super) async fn restore(
         let raw = without_manual(candidate, fields)?;
         copied = read(conn, table, source, columns, &required, &raw).await?;
     }
-    for root in roots.into_iter().filter(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+    for root in roots {
         let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
             return Err(unsupported());
         };
@@ -523,7 +525,7 @@ pub(super) async fn restore(
         }
         let root_changed = previous != current;
         let company = crate::modules::company_directory::is_company_link(&link.field_type);
-        if root.mode == LinkMode::Copied && root_changed {
+        if root_changed && (root.mode == LinkMode::Copied || physical.is_some()) {
             plan.changed.insert(root.column.clone());
             let details = |position: &LinkPosition| source_details(position, "", link, None, None);
             plan.sources.insert(root.column.clone(), (current.map(details), previous.map(details)));
@@ -541,7 +543,10 @@ pub(super) async fn restore(
                     None
                 } else if root_changed {
                     if current.map(|p| p.id) != target { return Err(unsupported()) }
-                    term.position(&live).map(|p| term.own_position(p))
+                    term.position(&live).map(|p| LinkPosition {
+                        captured_at: p.captured_at,
+                        ..term.own_position(p)
+                    })
                 } else {
                     live.get(&term.pin()).cloned()
                 };
@@ -580,7 +585,7 @@ pub(super) async fn restore(
                 target, copied: copied[&term.output].clone(), overridable: term.overridable, manual: original_manual,
             });
         }
-        if root.mode == LinkMode::Copied || writes_terms {
+        if root.mode == LinkMode::Copied || writes_terms || (root_changed && physical.is_some()) {
             plan.positions.insert(root.key.clone(), previous.cloned());
             if physical.is_some() {
                 plan.roots.insert(root.column, (root.key, target, previous.map(|p| p.version)));
@@ -767,8 +772,8 @@ async fn run_attempt(
                 field_type: row_history::public_type(&column.field_type).into(),
                 source_table: field.target_name.clone(),
                 source_id: position.id,
-                source_version: position.version,
-                latest_version: new.version,
+                source_version: position.revision,
+                latest_version: new.revision,
                 copied: Some(column.preview_value(copied)),
                 manual: manual.map(|value| column.preview_value(value)),
                 latest: Some(column.preview_value(latest_value)),
@@ -791,6 +796,14 @@ async fn run_attempt(
             let default = current.get(&field.key).map(|p| field.own_position(p));
             let value = (default.as_ref() != Some(&pin)).then_some(pin);
             plan.positions.insert(field.pin(), value);
+            // The projected link also has its own entry for navigation and
+            // Steel reads. Retain the source's nested acceptance on refresh.
+            if let Some(key) = &field.nested_key {
+                let output: String = sqlx::query_scalar(
+                    "SELECT version_column_name FROM table_definition_links WHERE column_id = $1",
+                ).bind(field.output_id).fetch_one(&mut *tx).await.map_err(internal)?;
+                plan.positions.insert(output, new.links.get(key).cloned());
+            }
         }
         plan.replacements.insert(name.clone(), Replacement {
             target: Some(position.id),
@@ -896,7 +909,7 @@ mod tests {
         assert_eq!(changes[0].after, czechia);
         assert_eq!(changes[0].retained_manual, slovakia);
         let position = serde_json::from_value(json!({
-            "table": 1, "id": 2, "version": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
+            "table": 1, "id": 2, "version": 1, "revision": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
         })).unwrap();
         let restored = source_details(&position, "2", &column, Some(&sk), Some(&cz));
         assert_eq!(restored.underlying_value, czechia);
@@ -946,7 +959,7 @@ mod tests {
         let quantity = term("available", "stock");
         let cost = term("purchase", "price");
         let root = json!({
-            "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
+            "table": 2, "id": 3, "version": 1, "revision": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
             "cells": {
                 "stock": {"id": 4, "field_type": "int", "value": Cell::Integer(115).to_proto()},
                 "price": {"id": 5, "field_type": "int", "value": Cell::Integer(150).to_proto()}

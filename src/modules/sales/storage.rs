@@ -349,8 +349,9 @@ pub(super) async fn insert(
         binding.state_column_id, binding.customer_column_id, binding.total_column_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for link in &binding.line_link_column_ids {
-        sqlx::query!("INSERT INTO sales_line_rules (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)", schema, id, link)
-            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        let row = sqlx::query_scalar!("INSERT INTO sales_line_rules (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3) RETURNING id", schema, id, link)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        crate::tables_data::operations::link_positions::after_module_insert(connection, schema, super::tables::LINES, row).await?;
     }
     Ok(id)
 }

@@ -548,7 +548,7 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
+async fn refresh_one_copy_keeps_its_source_revision_and_manual_price() {
     let f = Fixture::new().await;
     f.define("products", vec![column("buy", "int"), column("sell", "int")]).await;
     let mut buy = projected("purchase", "product", "buy", LinkMode::Copied);
@@ -586,13 +586,13 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     assert_eq!(f.read("lines", line, "sale").await, "300");
     // Saving ordinary inputs with the original product leaves field pins alone.
     f.put("lines", line, vec![("product", link_cell(product)), ("note", text("retained"))]).await.unwrap();
-    // Root still names v1. The refreshed purchase price must pin v2 itself.
+    // The purchase field accepted revision 3. The other price still comes from revision 1.
     f.put("products", product, prices(260, 460)).await.unwrap();
     let mut reset = review(&f, line, "purchase", CopiedFieldAction::ResetOverride).await;
     let result = service.preview_copied_fields(authenticated(writer, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
-    assert_eq!((term.source_version, term.latest_version), (2, 3));
-    for (column, version) in [("PURCHASE", 2), ("sale", 1)] {
+    assert_eq!((term.source_version, term.latest_version), (3, 4));
+    for (column, version) in [("PURCHASE", 3), ("sale", 1)] {
         let selection = source(&reset, column);
         let point = service.get_ledger_position(authenticated(writer, selection)).await.unwrap().into_inner();
         assert_eq!((point.row_id, point.row_version), (product, version));
@@ -623,6 +623,53 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn accepting_one_reference_at_the_same_revision_keeps_other_baselines() {
+    use common::proto::kompress::tables_data::GetTableDataRequest;
+
+    let f = Fixture::new().await;
+    f.define("rates", vec![column("price", "int")]).await;
+    f.define("products", vec![
+        column("rate", "link(rates)"),
+        projected("amount", "rate", "price", LinkMode::Lookup),
+    ]).await;
+    f.define("lines", vec![
+        column("live", "link(products)"), copied("frozen", "products"), copied("sibling", "products"),
+    ]).await;
+    let rate = f.post("rates", vec![("price", integer(10))]).await.unwrap();
+    let product = f.post("products", vec![("rate", link_cell(rate))]).await.unwrap();
+    let line = f.post("lines", vec![
+        ("live", link_cell(product)), ("frozen", link_cell(product)), ("sibling", link_cell(product)),
+    ]).await.unwrap();
+    let read = || server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+    });
+    let original = read().await.unwrap();
+    let version = original.resolved_links["live"].baseline.as_ref().unwrap().revision;
+    assert!(original.resolved_links["live"].saved.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["live"].baseline.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["frozen"].saved.as_ref().unwrap().links["rate"].live);
+    // Only the rate changes. The product's amount is a virtual LOOKUP.
+    f.put("rates", rate, vec![("price", integer(15))]).await.unwrap();
+    let offered = read().await.unwrap();
+    for name in ["live", "frozen", "sibling"] {
+        let proposal = offered.resolved_links[name].newer.as_ref().unwrap();
+        assert_eq!(proposal.revision, version);
+        assert_eq!(proposal.data["amount"], "15");
+    }
+    f.refresh_link("lines", line, "live", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["live"].baseline.as_ref().unwrap().data["amount"], "15");
+    for name in ["frozen", "sibling"] {
+        assert_eq!(accepted.resolved_links[name].baseline, original.resolved_links[name].baseline);
+    }
+    f.refresh_link("lines", line, "frozen", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["frozen"].saved.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(accepted.resolved_links["sibling"].baseline, original.resolved_links["sibling"].baseline);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation() {
     let f = Fixture::new().await;
     let (goods, moves, product) = ledger_goods(&f).await;
@@ -640,7 +687,7 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     let mut request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
     let result = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let stock = result.fields.iter().find(|field| field.column == "quantity").unwrap();
-    assert_eq!(stock.source_version, stock.latest_version);
+    assert_eq!(stock.latest_version, f.revision(&goods.table_name, product).await);
     assert_ne!(stock.source_entry_id, stock.latest_entry_id);
     assert_eq!(stock.copied, Some(integer(100)));
     assert_eq!(stock.after, Some(integer(90)));
@@ -729,9 +776,9 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     let revision = f.revision("lines", line).await;
     let original = service.preview_copied_fields(authenticated(writer, inspect(revision))).await.unwrap().into_inner();
     let stock = &original.fields[0];
-    let version = stock.source_version;
-    let selected = CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(version) })) };
     f.post(&moves, post(-10)).await.unwrap();
+    let select = |revision| CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(revision) })) };
+    let selected = select(f.revision(&goods.table_name, product).await);
     assert_code(f.put("lines", line, vec![("product", selected.clone())]).await, Code::FailedPrecondition);
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
@@ -744,12 +791,14 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     assert!(first.changes.iter().any(|change| change.column == "quantity" && change.after == Some(integer(90))));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     f.post(&moves, post(10)).await.unwrap();
+    let revision = f.revision(&goods.table_name, product).await;
+    request.update.as_mut().unwrap().data = common::cell_input::value_writes([("product".into(), select(revision))]);
     request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
     assert_code(service.put_table_data_confirmed(authenticated(writer, request.clone())).await, Code::Aborted);
     request.owner_move.as_mut().unwrap().preview_token.clear();
     let fresh = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
-    assert_eq!((source.before_version, source.after_version), (version, version));
+    assert_eq!((source.before_version, source.after_version), (stock.source_version, revision));
     assert_eq!(source.before_entry_id, stock.source_entry_id);
     assert_ne!(source.before_entry_id, source.after_entry_id);
     request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;
@@ -758,4 +807,34 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
         .await.unwrap().into_inner();
     assert_eq!(saved.fields[0].source_entry_id, source.after_entry_id);
     assert_eq!(saved.fields[0].copied, Some(integer(100)));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn owned_lookup_keeps_only_the_requested_copy_and_uses_the_live_header() {
+    use super::super::lifecycle_policy_test::owned_by;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("name", "text"), column("price", "int")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"),
+        projected("buyer", "order", "name", LinkMode::Lookup),
+        projected("price", "order", "price", LinkMode::Copied),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("name", text("Original buyer")), ("price", integer(10))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
+    let positions: serde_json::Value = sqlx::query_scalar(
+        "SELECT p.positions FROM table_row_link_positions p
+         JOIN table_definitions t ON t.id = p.table_definition_id JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'lines' AND p.row_id = $2",
+    ).bind(&f.profile).bind(line).fetch_one(&*f.pool).await.unwrap();
+    let pin = positions.as_object().unwrap().values().next().unwrap();
+    assert_eq!(pin["cells"].as_object().unwrap().len(), 1);
+    assert!(!pin.to_string().contains("Original buyer"));
+    f.put("orders", order, vec![("name", text("New buyer")), ("price", integer(20))]).await.unwrap();
+    assert_eq!(f.read("lines", line, "buyer").await, "New buyer");
+    assert_eq!(f.read("lines", line, "price").await, "10");
+    let change = refresh_copy(&f, "lines", line, "price").await;
+    assert_eq!(change.after, Some(integer(20)));
+    assert_eq!(f.read("lines", line, "price").await, "20");
 }

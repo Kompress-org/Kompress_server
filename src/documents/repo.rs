@@ -795,7 +795,6 @@ pub(super) async fn insert_snapshot(
     data: &Value,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
-    crate::tables_data::operations::row_versioning::protect_version_links(tx, &sources.copied).await?;
     if version == 1 {
         begin_cycle(tx, context, run, 1, 1).await?;
     }

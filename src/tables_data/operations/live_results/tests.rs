@@ -1018,6 +1018,18 @@ async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::P
     assert_eq!(f.read("shelf", shelf, "worth").await, "15");
     f.delete("movement", movement).await;
     assert_eq!(f.read("shelf", shelf, "worth").await, "0");
+    let reference = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "shelf".into(), id: shelf,
+    });
+    let _next = f.insert("movement", vec![("product", link(pen)), ("quantity", int(4))]).await;
+    let row = reference().await.unwrap();
+    let product = &row.resolved_links["product"];
+    assert_eq!(product.saved.as_ref().unwrap().data["worth"], "12");
+    assert_eq!(product.baseline.as_ref().unwrap().data["price"], "3");
+    assert!(product.newer.is_none(), "stock and its calculated worth are live");
+    f.update("product", pen, vec![("price", int(5))]).await;
+    let row = reference().await.unwrap();
+    assert_eq!(row.resolved_links["product"].newer.as_ref().unwrap().data["price"], "5");
 }
 
 /// Tables may read each other as long as their rows settle.

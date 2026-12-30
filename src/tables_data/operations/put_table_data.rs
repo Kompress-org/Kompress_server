@@ -228,50 +228,6 @@ pub(crate) async fn put_table_data_attempt(
     .await
 }
 
-async fn enforce_version_impact(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    record_id: i64,
-    row_version: i64,
-    changed: BTreeSet<String>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
-) -> Result<(), Status> {
-    if changed.is_empty() {
-        return Ok(());
-    }
-    let impact = super::row_versioning::update_impact(
-        tx,
-        table_definition_id,
-        record_id,
-        row_version,
-        Some(changed),
-    )
-    .await?;
-    if impact.refused {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-a8f87ed39a56",
-        ));
-    }
-    // A confirmation may name more profiles than this edit reaches, e.g.
-    // when it came from the impact preview, which counts every column.
-    let affected = impact.profiles.into_iter().collect::<Vec<_>>();
-    if !affected.is_empty()
-        && (!confirmed
-            || !affected
-                .iter()
-                .all(|profile| expected_affected_profiles.contains(profile)))
-    {
-        return Err(super::versioned_update_confirmation_status(
-            "server-detail-81237c035382",
-            &[("v0", format!("{}", affected.join(", ")))],
-            &affected,
-        ));
-    }
-    Ok(())
-}
-
 struct EditHistory<'a> {
     owners: Option<crate::tables_data::row_locks::OwnerChain>,
     target: &'a ResolvedTable,
@@ -283,34 +239,18 @@ struct EditHistory<'a> {
     already_preserved: bool,
     data_since: Option<jiff::Timestamp>,
     actor: Uuid,
-    confirmed: bool,
-    expected_affected_profiles: &'a [String],
 }
 
 impl EditHistory<'_> {
     /// Called with the live row locked.
-    async fn before_write(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        changed: BTreeSet<String>,
-    ) -> Result<(), Status> {
+    async fn before_write(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
         let table_id = self.target.table_definition_id;
         if self.source.history() == HistoryPolicy::CurrentOnly {
-            enforce_version_impact(
-                tx,
-                table_id,
-                self.record_id,
-                self.row_version,
-                changed,
-                self.confirmed,
-                self.expected_affected_profiles,
-            )
-            .await?;
             return Ok(());
         }
 
         if super::row_versioning::needs_snapshot_before_change(
-            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
+            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(),
         ).await? && !self.already_preserved {
             // A parent restored in this transaction may already have saved
             // this child. Keep the edit clock update above in both cases.
@@ -333,7 +273,6 @@ pub(super) async fn before_server_edit(
     target: &ResolvedTable,
     source: &TableSource,
     record_id: i64,
-    changed: BTreeSet<String>,
     actor: Uuid,
 ) -> Result<(), Status> {
     let (row_version, _revision, since): (i64, i64, Option<jiff_sqlx::Timestamp>) =
@@ -356,8 +295,7 @@ pub(super) async fn before_server_edit(
     EditHistory {
         owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
         data_since: since.map(|value| value.to_jiff()), actor,
-        confirmed: false, expected_affected_profiles: &[],
-    }.before_write(tx, changed).await?;
+    }.before_write(tx).await?;
     Ok(())
 }
 
@@ -415,8 +353,8 @@ async fn prepare_put(
     request_data: HashMap<String, common::proto::kompress::common::CellWrite>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
+    _confirmed: bool,
+    _expected_affected_profiles: &[String],
     capability_options: Option<&crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     purpose: UpdatePurpose<'_>,
@@ -676,8 +614,6 @@ async fn prepare_put(
             .map_err(crate::error::internal)?
             .map(|timestamp| timestamp.to_jiff()),
         actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
-        confirmed,
-        expected_affected_profiles,
     };
 
     // Explicit acceptance also refreshes pins on paths that need no review.
@@ -732,9 +668,7 @@ async fn prepare_put(
         affected.extend(bound.projection_names().cloned());
         // Preserve the pre-edit row once, including any result that can
         // still move after the UPDATE. Only actual changes wake readers.
-        let mut history_columns = affected.clone();
-        history_columns.extend(table_def.deferred.iter().cloned());
-        history.before_write(&mut tx, history_columns).await?;
+        history.before_write(&mut tx).await?;
     }
 
     let mut stored = if empty {

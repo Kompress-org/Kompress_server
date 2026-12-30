@@ -2373,7 +2373,8 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     ]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
     f.put("products", product, vec![("price", integer(200))]).await.unwrap();
-    f.refresh_link("lines", line, "product", product, 2).await;
+    let accepted = f.revision("products", product).await;
+    f.refresh_link("lines", line, "product", product, accepted).await;
     assert_eq!(f.read("lines", line, "price").await, "130");
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -2436,7 +2437,8 @@ async fn keeping_copied_money_keeps_its_position_while_a_sibling_returns_to_hist
     f.put("products", product, vec![
         ("currency", text("USD")), ("price", money_cell("200.00", "USD")), ("name", text("New")),
     ]).await.unwrap();
-    f.refresh_link("lines", line, "product", product, 2).await;
+    let accepted = f.revision("products", product).await;
+    f.refresh_link("lines", line, "product", product, accepted).await;
 
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -2462,7 +2464,7 @@ async fn keeping_copied_money_keeps_its_position_while_a_sibling_returns_to_hist
     })).await.unwrap().into_inner();
     let cost = result.fields.iter().find(|field| field.column == "cost").unwrap();
     let label = result.fields.iter().find(|field| field.column == "label").unwrap();
-    assert_eq!(cost.source_version, 2);
+    assert_eq!(cost.source_version, accepted);
     assert_eq!(cost.copied, Some(money_cell("200.00", "USD")));
     assert_eq!(label.source_version, 1);
     assert_eq!(label.copied, Some(text("Original")));

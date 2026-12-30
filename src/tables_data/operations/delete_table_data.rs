@@ -257,14 +257,7 @@ async fn delete_table_data_attempt_with_transaction(
     }
     let kept = super::row_versioning::row_version_is_kept(&mut tx, &resolved, request.record_id, live.1).await?;
     let managed = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
-    if (kept && !managed) || super::row_versioning::row_version_has_references(
-        &mut tx,
-        &resolved,
-        request.record_id,
-        current_version,
-    )
-    .await?
-    {
+    if kept && !managed {
         if matches!(purpose, DeletePurpose::IfUnused) {
             return Ok(DeleteTableDataResponse { success: false });
         }

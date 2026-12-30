@@ -3,7 +3,7 @@
 use super::operations::link_positions::{LinkPosition, referenced_position};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
-    column_mapping::load_table_column_mappings,
+    column_mapping::{TableColumnMapping, load_table_column_mappings},
     row_data::ColumnNames,
     table_resolution::{require_data_scope, resolve_visible_table},
 };
@@ -13,6 +13,33 @@ use crate::ledgers::numeric::{ColumnLedgerEntry, get_column_ledger_entry};
 use crate::catalog::shared::cell::Cell;
 use common::proto::kompress::tables_data::{LedgerMovement, LedgerPosition, LedgerPositionRequest, PinnedField, record_timestamp};
 use tonic::{Code, Status};
+use common::proto::kompress::table_definition::ColumnDefinition;
+use std::collections::BTreeSet;
+
+pub(crate) async fn ledger_column_names(
+    conn: &mut sqlx::PgConnection,
+    table_id: i64,
+    columns: &[TableColumnMapping],
+) -> Result<BTreeSet<String>, Status> {
+    if !columns.iter().any(|column| column.field_type.is_numeric()) {
+        return Ok(BTreeSet::new());
+    }
+    let stored = crate::catalog::repo::tables::columns_by_id(conn, table_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(internal)?;
+    let declarations: Vec<ColumnDefinition> =
+        serde_json::from_value(stored).map_err(crate::error::internal)?;
+    if !declarations.iter().any(|column| column.quantity_ledger) {
+        return Ok(BTreeSet::new());
+    }
+    let names = ColumnNames::from_mappings(columns)?;
+    declarations
+        .iter()
+        .filter(|column| column.quantity_ledger)
+        .map(|column| names.physical(&column.name).map(str::to_owned))
+        .collect()
+}
 
 fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-b89bcb2411b4")
@@ -112,7 +139,15 @@ pub(super) async fn get_ledger_position(
         let Some((key, target, target_name)) = link else { return Ok(LedgerPosition::default()) };
         let next = match position.take() {
             Some(mut saved) => saved.links.remove(&key),
-            None => referenced_position(&mut tx, table, origin.id, origin.version, &key).await?,
+            None if origin.version != 0 => {
+                let saved: Option<serde_json::Value> = sqlx::query_scalar(
+                    "SELECT snapshot -> '$link_positions' -> $4::text FROM table_row_versions
+                     WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
+                ).bind(table).bind(origin.id).bind(origin.version).bind(&key)
+                    .fetch_one(&mut *tx).await.map_err(internal)?;
+                saved.map(serde_json::from_value).transpose().map_err(internal)?
+            }
+            None => referenced_position(&mut tx, table, origin.id, &key).await?,
         };
         let Some(saved) = next.filter(|p| p.table == target) else { return Ok(LedgerPosition::default()) };
         let visible = resolve_visible_table(&mut *tx, &origin.profile_name, &target_name).await?;
@@ -124,7 +159,10 @@ pub(super) async fn get_ledger_position(
         position = Some(saved);
     }
     let (id, version, mut pointers, mut values) = match position {
-        Some(saved) => (saved.id, saved.version, saved.ledger_entry_ids, saved.cells),
+        Some(saved) => {
+            let at = if copied_column.is_some() { saved.revision } else { saved.version };
+            (saved.id, at, saved.ledger_entry_ids, saved.cells)
+        }
         None if origin.version == 0 => return Ok(LedgerPosition::default()),
         None => {
             let ids = match super::row_version_ledger_entry_ids(
@@ -154,8 +192,9 @@ pub(super) async fn get_ledger_position(
             continue;
         }
         if let Some(value) = values.remove(physical) {
-            if value.id != column.id { return Err(invalid()) }
+            if value.id != column.id { continue }
             result.pinned_values.insert(value.id, PinnedField {
+                name: column.display_name.clone(),
                 field_type: super::operations::row_history::public_type(&value.field_type).into(),
                 value: Some(value.value),
             });

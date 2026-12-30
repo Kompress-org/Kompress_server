@@ -847,7 +847,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
 }
 
 #[tokio::test]
-async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() {
+async fn owned_history_preserves_stable_ancestors_but_copies_do_not_force_saves() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -857,22 +857,21 @@ async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() 
     let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
     f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
     let item = f.post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("A"))]).await.unwrap();
-    assert!(f.members(&invoices, invoice, 1, &lines).await.is_empty());
+    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
     f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.put(&lines, item, vec![("memo", text("A"))]).await.unwrap();
-    assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
+    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
 
     let discount = f.post("discounts", vec![("item", link_cell(item)), ("amount", integer(5))]).await.unwrap();
-    assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(item, 1)]);
-    assert!(f.members(&lines, item, 1, "discounts").await.is_empty());
+    assert!(f.saved_versions(&lines, item).await.is_empty());
     f.age_tree(&invoices, invoice).await;
     f.put("discounts", discount, vec![("amount", integer(5))]).await.unwrap();
-    assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2]);
+    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
     f.put("discounts", discount, vec![("amount", integer(6))]).await.unwrap();
     f.put("discounts", discount, vec![("amount", integer(7))]).await.unwrap();
-    assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2, 3]);
-    assert_eq!(f.members(&invoices, invoice, 3, &lines).await, [(item, 2)]);
-    assert_eq!(f.members(&lines, item, 2, "discounts").await, [(discount, 1)]);
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
+    assert_eq!(f.members(&invoices, invoice, 1, &lines).await, [(item, 1)]);
+    assert_eq!(f.members(&lines, item, 1, "discounts").await, [(discount, 1)]);
     assert_eq!(f.saved_row("discounts", discount, 1).await.data["amount"], "5");
 }
 
@@ -899,9 +898,9 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
     let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
     assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().version, 2);
 
-    // An actual change to a COPIED owner is still protected.
+    // Both receipts retain the accepted name without a second historical row.
     f.put("cards", card, vec![("name", text("B"))]).await.unwrap();
-    assert_eq!(f.saved_versions("cards", card).await, [1, 2]);
+    assert_eq!(f.saved_versions("cards", card).await, [1]);
     for id in [first, second] {
         let receipt = get_table_data(&f.pool, load(id)).await.unwrap();
         assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().data["name"], "A");
@@ -1177,7 +1176,7 @@ async fn only_explicit_ownership_is_stored_and_copied_by_physical_column() {
 }
 
 #[tokio::test]
-async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
+async fn ordinary_edits_keep_accepted_values_without_archiving_the_source() {
     let fixture = Fixture::new().await;
     let customers = suffixed("customers");
     let invoices = suffixed("invoices");
@@ -1213,29 +1212,17 @@ async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
         .put(&customers, customer, vec![("name", text("New name"))])
         .await
         .unwrap();
-    assert_eq!(fixture.saved_versions(&customers, customer).await, [1]);
-    assert_eq!(fixture.version(&customers, customer).await, 2);
+    assert!(fixture.saved_versions(&customers, customer).await.is_empty());
+    assert_eq!(fixture.version(&customers, customer).await, 1);
 
     let new_invoice = fixture
         .post(&invoices, vec![("customer", link_cell(customer))])
         .await
         .unwrap();
-    let version_column = format!(
-        "\"{}_version\"",
-        fixture.physical(&invoices, "customer").await
-    );
-    assert_eq!(
-        fixture
-            .scalar(&invoices, old_invoice, &version_column)
-            .await,
-        1
-    );
-    assert_eq!(
-        fixture
-            .scalar(&invoices, new_invoice, &version_column)
-            .await,
-        2
-    );
+    let new = get_table_data(&fixture.pool, GetTableDataRequest {
+        profile_name: fixture.profile.clone(), table_name: invoices.clone(), id: new_invoice,
+    }).await.unwrap();
+    assert_eq!(new.resolved_links["customer"].saved.as_ref().unwrap().data["name"], "New name");
 
     let stored = get_table_data(
         &fixture.pool,
@@ -1277,15 +1264,9 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
     .await
     .unwrap();
 
-    // Re-selecting the same link at the same version and changing lock state
-    // leave the original data old enough for the next edit to preserve it.
-    let same_link = Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id: invoice,
-            version: Some(1),
-        })),
-    };
-    fixture.put(&lines, id, vec![("invoice", same_link)]).await.unwrap();
+    // An ordinary save of the same link and changes in lock state leave
+    // the original data old enough for the next edit to preserve it.
+    fixture.put(&lines, id, vec![("invoice", link_cell(invoice))]).await.unwrap();
     fixture.freeze(&lines, id).await.unwrap();
     fixture.unfreeze(&lines, id, "reopen").await.unwrap();
     assert_refused(

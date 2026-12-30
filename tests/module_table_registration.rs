@@ -4448,7 +4448,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(impact.affected_profiles, ["first"]);
+    assert!(impact.affected_profiles.is_empty());
     assert!(
         rows.get_table_update_impact(request(
             editor,

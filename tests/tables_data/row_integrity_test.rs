@@ -209,7 +209,7 @@ async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
 }
 
 #[tokio::test]
-async fn scripts_read_a_copied_link_at_its_saved_version() {
+async fn scripts_read_accepted_link_values_without_a_saved_source_version() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     let suffix = Uuid::new_v4().simple().to_string();
@@ -270,18 +270,6 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
     )
     .await
     .unwrap();
-    let archived = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -289,7 +277,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
             table_name: companies.clone(),
             id: company.inserted_id,
             data: value_writes([("name".to_string(), text("New name"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: company.row_revision,
         },
         &indexer_tx,
     )

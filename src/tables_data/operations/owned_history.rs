@@ -1,7 +1,7 @@
 //! Only the explicit owner link contributes to a row's saved membership.
 //! The table graph is acyclic by construction. A child points back to its
 //! owner as a normal link, never as another edge to traverse.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use common::proto::kompress::tables_data::{OwnedChildGroup, OwnedChildVersion, OwnedChildren};
 use serde::{Deserialize, Serialize};
@@ -146,17 +146,6 @@ pub(crate) async fn before_change(
     owners: &OwnerChain,
     actor: Uuid,
 ) -> Result<(), Status> {
-    before_changes(tx, owners, actor, &std::collections::BTreeMap::new()).await
-}
-
-/// When restoring a tree, some owners also change their own LOOKUPs. Apply
-/// the same preservation policy once per record for both kinds of change.
-pub(super) async fn before_changes(
-    tx: &mut Transaction<'_, Postgres>,
-    owners: &OwnerChain,
-    actor: Uuid,
-    columns: &std::collections::BTreeMap<(i64, i64), BTreeSet<String>>,
-) -> Result<(), Status> {
     for level in &owners.levels {
         let table_id = level.table_id;
         let target = dynamic_table(&level.source, table_id)?;
@@ -165,11 +154,8 @@ pub(super) async fn before_changes(
             let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision, row.version).await?;
             #[cfg(not(feature = "custom_eshop"))]
             let shared = false;
-            let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();
-            changed.insert(CHILDREN.to_owned());
             if row_versioning::needs_snapshot_before_change(
                 tx, table_id, row.id, row.version, Some(row.since), shared,
-                changed,
             ).await? {
                 row_versioning::preserve(
                     tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,

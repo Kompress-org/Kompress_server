@@ -78,8 +78,6 @@ struct ProjectionMetadata {
     currency: Option<String>,
     row_currency: common::row_currency::RowCurrency,
     source_display_name: String,
-    source_version_column: Option<String>,
-    output_version_column: Option<String>,
     overridable: bool,
 }
 
@@ -139,7 +137,7 @@ pub(crate) async fn resolve_writes(
     .await
 }
 
-/// Takes the version each link value was selected at, leaving the bare link.
+/// Extract the revision accepted by the user, leaving the bare link.
 pub(crate) fn extract_accepted_versions(
     data: &mut PhysicalRow<Cell>,
     columns: &[crate::table_definition::models::ColumnDeclaration],
@@ -187,7 +185,7 @@ pub(crate) async fn resolve_writes_with_versions(
     let mut versions = HashMap::new();
     let mut projection_writes = Vec::new();
     let mut effective_data = data.clone();
-    let mut inherited_versions = HashMap::<String, Option<i64>>::new();
+    let mut projected_links = HashSet::new();
     let mut pending = links;
     while let Some(index) = pending
         .iter()
@@ -204,7 +202,7 @@ pub(crate) async fn resolve_writes_with_versions(
         });
         if unchanged
             && !accepted_versions.contains_key(&link.physical_name)
-            && !inherited_versions.contains_key(&link.physical_name)
+            && !projected_links.contains(&link.physical_name)
         {
             continue;
         }
@@ -240,8 +238,6 @@ pub(crate) async fn resolve_writes_with_versions(
                         ).await?;
                     }
                 }
-                let history = source.history()
-                    == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let position = if link.virtual_value {
                     super::link_positions::projected_position(
                         tx, table_definition_id, &link.physical_name, &effective_data, false,
@@ -249,47 +245,14 @@ pub(crate) async fn resolve_writes_with_versions(
                 } else {
                     None
                 };
-                let inherited = position.as_ref().map(|pin| pin.version).or_else(|| inherited_versions
-                    .get(&link.physical_name)
-                    .copied()
-                    .flatten());
-                if !history && inherited.is_some_and(|version| version != 1) {
-                    return Err(crate::i18n::status(
-                        tonic::Code::NotFound,
-                        "server-b50bea491765",
-                    ));
-                }
-                if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition,
-                        "server-template-4550169bbb78",
-                        &[("v0", format!("{}", link.display_name))],
-                    ));
-                }
-                let source_value = |column: &str| {
-                    let cast = if source.storage.as_ref().is_some_and(|storage| {
-                        storage.columns.iter().any(|spec| {
-                            spec.physical_name == column && spec.column_type.text_representation()
-                        })
-                    }) {
-                        "::TEXT"
-                    } else {
-                        ""
-                    };
-                    let column = quote(column);
-                    if inherited.is_some() && history {
-                        format!("saved_row.{column}{cast}")
-                    } else {
-                        format!("source_row.{column}")
-                    }
-                };
+                let source_value = |column: &str| format!("source_row.{}", quote(column));
                 let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
                     &mut **tx, link.target_table_id, &[],
                 ).await.map_err(crate::error::internal)?;
                 let currency_sources = crate::column_types::row_currency::CurrencySources::load(
                     &mut **tx, link.target_table_id, &mappings,
                 ).await?;
-                let source_alias = if inherited.is_some() && history { "saved_row." } else { "source_row." };
+                let source_alias = "source_row.";
                 let selections = link
                     .projections
                     .iter()
@@ -312,13 +275,6 @@ pub(crate) async fn resolve_writes_with_versions(
                         if projection.field_type.is_money() && let Some(currency) = currency {
                             selections.push(format!("{currency} AS {}", quote(&format!("projection_currency_{index}"))));
                         }
-                        if let Some(version) = &projection.source_version_column {
-                            selections.push(format!(
-                                "{} AS {}",
-                                source_value(version),
-                                quote(&format!("projection_version_{index}"))
-                            ));
-                        }
                         Ok(selections)
                     })
                     .collect::<Result<Vec<_>, _>>()?
@@ -334,25 +290,11 @@ pub(crate) async fn resolve_writes_with_versions(
                     "FOR SHARE"
                 };
                 let qualified = source.read_sql();
-                let sql = if inherited.is_some() && history {
-                    let at_version = crate::catalog::shared::link_paths::join_at_version(
-                        &source, link.target_table_id, "source_row", "$2::BIGINT", "saved_row",
-                    );
-                    format!(
-                        "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row {at_version} \
-                        WHERE source_row.id = $1 AND saved_row.id IS NOT NULL {lock} OF source_row"
-                    )
-                } else {
-                    format!(
-                        "SELECT source_row.version{projection_clause} FROM {qualified} source_row \
-                        WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row"
-                    )
-                };
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
-                if let Some(version) = inherited.filter(|_| history) {
-                    query = query.bind(version);
-                }
-                let row = query
+                let sql = format!(
+                    "SELECT source_row.version, source_row.row_revision{projection_clause} FROM {qualified} source_row \
+                     WHERE source_row.id = $1 AND (NOT source_row.deleted OR $2) {lock} OF source_row"
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(position.is_some())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(|error| {
@@ -365,11 +307,21 @@ pub(crate) async fn resolve_writes_with_versions(
                             &[("v0", format!("{}", link.display_name))],
                         )
                     })?;
-                let version: i64 = row.try_get("version").map_err(row_error)?;
+                let version: i64 = match &position {
+                    Some(pin) => pin.version,
+                    None => row.try_get("version").map_err(row_error)?,
+                };
                 crate::documents::tables::require_issued_link(tx, &source, row_id, version).await?;
+                // Registry offers have their own content generation. User links
+                // are reviewed against the source revision, even within one generation.
+                let revision = if link.target_table == common::company_registry::DIRECTORY_TABLE {
+                    version
+                } else {
+                    row.try_get::<i64, _>("row_revision").map_err(row_error)?
+                };
                 if accepted_versions
                     .get(&link.physical_name)
-                    .is_some_and(|expected| *expected != version)
+                    .is_some_and(|expected| *expected != revision)
                 {
                     return Err(crate::i18n::status_args(
                         tonic::Code::FailedPrecondition,
@@ -377,15 +329,11 @@ pub(crate) async fn resolve_writes_with_versions(
                         &[("v0", format!("{}", link.display_name))],
                     ));
                 }
-                for (index, mut projection) in link.projections.into_iter().enumerate() {
+                for (index, projection) in link.projections.into_iter().enumerate() {
                     let pin = position.as_ref().filter(|_| projection.mode
                         == common::proto::kompress::table_definition::LinkMode::Copied);
-                    if projection.output_version_column.take().is_some() {
-                        let version = pin.and_then(|pin| pin.links.get(projection.source_version_column.as_ref()?))
-                            .map(|child| child.version).or(row
-                                .try_get(format!("projection_version_{index}").as_str())
-                                .map_err(row_error)?);
-                        inherited_versions.insert(projection.output_physical_name.clone(), version);
+                    if projection.linked_table_id.is_some() {
+                        projected_links.insert(projection.output_physical_name.clone());
                     }
                     let alias = format!("projection_{index}");
                     let currency = if projection.field_type.is_money() && projection.row_currency.is_row_money() {
@@ -400,7 +348,7 @@ pub(crate) async fn resolve_writes_with_versions(
                                 .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
                             captured.read(column)?
                         }
-                    } else if pin.and_then(|pin| pin.versioned.as_ref()).is_some_and(|names| !names.contains(name)) {
+                    } else if pin.is_some() {
                         Cell::Empty
                     } else {
                         Cell::read(&row, &alias, &projection.field_type, currency.as_deref())?
@@ -417,8 +365,8 @@ pub(crate) async fn resolve_writes_with_versions(
             }
             None => {
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
-                    if projection.output_version_column.is_some() {
-                        inherited_versions.insert(projection.output_physical_name.clone(), None);
+                    if projection.linked_table_id.is_some() {
+                        projected_links.insert(projection.output_physical_name.clone());
                     }
                     effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
@@ -583,9 +531,7 @@ async fn load_links(
                   source_column.display_name AS "source_display?",
                   source_column.currency_column AS "currency_column?", source_column.currency_fill AS "currency_fill?",
                   source_column.currency_source_link AS "currency_source_link?", source_column.currency_source_column AS "currency_source_column?",
-                  source_link.version_column_name AS "source_version_column?",
                   source_link.linked_table_id AS "source_linked_table_id?",
-                  output_link.version_column_name AS "output_version_column?",
                   projection.overridable AS "overridable?", projection.mode AS "projection_mode?"
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
@@ -598,7 +544,6 @@ async fn load_links(
            LEFT JOIN table_definition_columns source_column
              ON source_column.id = projection.source_column_id
            LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
-           LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
            WHERE link.source_table_id = $1
            ORDER BY link.column_id, output.ordinal"#,
         table_definition_id,
@@ -650,8 +595,6 @@ async fn load_links(
                     ).map_err(row_error)?,
                     field_type,
                     source_display_name: row.source_display.ok_or_else(incomplete)?,
-                    source_version_column: row.source_version_column,
-                    output_version_column: row.output_version_column,
                     overridable: row.overridable.ok_or_else(incomplete)?,
                 });
         }
