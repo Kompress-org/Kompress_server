@@ -181,9 +181,21 @@ async fn capture(
     let saved = graph(&mut tx, target.schema_id, target, row, None)
         .await
         .unwrap();
-    let saved = saved.graph;
+    let mut graph = saved.graph;
+    let states = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT s.content FROM unnest($1::bigint[]) WITH ORDINALITY AS saved(id, ordinal)
+         JOIN record_states s ON s.id = saved.id ORDER BY saved.ordinal",
+    ).bind(saved.states).fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(states.len(), graph.members.len());
+    for (member, state) in graph.members.iter_mut().zip(states) {
+        let pin = link_positions::decode_state(member.table_id, member.row_id, state).unwrap();
+        let visible = member.fields.drain(..).map(|field| field.key).collect::<HashSet<_>>();
+        for cell in pin.cells.values().filter(|cell| visible.contains(&cell.id)) {
+            append_field(member, cell);
+        }
+    }
     tx.rollback().await.unwrap();
-    wire::RecordVersionGraph::decode(saved.encode_to_vec().as_slice()).unwrap()
+    wire::RecordVersionGraph::decode(graph.encode_to_vec().as_slice()).unwrap()
 }
 
 fn value(member: &wire::VersionMember, column: &str) -> Kind {
@@ -356,7 +368,7 @@ async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(p
 }
 
 #[sqlx::test(migrations = false)]
-async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the_selected_product(
+async fn version_preserves_each_products_distinct_steel_inputs_and_ledger_movements(
     pool: sqlx::PgPool,
 ) {
     crate::db::migrate(&pool).await.unwrap();
@@ -445,22 +457,21 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
         })
         .collect::<Vec<_>>();
     assert_eq!(quantities, vec![Kind::Integer(2), Kind::Integer(3)]);
-    assert!(
-        !saved
-            .members
-            .iter()
-            .any(|m| m.table_name == "product" && m.row_id == other)
-    );
+    let peer = saved.members.iter().find(|m| m.table_name == "product" && m.row_id == other).unwrap();
+    assert_eq!(value(peer, "total"), Kind::Integer(10));
+    assert_eq!(peer.calculations[0].contributor_indices.len(), 1);
+    let contributor = &saved.members[peer.calculations[0].contributor_indices[0] as usize];
+    assert_eq!(value(contributor, "quantity"), Kind::Integer(10));
 
     // As a reference, this same product carries its settled values and exact
     // ledger head without pulling in its receipts or Steel contributors.
     let orders = define(&db, "orders", vec![column("product", "link(product)")]).await;
     let selected_order = point(&db, "orders", "product", selected).await;
-    point(&db, "orders", "product", selected).await;
+    let peer_order = point(&db, "orders", "product", selected).await;
     let order = capture(&db, &orders, selected_order).await;
-    assert_scope(&order, &[("orders", selected_order), ("product", selected)]);
+    assert_scope(&order, &[("orders", selected_order), ("orders", peer_order), ("product", selected), ("product", other)]);
     let head = root.movements.last().unwrap().entry_id;
-    for member in order.members.iter().filter(|m| m.table_name == "product") {
+    for member in order.members.iter().filter(|m| m.table_name == "product" && m.row_id == selected) {
         assert_eq!(value(member, "stock"), Kind::Integer(5));
         assert_eq!(value(member, "total"), Kind::Integer(5));
         assert_eq!(member.movements.len(), 1);
@@ -489,7 +500,7 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
     assert!(stream.iter().all(|entry| entry.added.is_some()));
     let mut reference = order.clone();
     ledger::hydrate(&mut conn, &mut reference).await.unwrap();
-    for member in reference.members.iter().filter(|m| m.table_name == "product") {
+    for member in reference.members.iter().filter(|m| m.table_name == "product" && m.row_id == selected) {
         assert_eq!(member.movements.len(), 1);
         assert!(member.movements[0].added.is_none());
         assert_eq!(member.movements[0].entry_id, head);
@@ -524,18 +535,20 @@ async fn a_deleted_copied_posting_target_keeps_its_accepted_balance_and_assignme
         profile_name: PROFILE.into(), table_name: "cards".into(), record_id: card, expected_revision,
     }, &indexer, None).await.unwrap();
     let saved = capture(&db, &receipts, receipt).await;
-    assert_eq!(saved.members.len(), 2);
+    assert_eq!(saved.members.iter().filter(|m| !m.baseline && m.table_name == "receipts").count(), 2);
+    assert!(!saved.members.iter().any(|m| !m.baseline && m.table_name == "cards"));
     let source = &saved.members[0];
     assert_eq!(source.postings.len(), 1);
     assert_eq!(source.postings[0].target_id, Some(card));
     assert_eq!(source.postings[0].value.as_ref().unwrap().kind, Some(Kind::Integer(5)));
-    let accepted = &saved.members[1];
+    let pin = source.relations.iter().find(|edge| edge.baseline).unwrap().member_index;
+    let accepted = &saved.members[pin as usize];
     assert!(accepted.baseline);
     assert_eq!(value(accepted, "name"), Kind::Text("Blue pen".into()));
     assert_eq!(value(accepted, "balance"), Kind::Integer(7));
     assert_eq!(accepted.movements[0].entry_id, Some(earlier));
-    assert!(source.relations.iter().any(|r| r.baseline && r.member_index == 1));
-    assert!(source.relations.iter().any(|r| !r.baseline && r.member_index == 1));
+    assert!(source.relations.iter().any(|r| r.baseline && r.member_index == pin));
+    assert!(source.relations.iter().any(|r| !r.baseline && r.member_index == pin));
 }
 
 #[sqlx::test(migrations = false)]
@@ -612,7 +625,7 @@ async fn version_keeps_boolean_assignments_and_dated_enum_postings(pool: sqlx::P
 }
 
 #[sqlx::test(migrations = false)]
-async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool: sqlx::PgPool) {
+async fn version_keeps_full_scoped_journal_and_distinguishes_the_applied_conversion(pool: sqlx::PgPool) {
     use common::proto::kompress::table_definition::{
         ModuleScope, SetModuleConfigurationRequest, module_scope,
     };
@@ -745,7 +758,7 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
         .await
         .unwrap();
         if local {
-            // The same book and account do not make a second sale part of this one.
+            // A second sale shares the book and account but has no conversion.
             sqlx::query(
                 "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref,
                      side, amount, source_table_definition_id, source_record_id, source_row_revision)
@@ -767,20 +780,26 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
         saved
             .members
             .iter()
-            .filter(|member| member.table_name == table)
+            .filter(|member| !member.baseline && member.table_name == table)
             .map(|member| member.row_id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(members("sale"), [row]);
-    assert_eq!(members("journal_lines").len(), 1);
+    assert_eq!(members("sale"), [row, unrelated]);
+    assert_eq!(members("journal_lines").len(), 2);
     assert_eq!(members("journal_books").len(), 1);
     assert_eq!(members("ledger_accounts").len(), 1);
-    assert_eq!(members("conversions"), [quotes[0].0]);
-    assert_eq!(members("rate_evidence"), [quotes[0].1]);
+    for (conversion, metadata) in &quotes {
+        assert!(members("conversions").contains(conversion));
+        assert!(members("rate_evidence").contains(metadata));
+    }
+    let linked: Vec<_> = saved.members.iter().filter(|m| m.table_name == "journal_lines")
+        .flat_map(|m| &m.relations).map(|edge| &saved.members[edge.member_index as usize])
+        .filter(|m| m.table_name == "conversions").map(|m| m.row_id).collect();
+    assert_eq!(linked, [quotes[0].0]);
     let evidence = saved
         .members
         .iter()
-        .find(|m| m.table_name == "rate_evidence")
+        .find(|m| m.table_name == "rate_evidence" && m.row_id == quotes[0].1)
         .unwrap();
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &pool,
@@ -858,7 +877,7 @@ fn assert_scope(saved: &wire::RecordVersionGraph, expected: &[(&str, i64)]) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sqlx::PgPool) {
+async fn full_order_tables_include_unlinked_customers_and_stock_without_reverse_expansion(pool: sqlx::PgPool) {
     crate::db::migrate(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool);
     define(&db, "countries", vec![column("name", "text")]).await;
@@ -901,11 +920,11 @@ async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sq
     .await;
     let firm = point(&db, "firms", "country", country).await;
     let customer = point(&db, "customers", "firm", firm).await;
-    point(&db, "customers", "firm", firm).await;
+    let other_customer = point(&db, "customers", "firm", firm).await;
     point(&db, "contacts", "customer", customer).await;
     let product = write(&db, "products", None, &[("name", Kind::Text("pen".into()))]).await;
     let stock = point(&db, "stock_cards", "product", product).await;
-    point(&db, "stock_cards", "product", product).await;
+    let other_stock = point(&db, "stock_cards", "product", product).await;
 
     let mut orders_and_lines = Vec::new();
     for _ in 0..2 {
@@ -922,27 +941,20 @@ async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sq
         orders_and_lines.push((order, line, part, dispatch));
     }
 
-    for (order, line, part, dispatch) in orders_and_lines {
-        let saved = capture(&db, &orders, order).await;
-        assert_scope(
-            &saved,
-            &[
-                ("orders", order),
-                ("lines", line),
-                ("parts", part),
-                ("dispatch", dispatch),
-                ("customers", customer),
-                ("firms", firm),
-                ("countries", country),
-                ("stock_cards", stock),
-                ("products", product),
-            ],
-        );
+    let mut expected = vec![
+        ("customers", customer), ("customers", other_customer), ("firms", firm), ("countries", country),
+        ("stock_cards", stock), ("stock_cards", other_stock), ("products", product),
+    ];
+    for &(order, line, part, dispatch) in &orders_and_lines {
+        expected.extend([("orders", order), ("lines", line), ("parts", part), ("dispatch", dispatch)]);
+    }
+    for (order, ..) in orders_and_lines {
+        assert_scope(&capture(&db, &orders, order).await, &expected);
     }
 }
 
 #[sqlx::test(migrations = false)]
-async fn direct_records_follow_their_parent_without_collecting_siblings_or_children(
+async fn direct_tables_include_siblings_and_their_parents_without_reverse_expansion(
     pool: sqlx::PgPool,
 ) {
     crate::db::migrate(&pool).await.unwrap();
@@ -986,7 +998,7 @@ async fn direct_records_follow_their_parent_without_collecting_siblings_or_child
         &[("route", link(route)), ("order", link(order))],
     )
     .await;
-    write(
+    let sibling = write(
         &db,
         "receipts",
         None,
@@ -1001,14 +1013,18 @@ async fn direct_records_follow_their_parent_without_collecting_siblings_or_child
         &saved,
         &[
             ("orders", order),
+            ("orders", other),
             ("receipts", receipt),
+            ("receipts", sibling),
             ("routes", route),
             ("carriers", carrier),
         ],
     );
-    assert!(saved.members[0].relations.iter().any(|r| r.incoming
-        && r.column == "order"
-        && saved.members[r.member_index as usize].table_name == "receipts"));
+    for (id, parent) in [(receipt, order), (sibling, other)] {
+        let child = saved.members.iter().find(|m| m.table_name == "receipts" && m.row_id == id).unwrap();
+        let edge = child.relations.iter().find(|r| !r.baseline && r.column == "order").unwrap();
+        assert_eq!(saved.members[edge.member_index as usize].row_id, parent);
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -1095,7 +1111,7 @@ async fn a_reference_also_owned_by_the_order_expands_once_through_a_cycle(pool: 
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_match(
+async fn generated_tables_expand_both_directions_without_reverse_expansion_through_firms(
     pool: sqlx::PgPool,
 ) {
     use crate::auth::rbac;
@@ -1199,21 +1215,13 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         documents.insert(order, attached);
         cases.push((order, item, invoice, line));
     }
-    let expected = |order, item, invoice, line| {
-        let mut members = documents[&order].clone();
-        members.extend([
-            ("orders", order),
-            ("items", item),
-            ("e_invoices", invoice),
-            ("invoice_lines", line),
-            ("firms", firm),
-        ]);
-        members
-    };
+    let mut expected = vec![("firms", firm)];
+    for &(order, item, invoice, line) in &cases {
+        expected.extend(documents[&order].iter().copied());
+        expected.extend([("orders", order), ("items", item), ("e_invoices", invoice), ("invoice_lines", line)]);
+    }
 
-    // Seed the durable provenance written by an applied connection. The
-    // order and invoice share no catalog link and matching a firm alone
-    // must not pull in a second invoice.
+    // Only durable production evidence connects these two document tables.
     let connection = sqlx::query_scalar::<_, i64>(
         "INSERT INTO table_connections (schema_id, name, source_id, definition)
          VALUES ($1, 'Issue invoice', $2, $3) RETURNING id",
@@ -1247,10 +1255,10 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .unwrap();
     }
 
-    for &(order, item, invoice, line) in &cases {
+    for &(order, _, invoice, _) in &cases {
         for (root, id) in [(&orders, order), (&invoices, invoice)] {
             let saved = capture(&db, root, id).await;
-            assert_scope(&saved, &expected(order, item, invoice, line));
+            assert_scope(&saved, &expected);
         }
     }
     assert_scope(&capture(&db, &firms, firm).await, &[("firms", firm)]);
@@ -1283,7 +1291,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     )
     .await
     .unwrap();
-    let (order, item, invoice, line) = cases[0];
+    let (order, _, invoice, _) = cases[0];
     let info = record_versions::manual(
         db.pool(),
         actor,
@@ -1310,7 +1318,13 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     let before = record_versions::open(db.pool(), "accountant", table, read.clone())
         .await
         .unwrap();
-    assert_scope(&before, &expected(order, item, invoice, line));
+    for table in ["orders", "e_invoices", "items", "invoice_lines"] {
+        assert_eq!(before.tables.iter().find(|t| t.table_name == table).unwrap().row_count, 2);
+    }
+    assert!(before.members[0].relations.iter().any(|edge| {
+        let target = &before.members[edge.member_index as usize];
+        !edge.incoming && target.table_name == "e_invoices" && target.row_id == invoice
+    }));
 
     // Removing setup cannot erase the link between the documents it made.
     sqlx::query("DELETE FROM table_connections WHERE id = $1 AND schema_id = $2")
@@ -1320,8 +1334,8 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .await
         .unwrap();
     let current = capture(&db, &orders, order).await;
-    assert_scope(&current, &expected(order, item, invoice, line));
-    assert_scope(&capture(&db, &invoices, invoice).await, &expected(order, item, invoice, line));
+    assert_scope(&current, &expected);
+    assert_scope(&capture(&db, &invoices, invoice).await, &expected);
     let after = record_versions::open(db.pool(), "accountant", table, read)
         .await
         .unwrap();

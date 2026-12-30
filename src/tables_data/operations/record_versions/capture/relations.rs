@@ -13,10 +13,8 @@ use crate::error::{data_loss, database};
 use crate::tables_data::operations::link_positions::{self, CapturedCell, Positions};
 
 struct Incoming {
-    key: i64,
     owner: bool,
     table: i64,
-    column: String,
     query: String,
 }
 
@@ -24,8 +22,8 @@ impl Incoming {
     pub async fn load(conn: &mut PgConnection, scope: i64, id: i64, excluded: &BTreeSet<i64>) -> Result<Vec<Self>, Status> {
         // A shared global product can have dependents in several profiles.
         // Discover only the edges belonging to the initiating profile.
-        let links = sqlx::query_as::<_, (i64, i64, String, String, bool)>(
-            "SELECT l.source_table_id, c.id, c.physical_name, c.display_name,
+        let links = sqlx::query_as::<_, (i64, String, bool)>(
+            "SELECT l.source_table_id, c.physical_name,
                     (d.lifecycle_policy ->> 'owner_link_column') IS NOT DISTINCT FROM c.physical_name
              FROM table_definition_links l
              JOIN active_table_definitions d ON d.id = l.source_table_id
@@ -39,7 +37,7 @@ impl Incoming {
         .await
         .map_err(database)?;
         let mut incoming = Vec::new();
-        for (table, key, physical, column, owner) in links {
+        for (table, physical, owner) in links {
             if excluded.contains(&table) {
                 continue;
             }
@@ -50,10 +48,8 @@ impl Incoming {
                 quote(&physical)
             );
             incoming.push(Self {
-                key,
                 owner,
                 table,
-                column,
                 query,
             });
         }
@@ -125,9 +121,8 @@ impl Traversal {
         Ok(owned)
     }
 
-    /// The main records are exactly the root, owned descendants and records
-    /// actually made from one another. Only they expand backwards. Keep the
-    /// other direct pointing rows without making them new roots.
+    /// Discover tables before visiting individual references. An empty
+    /// owned table still has a version, and can itself have dependent tables.
     pub(super) async fn discover(
         &mut self,
         conn: &mut PgConnection,
@@ -146,91 +141,89 @@ impl Traversal {
         .fetch_one(&mut *conn)
         .await
         .map_err(database)?;
-        let mut incoming = HashMap::new();
-        let mut main = VecDeque::from([root]);
-        self.main.insert(root);
-        while let Some(row) = main.pop_front() {
-            let index = self.live(row.table, row.id)?;
-            if let std::collections::hash_map::Entry::Vacant(slot) = incoming.entry(row.table) {
-                slot.insert(Incoming::load(conn, scope, row.table, &self.excluded).await?);
-            }
-            for link in &incoming[&row.table] {
-                let ids = link.rows(conn, row.id).await?;
-                for id in ids {
-                    let child = Row {
-                        table: link.table,
-                        id,
-                    };
-                    let from = self.live(child.table, child.id)?;
-                    self.incoming
-                        .insert((index, from, link.column.clone(), false, Some(link.key)));
-                    if link.owner {
-                        if self.main.insert(child) {
-                            main.push_back(child);
-                        }
-                    } else {
-                        self.direct.insert(child);
-                    }
-                }
-            }
-            if !self.connections_enabled {
-                continue;
-            }
-            let links = crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, true).await?;
-            if links.iter().any(|link| link.incoming && link.main)
-                && let Some(owner) = generated_owner(conn, scope, row).await?
-                && !self.excluded.contains(&owner.table)
-                && self.main.insert(owner)
-            {
-                main.push_back(owner);
-            }
-            for link in links {
-                if self.excluded.contains(&link.table) || (!link.main && link.incoming) {
-                    continue;
-                }
-                let other = Row {
-                    table: link.table,
-                    id: link.row,
-                };
-                let target = self.live(link.table, link.row)?;
-                if link.main && self.main.insert(other) {
-                    main.push_back(other);
-                }
-                let (from, to) = if link.incoming {
-                    (target, index)
+        self.live(root.table, root.id)?;
+        let mut pending = BTreeSet::from([root.table]);
+        while let Some(table) = pending.pop_first() {
+            if !self.main.insert(table) { continue }
+            for link in Incoming::load(conn, scope, table, &self.excluded).await? {
+                if link.owner {
+                    pending.insert(link.table);
                 } else {
-                    (index, target)
-                };
-                self.connect(from, to, &link.label, false);
+                    self.direct_tables.insert(link.table);
+                }
+            }
+            let ids = row_ids(conn, table).await?;
+            for &id in &ids {
+                self.live(table, id)?;
+            }
+            if self.connections_enabled {
+                pending.extend(self.connections(conn, scope, table, &ids, true).await?);
             }
         }
         Ok(())
     }
 
-    /// Shared matches belong to the outgoing side only. A shared customer's
-    /// other orders are never discovered through this path.
-    pub(super) async fn shared_references(
+    pub(super) async fn connections(
         &mut self,
         conn: &mut PgConnection,
         scope: i64,
-        row: Row,
-        index: u32,
-    ) -> Result<(), Status> {
-        for link in
-            crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, false)
-                .await?
-        {
-            if link.incoming || link.main || self.excluded.contains(&link.table) {
-                continue;
+        table: i64,
+        ids: &[i64],
+        reverse: bool,
+    ) -> Result<BTreeSet<i64>, Status> {
+        let mut main = BTreeSet::new();
+        let mut owners = BTreeSet::new();
+        for link in crate::modules::connect_tables::version_links(conn, scope, table, ids, true).await? {
+            if self.excluded.contains(&link.table) || (!reverse && link.incoming) { continue }
+            if link.main { main.insert(link.table); }
+            if link.incoming && owners.insert(link.origin)
+                && let Some(owner) = generated_owner(conn, scope, Row { table, id: link.origin }).await?
+                && !self.excluded.contains(&owner.table)
+            {
+                main.insert(owner.table);
             }
+            let index = self.live(table, link.origin)?;
             let target = self.live(link.table, link.row)?;
-            self.connect(index, target, &link.label, false);
+            let (from, to) = if link.incoming { (target, index) } else { (index, target) };
+            self.connect(from, to, &link.label, false);
         }
-        Ok(())
+        Ok(main)
     }
 }
 
+pub(super) async fn row_ids(conn: &mut PgConnection, table: i64) -> Result<Vec<i64>, Status> {
+    let source = table_source::load(&mut *conn, table).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT src.id FROM {} src WHERE NOT src.deleted ORDER BY src.id", source.read_sql(),
+    ))).fetch_all(conn).await.map_err(database)
+}
+
 impl Table {
+    // A named version reads live LOOKUPs from the current target table.
+    // Fetch only holds, copies and accepted terms, before changing any
+    // working baselines. Mixed links can still supply an implicit copy.
+    pub(super) async fn positions(
+        &self,
+        conn: &mut PgConnection,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, (Positions, Positions)>, Status> {
+        if self.outgoing.is_empty() { return Ok(HashMap::new()) }
+        let live = self.outgoing.iter()
+            .filter(|edge| edge.mode == LinkMode::Lookup && edge.copied_values.is_empty())
+            .map(|edge| edge.key.clone()).collect::<Vec<_>>();
+        type Pins = Option<sqlx::types::Json<Positions>>;
+        let rows = sqlx::query_as::<_, (i64, Pins, Pins)>(
+            "SELECT page.id, public.read_link_positions(h.lookup_values -> '$link_positions'),
+                    public.read_link_positions(p.positions - $3::text[])
+             FROM unnest($2::bigint[]) AS page(id)
+             LEFT JOIN table_row_lookup_suspensions h ON h.table_definition_id = $1 AND h.row_id = page.id
+             LEFT JOIN table_row_link_positions p ON p.table_definition_id = $1 AND p.row_id = page.id",
+        ).bind(self.target.table_definition_id).bind(ids).bind(live).fetch_all(conn).await.map_err(database)?;
+        Ok(rows.into_iter().map(|(row, held, saved)| {
+            (row, (held.map(|pins| pins.0).unwrap_or_default(), saved.map(|pins| pins.0).unwrap_or_default()))
+        }).collect())
+    }
+
     pub async fn outgoing(
         &self,
         conn: &mut PgConnection,
@@ -238,14 +231,19 @@ impl Table {
         index: u32,
         row: i64,
         fields: &BTreeMap<String, CapturedCell>,
+        positions: Option<(Positions, Positions)>,
     ) -> Result<HashMap<i64, u32>, Status> {
         let mut inputs = HashMap::new();
         if self.outgoing.is_empty() {
             return Ok(inputs);
         }
         let table = self.target.table_definition_id;
-        let mut held = link_positions::held(conn, table, row).await?;
-        if let Some(now) = traversal.version_time {
+        let (mut held, mut accepted) = if traversal.version_time.is_some() {
+            positions.ok_or_else(|| data_loss("Missing reference inputs"))?
+        } else {
+            (link_positions::held(conn, table, row).await?, link_positions::stored(conn, table, row).await?)
+        };
+        if let Some(now) = traversal.version_time.filter(|_| traversal.reviewed.contains(&Row { table, id: row })) {
             // Advance only effective, unsuspended LOOKUPs. This is bookkeeping
             // in the capture transaction. Never save a row or run a refresh.
             for edge in &self.outgoing {
@@ -260,11 +258,6 @@ impl Table {
                 link_positions::remember_lookup(conn, table, row, edge, &pin, now, &mut traversal.lookup_cache).await?;
             }
         }
-        let mut accepted = if traversal.version_time.is_some() {
-            link_positions::frozen(conn, table, row).await?
-        } else {
-            link_positions::stored(conn, table, row).await?
-        };
         for edge in &self.outgoing {
             if traversal.excluded.contains(&edge.target) || self.visible(&edge.column).is_none() {
                 continue;
@@ -274,6 +267,11 @@ impl Table {
                 // Both edges point to the displayed state. A frozen copy and
                 // a live appearance can still use distinct navigation paths.
                 let saved = accepted.remove(&edge.key);
+                if let Some(pin) = saved {
+                    for output in &edge.copied_values {
+                        accepted.entry(field_position_key(&edge.key, output)).or_insert_with(|| pin.clone());
+                    }
+                }
                 let Some(id) = link_id(field) else { continue };
                 let (to, captured) = if let Some(pin) = held.remove(&edge.key) {
                     if pin.table != edge.target || pin.id != id {
@@ -282,8 +280,7 @@ impl Table {
                     let captured = pin.captured_at;
                     (traversal.pinned(pin)?, captured)
                 } else {
-                    let captured = saved.as_ref().and_then(|pin| pin.captured_at);
-                    (traversal.live(edge.target, id)?, captured)
+                    (traversal.live(edge.target, id)?, None)
                 };
                 for baseline in [false, true] {
                     traversal.field_link(index, to, field.id, &field.name, baseline);

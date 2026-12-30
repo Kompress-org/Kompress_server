@@ -1006,7 +1006,9 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
     let graph = open_named(&pool, &first_profile, &global_table, current.inserted_id, version).await;
     assert_eq!(field(&graph.members[0], "address"), text("Old Street"));
     assert_eq!(graph.members[0].row_revision, current.row_revision);
-    assert_eq!(graph.members.iter().filter(|m| !m.baseline && m.table_name == local_table).count(), 1);
+    let local = graph.tables.iter().filter(|t| t.table_name == local_table).collect::<Vec<_>>();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].row_count, 1);
 
     for profile in [&first_profile, &second_profile] {
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
@@ -1449,6 +1451,7 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
     ]).await;
     let product = f.post("products", vec![("price", money_cell("10.00", "EUR"))]).await.unwrap();
     let invoice = f.post("invoices", vec![("accepted", link_cell(product)), ("live", link_cell(product))]).await.unwrap();
+    let peer = f.post("invoices", vec![("live", link_cell(product))]).await.unwrap();
     let read = || get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "invoices".into(), id: invoice,
     });
@@ -1486,6 +1489,17 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
     assert_eq!(first.data["row_revision"], before.data["row_revision"]);
     assert_eq!(counts().await.unwrap(), (1, 2));
     let historical = f.graph("invoices", invoice, 1).await;
+    let other = super::lifecycle_policy_test::open_selected(
+        &f.pool, &f.profile, "invoices", invoice, 1, "invoices", peer,
+    ).await;
+    let selected = &other.members[other.member_index as usize];
+    assert_eq!(selected.row_id, peer);
+    assert_eq!(field(linked(&other, selected, "live", false), "price"), money_cell("15.00", "EUR"));
+    assert_eq!(field(linked(&other, selected, "mixed", true), "price"), money_cell("10.00", "EUR"));
+    let working = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id: peer,
+    }).await.unwrap();
+    assert_eq!(working.resolved_links["live"].baseline.as_ref().unwrap().data["price"], "10.00");
     let root = &historical.members[0];
     assert_eq!(root.row_revision, before.data["row_revision"].parse::<i64>().unwrap());
     assert_eq!(field(root, "fixed"), money_cell("10.00", "EUR"));

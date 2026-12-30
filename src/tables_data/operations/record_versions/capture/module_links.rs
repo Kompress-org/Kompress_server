@@ -178,6 +178,10 @@ impl ModuleLinks {
         })
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
     pub async fn follow(
         &self,
         conn: &mut PgConnection,
@@ -209,12 +213,12 @@ impl ModuleLinks {
             .bind(self.scope)
             .bind(row.table)
             .bind(row.id)
-            .bind(MAX_MEMBERS as i64 + 1)
+            .bind(traversal.version_time.is_none().then_some(MAX_MEMBERS as i64 + 1))
             .bind(reverse)
             .fetch_all(&mut *conn)
             .await
             .map_err(database)?;
-        if rows.len() > MAX_MEMBERS {
+        if traversal.version_time.is_none() && rows.len() > MAX_MEMBERS {
             return Err(oversized());
         }
         for (source, source_row, target, target_row, rule) in rows {
@@ -231,7 +235,7 @@ impl ModuleLinks {
                 continue;
             }
             if reverse && (target, target_row) == (row.table, row.id) {
-                traversal.direct.insert(Row { table: source, id: source_row });
+                traversal.direct_tables.insert(source);
             }
             let from = traversal.live(source, source_row)?;
             let to = traversal.live(target, target_row)?;

@@ -22,6 +22,7 @@ pub(super) struct Table {
     pub visibility: ColumnVisibility,
     pub outgoing: Vec<Edge>,
     pub scripts: Vec<Calculation>,
+    pub has_postings: bool,
 }
 
 impl Table {
@@ -78,7 +79,13 @@ impl Table {
         }
         let outgoing = link_positions::edges(tx, id).await?;
         let scripts = Calculation::load(tx, &target, &columns, &visibility, excluded).await?;
+        let has_postings = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM quantity_ledger_contributions WHERE source_table_definition_id = $1)
+                 OR EXISTS (SELECT 1 FROM boolean_ledger_contributions WHERE source_table_definition_id = $1)
+                 OR EXISTS (SELECT 1 FROM enum_ledger_contributions WHERE source_table_definition_id = $1)",
+        ).bind(id).fetch_one(&mut **tx).await.map_err(database)?;
         Ok(Self {
+            has_postings,
             target,
             source,
             columns,
@@ -119,7 +126,7 @@ impl Table {
     }
 }
 
-pub(super) fn append_field(member: &mut wire::VersionMember, cell: &CapturedCell) {
+pub(crate) fn append_field(member: &mut wire::VersionMember, cell: &CapturedCell) {
     member.fields.push(wire::VersionField {
         key: cell.id,
         name: cell.name.clone(),

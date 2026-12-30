@@ -21,6 +21,8 @@ use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::error::{database, internal};
 use crate::tables_data::operations::{link_positions::{self, CapturedCell, LinkPosition}, record_fields};
 use table::Table;
+pub(super) use ledger::hydrate;
+pub(super) use table::append_field;
 
 const MAX_MEMBERS: usize = 5_000;
 const MAX_GRAPH_BYTES: usize = 15 * 1024 * 1024;
@@ -82,7 +84,9 @@ struct Traversal {
     records: HashMap<Row, Arc<LinkPosition>>,
     excluded: BTreeSet<i64>,
     accepted: HashMap<(u32, u32, i64, bool), jiff::Timestamp>,
-    main: BTreeSet<Row>,
+    reviewed: BTreeSet<Row>,
+    main: BTreeSet<i64>,
+    direct_tables: BTreeSet<i64>,
     direct: HashSet<Row>,
     // A row can have several different copies even at the same revision.
     indices: HashMap<(Row, Option<[u8; 32]>), u32>,
@@ -105,9 +109,9 @@ impl Traversal {
     }
 
     fn membership(&self, row: Row) -> Membership {
-        if self.main.contains(&row) {
+        if self.main.contains(&row.table) {
             Membership::Main
-        } else if self.direct.contains(&row) {
+        } else if self.direct.contains(&row) || self.direct_tables.contains(&row.table) {
             Membership::Direct
         } else {
             Membership::Reference
@@ -120,10 +124,10 @@ impl Traversal {
         if let Some(&index) = self.indices.get(&key) {
             return Ok(index);
         }
-        if self.indices.len() >= MAX_MEMBERS {
+        if self.version_time.is_none() && self.indices.len() >= MAX_MEMBERS {
             return Err(oversized());
         }
-        let index = self.indices.len() as u32;
+        let index = u32::try_from(self.indices.len()).map_err(|_| oversized())?;
         self.indices.insert(key, index);
         self.pending.push_back((row, position));
         Ok(index)
@@ -180,8 +184,11 @@ impl Traversal {
                     incoming: false,
                     captured_at: key.and_then(|id| self.accepted.get(&(from, to, id, baseline)).copied()).map(wire::record_timestamp),
                     baseline,
+                    ..Default::default()
                 });
-            self.incoming.insert((to, from, column, baseline, key));
+            if self.version_time.is_none() {
+                self.incoming.insert((to, from, column, baseline, key));
+            }
         }
         for (to, from, column, baseline, key) in self.incoming {
             members[to as usize].relations.push(wire::VersionRelation {
@@ -191,6 +198,7 @@ impl Traversal {
                 member_index: from,
                 incoming: true,
                 baseline,
+                ..Default::default()
             });
         }
     }
@@ -216,6 +224,7 @@ async fn review(
 ) -> Result<String, Status> {
     use common::proto::kompress::table_definition::LinkMode;
     let mut pending = traversal.form(conn, scope, root).await?;
+    traversal.reviewed = pending.clone();
     let mut hash = Sha256::new();
     hash.update(scope.to_be_bytes());
     let mut size = 0;
@@ -313,6 +322,7 @@ pub(crate) async fn review_token(
 pub(super) struct Snapshot {
     pub graph: wire::RecordVersionGraph,
     pub states: Vec<i64>,
+    pub tables: BTreeMap<i64, String>,
 }
 
 pub(super) async fn graph(
@@ -328,9 +338,11 @@ pub(super) async fn graph(
         if review(tx, scope, root, None, &mut traversal).await? != token {
             return Err(super::stale());
         }
+    } else {
+        traversal.reviewed = traversal.form(tx, scope, root).await?;
     }
-    // Discover main records before materialising their values. Reaching a
-    // main record through a reference first must not weaken its scope.
+    traversal.version_time = Some(sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
+        .fetch_one(&mut **tx).await.map_err(database)?.to_jiff());
     traversal.discover(tx, scope, root).await?;
     materialize(tx, scope, manual.map(|(role, _)| role), traversal).await
 }
@@ -369,6 +381,38 @@ async fn present(conn: &mut PgConnection, table: i64, row: i64) -> Result<bool, 
     .bind(row).fetch_one(conn).await.map_err(database)
 }
 
+// A module pair, ledger contributor or frozen path can introduce a table
+// after catalogue discovery. Close the same outgoing schema edges for each.
+async fn include_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: i64,
+    role: Option<&str>,
+    traversal: &mut Traversal,
+    tables: &mut HashMap<i64, Arc<Table>>,
+    mut pending: BTreeSet<i64>,
+) -> Result<(), Status> {
+    while let Some(id) = pending.pop_first() {
+        if tables.contains_key(&id) || traversal.excluded.contains(&id) { continue }
+        let table = Table::load(tx, scope, id, role, &traversal.excluded).await?;
+        for edge in &table.outgoing {
+            if table.visible(&edge.column).is_some() {
+                pending.insert(edge.target);
+            }
+        }
+        if !traversal.main.contains(&id) {
+            let ids = relations::row_ids(tx, id).await?;
+            for &row in &ids {
+                traversal.live(id, row)?;
+            }
+            if traversal.connections_enabled {
+                traversal.connections(tx, scope, id, &ids, false).await?;
+            }
+        }
+        tables.insert(id, Arc::new(table));
+    }
+    Ok(())
+}
+
 async fn materialize(
     tx: &mut Transaction<'_, Postgres>,
     scope: i64,
@@ -381,22 +425,34 @@ async fn materialize(
     let mut states = Vec::new();
     // Module keys and ledger assignments can point to the main group
     // without a catalog link. Give them their final role before expansion.
-    for row in traversal.main.clone() {
-        modules.follow(tx, &mut traversal, row, Membership::Main).await?;
+    if !modules.is_empty() {
+        let roots = traversal.pending.iter().map(|(row, _)| *row)
+            .filter(|row| traversal.main.contains(&row.table)).collect::<Vec<_>>();
+        for row in roots {
+            modules.follow(tx, &mut traversal, row, Membership::Main).await?;
+        }
     }
     ledger::contributors(tx, scope, &mut traversal).await?;
-    let now = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(database)?
-        .to_jiff();
-    // Issued documents supply their own explicit sources and have no main set.
-    traversal.version_time = (!traversal.main.is_empty()).then_some(now);
+    let named = traversal.version_time.is_some();
+    let now = if let Some(time) = traversal.version_time {
+        let mut pending = traversal.main.clone();
+        pending.extend(&traversal.direct_tables);
+        include_tables(tx, scope, role, &mut traversal, &mut tables, pending).await?;
+        time
+    } else {
+        sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
+            .fetch_one(&mut **tx).await.map_err(database)?.to_jiff()
+    };
+    let mut page = HashMap::new();
+    let mut positions = HashMap::new();
     let mut size = 0;
     // FIFO order gives a stable index immediately, including for a back edge
     // to an ancestor whose capture has not yet finished.
     while let Some((key, pin)) = traversal.pending.pop_front() {
         let index = graph.members.len() as u32;
+        if named && !tables.contains_key(&key.table) {
+            include_tables(tx, scope, role, &mut traversal, &mut tables, BTreeSet::from([key.table])).await?;
+        }
         let table = match tables.get(&key.table) {
             Some(table) => Arc::clone(table),
             None => {
@@ -413,15 +469,40 @@ async fn materialize(
         };
         member.baseline = pin.is_some();
         let position = match pin {
-            Some(pin) => Arc::new(pin),
+            Some(pin) => {
+                if named { states.push(link_positions::intern(tx, &pin).await?); }
+                Arc::new(pin)
+            }
+            None if named => {
+                if page.is_empty() {
+                    let ids = std::iter::once(key.id).chain(traversal.pending.iter()
+                        .take_while(|(row, pin)| row.table == key.table && pin.is_none())
+                        .map(|(row, _)| row.id)).take(256).collect::<Vec<_>>();
+                    let records = link_positions::read_records(tx, key.table, &ids, &table.source, &table.outgoing).await?;
+                    if records.len() != ids.len() { return Err(record_fields::missing()) }
+                    positions = table.positions(tx, &ids).await?;
+                    let ids = link_positions::intern_records(tx, key.table, &records).await?;
+                    for (record, state) in records.into_iter().zip(ids) {
+                        page.insert(record.id, (Arc::new(record), state));
+                    }
+                }
+                let (record, state) = page.remove(&key.id).ok_or_else(record_fields::missing)?;
+                states.push(state);
+                record
+            }
             None => traversal.record(tx, key).await?,
         };
-        if traversal.version_time.is_some() {
-            states.push(link_positions::intern(tx, &position).await?);
-        }
         member.row_revision = position.revision;
-        member.label = position.label.clone().unwrap_or_default();
-        table.copied_fields(&mut member, &position.cells);
+        if named {
+            for (physical, cell) in &position.cells {
+                if table.visible_copy(physical, cell) {
+                    member.fields.push(wire::VersionField { key: cell.id, ..Default::default() });
+                }
+            }
+        } else {
+            member.label = position.label.clone().unwrap_or_default();
+            table.copied_fields(&mut member, &position.cells);
+        }
         table.save_heads(tx, &mut member, &position.ledger_entry_ids, &position.cells).await?;
         if member.baseline {
             let position = Arc::unwrap_or_clone(position);
@@ -430,17 +511,14 @@ async fn materialize(
         } else {
             member.captured_at = Some(wire::record_timestamp(now));
             let membership = traversal.membership(key);
-            member.include_movements = membership != Membership::Reference;
+            member.include_movements = membership != Membership::Reference && (!named || !member.movements.is_empty());
             let inputs = table
-                .outgoing(tx, &mut traversal, index, key.id, &position.cells)
+                .outgoing(tx, &mut traversal, index, key.id, &position.cells, positions.remove(&key.id))
                 .await?;
-            if traversal.connections_enabled && membership != Membership::Main {
-                traversal.shared_references(tx, scope, key, index).await?;
-            }
             if membership != Membership::Main {
                 modules.follow(tx, &mut traversal, key, membership).await?;
             }
-            if membership != Membership::Reference {
+            if membership != Membership::Reference && (!named || table.has_postings) {
                 member.postings = table
                     .postings(tx, scope, &mut traversal, index, key.id, &position.cells)
                     .await?;
@@ -449,22 +527,23 @@ async fn materialize(
                 .calculations(tx, &mut traversal, index, key.id, &inputs, membership)
                 .await?;
         }
-        size += member.encoded_len();
+        if !named { size += member.encoded_len(); }
         if size > MAX_GRAPH_BYTES {
             return Err(oversized());
         }
         graph.members.push(member);
     }
     traversal.finish(&mut graph.members);
-    if graph.encoded_len() > MAX_GRAPH_BYTES {
+    if !named && graph.encoded_len() > MAX_GRAPH_BYTES {
         return Err(crate::i18n::status(Code::ResourceExhausted, "server-version-limit"));
     }
     // Reject an unreadable version in the writing transaction. Only the
     // stream heads are persisted, even for a graph near the response limit.
-    if graph.members.iter().any(|m| m.include_movements && m.movements.iter().any(|p| p.entry_id.is_some())) {
+    if !named && graph.members.iter().any(|m| m.include_movements && m.movements.iter().any(|p| p.entry_id.is_some())) {
         ledger::validate(tx, &mut graph).await?;
     }
-    Ok(Snapshot { graph, states })
+    let tables = tables.into_iter().map(|(id, table)| (id, table.target.table_name.clone())).collect();
+    Ok(Snapshot { graph, states, tables })
 }
 
 /// A frozen graph can expose inputs through scripts and relationship labels.
@@ -479,104 +558,6 @@ pub(crate) async fn open(
     for table in tables {
         crate::auth::rbac::guard::authorize_catalogue_read_on(conn, role, table).await?;
     }
-    ledger::hydrate(conn, &mut graph).await?;
-    Ok(graph)
-}
-
-impl Snapshot {
-    /// Retain the graph's ordinals separately from immutable typed content.
-    /// Two captures can order the same records differently, or enter a cycle
-    /// from different roots, without storing their fields and formulas twice.
-    pub(super) async fn persist(self, conn: &mut PgConnection, snapshot: i64) -> Result<(), Status> {
-        let mut contexts = Vec::new();
-        let mut evidence = Vec::new();
-        for mut member in self.graph.members {
-            let mut details = wire::VersionMember {
-                movements: std::mem::take(&mut member.movements),
-                postings: std::mem::take(&mut member.postings),
-                calculations: std::mem::take(&mut member.calculations),
-                ..Default::default()
-            };
-            for calculation in &mut details.calculations {
-                member.calculations.push(wire::VersionCalculation {
-                    contributor_indices: std::mem::take(&mut calculation.contributor_indices),
-                    ..Default::default()
-                });
-            }
-            // Only the field selection is specific to the public view. Never
-            // expose a hidden module column by reopening under a newer schema.
-            for field in member.fields.drain(..) {
-                details.fields.push(wire::VersionField { key: field.key, ..Default::default() });
-            }
-            member.label.clear();
-            member.field_metadata.clear();
-            member.overrides.clear();
-            evidence.push(details.encode_to_vec());
-            contexts.push(member.encode_to_vec());
-        }
-        sqlx::query(
-            "INSERT INTO record_version_evidence (fingerprint, evidence)
-             SELECT DISTINCT sha256(data), data FROM unnest($1::bytea[]) AS items(data)
-             ORDER BY 1 ON CONFLICT DO NOTHING",
-        ).bind(&evidence).execute(&mut *conn).await.map_err(database)?;
-        let saved = sqlx::query(
-            "INSERT INTO record_version_members (snapshot_id, ordinal, state_id, evidence_id, context)
-             SELECT $1, i.ordinal - 1, i.state_id, e.id, i.context
-             FROM unnest($2::bigint[], $3::bytea[], $4::bytea[]) WITH ORDINALITY AS i(state_id, data, context, ordinal)
-             JOIN record_version_evidence e ON e.fingerprint = sha256(i.data) AND e.evidence = i.data",
-        ).bind(snapshot).bind(&self.states).bind(&evidence).bind(&contexts)
-            .execute(conn).await.map_err(database)?;
-        if saved.rows_affected() != contexts.len() as u64 {
-            return Err(crate::error::data_loss("Incomplete record version evidence"));
-        }
-        Ok(())
-    }
-}
-
-/// The caller has authorized every member table and the active workspace.
-/// Only immutable rows and the historical ledger positions are consulted.
-pub(super) async fn reopen(
-    conn: &mut PgConnection,
-    snapshot: i64,
-    table: i64,
-    row: i64,
-) -> Result<wire::RecordVersionGraph, Status> {
-    use crate::error::data_loss;
-    let rows = sqlx::query_as::<_, (i32, i64, i64, serde_json::Value, Vec<u8>, Vec<u8>)>(
-        "SELECT m.ordinal, s.table_definition_id, s.row_id, s.content, e.evidence, m.context
-         FROM record_version_members m JOIN record_states s ON s.id = m.state_id
-         JOIN record_version_evidence e ON e.id = m.evidence_id
-         WHERE m.snapshot_id = $1 ORDER BY m.ordinal",
-    ).bind(snapshot).fetch_all(&mut *conn).await.map_err(database)?;
-    let mut graph = wire::RecordVersionGraph::default();
-    let mut selected = None;
-    for (ordinal, source, id, content, evidence, context) in rows {
-        let mut member = wire::VersionMember::decode(context.as_slice()).map_err(data_loss)?;
-        if graph.members.len() != ordinal as usize || (source, id) != (member.table_id, member.row_id) {
-            return Err(data_loss("Incorrect record version member"));
-        }
-        let position = link_positions::decode_state(source, id, content)?;
-        let mut details = wire::VersionMember::decode(evidence.as_slice()).map_err(data_loss)?;
-        let visible = details.fields.iter().map(|field| field.key).collect::<HashSet<_>>();
-        for cell in position.cells.values().filter(|cell| visible.contains(&cell.id)) {
-            table::append_field(&mut member, cell);
-        }
-        if member.fields.len() != details.fields.len() || member.calculations.len() != details.calculations.len() {
-            return Err(data_loss("Incomplete record version member"));
-        }
-        for (calculation, inputs) in details.calculations.iter_mut().zip(member.calculations) {
-            calculation.contributor_indices = inputs.contributor_indices;
-        }
-        member.calculations = details.calculations;
-        member.movements = details.movements;
-        member.postings = details.postings;
-        member.label = position.label.unwrap_or_default();
-        if (source, id) == (table, row) && (selected.is_none() || !member.baseline) {
-            selected = Some(ordinal as u32);
-        }
-        graph.members.push(member);
-    }
-    graph.member_index = selected.ok_or_else(record_fields::missing)?;
     ledger::hydrate(conn, &mut graph).await?;
     Ok(graph)
 }

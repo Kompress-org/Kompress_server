@@ -6,7 +6,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
-    MAX_MEMBERS, Row, Table, Traversal, oversized, link_id,
+    MAX_MEMBERS, Table, Traversal, oversized, link_id,
     wire,
 };
 use crate::catalog::shared::cell::Cell;
@@ -73,33 +73,18 @@ pub(super) async fn contributors(
     if traversal.main.is_empty() {
         return Ok(());
     }
-    let (tables, rows): (Vec<_>, Vec<_>) = traversal.main.iter().map(|r| (r.table, r.id)).unzip();
-    let sources = sqlx::query_as::<_, (i64, i64)>(
-        "WITH roots AS (SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS ids(target_table_definition_id, target_row_id)),
-              sources AS (
-                  SELECT source_table_definition_id, source_row_id FROM quantity_ledger_contributions
-                  JOIN roots USING (target_table_definition_id, target_row_id)
-                  UNION
-                  SELECT source_table_definition_id, source_row_id FROM boolean_ledger_contributions
-                  JOIN roots USING (target_table_definition_id, target_row_id)
-                  UNION
-                  SELECT source_table_definition_id, source_row_id FROM enum_ledger_contributions
-                  JOIN roots USING (target_table_definition_id, target_row_id)
-              )
-         SELECT d.id, s.source_row_id FROM sources s JOIN active_table_definitions d ON d.id = s.source_table_definition_id
-         WHERE d.schema_id = $3 OR d.is_global ORDER BY d.id, s.source_row_id LIMIT $4",
-    )
-    .bind(tables).bind(rows).bind(scope).bind(MAX_MEMBERS as i64 + 1)
-    .fetch_all(conn).await.map_err(database)?;
-    if sources.len() > MAX_MEMBERS {
-        return Err(oversized());
-    }
-    for (table, id) in sources {
-        if !traversal.excluded.contains(&table) {
-            traversal.direct.insert(Row { table, id });
-            traversal.live(table, id)?;
-        }
-    }
+    let sources = sqlx::query_scalar::<_, i64>(
+        "WITH sources AS (
+             SELECT source_table_definition_id FROM quantity_ledger_contributions WHERE target_table_definition_id = ANY($1)
+             UNION
+             SELECT source_table_definition_id FROM boolean_ledger_contributions WHERE target_table_definition_id = ANY($1)
+             UNION
+             SELECT source_table_definition_id FROM enum_ledger_contributions WHERE target_table_definition_id = ANY($1)
+         )
+         SELECT d.id FROM sources s JOIN active_table_definitions d ON d.id = s.source_table_definition_id
+         WHERE d.schema_id = $2 OR d.is_global",
+    ).bind(Vec::from_iter(traversal.main.iter().copied())).bind(scope).fetch_all(conn).await.map_err(database)?;
+    traversal.direct_tables.extend(sources);
     Ok(())
 }
 

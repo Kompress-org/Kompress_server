@@ -126,7 +126,7 @@ pub(super) struct Edge {
     pub(super) key: String,
     pub(super) target: i64,
     pub(super) mode: LinkMode,
-    copied_values: bool,
+    pub(super) copied_values: Vec<String>,
     projected_from: Option<String>,
     source_key: Option<String>,
     displayed: bool,
@@ -134,10 +134,11 @@ pub(super) struct Edge {
 }
 
 pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status> {
-    let rows: Vec<(String, String, i64, i16, bool, Option<String>, Option<String>, bool, Vec<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i16, Vec<String>, Option<String>, Option<String>, bool, Vec<String>)> = sqlx::query_as(
         "SELECT col.physical_name, link.version_column_name, link.linked_table_id, link.mode,
-                EXISTS (SELECT 1 FROM table_definition_link_projections p
-                        WHERE p.link_column_id = link.column_id AND p.mode = $2),
+                ARRAY(SELECT output.physical_name FROM table_definition_link_projections p
+                      JOIN table_definition_columns output ON output.id = p.output_column_id
+                      WHERE p.link_column_id = link.column_id AND p.mode = $2),
                 parent.physical_name, origin.version_column_name, col.display_name = ANY(src.row_display_columns),
                 ARRAY(SELECT nested.version_column_name FROM table_definition_link_projections p
                       JOIN table_definition_links nested ON nested.column_id = p.source_column_id
@@ -202,11 +203,7 @@ pub(crate) async fn projected_position(
 /// The same record state backs ordinary references, holds and named versions.
 /// Only typed content determines equality. Revisions and navigation may differ.
 pub(crate) async fn intern(conn: &mut PgConnection, pin: &LinkPosition) -> Result<i64, Status> {
-    let mut content = json!({ "cells": pin.cells, "ledger_entry_ids": pin.ledger_entry_ids });
-    if let Some(label) = &pin.label {
-        content["label"] = json!(label);
-    }
-    let digest = Sha256::digest(serde_json::to_vec(&content).map_err(internal)?);
+    let (content, digest) = state_content(pin)?;
     let read = "SELECT id, content = $4 AS same FROM record_states
                 WHERE table_definition_id = $1 AND row_id = $2 AND fingerprint = $3";
     let existing = || sqlx::query_as::<_, (i64, bool)>(read)
@@ -228,6 +225,48 @@ pub(crate) async fn intern(conn: &mut PgConnection, pin: &LinkPosition) -> Resul
     };
     if !same { return Err(crate::error::data_loss("Record state fingerprint collision")) }
     Ok(id)
+}
+
+fn state_content(pin: &LinkPosition) -> Result<(Value, [u8; 32]), Status> {
+    let mut content = json!({ "cells": pin.cells, "ledger_entry_ids": pin.ledger_entry_ids });
+    if let Some(label) = &pin.label {
+        content["label"] = json!(label);
+    }
+    let digest = Sha256::digest(serde_json::to_vec(&content).map_err(internal)?);
+    Ok((content, digest.into()))
+}
+
+/// One table page, in row order. A conflict with an invisible concurrent
+/// insert retries the whole capture in the outer serializable transaction.
+pub(super) async fn intern_records(conn: &mut PgConnection, table: i64, records: &[LinkPosition]) -> Result<Vec<i64>, Status> {
+    let mut rows = Vec::with_capacity(records.len());
+    let mut fingerprints = Vec::with_capacity(records.len());
+    let mut contents = Vec::with_capacity(records.len());
+    for record in records {
+        let (content, digest) = state_content(record)?;
+        rows.push(record.id);
+        fingerprints.push(digest.to_vec());
+        contents.push(content);
+    }
+    sqlx::query(
+        "INSERT INTO record_states (table_definition_id, row_id, fingerprint, content)
+         SELECT $1, row_id, fingerprint, content FROM unnest($2::bigint[], $3::bytea[], $4::jsonb[])
+             AS page(row_id, fingerprint, content)
+         ORDER BY row_id ON CONFLICT DO NOTHING",
+    ).bind(table).bind(&rows).bind(&fingerprints).bind(&contents)
+        .execute(&mut *conn).await.map_err(crate::error::database)?;
+    let states = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT s.id, s.content = p.content
+         FROM unnest($2::bigint[], $3::bytea[], $4::jsonb[]) WITH ORDINALITY AS p(row_id, fingerprint, content, ordinal)
+         JOIN record_states s ON s.table_definition_id = $1 AND s.row_id = p.row_id AND s.fingerprint = p.fingerprint
+         ORDER BY p.ordinal",
+    ).bind(table).bind(&rows).bind(&fingerprints).bind(&contents)
+        .fetch_all(conn).await.map_err(crate::error::database)?;
+    if states.len() != records.len() { return Err(Status::aborted("Concurrent record capture")) }
+    if states.iter().any(|(_, same)| !same) {
+        return Err(crate::error::data_loss("Record state fingerprint collision"));
+    }
+    Ok(states.into_iter().map(|(id, _)| id).collect())
 }
 
 pub(crate) fn decode_state(table: i64, row: i64, mut content: Value) -> Result<LinkPosition, Status> {
@@ -511,7 +550,7 @@ pub(crate) async fn after_write(
             pin.captured_at = None;
             positions.insert(edge.key, pin);
         } else if let Some(id) = id {
-            path.live_lookup = edge.mode == LinkMode::Lookup && !edge.copied_values;
+            path.live_lookup = edge.mode == LinkMode::Lookup && edge.copied_values.is_empty();
             path.display_only = edge.mode == LinkMode::Lookup;
             path.frozen_outputs = edge.frozen_outputs;
             let requested = (edge.mode == LinkMode::Copied).then_some(version).flatten();
@@ -582,21 +621,12 @@ pub(super) async fn remember_lookup(
     {
         return Ok(());
     }
-    if edge.copied_values {
-        let outputs = sqlx::query_scalar::<_, String>(
-            "SELECT output.physical_name FROM table_definition_links link
-             JOIN table_definition_link_projections p ON p.link_column_id = link.column_id
-             JOIN table_definition_columns output ON output.id = p.output_column_id
-             WHERE link.source_table_id = $1 AND link.version_column_name = $2 AND p.mode = $3",
-        ).bind(table).bind(&edge.key).bind(LinkMode::Copied as i16)
-            .fetch_all(&mut *conn).await.map_err(internal)?;
-        for output in outputs {
-            let key = crate::catalog::shared::link_paths::field_position_key(&edge.key, &output);
-            if !pins.contains_key(&key) {
-                let old = pins.get(&edge.key)
-                    .ok_or_else(|| crate::error::data_loss("Missing accepted COPIED term"))?;
-                pins.insert(key, old.clone());
-            }
+    for output in &edge.copied_values {
+        let key = crate::catalog::shared::link_paths::field_position_key(&edge.key, output);
+        if !pins.contains_key(&key) {
+            let old = pins.get(&edge.key)
+                .ok_or_else(|| crate::error::data_loss("Missing accepted COPIED term"))?;
+            pins.insert(key, old.clone());
         }
     }
     pins.insert(edge.key.clone(), next);
@@ -737,34 +767,52 @@ async fn read_record(
     source: &TableSource,
     edges: &[Edge],
 ) -> Result<Option<LinkPosition>, Status> {
-    let mut position = LinkPosition {
-        table, table_name: source.relation.clone(), id, revision: 0, captured_at: None, ledger_entry_ids: BTreeMap::new(), label: None,
-        cells: BTreeMap::new(), links: BTreeMap::new(),
+    Ok(read_records(conn, table, &[id], source, edges).await?.pop())
+}
+
+pub(super) async fn read_records(
+    conn: &mut PgConnection,
+    table: i64,
+    ids: &[i64],
+    source: &TableSource,
+    edges: &[Edge],
+) -> Result<Vec<LinkPosition>, Status> {
+    use crate::catalog::shared::{
+        cell::Cell, link_paths::{MAX_DEPTH, label_rows}, row_data::{read_stored_row, stored_row_select},
     };
     let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *conn, table).await?;
-    let mut overrides = super::value_overrides::records(conn, table, &[id]).await?
-        .remove(&id).unwrap_or_default().into_iter()
-        .map(|entry| (entry.column_id, entry.warning)).collect::<BTreeMap<_, _>>();
+    let mut by_row = super::value_overrides::records(conn, table, ids).await?;
     let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
-    {
-        use crate::catalog::shared::{
-            cell::Cell, row_data::{read_stored_row, stored_row_select},
+    let types = mappings.iter()
+        .filter(|column| !common::system_column::is_internal_column(&column.physical_name))
+        .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let required = types.keys().cloned().collect();
+    let selection = if types.is_empty() {
+        "src.id".to_owned()
+    } else {
+        stored_row_select(conn, table, &required, &types, &mappings, "src.").await?
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT src.id, src.row_revision, {selection} FROM {} src WHERE src.id = ANY($1) AND NOT src.deleted", source.read_sql(),
+    )))
+    .bind(ids).fetch_all(&mut *conn).await.map_err(internal)?;
+    if rows.is_empty() { return Ok(Vec::new()) }
+    let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
+    let keys = ids.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+    let mut labels = label_rows(
+        conn, table, &keys, None, MAX_DEPTH - 1, crate::column_types::temporal::InstantText::Canonical,
+    ).await?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row.try_get(0).map_err(internal)?;
+        let mut overrides = by_row.remove(&id).unwrap_or_default().into_iter()
+            .map(|entry| (entry.column_id, entry.warning)).collect::<BTreeMap<_, _>>();
+        let mut position = LinkPosition {
+            table, table_name: source.relation.clone(), id, revision: row.try_get("row_revision").map_err(internal)?,
+            captured_at: None, ledger_entry_ids: BTreeMap::new(), label: labels.remove(&(id, 0)),
+            cells: BTreeMap::new(), links: BTreeMap::new(),
         };
-        let types = mappings.iter()
-            .filter(|column| !common::system_column::is_internal_column(&column.physical_name))
-            .map(|column| (column.physical_name.clone(), column.field_type.clone()))
-            .collect::<std::collections::HashMap<_, _>>();
-        let required = types.keys().cloned().collect();
-        let selection = if types.is_empty() {
-            "src.id".to_owned()
-        } else {
-            stored_row_select(conn, table, &required, &types, &mappings, "src.").await?
-        };
-        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT src.row_revision, {selection} FROM {} src WHERE src.id = $1 AND NOT src.deleted", source.read_sql(),
-        )))
-        .bind(id).fetch_optional(&mut *conn).await.map_err(internal)? else { return Ok(None) };
-        position.revision = row.try_get("row_revision").map_err(internal)?;
         let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
         for column in &mappings {
             let name = &column.physical_name;
@@ -788,20 +836,15 @@ async fn read_record(
                 field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
             });
         }
-        let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
         balances.retain(|name, _| ledger_columns.contains(name));
         if !balances.is_empty() {
             position.ledger_entry_ids = crate::ledgers::numeric::ledger::column_entry_ids(
                 conn, source.schema_id, table, id, &balances,
             ).await?;
         }
+        records.push(position);
     }
-    use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
-    let label_key = (id, 0);
-    position.label = label_rows(
-        conn, table, &[label_key], None, MAX_DEPTH - 1, crate::column_types::temporal::InstantText::Canonical,
-    ).await?.remove(&label_key);
-    Ok(Some(position))
+    Ok(records)
 }
 
 async fn capture_links(

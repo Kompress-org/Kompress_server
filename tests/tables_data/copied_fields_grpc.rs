@@ -226,17 +226,20 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
     let live_card = root.relations.iter().find(|r| {
         !r.incoming && !r.baseline && r.column == "C.Karty"
     }).unwrap().member_index;
+    let card_member = &snapshot.members[live_card as usize];
     let (reviewed, accepted): (i64, i64) = sqlx::query_as(
         "SELECT member.state_id, (COALESCE(
                     p.positions -> ('$field:' || link.version_column_name || ':' || output.physical_name),
                     p.positions -> link.version_column_name) ->> 'state')::bigint
-         FROM record_versions v JOIN record_version_members member ON member.snapshot_id = v.id
+         FROM record_versions v JOIN record_version_tables_map map ON map.snapshot_id = v.id
+         JOIN record_version_members member ON member.table_version_id = map.table_version_id
          JOIN table_row_link_positions p ON p.table_definition_id = v.table_id AND p.row_id = v.row_id
          JOIN table_definition_columns output ON output.table_definition_id = v.table_id AND output.display_name = 'JPC'
          JOIN table_definition_link_projections term ON term.output_column_id = output.id
          JOIN table_definition_links link ON link.column_id = term.link_column_id
-         WHERE v.table_id = $1 AND v.row_id = $2 AND v.number = $3 AND member.ordinal = $4",
-    ).bind(root.table_id).bind(line).bind(version).bind(live_card as i32)
+         WHERE v.table_id = $1 AND v.row_id = $2 AND v.number = $3 AND map.table_version_id = $4
+           AND member.row_id = $5 AND member.variant = ''::bytea",
+    ).bind(root.table_id).bind(line).bind(version).bind(card_member.table_version_id).bind(card_member.row_id)
         .fetch_one(&*f.pool).await.unwrap();
     assert_eq!(accepted, reviewed);
     assert_eq!(f.read("Tovar", line, "JPC").await, "9.00");

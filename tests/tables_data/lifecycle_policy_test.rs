@@ -167,6 +167,18 @@ pub(super) async fn open_named(
     id: i64,
     version: i64,
 ) -> RecordVersionGraph {
+    open_selected(pool, profile, table, id, version, table, id).await
+}
+
+pub(super) async fn open_selected(
+    pool: &DatabaseContext,
+    profile: &str,
+    table: &str,
+    id: i64,
+    version: i64,
+    selected: &str,
+    row: i64,
+) -> RecordVersionGraph {
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx: mpsc::channel(1).0 };
     let root = resolve_visible_table(pool.pool(), profile, table).await.unwrap();
     let snapshot_id = sqlx::query_scalar(
@@ -175,7 +187,7 @@ pub(super) async fn open_named(
     ).bind(profile).bind(root.table_definition_id).bind(id).bind(version)
         .fetch_one(pool).await.unwrap();
     service.get_record_version(superadmin_request(GetRecordVersionRequest {
-        profile_name: profile.into(), table_name: table.into(), id, snapshot_id,
+        profile_name: profile.into(), table_name: selected.into(), id: row, snapshot_id,
     })).await.unwrap().into_inner()
 }
 
@@ -875,7 +887,7 @@ async fn owned_history_changes_only_on_explicit_snapshots_of_ancestors() {
     f.put("discounts", discount, vec![("amount", integer(6))]).await.unwrap();
     f.put("discounts", discount, vec![("amount", integer(7))]).await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2, 3]);
-    let saved = f.graph(&invoices, invoice, 3).await;
+    let saved = open_selected(&f.pool, &f.profile, &invoices, invoice, 3, "discounts", discount).await;
     let discount_row = member(&saved, "discounts", discount);
     assert_eq!(linked(&saved, discount_row, "item", false).row_id, item);
     assert_eq!(field(discount_row, "amount"), integer(5));
@@ -932,16 +944,17 @@ async fn explicit_owner_snapshots_survive_membership_moves_and_deletions() {
     f.snapshot("orders", order).await.unwrap();
     f.move_owned("items", first, "box", "boxes", b).await;
     assert_eq!(f.saved_versions("orders", order).await, [1]);
-    let saved = f.graph("orders", order, 1).await;
+    let saved = open_selected(&f.pool, &f.profile, "orders", order, 1, "items", first).await;
     assert_eq!(linked(&saved, member(&saved, "items", first), "box", false).row_id, a);
-    assert_eq!(linked(&saved, member(&saved, "items", second), "box", false).row_id, b);
+    let sibling = open_selected(&f.pool, &f.profile, "orders", order, 1, "items", second).await;
+    assert_eq!(linked(&sibling, member(&sibling, "items", second), "box", false).row_id, b);
     assert!(f.saved_versions("boxes", b).await.is_empty());
     f.snapshot("boxes", b).await.unwrap();
     f.delete("items", first).await.unwrap();
     assert_eq!(f.members("boxes", b, 1, "items").await, [first, second]);
     let moved = f.graph("boxes", b, 1).await;
     assert_eq!(linked(&moved, member(&moved, "items", first), "box", false).row_id, b);
-    assert_eq!(f.graph("orders", order, 1).await, saved);
+    assert_eq!(open_selected(&f.pool, &f.profile, "orders", order, 1, "items", first).await, saved);
 }
 
 #[tokio::test]

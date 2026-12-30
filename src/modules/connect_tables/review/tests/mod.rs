@@ -483,7 +483,7 @@ async fn version_edges(
     let mut conn = f.api.db.acquire().await.unwrap();
     let scope = require_data_scope(&mut *conn, profile).await.unwrap();
     let table = resolve_visible_table(&mut *conn, profile, name).await.unwrap().table_definition_id;
-    crate::modules::connect_tables::version_links(&mut conn, scope, table, row, include_main).await.unwrap()
+    crate::modules::connect_tables::version_links(&mut conn, scope, table, &[row], include_main).await.unwrap()
 }
 
 #[sqlx::test(migrations = false)]
