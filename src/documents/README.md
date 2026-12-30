@@ -80,6 +80,26 @@ versions, table definitions, and field bindings. Shared source tables remain
 shared. Business rows, document drafts, revisions, and archives are not copied.
 Blueprint import rejects an incompatible document provider in the destination.
 
+## Templates in one profile
+
+An administrator can grant a data role any of `create`, `edit_own` and
+`delete_own` on `templates:<profile>`. Each grant applies to one business
+profile. The original creator keeps ownership after an administrator edits a
+template. Table administrators can manage all templates in the profile.
+
+`SaveProfileDocumentTemplate` creates a text or Typst design in the profile's
+format and attaches it to existing tables in one transaction. Supply the active
+revision ID for an edit. Main and list tables must belong to this profile.
+Linked fields may read shared tables. Each source requires read access.
+The operation cannot configure a closing rule or change a table definition.
+
+`ListEnabledDocumentTemplates` returns the design with `profile_local`,
+`owned_by_me`, `can_edit` and `can_delete`. Ordinary document access still
+depends on the sources. `DeleteProfileDocumentTemplate` removes the design with
+its own attachment and bindings only if every revision is unused. Local designs
+stay out of the global library, automated invoice delivery, profile copies and
+blueprints. A profile cannot enable two templates of the same name.
+
 ## Catalog access
 
 Activation registers `active_templates`, `doc_runs`, `doc_snapshots`, and

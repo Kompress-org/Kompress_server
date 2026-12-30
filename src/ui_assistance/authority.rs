@@ -33,6 +33,9 @@ fn resource(object: &str, profile: &str) -> Option<g::PermissionResource> {
     if object.starts_with("journal:") {
         return Some(bare(ResourceKind::Journal));
     }
+    if object.starts_with("templates:") {
+        return Some(bare(ResourceKind::Templates));
+    }
     if object.starts_with("exchange-rates:") {
         return Some(bare(ResourceKind::ExchangeRates));
     }
@@ -62,6 +65,7 @@ pub(super) fn permissions(
             ResourceKind::Table
                 | ResourceKind::Profile
                 | ResourceKind::Journal
+                | ResourceKind::Templates
                 | ResourceKind::ExchangeRates
         );
         if scoped && !ctx.visible {
@@ -106,6 +110,7 @@ async fn object(
         },
         ResourceKind::Profile => Some(rbac::profile_object(profile)),
         ResourceKind::Journal => Some(rbac::journal_object(profile)),
+        ResourceKind::Templates => Some(rbac::templates_object(profile)),
         ResourceKind::ExchangeRates => Some(rbac::exchange_rate_object(profile)),
         ResourceKind::Diagnostics => Some(rbac::INTERNAL_ERROR_DETAILS.to_owned()),
         ResourceKind::AllData => Some(rbac::ALL_DATA.to_owned()),
@@ -188,6 +193,7 @@ pub(super) async fn explain(
             rbac::may_lookup_internal_errors(target.as_str())?
         }
         ResourceKind::StructuralArea
+        | ResourceKind::Templates
         | ResourceKind::ExchangeRates
         | ResourceKind::Diagnostics
         | ResourceKind::AllExchangeRates => {
@@ -220,6 +226,8 @@ mod ui_guide_tests {
     use super::*;
     #[test]
     fn rules_are_scoped_and_profile_is_stripped() {
+        assert_eq!(resource("templates:current", "current").unwrap().kind, ResourceKind::Templates);
+        assert!(resource("templates:other", "current").is_none());
         assert!(resource("data:other/secret", "current").is_none());
         assert!(resource("malformed", "current").is_none());
         let output = resource("data:current/table", "current").unwrap();

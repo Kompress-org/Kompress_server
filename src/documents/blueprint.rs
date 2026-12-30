@@ -115,14 +115,14 @@ impl ProfileBlueprint for DocumentBlueprint {
              JOIN doc_templates template ON template.id = active.template_id
              JOIN doc_issue_rules rule ON rule.enabled_id = active.id
              JOIN table_definition_columns writer ON writer.id = rule.posting_column_id
-             WHERE active.schema_id = $1 AND template.format = $2
+             WHERE active.schema_id = $1 AND template.format = $2 AND template.schema_id = doc_library_schema_id()
              UNION
              SELECT active.root_table_definition_id, link.table_definition_id
              FROM active_templates active
              JOIN doc_templates template ON template.id = active.template_id
              CROSS JOIN LATERAL jsonb_to_recordset(active.existing_tables) AS list(link_column_id BIGINT)
              JOIN table_definition_columns link ON link.id = list.link_column_id
-             WHERE active.schema_id = $1 AND template.format = $2",
+             WHERE active.schema_id = $1 AND template.format = $2 AND template.schema_id = doc_library_schema_id()",
         ).bind(schema_id).bind(self.0).fetch_all(&mut **tx).await
             .map_err(internal("Failed to load document posting and list tables"))
     }
@@ -136,20 +136,20 @@ impl ProfileBlueprint for DocumentBlueprint {
         if table.global {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query!(
-            r#"SELECT DISTINCT binding.source_table_definition_id AS "source_table_definition_id!",
-                      'document template binding'::text AS "reason!"
+        let rows = sqlx::query_as::<_, (i64, String)>(
+            r#"SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text
                FROM doc_bindings binding
+               JOIN doc_versions version ON version.id = binding.template_version_id AND version.schema_id = doc_library_schema_id()
                JOIN table_definitions definition ON definition.id = binding.table_definition_id AND definition.deleted = FALSE
                WHERE binding.schema_id = $1 AND definition.schema_id = $1
                  AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL"#,
-            schema_id,
-            common::alias::canonical_table_name(&table.name),
         )
+        .bind(schema_id)
+        .bind(common::alias::canonical_table_name(&table.name))
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("Failed to load document dependencies"))?;
-        Ok(rows.into_iter().map(|row| (row.source_table_definition_id, row.reason)).collect())
+        Ok(rows)
     }
 
     async fn plan(
@@ -950,7 +950,8 @@ async fn load_template_contracts(
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
            JOIN table_definitions root ON root.id = enabled.root_table_definition_id AND root.deleted = FALSE
            WHERE enabled.schema_id = $3 AND (enabled.root_table_definition_id = ANY($1) OR (root.is_global AND $4))
-             AND template.format = $2 ORDER BY template.canonical_template_name"#;
+             AND template.format = $2 AND template.schema_id = doc_library_schema_id()
+           ORDER BY template.canonical_template_name"#;
     let rows = sqlx::query(query)
         .bind(&create_ids.iter().copied().collect::<Vec<_>>())
         .bind(format)
@@ -1054,22 +1055,20 @@ async fn plan_templates(
 ) -> Result<(), Status> {
     for template in &blueprint.templates {
         let existing = if installed {
-            sqlx::query!(
-                "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
-                &template.name,
-                format as _,
-            ).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, input_table_name FROM doc_templates
+                 WHERE schema_id = doc_library_schema_id() AND canonical_template_name = lower(btrim($1)) AND format = $2",
+            ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
         } else {
             None
         };
-        let resolution = if let Some(row) = existing {
-            let template_id = row.id;
+        let resolution = if let Some((template_id, input_table_name)) = existing {
             let version_id = sqlx::query_scalar!(
                 "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5 ORDER BY version LIMIT 1",
                 template_id, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
             )
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
-            if let Some(version_id) = version_id.filter(|_| row.input_table_name == template.input_table_name) {
+            if let Some(version_id) = version_id.filter(|_| input_table_name == template.input_table_name) {
                 TemplateResolution::Reuse {
                     template_id,
                     version_id,
@@ -1153,6 +1152,18 @@ async fn plan_document_configuration(
             "profile/{target}/enabled-template/{}",
             enabled.template_name
         );
+        if let Some(schema) = schema_id
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM doc_templates
+                                WHERE schema_id = $1 AND canonical_template_name = lower(btrim($2)))",
+            ).bind(schema).bind(&enabled.template_name).fetch_one(&mut **tx).await.map_err(crate::error::database)?
+        {
+            operations.push(BlueprintStep::Conflict {
+                resource,
+                detail: crate::i18n::text("server-document-setup-differs"),
+            });
+            continue;
+        }
         if let Some(row) = existing {
             let expected = template(&enabled.template_name, &enabled.template_source_sha256)?;
             operations.push(
@@ -1250,14 +1261,16 @@ async fn resolve_template_ids(
     format: DocumentFormat,
     template: &TemplateContract,
 ) -> Result<HashMap<(String, String), (i64, i64)>, Status> {
-    let ids = sqlx::query!(
+    let ids = sqlx::query_as::<_, (i64, i64)>(
         "SELECT template.id AS template_id, version.id AS version_id FROM doc_templates template
          JOIN doc_versions version ON version.template_id = template.id
          WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2
+           AND template.schema_id = doc_library_schema_id()
            AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5 AND version.pdf_layout IS NOT DISTINCT FROM $6
          ORDER BY version.version LIMIT 1",
-        &template.name, format as _, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
     )
+    .bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code)
+    .bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
     Ok(HashMap::from([(
@@ -1265,7 +1278,7 @@ async fn resolve_template_ids(
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
         ),
-        (ids.template_id, ids.version_id),
+        ids,
     )]))
 }
 

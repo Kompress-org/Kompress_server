@@ -1038,6 +1038,8 @@ mod tests {
             id: 1,
             template_id: 1,
             can_delete: false,
+            profile_id: None,
+            owner: None,
             template_name: "Invoice".into(),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,

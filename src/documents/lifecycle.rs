@@ -194,20 +194,21 @@ pub(crate) async fn copy(
     format
         .require_on(&mut **tx, context.target_profile_name)
         .await?;
-    let rows = sqlx::query!("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1", context.source_schema_id)
-        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query_as::<_, (i64, i64, String, String, i64)>(
+        "SELECT a.template_id, a.applied_template_version_id, a.template_name, a.input_table_name, a.root_table_definition_id
+         FROM active_templates a JOIN doc_templates t ON t.id = a.template_id
+         WHERE a.schema_id = $1 AND t.schema_id = doc_library_schema_id()",
+    ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
     let shared = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM table_definitions WHERE is_global AND NOT deleted
            AND id IN (SELECT root_table_definition_id FROM active_templates WHERE schema_id = $1)",
     ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for row in rows {
-        let root: i64 = row.root_table_definition_id;
+    for (template, version, name, input, root) in rows {
         // The copied year goes on with the same shared table.
         let is_shared = shared.contains(&root);
         let Some(target_root) = context.table_id_map.get(&root).or_else(|| is_shared.then_some(&root)) else {
             continue;
         };
-        let version: i64 = row.applied_template_version_id;
         let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
         for list in attachment.iter().filter(|_| !is_shared).flat_map(|tables| &tables.lists) {
             let table = super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
@@ -222,10 +223,10 @@ pub(crate) async fn copy(
         super::repo::ensure_enabled_template(
             tx,
             context.target_schema_id,
-            row.template_id,
+            template,
             version,
-            &row.template_name,
-            &row.input_table_name,
+            &name,
+            &input,
             *target_root,
             attachment.as_ref(),
         )
@@ -236,12 +237,12 @@ pub(crate) async fn copy(
              JOIN doc_issue_rules r ON r.enabled_id = a.id
              JOIN table_definition_columns c ON c.id = r.posting_column_id
              WHERE a.schema_id = $1 AND a.template_id = $2",
-        ).bind(context.source_schema_id).bind(row.template_id)
+        ).bind(context.source_schema_id).bind(template)
             .fetch_optional(&mut **tx).await.map_err(crate::error::database)?;
         if writer.is_some_and(|id| context.table_id_map.contains_key(&id))
-            && let Some(rule) = super::issue::read(tx, context.source_schema_id, row.template_id).await?
+            && let Some(rule) = super::issue::read(tx, context.source_schema_id, template).await?
         {
-            super::issue::set(tx, context.target_schema_id, row.template_id, Some(&rule)).await?;
+            super::issue::set(tx, context.target_schema_id, template, Some(&rule)).await?;
         }
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;

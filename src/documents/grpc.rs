@@ -69,6 +69,29 @@ impl DocumentDataService for DocumentDataServiceImpl {
         }))
     }
 
+    async fn save_profile_document_template(
+        &self,
+        request: Request<SaveProfileDocumentTemplateRequest>,
+    ) -> Result<Response<RegisterDocumentTemplateResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, &request.get_ref().profile_name)?;
+        let saved = templates::save_profile(&self.db_pool, &access, request.into_inner()).await?;
+        let owner = saved.owner;
+        let mut template = template_version_to_proto(saved)?;
+        access.flags(&mut template, owner);
+        Ok(Response::new(RegisterDocumentTemplateResponse { template_version: Some(template) }))
+    }
+
+    async fn delete_profile_document_template(
+        &self,
+        request: Request<DeleteProfileDocumentTemplateRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, &request.get_ref().profile_name)?;
+        templates::delete_profile(&self.db_pool, &access, request.into_inner()).await?;
+        Ok(Response::new(Empty {}))
+    }
+
     async fn delete_document_template(
         &self,
         request: Request<DeleteDocumentTemplateRequest>,
@@ -111,6 +134,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<ListEnabledDocumentTemplatesRequest>,
     ) -> Result<Response<ListDocumentTemplatesResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, &request.get_ref().profile_name)?;
         let request = request.into_inner();
         let versions =
             templates::list_enabled_document_templates(&self.db_pool, &request.profile_name)
@@ -161,7 +185,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 }
             }
             if !readable {
-                if attachment.is_some() {
+                if attachment.is_some() && version.profile_id.is_none() {
                     // Keep the record button so opening it can explain the denial.
                     visible.push(DocumentTemplateVersion {
                         id: version.id, template_name: version.template_name,
@@ -171,7 +195,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 }
                 continue;
             }
+            let owner = version.owner;
             let mut version = template_version_to_proto(version)?;
+            access.flags(&mut version, owner);
             version.lost_fields = version.field_paths.iter()
                 .filter(|path| match bindings.iter().find(|binding| binding.field_path == **path) {
                     Some(binding) => binding.broken,
@@ -621,6 +647,9 @@ pub(crate) fn template_version_to_proto(
         id: version.id,
         template_id: version.template_id,
         can_delete: version.can_delete,
+        profile_local: version.profile_id.is_some(),
+        can_edit: false,
+        owned_by_me: false,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

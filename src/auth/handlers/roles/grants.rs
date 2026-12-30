@@ -307,6 +307,15 @@ pub async fn list_grantable_objects(
     }
 
     for (profile, tables) in profiles {
+        if target_kind == RoleKind::Data {
+            objects.push(GrantableObject {
+                object: rbac::templates_object(&profile),
+                profile: profile.clone(),
+                table: String::new(),
+                kind: "templates".into(),
+                allowed_actions: rbac::TEMPLATE_ACTIONS.iter().map(|action| (*action).into()).collect(),
+            });
+        }
         objects.push(GrantableObject {
             object: rbac::profile_object(&profile),
             profile: profile.clone(),

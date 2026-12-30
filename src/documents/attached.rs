@@ -60,7 +60,7 @@ async fn installed(db: &mut PgConnection) -> Result<bool, Status> {
         .map_err(database)
 }
 
-/// The templates of every profile whose main table is this one.
+/// Only library templates are offered to the invoice delivery workflow.
 pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<Attached>, Status> {
     if !installed(db).await? {
         return Ok(Vec::new());
@@ -68,6 +68,7 @@ pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<
     let rows = sqlx::query_as::<_, (i64, String, String, i64)>(
         "SELECT a.schema_id, s.name, a.template_name, a.applied_template_version_id
          FROM active_templates a JOIN schemas s ON s.id = a.schema_id
+         JOIN doc_templates t ON t.id = a.template_id AND t.schema_id = doc_library_schema_id()
          WHERE a.root_table_definition_id = $1 AND a.existing_tables IS NOT NULL
          ORDER BY lower(s.name), lower(a.template_name)",
     )
@@ -135,7 +136,8 @@ const ISSUED: &str = "SELECT DISTINCT ON (cycle.document_run_id)
      JOIN doc_versions version ON version.id = snapshot.template_version_id
      JOIN doc_templates template ON template.id = version.template_id
      JOIN schemas profile ON profile.id = cycle.schema_id
-     WHERE cycle.finalized_at IS NOT NULL AND cycle.discarded_at IS NULL";
+     WHERE cycle.finalized_at IS NOT NULL AND cycle.discarded_at IS NULL
+       AND template.schema_id = doc_library_schema_id()";
 const LAST_EDITION: &str = "ORDER BY cycle.document_run_id, cycle.document_version DESC";
 
 pub(crate) async fn issued_runs(
