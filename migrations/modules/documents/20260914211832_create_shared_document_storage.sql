@@ -38,23 +38,20 @@ DECLARE
     expected_schema_id BIGINT := NEW.schema_id;
     stored_template_name TEXT;
     template_schema_id BIGINT;
-    stored_input_table_name TEXT;
     applied_version_template_id BIGINT;
     root_schema_id BIGINT;
     root_is_shared BOOLEAN;
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.existing_tables IS NOT NULL OR (
-            OLD.root_table_definition_id = ANY(OLD.generated_table_ids)
-            AND current_setting('kompress.removing_template', TRUE) = OLD.template_id::TEXT
-        ) THEN
+        IF OLD.existing_tables IS NOT NULL
+           OR current_setting('kompress.removing_template', TRUE) = OLD.template_id::TEXT THEN
             RETURN OLD;
         END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
     END IF;
-    SELECT template_name, input_table_name, schema_id
-    INTO stored_template_name, stored_input_table_name, template_schema_id
+    SELECT template_name, schema_id
+    INTO stored_template_name, template_schema_id
     FROM doc_templates
     WHERE id = NEW.template_id;
     SELECT template_id INTO applied_version_template_id
@@ -65,7 +62,6 @@ BEGIN
     WHERE id = NEW.root_table_definition_id;
     IF template_schema_id NOT IN (doc_library_schema_id(), expected_schema_id)
        OR stored_template_name IS DISTINCT FROM NEW.template_name
-       OR stored_input_table_name IS DISTINCT FROM NEW.input_table_name
        OR applied_version_template_id IS DISTINCT FROM NEW.template_id
        OR (root_schema_id IS DISTINCT FROM expected_schema_id
            AND NOT (root_is_shared AND NEW.existing_tables IS NOT NULL))
@@ -220,6 +216,10 @@ CREATE TABLE doc_draft_cycles (
     -- The finalized cycle owns the exact PDF or UTF-8 bytes presented on later reads.
     issued_output BYTEA,
     output_sha256 TEXT,
+    printable_pdf BYTEA,
+    printable_sha256 TEXT,
+    printable_pages INTEGER,
+    pdf_renderer_version TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),

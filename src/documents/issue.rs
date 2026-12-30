@@ -238,8 +238,7 @@ pub(super) async fn action(
     if issuing && current == rule.final_state
         && row_locks::list_row_locks(tx, draft.schema_id, p.root_id, root.record_id)
             .await?.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed
-                && [super::DocumentFormat::PlainText, super::DocumentFormat::Typst]
-                    .iter().any(|format| format.module_id() == lock.owner_module))
+                && lock.owner_module == super::ID)
     {
         return Err(closed());
     }
@@ -296,7 +295,7 @@ impl Closure {
         if state(tx, &p, self.record).await? != self.rule.final_state {
             return Err(invalid());
         }
-        let owner = context.format.module_id();
+        let owner = super::ID;
         let reference = format!("{}:{run}", p.enabled_id);
         row_locks::acquire_row_lock(tx, &writer, writer.schema_id, p.writer_id, id, RowLockSpec {
             owner_module: owner.into(),

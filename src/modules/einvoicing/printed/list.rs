@@ -5,7 +5,7 @@ use tonic::{Code, Status};
 
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
-use crate::documents::DocumentFormat;
+use crate::documents;
 use crate::modules::einvoicing::{prepared, service, storage};
 use crate::modules::xml;
 
@@ -15,7 +15,7 @@ const PAGE: usize = 25;
 /// A generic document, even one issued from the same row and template,
 /// is never an invoice or evidence of delivery.
 pub(in crate::modules::einvoicing) fn closed_sql(schema: &str, table: &str, row: &str) -> String {
-    let owner = DocumentFormat::PlainText.module_id();
+    let owner = documents::ID;
     format!(
         "EXISTS (SELECT 1 FROM table_row_locks closing
                  WHERE closing.schema_id = {schema} AND closing.table_definition_id = {table} AND closing.row_id = {row}
@@ -79,7 +79,7 @@ pub(in crate::modules::einvoicing) async fn page(
            AND (snapshot.source_records->0->>'table_def_id')::bigint = closing.table_definition_id
            AND (snapshot.source_records->0->>'record_id')::bigint = closing.row_id
          ORDER BY closing.row_id DESC, cycle.document_version LIMIT $5",
-    ).bind(schema).bind(table).bind(DocumentFormat::PlainText.module_id())
+    ).bind(schema).bind(table).bind(documents::ID)
         .bind(request.before_id).bind(PAGE as i64 + 1)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if originals.len() > PAGE {

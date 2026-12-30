@@ -10,19 +10,12 @@ pub enum DocumentFormat {
 }
 
 impl DocumentFormat {
-    pub const fn module_id(self) -> &'static str {
-        match self {
-            Self::Typst => "documents_typst",
-            Self::PlainText => "documents_text",
-        }
-    }
-
     pub fn fields(self, source: &str) -> Result<Vec<String>, Status> {
         match self {
             Self::Typst => common::typst_contract::parse(source)
                 .map(|contract| contract.field_paths)
                 .map_err(|error| Status::invalid_argument(error.to_string())),
-            Self::PlainText => crate::modules::documents_text::template::fields(source),
+            Self::PlainText => crate::modules::documents::template::fields(source),
         }
     }
 
@@ -33,7 +26,7 @@ impl DocumentFormat {
                 "server-bcc6fd609577",
             )),
             Self::PlainText
-                if renderer_version != crate::modules::documents_text::template::VERSION =>
+                if renderer_version != crate::modules::documents::template::VERSION =>
             {
                 Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -43,19 +36,10 @@ impl DocumentFormat {
             _ => Ok(()),
         }
     }
+}
 
-    pub(crate) async fn require_on(
-        self,
-        connection: &mut PgConnection,
-        profile_name: &str,
-    ) -> Result<(), Status> {
-        crate::capabilities::runtime::selection::require_enabled_on(
-            connection,
-            profile_name,
-            self.module_id(),
-        )
-        .await
-    }
+pub(crate) async fn require_on(connection: &mut PgConnection, profile_name: &str) -> Result<(), Status> {
+    crate::capabilities::runtime::selection::require_enabled_on(connection, profile_name, super::ID).await
 }
 
 impl TryFrom<i32> for DocumentFormat {

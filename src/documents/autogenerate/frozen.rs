@@ -1,14 +1,18 @@
-//! Compile the binding metadata for a text template without reading any
+//! Compile the binding metadata for a document template without reading any
 //! business rows. The caller supplies one immutable source for all values.
 
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use common::proto::kompress::document_data::DocumentPdf;
+use common::text_pdf::TextPdfLayout;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
-use super::{MoneyOutput, authorize_plan, load_plan, repo, set_path, templates};
+use crate::documents::{DocumentFormat, rendering};
+pub(crate) use crate::documents::rendering::Purpose;
+use super::{authorize_plan, load_plan, repo, set_path, templates};
 
 #[derive(Serialize)]
 pub(crate) struct Binding {
@@ -29,11 +33,12 @@ pub(crate) struct Scope {
 pub(crate) struct Template {
     pub scopes: BTreeMap<String, Scope>,
     source: String,
-    pub layout: Option<common::text_pdf::TextPdfLayout>,
+    format: DocumentFormat,
+    layout: Option<TextPdfLayout>,
 }
 
 pub(crate) trait Rows {
-    fn value(&self, table: i64, row: i64, binding: &Binding) -> Result<&str, tonic::Status>;
+    fn value(&self, table: i64, row: i64, binding: &Binding) -> Result<Value, tonic::Status>;
     fn children(
         &self, parent: i64, row: i64, table: i64, link: &str,
     ) -> Result<&[i64], tonic::Status>;
@@ -45,7 +50,7 @@ impl Template {
         let mut data = json!({});
         for field in &scope.fields {
             let value = rows.value(scope.table, record, field)?;
-            set_path(&mut data, &field.relative, Value::String(value.to_owned()))?;
+            set_path(&mut data, &field.relative, value)?;
         }
         for (child_path, child) in &self.scopes {
             let Some(link) = &child.link else { continue };
@@ -59,9 +64,37 @@ impl Template {
         Ok(data)
     }
 
-    pub(crate) fn render(&self, rows: &impl Rows, record: i64) -> Result<String> {
+    pub(crate) fn prepare(self, rows: &impl Rows, record: i64) -> Result<Printable> {
         let data = self.data(rows, "", record)?;
-        Ok(crate::modules::documents_text::template::render(&self.source, &data)?)
+        Ok(match self.format {
+            DocumentFormat::PlainText => Printable::Text(self.source, data, self.layout.unwrap_or_default()),
+            DocumentFormat::Typst => Printable::Typst(self.source, data),
+        })
+    }
+}
+
+/// A complete renderer input. There is no database connection or live row
+/// lookup left by the time the worker starts.
+#[derive(PartialEq)]
+pub(crate) enum Printable {
+    Text(String, Value, TextPdfLayout),
+    Typst(String, Value),
+}
+
+impl Printable {
+    pub(crate) async fn pdf(&self, date: &str, purpose: Purpose) -> Result<DocumentPdf, tonic::Status> {
+        match self {
+            Self::Text(source, data, layout) => {
+                let text = crate::modules::documents::template::render(source, data)?;
+                if text.is_empty() {
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-outgoing-empty-template"));
+                }
+                rendering::frozen(rendering::Input::Text(&text, layout), date, purpose).await
+            }
+            Self::Typst(source, data) => {
+                rendering::frozen(rendering::Input::Typst(source, &data.to_string()), date, purpose).await
+            }
+        }
     }
 }
 
@@ -71,7 +104,7 @@ pub(crate) async fn template(
     template: &crate::documents::attached::Attached,
     root: i64,
 ) -> Result<Template> {
-    let plan = load_plan(tx, template.schema, template.version, root, MoneyOutput::Text).await?;
+    let plan = load_plan(tx, template.schema, template.version, root).await?;
     authorize_plan(tx, role, &plan).await?;
     let missing = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-printed-template");
     let version = templates::get_on(tx, template.version).await?.ok_or_else(missing)?;
@@ -100,5 +133,5 @@ pub(crate) async fn template(
             source,
         });
     }
-    Ok(Template { scopes, source: version.source_code, layout: version.pdf_layout })
+    Ok(Template { scopes, source: version.source_code, format: version.format, layout: version.pdf_layout })
 }

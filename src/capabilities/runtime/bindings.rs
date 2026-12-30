@@ -11,8 +11,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::company_directory::CompanyDirectoryCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents::DocumentsCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
@@ -118,8 +117,7 @@ impl ValueBindings {
 pub(crate) enum ModuleValueBinding {
     Accounting(<AccountingCapability as Capability>::ValueBinding),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ValueBinding),
-    DocumentsTypst(<TypstCapability as Capability>::ValueBinding),
-    DocumentsText(<TextCapability as Capability>::ValueBinding),
+    Documents(<DocumentsCapability as Capability>::ValueBinding),
     FinancialReports(<ReportsCapability as Capability>::ValueBinding),
     PostingTemplates(<PostingTemplatesCapability as Capability>::ValueBinding),
     CarryManual(<CarryManualCapability as Capability>::ValueBinding),
@@ -141,8 +139,7 @@ impl ModuleValueBinding {
         match self {
             Self::Accounting(module) => ValueBinding::add_input_names(module, names),
             Self::ExchangeRates(module) => ValueBinding::add_input_names(module, names),
-            Self::DocumentsTypst(module) => ValueBinding::add_input_names(module, names),
-            Self::DocumentsText(module) => ValueBinding::add_input_names(module, names),
+            Self::Documents(module) => ValueBinding::add_input_names(module, names),
             Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
             Self::PostingTemplates(module) => ValueBinding::add_input_names(module, names),
             Self::CarryManual(module) => ValueBinding::add_input_names(module, names),
@@ -164,8 +161,7 @@ impl ModuleValueBinding {
         match self {
             Self::Accounting(module) => ValueBinding::import_binding(module),
             Self::ExchangeRates(module) => ValueBinding::import_binding(module),
-            Self::DocumentsTypst(module) => ValueBinding::import_binding(module),
-            Self::DocumentsText(module) => ValueBinding::import_binding(module),
+            Self::Documents(module) => ValueBinding::import_binding(module),
             Self::FinancialReports(module) => ValueBinding::import_binding(module),
             Self::PostingTemplates(module) => ValueBinding::import_binding(module),
             Self::CarryManual(module) => ValueBinding::import_binding(module),
@@ -187,8 +183,7 @@ impl ModuleValueBinding {
         match self {
             Self::Accounting(module) => ValueBinding::expose_name(module, name),
             Self::ExchangeRates(module) => ValueBinding::expose_name(module, name),
-            Self::DocumentsTypst(module) => ValueBinding::expose_name(module, name),
-            Self::DocumentsText(module) => ValueBinding::expose_name(module, name),
+            Self::Documents(module) => ValueBinding::expose_name(module, name),
             Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
             Self::PostingTemplates(module) => ValueBinding::expose_name(module, name),
             Self::CarryManual(module) => ValueBinding::expose_name(module, name),
@@ -220,10 +215,7 @@ impl ModuleValueBinding {
             Self::ExchangeRates(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
-            Self::DocumentsTypst(module) => {
-                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::FinancialReports(module) => {
@@ -284,10 +276,7 @@ impl ModuleValueBinding {
             Self::ExchangeRates(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
-            Self::DocumentsTypst(module) => {
-                ValueBinding::expose_search_output(module, pool, profile_name, data).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::FinancialReports(module) => {
@@ -366,18 +355,7 @@ impl ModuleValueBinding {
                 )
                 .await
             }
-            Self::DocumentsTypst(module) => {
-                ValueBinding::decorate_read_response(
-                    module,
-                    pool,
-                    profile_name,
-                    table_definition_id,
-                    record_id,
-                    response,
-                )
-                .await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

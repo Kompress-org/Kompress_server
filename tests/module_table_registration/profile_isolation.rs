@@ -1537,7 +1537,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
         )
         .await
         .unwrap();
-        set_modules(&db, admin, profile, &["documents_text"])
+        set_modules(&db, admin, profile, &["documents"])
             .await
             .unwrap();
         attach_exposed(&db, profile, &exposure).await;

@@ -30,7 +30,7 @@ class CapabilityBoundaries(unittest.TestCase):
         self.assertIn("entries: Vec<super::Module>", registry)
         self.assertNotIn("first:", registry)
         self.assertNotIn("second:", registry)
-        for variant in ["Accounting", "ExchangeRates", "DocumentsTypst", "DocumentsText"]:
+        for variant in ["Accounting", "ExchangeRates", "Documents"]:
             self.assertIn("Self::" + variant + "(module)", dispatch)
         # Every trait hook needs an explicit forwarding method; no wildcard dispatch.
         contracts = [

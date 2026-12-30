@@ -34,7 +34,7 @@ async fn document_draft(f: &Fixture) -> crate::documents::FinalizeDocumentInput 
         ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition,
     };
 
-    f.enable(&["documents_text"]).await;
+    f.enable(&["documents"]).await;
     let first = register_layout(f, "{{number}}").await;
     apply_invoice_template_table(
         &f.pool,
@@ -75,7 +75,7 @@ async fn issuing_a_new_document_version_updates_the_lookup_of_its_issue_time(poo
 
     let f = Fixture::new(pool).await;
     let mut input = document_draft(&f).await;
-    let first = finalize_document(&f.pool, input.clone(), Uuid::nil(), None, None).await.unwrap();
+    let first = finalize_document(&f.pool, input.clone(), Uuid::nil(), None).await.unwrap();
     f.define("report", vec![column("document", "link(doc_runs)"), column("issued", "text")]).await;
     f.formula("report", "issued", r#"(steel_get_column "document" "finalized_at")"#).await;
     let report = f.insert("report", vec![("document", link(input.document_run_id))]).await;
@@ -86,7 +86,7 @@ async fn issuing_a_new_document_version_updates_the_lookup_of_its_issue_time(poo
     let draft = refresh_document_draft(&f.pool, input.clone(), Some(next.id), Some(Uuid::nil()))
         .await.unwrap();
     input.expected_version_number = draft.version_number;
-    let second = finalize_document(&f.pool, input, Uuid::nil(), None, None).await.unwrap();
+    let second = finalize_document(&f.pool, input, Uuid::nil(), None).await.unwrap();
     assert_ne!(first, second);
     assert_eq!(f.read("report", report, "issued").await.parse::<jiff::Timestamp>().unwrap(), second);
 }
@@ -100,7 +100,7 @@ async fn concurrent_finalization_of_the_same_revision_reports_an_already_issued_
     let mut lock = f.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM doc_runs WHERE id = $1 FOR UPDATE")
         .bind(input.document_run_id).execute(&mut *lock).await.unwrap();
-    let issue = || finalize_document(&f.pool, input.clone(), Uuid::nil(), None, None);
+    let issue = || finalize_document(&f.pool, input.clone(), Uuid::nil(), None);
     let release = async {
         concurrent::blocked_by(&mut lock).await;
         lock.commit().await.unwrap();
@@ -131,7 +131,7 @@ async fn finalizing_changed_sources_commits_a_replacement_draft_for_review(pool:
     .execute(&mut *tx).await.unwrap();
     write_transaction::commit(tx, None).await.unwrap();
 
-    let error = finalize_document(&f.pool, input, Uuid::nil(), None, None).await.unwrap_err();
+    let error = finalize_document(&f.pool, input, Uuid::nil(), None).await.unwrap_err();
     let error = crate::documents::status(error);
     assert_eq!(error.code(), Code::Aborted);
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-review-again");

@@ -15,8 +15,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::company_directory::CompanyDirectoryCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents::DocumentsCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::eshop::EshopCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
@@ -35,8 +34,7 @@ use crate::modules::xml::XmlCapability;
 pub(crate) enum Module {
     Accounting(AccountingCapability),
     ExchangeRates(ExchangeRatesCapability),
-    DocumentsTypst(TypstCapability),
-    DocumentsText(TextCapability),
+    Documents(DocumentsCapability),
     FinancialReports(ReportsCapability),
     PostingTemplates(PostingTemplatesCapability),
     CarryManual(CarryManualCapability),
@@ -69,10 +67,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
             Self::FinancialReports(module) => {
@@ -130,8 +125,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::guards_closed_periods(module),
             Self::ExchangeRates(module) => Capability::guards_closed_periods(module),
-            Self::DocumentsTypst(module) => Capability::guards_closed_periods(module),
-            Self::DocumentsText(module) => Capability::guards_closed_periods(module),
+            Self::Documents(module) => Capability::guards_closed_periods(module),
             Self::FinancialReports(module) => Capability::guards_closed_periods(module),
             Self::PostingTemplates(module) => Capability::guards_closed_periods(module),
             Self::CarryManual(module) => Capability::guards_closed_periods(module),
@@ -162,8 +156,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::ExchangeRates(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
-            Self::DocumentsTypst(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
-            Self::DocumentsText(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
+            Self::Documents(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::FinancialReports(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::PostingTemplates(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
             Self::CarryManual(module) => module.ensure_dates_mutable(tx, schema_id, dates).await,
@@ -189,8 +182,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::supports_inventory_accounting(module),
             Self::ExchangeRates(module) => Capability::supports_inventory_accounting(module),
-            Self::DocumentsTypst(module) => Capability::supports_inventory_accounting(module),
-            Self::DocumentsText(module) => Capability::supports_inventory_accounting(module),
+            Self::Documents(module) => Capability::supports_inventory_accounting(module),
             Self::FinancialReports(module) => Capability::supports_inventory_accounting(module),
             Self::PostingTemplates(module) => Capability::supports_inventory_accounting(module),
             Self::CarryManual(module) => Capability::supports_inventory_accounting(module),
@@ -224,10 +216,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
-            Self::DocumentsTypst(module) => {
-                Capability::authorize_inventory_accounting_read(module, role, profile)
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::FinancialReports(module) => {
@@ -293,10 +282,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::inventory_accounting_currency(module, tx, schema_id).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
             Self::FinancialReports(module) => {
@@ -362,10 +348,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::inventory_accounting_revisions(module, tx, schema_id).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
             Self::FinancialReports(module) => {
@@ -425,8 +408,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.exclusive_roles(),
             Self::ExchangeRates(module) => module.exclusive_roles(),
-            Self::DocumentsTypst(module) => module.exclusive_roles(),
-            Self::DocumentsText(module) => module.exclusive_roles(),
+            Self::Documents(module) => module.exclusive_roles(),
             Self::FinancialReports(module) => module.exclusive_roles(),
             Self::PostingTemplates(module) => module.exclusive_roles(),
             Self::CarryManual(module) => module.exclusive_roles(),
@@ -450,8 +432,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.table_group(),
             Self::ExchangeRates(module) => module.table_group(),
-            Self::DocumentsTypst(module) => module.table_group(),
-            Self::DocumentsText(module) => module.table_group(),
+            Self::Documents(module) => module.table_group(),
             Self::FinancialReports(module) => module.table_group(),
             Self::PostingTemplates(module) => module.table_group(),
             Self::CarryManual(module) => module.table_group(),
@@ -475,8 +456,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.exposed_data(),
             Self::ExchangeRates(module) => module.exposed_data(),
-            Self::DocumentsTypst(module) => module.exposed_data(),
-            Self::DocumentsText(module) => module.exposed_data(),
+            Self::Documents(module) => module.exposed_data(),
             Self::FinancialReports(module) => module.exposed_data(),
             Self::PostingTemplates(module) => module.exposed_data(),
             Self::CarryManual(module) => module.exposed_data(),
@@ -500,8 +480,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.required_modules(),
             Self::ExchangeRates(module) => module.required_modules(),
-            Self::DocumentsTypst(module) => module.required_modules(),
-            Self::DocumentsText(module) => module.required_modules(),
+            Self::Documents(module) => module.required_modules(),
             Self::FinancialReports(module) => module.required_modules(),
             Self::PostingTemplates(module) => module.required_modules(),
             Self::CarryManual(module) => module.required_modules(),
@@ -525,8 +504,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.requested_data(),
             Self::ExchangeRates(module) => module.requested_data(),
-            Self::DocumentsTypst(module) => module.requested_data(),
-            Self::DocumentsText(module) => module.requested_data(),
+            Self::Documents(module) => module.requested_data(),
             Self::FinancialReports(module) => module.requested_data(),
             Self::PostingTemplates(module) => module.requested_data(),
             Self::CarryManual(module) => module.requested_data(),
@@ -550,8 +528,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::tables(module),
             Self::ExchangeRates(module) => Capability::tables(module),
-            Self::DocumentsTypst(module) => Capability::tables(module),
-            Self::DocumentsText(module) => Capability::tables(module),
+            Self::Documents(module) => Capability::tables(module),
             Self::FinancialReports(module) => Capability::tables(module),
             Self::PostingTemplates(module) => Capability::tables(module),
             Self::CarryManual(module) => Capability::tables(module),
@@ -577,8 +554,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::global_tables(module),
             Self::ExchangeRates(module) => Capability::global_tables(module),
-            Self::DocumentsTypst(module) => Capability::global_tables(module),
-            Self::DocumentsText(module) => Capability::global_tables(module),
+            Self::Documents(module) => Capability::global_tables(module),
             Self::FinancialReports(module) => Capability::global_tables(module),
             Self::PostingTemplates(module) => Capability::global_tables(module),
             Self::CarryManual(module) => Capability::global_tables(module),
@@ -645,34 +621,10 @@ impl Module {
         Ok(())
     }
 
-    pub(crate) fn document_format(&self) -> Option<crate::documents::DocumentFormat> {
-        match self {
-            Self::DocumentsTypst(_) => Some(crate::documents::DocumentFormat::Typst),
-            Self::DocumentsText(_) => Some(crate::documents::DocumentFormat::PlainText),
-            Self::FinancialReports(_) => None,
-            Self::PostingTemplates(_) => None,
-            Self::CarryManual(_) => None,
-            Self::CarryAccounts(_) => None,
-            Self::LegalArchive(_) => None,
-            Self::ConnectTables(_) => None,
-            Self::Xml(_) => None,
-            Self::Einvoicing(_) => None,
-            Self::Eshop(_) => None,
-            Self::BankReconciliation(_) => None,
-            Self::SingleEntryAccounting(_) => None,
-            Self::Sales(_) => None,
-            Self::Companies(_) => None,
-            Self::CompanyDirectory(_) => None,
-            Self::InventoryValuation(_) => None,
-            Self::Pricing(_) => None,
-            Self::Accounting(_) | Self::ExchangeRates(_) => None,
-        }
-    }
-
     pub(crate) fn migration_id(&self) -> &'static str {
         match self {
-            Self::DocumentsTypst(_) | Self::DocumentsText(_) => "documents",
-            Self::Accounting(_)
+            Self::Documents(_)
+            | Self::Accounting(_)
             | Self::ExchangeRates(_)
             | Self::FinancialReports(_)
             | Self::Eshop(_)
@@ -697,8 +649,7 @@ impl Module {
         match self {
             Self::Accounting(_) => None,
             Self::ExchangeRates(module) => Some(ModuleConversion::ExchangeRates(*module)),
-            Self::DocumentsTypst(_) => None,
-            Self::DocumentsText(_) => None,
+            Self::Documents(_) => None,
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
             Self::CarryManual(_) => None,
@@ -722,8 +673,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::id(module),
             Self::ExchangeRates(module) => Capability::id(module),
-            Self::DocumentsTypst(module) => Capability::id(module),
-            Self::DocumentsText(module) => Capability::id(module),
+            Self::Documents(module) => Capability::id(module),
             Self::FinancialReports(module) => Capability::id(module),
             Self::PostingTemplates(module) => Capability::id(module),
             Self::CarryManual(module) => Capability::id(module),
@@ -747,8 +697,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::migrations(module),
             Self::ExchangeRates(module) => Capability::migrations(module),
-            Self::DocumentsTypst(module) => Capability::migrations(module),
-            Self::DocumentsText(module) => Capability::migrations(module),
+            Self::Documents(module) => Capability::migrations(module),
             Self::FinancialReports(module) => Capability::migrations(module),
             Self::PostingTemplates(module) => Capability::migrations(module),
             Self::CarryManual(module) => Capability::migrations(module),
@@ -772,8 +721,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::profile_migrations(module),
             Self::ExchangeRates(module) => Capability::profile_migrations(module),
-            Self::DocumentsTypst(module) => Capability::profile_migrations(module),
-            Self::DocumentsText(module) => Capability::profile_migrations(module),
+            Self::Documents(module) => Capability::profile_migrations(module),
             Self::FinancialReports(module) => Capability::profile_migrations(module),
             Self::PostingTemplates(module) => Capability::profile_migrations(module),
             Self::CarryManual(module) => Capability::profile_migrations(module),
@@ -815,8 +763,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::activate(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::activate(module, tx, context).await,
-            Self::DocumentsTypst(module) => Capability::activate(module, tx, context).await,
-            Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
+            Self::Documents(module) => Capability::activate(module, tx, context).await,
             Self::FinancialReports(module) => Capability::activate(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::activate(module, tx, context).await,
             Self::CarryManual(module) => Capability::activate(module, tx, context).await,
@@ -845,8 +792,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::enabled(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::enabled(module, tx, context).await,
-            Self::DocumentsTypst(module) => Capability::enabled(module, tx, context).await,
-            Self::DocumentsText(module) => Capability::enabled(module, tx, context).await,
+            Self::Documents(module) => Capability::enabled(module, tx, context).await,
             Self::FinancialReports(module) => Capability::enabled(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::enabled(module, tx, context).await,
             Self::CarryManual(module) => Capability::enabled(module, tx, context).await,
@@ -878,10 +824,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
             Self::FinancialReports(module) => {
@@ -929,11 +872,8 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::ExchangeRates)
             }
-            Self::DocumentsTypst(module) => {
-                Capability::profile_blueprint(module).map(ModuleBlueprint::DocumentsTypst)
-            }
-            Self::DocumentsText(module) => {
-                Capability::profile_blueprint(module).map(ModuleBlueprint::DocumentsText)
+            Self::Documents(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::Documents)
             }
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
@@ -966,8 +906,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_roles(module),
             Self::ExchangeRates(module) => Capability::column_roles(module),
-            Self::DocumentsTypst(module) => Capability::column_roles(module),
-            Self::DocumentsText(module) => Capability::column_roles(module),
+            Self::Documents(module) => Capability::column_roles(module),
             Self::FinancialReports(module) => Capability::column_roles(module),
             Self::PostingTemplates(module) => Capability::column_roles(module),
             Self::CarryManual(module) => Capability::column_roles(module),
@@ -995,10 +934,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
-            Self::DocumentsTypst(module) => {
-                Capability::allows_system_column_alias(module, canonical_alias)
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::FinancialReports(module) => {
@@ -1057,10 +993,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::resolve_column_role(module, tx, table_definition_id, role).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
             Self::FinancialReports(module) => {
@@ -1118,8 +1051,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::operations(module),
             Self::ExchangeRates(module) => Capability::operations(module),
-            Self::DocumentsTypst(module) => Capability::operations(module),
-            Self::DocumentsText(module) => Capability::operations(module),
+            Self::Documents(module) => Capability::operations(module),
             Self::FinancialReports(module) => Capability::operations(module),
             Self::PostingTemplates(module) => Capability::operations(module),
             Self::CarryManual(module) => Capability::operations(module),
@@ -1143,8 +1075,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_types(module),
             Self::ExchangeRates(module) => Capability::column_types(module),
-            Self::DocumentsTypst(module) => Capability::column_types(module),
-            Self::DocumentsText(module) => Capability::column_types(module),
+            Self::Documents(module) => Capability::column_types(module),
             Self::FinancialReports(module) => Capability::column_types(module),
             Self::PostingTemplates(module) => Capability::column_types(module),
             Self::CarryManual(module) => Capability::column_types(module),
@@ -1168,8 +1099,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::storage_type(module, field_type),
             Self::ExchangeRates(module) => Capability::storage_type(module, field_type),
-            Self::DocumentsTypst(module) => Capability::storage_type(module, field_type),
-            Self::DocumentsText(module) => Capability::storage_type(module, field_type),
+            Self::Documents(module) => Capability::storage_type(module, field_type),
             Self::FinancialReports(module) => Capability::storage_type(module, field_type),
             Self::PostingTemplates(module) => Capability::storage_type(module, field_type),
             Self::CarryManual(module) => Capability::storage_type(module, field_type),
@@ -1193,8 +1123,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validation_type(module, field_type),
             Self::ExchangeRates(module) => Capability::validation_type(module, field_type),
-            Self::DocumentsTypst(module) => Capability::validation_type(module, field_type),
-            Self::DocumentsText(module) => Capability::validation_type(module, field_type),
+            Self::Documents(module) => Capability::validation_type(module, field_type),
             Self::FinancialReports(module) => Capability::validation_type(module, field_type),
             Self::PostingTemplates(module) => Capability::validation_type(module, field_type),
             Self::CarryManual(module) => Capability::validation_type(module, field_type),
@@ -1218,8 +1147,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::intrinsic_options(module, field_type),
             Self::ExchangeRates(module) => Capability::intrinsic_options(module, field_type),
-            Self::DocumentsTypst(module) => Capability::intrinsic_options(module, field_type),
-            Self::DocumentsText(module) => Capability::intrinsic_options(module, field_type),
+            Self::Documents(module) => Capability::intrinsic_options(module, field_type),
             Self::FinancialReports(module) => Capability::intrinsic_options(module, field_type),
             Self::PostingTemplates(module) => Capability::intrinsic_options(module, field_type),
             Self::CarryManual(module) => Capability::intrinsic_options(module, field_type),
@@ -1245,8 +1173,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_declarations(module, columns),
             Self::ExchangeRates(module) => Capability::validate_declarations(module, columns),
-            Self::DocumentsTypst(module) => Capability::validate_declarations(module, columns),
-            Self::DocumentsText(module) => Capability::validate_declarations(module, columns),
+            Self::Documents(module) => Capability::validate_declarations(module, columns),
             Self::FinancialReports(module) => Capability::validate_declarations(module, columns),
             Self::PostingTemplates(module) => Capability::validate_declarations(module, columns),
             Self::CarryManual(module) => Capability::validate_declarations(module, columns),
@@ -1276,8 +1203,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::expand_column(module, column, context),
             Self::ExchangeRates(module) => Capability::expand_column(module, column, context),
-            Self::DocumentsTypst(module) => Capability::expand_column(module, column, context),
-            Self::DocumentsText(module) => Capability::expand_column(module, column, context),
+            Self::Documents(module) => Capability::expand_column(module, column, context),
             Self::FinancialReports(module) => Capability::expand_column(module, column, context),
             Self::PostingTemplates(module) => Capability::expand_column(module, column, context),
             Self::CarryManual(module) => Capability::expand_column(module, column, context),
@@ -1303,8 +1229,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::indexes(module, context),
             Self::ExchangeRates(module) => Capability::indexes(module, context),
-            Self::DocumentsTypst(module) => Capability::indexes(module, context),
-            Self::DocumentsText(module) => Capability::indexes(module, context),
+            Self::Documents(module) => Capability::indexes(module, context),
             Self::FinancialReports(module) => Capability::indexes(module, context),
             Self::PostingTemplates(module) => Capability::indexes(module, context),
             Self::CarryManual(module) => Capability::indexes(module, context),
@@ -1328,8 +1253,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::reserved_tables(module),
             Self::ExchangeRates(module) => Capability::reserved_tables(module),
-            Self::DocumentsTypst(module) => Capability::reserved_tables(module),
-            Self::DocumentsText(module) => Capability::reserved_tables(module),
+            Self::Documents(module) => Capability::reserved_tables(module),
             Self::FinancialReports(module) => Capability::reserved_tables(module),
             Self::PostingTemplates(module) => Capability::reserved_tables(module),
             Self::CarryManual(module) => Capability::reserved_tables(module),
@@ -1353,8 +1277,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::row_write_tables(module),
             Self::ExchangeRates(module) => Capability::row_write_tables(module),
-            Self::DocumentsTypst(module) => Capability::row_write_tables(module),
-            Self::DocumentsText(module) => Capability::row_write_tables(module),
+            Self::Documents(module) => Capability::row_write_tables(module),
             Self::FinancialReports(module) => Capability::row_write_tables(module),
             Self::PostingTemplates(module) => Capability::row_write_tables(module),
             Self::CarryManual(module) => Capability::row_write_tables(module),
@@ -1378,8 +1301,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::system_tables(module),
             Self::ExchangeRates(module) => Capability::system_tables(module),
-            Self::DocumentsTypst(module) => Capability::system_tables(module),
-            Self::DocumentsText(module) => Capability::system_tables(module),
+            Self::Documents(module) => Capability::system_tables(module),
             Self::FinancialReports(module) => Capability::system_tables(module),
             Self::PostingTemplates(module) => Capability::system_tables(module),
             Self::CarryManual(module) => Capability::system_tables(module),
@@ -1406,8 +1328,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_presentation(module, context),
             Self::ExchangeRates(module) => Capability::column_presentation(module, context),
-            Self::DocumentsTypst(module) => Capability::column_presentation(module, context),
-            Self::DocumentsText(module) => Capability::column_presentation(module, context),
+            Self::Documents(module) => Capability::column_presentation(module, context),
             Self::FinancialReports(module) => Capability::column_presentation(module, context),
             Self::PostingTemplates(module) => Capability::column_presentation(module, context),
             Self::CarryManual(module) => Capability::column_presentation(module, context),
@@ -1439,10 +1360,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::column_metadata(module, pool, table_definition_ids).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::FinancialReports(module) => {
@@ -1508,10 +1426,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::column_restrictions(module, connection, table_definition_id).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::FinancialReports(module) => {
@@ -1578,10 +1493,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::remove_columns(module, tx, table_definition_id, physicals).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
             Self::FinancialReports(module) => {
@@ -1639,8 +1551,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_table_rename(module, new_name),
             Self::ExchangeRates(module) => Capability::validate_table_rename(module, new_name),
-            Self::DocumentsTypst(module) => Capability::validate_table_rename(module, new_name),
-            Self::DocumentsText(module) => Capability::validate_table_rename(module, new_name),
+            Self::Documents(module) => Capability::validate_table_rename(module, new_name),
             Self::FinancialReports(module) => Capability::validate_table_rename(module, new_name),
             Self::PostingTemplates(module) => Capability::validate_table_rename(module, new_name),
             Self::CarryManual(module) => Capability::validate_table_rename(module, new_name),
@@ -1666,8 +1577,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.uses_definition(request),
             Self::ExchangeRates(module) => module.uses_definition(request),
-            Self::DocumentsTypst(module) => module.uses_definition(request),
-            Self::DocumentsText(module) => module.uses_definition(request),
+            Self::Documents(module) => module.uses_definition(request),
             Self::FinancialReports(module) => module.uses_definition(request),
             Self::PostingTemplates(module) => module.uses_definition(request),
             Self::CarryManual(module) => module.uses_definition(request),
@@ -1697,10 +1607,8 @@ impl Module {
                 .map(|state| ModuleDefinition::Accounting(*module, state)),
             Self::ExchangeRates(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::ExchangeRates(*module, state)),
-            Self::DocumentsTypst(module) => Capability::prepare_definition(module, request, global)
-                .map(|state| ModuleDefinition::DocumentsTypst(*module, state)),
-            Self::DocumentsText(module) => Capability::prepare_definition(module, request, global)
-                .map(|state| ModuleDefinition::DocumentsText(*module, state)),
+            Self::Documents(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Documents(*module, state)),
             Self::FinancialReports(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::FinancialReports(*module, state))
@@ -1757,8 +1665,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_public_definition(module, request),
             Self::ExchangeRates(module) => Capability::validate_public_definition(module, request),
-            Self::DocumentsTypst(module) => Capability::validate_public_definition(module, request),
-            Self::DocumentsText(module) => Capability::validate_public_definition(module, request),
+            Self::Documents(module) => Capability::validate_public_definition(module, request),
             Self::FinancialReports(module) => {
                 Capability::validate_public_definition(module, request)
             }
@@ -1796,8 +1703,7 @@ impl Module {
         match self {
             Self::Accounting(module) => ModuleDefinition::Accounting(*module, None),
             Self::ExchangeRates(module) => ModuleDefinition::ExchangeRates(*module, None),
-            Self::DocumentsTypst(module) => ModuleDefinition::DocumentsTypst(*module, None),
-            Self::DocumentsText(module) => ModuleDefinition::DocumentsText(*module, None),
+            Self::Documents(module) => ModuleDefinition::Documents(*module, None),
             Self::FinancialReports(module) => ModuleDefinition::FinancialReports(*module, None),
             Self::PostingTemplates(module) => ModuleDefinition::PostingTemplates(*module, None),
             Self::CarryManual(module) => ModuleDefinition::CarryManual(*module, None),
@@ -1847,17 +1753,7 @@ impl Module {
                 )
                 .await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::authorize_structured_search(
-                    module,
-                    pool,
-                    role,
-                    profile_name,
-                    canonical_table_name,
-                )
-                .await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::authorize_structured_search(
                     module,
                     pool,
@@ -2038,10 +1934,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
-            Self::DocumentsTypst(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::FinancialReports(module) => {
@@ -2099,18 +1992,11 @@ impl Module {
                     .map(ModulePublicProjection::ExchangeRates)
                     .collect())
             }
-            Self::DocumentsTypst(module) => {
+            Self::Documents(module) => {
                 Ok(Capability::public_projections(module, pool, context)
                     .await?
                     .into_iter()
-                    .map(ModulePublicProjection::DocumentsTypst)
-                    .collect())
-            }
-            Self::DocumentsText(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::DocumentsText)
+                    .map(ModulePublicProjection::Documents)
                     .collect())
             }
             Self::FinancialReports(module) => {
@@ -2229,7 +2115,7 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::ExchangeRates)
             .collect()),
-            Self::DocumentsTypst(module) => Ok(Capability::index_projections(
+            Self::Documents(module) => Ok(Capability::index_projections(
                 module,
                 connection,
                 profile_name,
@@ -2237,17 +2123,7 @@ impl Module {
             )
             .await?
             .into_iter()
-            .map(ModuleIndexProjection::DocumentsTypst)
-            .collect()),
-            Self::DocumentsText(module) => Ok(Capability::index_projections(
-                module,
-                connection,
-                profile_name,
-                table_definition_id,
-            )
-            .await?
-            .into_iter()
-            .map(ModuleIndexProjection::DocumentsText)
+            .map(ModuleIndexProjection::Documents)
             .collect()),
             Self::FinancialReports(module) => Ok(Capability::index_projections(
                 module,
@@ -2418,21 +2294,12 @@ impl Module {
                         .collect(),
                 )
             }
-            Self::DocumentsTypst(module) => {
+            Self::Documents(module) => {
                 Ok(
                     Capability::value_bindings(module, connection, table_definition_id)
                         .await?
                         .into_iter()
-                        .map(ModuleValueBinding::DocumentsTypst)
-                        .collect(),
-                )
-            }
-            Self::DocumentsText(module) => {
-                Ok(
-                    Capability::value_bindings(module, connection, table_definition_id)
-                        .await?
-                        .into_iter()
-                        .map(ModuleValueBinding::DocumentsText)
+                        .map(ModuleValueBinding::Documents)
                         .collect(),
                 )
             }
@@ -2592,10 +2459,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
             Self::FinancialReports(module) => {
@@ -2657,8 +2521,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::bootstrap(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::bootstrap(module, tx, context).await,
-            Self::DocumentsTypst(module) => Capability::bootstrap(module, tx, context).await,
-            Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
+            Self::Documents(module) => Capability::bootstrap(module, tx, context).await,
             Self::FinancialReports(module) => Capability::bootstrap(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::bootstrap(module, tx, context).await,
             Self::CarryManual(module) => Capability::bootstrap(module, tx, context).await,
@@ -2687,8 +2550,7 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::ExchangeRates(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::DocumentsTypst(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::DocumentsText(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::Documents(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::FinancialReports(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
             }
@@ -2730,8 +2592,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.reserved_postings(connection, schema).await,
             Self::ExchangeRates(module) => module.reserved_postings(connection, schema).await,
-            Self::DocumentsTypst(module) => module.reserved_postings(connection, schema).await,
-            Self::DocumentsText(module) => module.reserved_postings(connection, schema).await,
+            Self::Documents(module) => module.reserved_postings(connection, schema).await,
             Self::FinancialReports(module) => module.reserved_postings(connection, schema).await,
             Self::PostingTemplates(module) => module.reserved_postings(connection, schema).await,
             Self::CarryManual(module) => module.reserved_postings(connection, schema).await,
@@ -2759,8 +2620,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.column_lock_source(connection, lock).await,
             Self::ExchangeRates(module) => module.column_lock_source(connection, lock).await,
-            Self::DocumentsTypst(module) => module.column_lock_source(connection, lock).await,
-            Self::DocumentsText(module) => module.column_lock_source(connection, lock).await,
+            Self::Documents(module) => module.column_lock_source(connection, lock).await,
             Self::FinancialReports(module) => module.column_lock_source(connection, lock).await,
             Self::PostingTemplates(module) => module.column_lock_source(connection, lock).await,
             Self::CarryManual(module) => module.column_lock_source(connection, lock).await,
@@ -2788,8 +2648,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.column_lock_inputs(connection, lock).await,
             Self::ExchangeRates(module) => module.column_lock_inputs(connection, lock).await,
-            Self::DocumentsTypst(module) => module.column_lock_inputs(connection, lock).await,
-            Self::DocumentsText(module) => module.column_lock_inputs(connection, lock).await,
+            Self::Documents(module) => module.column_lock_inputs(connection, lock).await,
             Self::FinancialReports(module) => module.column_lock_inputs(connection, lock).await,
             Self::PostingTemplates(module) => module.column_lock_inputs(connection, lock).await,
             Self::CarryManual(module) => module.column_lock_inputs(connection, lock).await,
@@ -2817,8 +2676,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.review_display_columns(connection, table).await,
             Self::ExchangeRates(module) => module.review_display_columns(connection, table).await,
-            Self::DocumentsTypst(module) => module.review_display_columns(connection, table).await,
-            Self::DocumentsText(module) => module.review_display_columns(connection, table).await,
+            Self::Documents(module) => module.review_display_columns(connection, table).await,
             Self::FinancialReports(module) => module.review_display_columns(connection, table).await,
             Self::PostingTemplates(module) => module.review_display_columns(connection, table).await,
             Self::CarryManual(module) => module.review_display_columns(connection, table).await,
@@ -2847,8 +2705,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.packed_rows(connection, table, ids).await,
             Self::ExchangeRates(module) => module.packed_rows(connection, table, ids).await,
-            Self::DocumentsTypst(module) => module.packed_rows(connection, table, ids).await,
-            Self::DocumentsText(module) => module.packed_rows(connection, table, ids).await,
+            Self::Documents(module) => module.packed_rows(connection, table, ids).await,
             Self::FinancialReports(module) => module.packed_rows(connection, table, ids).await,
             Self::PostingTemplates(module) => module.packed_rows(connection, table, ids).await,
             Self::CarryManual(module) => module.packed_rows(connection, table, ids).await,
@@ -2877,8 +2734,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::ExchangeRates(module) => module.unchangeable_rows(connection, table, ids).await,
-            Self::DocumentsTypst(module) => module.unchangeable_rows(connection, table, ids).await,
-            Self::DocumentsText(module) => module.unchangeable_rows(connection, table, ids).await,
+            Self::Documents(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::FinancialReports(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::PostingTemplates(module) => module.unchangeable_rows(connection, table, ids).await,
             Self::CarryManual(module) => module.unchangeable_rows(connection, table, ids).await,
@@ -2908,8 +2764,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.record_warnings(connection, role, table, ids).await,
             Self::ExchangeRates(module) => module.record_warnings(connection, role, table, ids).await,
-            Self::DocumentsTypst(module) => module.record_warnings(connection, role, table, ids).await,
-            Self::DocumentsText(module) => module.record_warnings(connection, role, table, ids).await,
+            Self::Documents(module) => module.record_warnings(connection, role, table, ids).await,
             Self::FinancialReports(module) => module.record_warnings(connection, role, table, ids).await,
             Self::PostingTemplates(module) => module.record_warnings(connection, role, table, ids).await,
             Self::CarryManual(module) => module.record_warnings(connection, role, table, ids).await,
@@ -2939,8 +2794,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.recheck_warnings(db, role, table, id).await,
             Self::ExchangeRates(module) => module.recheck_warnings(db, role, table, id).await,
-            Self::DocumentsTypst(module) => module.recheck_warnings(db, role, table, id).await,
-            Self::DocumentsText(module) => module.recheck_warnings(db, role, table, id).await,
+            Self::Documents(module) => module.recheck_warnings(db, role, table, id).await,
             Self::FinancialReports(module) => module.recheck_warnings(db, role, table, id).await,
             Self::PostingTemplates(module) => module.recheck_warnings(db, role, table, id).await,
             Self::CarryManual(module) => module.recheck_warnings(db, role, table, id).await,
@@ -2968,8 +2822,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.follows_import(connection, table).await,
             Self::ExchangeRates(module) => module.follows_import(connection, table).await,
-            Self::DocumentsTypst(module) => module.follows_import(connection, table).await,
-            Self::DocumentsText(module) => module.follows_import(connection, table).await,
+            Self::Documents(module) => module.follows_import(connection, table).await,
             Self::FinancialReports(module) => module.follows_import(connection, table).await,
             Self::PostingTemplates(module) => module.follows_import(connection, table).await,
             Self::CarryManual(module) => module.follows_import(connection, table).await,
@@ -2997,8 +2850,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.record_inputs(connection, columns).await,
             Self::ExchangeRates(module) => module.record_inputs(connection, columns).await,
-            Self::DocumentsTypst(module) => module.record_inputs(connection, columns).await,
-            Self::DocumentsText(module) => module.record_inputs(connection, columns).await,
+            Self::Documents(module) => module.record_inputs(connection, columns).await,
             Self::FinancialReports(module) => module.record_inputs(connection, columns).await,
             Self::PostingTemplates(module) => module.record_inputs(connection, columns).await,
             Self::CarryManual(module) => module.record_inputs(connection, columns).await,
@@ -3027,8 +2879,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.made_rows(connection, table, rows).await,
             Self::ExchangeRates(module) => module.made_rows(connection, table, rows).await,
-            Self::DocumentsTypst(module) => module.made_rows(connection, table, rows).await,
-            Self::DocumentsText(module) => module.made_rows(connection, table, rows).await,
+            Self::Documents(module) => module.made_rows(connection, table, rows).await,
             Self::FinancialReports(module) => module.made_rows(connection, table, rows).await,
             Self::PostingTemplates(module) => module.made_rows(connection, table, rows).await,
             Self::CarryManual(module) => module.made_rows(connection, table, rows).await,
@@ -3052,8 +2903,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.issued_tables(connection).await,
             Self::ExchangeRates(module) => module.issued_tables(connection).await,
-            Self::DocumentsTypst(module) => module.issued_tables(connection).await,
-            Self::DocumentsText(module) => module.issued_tables(connection).await,
+            Self::Documents(module) => module.issued_tables(connection).await,
             Self::FinancialReports(module) => module.issued_tables(connection).await,
             Self::PostingTemplates(module) => module.issued_tables(connection).await,
             Self::CarryManual(module) => module.issued_tables(connection).await,
@@ -3083,8 +2933,7 @@ impl Module {
         match self {
             Self::Accounting(module) => module.record_event(tx, table, row, event).await,
             Self::ExchangeRates(module) => module.record_event(tx, table, row, event).await,
-            Self::DocumentsTypst(module) => module.record_event(tx, table, row, event).await,
-            Self::DocumentsText(module) => module.record_event(tx, table, row, event).await,
+            Self::Documents(module) => module.record_event(tx, table, row, event).await,
             Self::FinancialReports(module) => module.record_event(tx, table, row, event).await,
             Self::PostingTemplates(module) => module.record_event(tx, table, row, event).await,
             Self::CarryManual(module) => module.record_event(tx, table, row, event).await,
@@ -3115,10 +2964,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::held_rows(module, tx, table, ids).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::held_rows(module, tx, table, ids).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::held_rows(module, tx, table, ids).await
             }
             Self::FinancialReports(module) => {
@@ -3172,12 +3018,7 @@ impl Module {
                 let mut input = input.with_options(options);
                 Capability::row_input(module, connection, &mut input).await
             }
-            Self::DocumentsTypst(module) => {
-                let options = None;
-                let mut input = input.with_options(options);
-                Capability::row_input(module, connection, &mut input).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, connection, &mut input).await
@@ -3292,22 +3133,13 @@ impl Module {
                         output.map(|output| ModuleWriteOutput::ExchangeRates(*module, output))
                     })
             }
-            Self::DocumentsTypst(module) => {
+            Self::Documents(module) => {
                 let options = None;
                 let context = context.with_options(options);
                 Capability::row(module, tx, phase, &context)
                     .await
                     .map(|output| {
-                        output.map(|output| ModuleWriteOutput::DocumentsTypst(*module, output))
-                    })
-            }
-            Self::DocumentsText(module) => {
-                let options = None;
-                let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context)
-                    .await
-                    .map(|output| {
-                        output.map(|output| ModuleWriteOutput::DocumentsText(*module, output))
+                        output.map(|output| ModuleWriteOutput::Documents(*module, output))
                     })
             }
             Self::FinancialReports(module) => {
@@ -3474,19 +3306,12 @@ impl Module {
                     .await
                     .map(|state| ModuleWriteState::ExchangeRates(*module, state))
             }
-            Self::DocumentsTypst(module) => {
+            Self::Documents(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::prepare_write(module, tx, &mut input)
                     .await
-                    .map(|state| ModuleWriteState::DocumentsTypst(*module, state))
-            }
-            Self::DocumentsText(module) => {
-                let options = None;
-                let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input)
-                    .await
-                    .map(|state| ModuleWriteState::DocumentsText(*module, state))
+                    .map(|state| ModuleWriteState::Documents(*module, state))
             }
             Self::FinancialReports(module) => {
                 let options = None;
@@ -3617,10 +3442,7 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
-            Self::DocumentsTypst(module) => {
-                Capability::execute(module, tx, context, operation, input).await
-            }
-            Self::DocumentsText(module) => {
+            Self::Documents(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::FinancialReports(module) => {

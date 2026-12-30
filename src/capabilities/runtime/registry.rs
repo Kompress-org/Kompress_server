@@ -160,7 +160,6 @@ impl CapabilityRegistry {
         selected.validate()?;
         selected.validate_exclusive_roles()?;
         selected.validate_conversion_selection()?;
-        selected.document_format()?;
         Ok(selected)
     }
 
@@ -242,22 +241,6 @@ impl CapabilityRegistry {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn document_format(
-        &self,
-    ) -> Result<Option<crate::documents::DocumentFormat>, Status> {
-        let mut formats = self
-            .entries
-            .iter()
-            .filter_map(|entry| entry.document_format());
-        let format = formats.next();
-        if formats.next().is_some() {
-            return Err(Status::failed_precondition(crate::i18n::text(
-                "server-extra-2beac877a78c",
-            )));
-        }
-        Ok(format)
     }
 
     fn validate_conversion_selection(&self) -> Result<(), Status> {

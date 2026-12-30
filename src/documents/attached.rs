@@ -4,7 +4,7 @@
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
-use super::repo;
+use super::{DocumentFormat, repo};
 use crate::error::database;
 
 /// Where in a template the rows of a table stand.
@@ -47,6 +47,7 @@ pub(crate) struct Attached {
     pub profile: String,
     pub template: String,
     pub version: i64,
+    pub format: DocumentFormat,
 }
 
 pub(crate) async fn installed(db: &mut PgConnection) -> Result<bool, Status> {
@@ -61,8 +62,8 @@ pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<
     if !installed(db).await? {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query_as::<_, (i64, String, String, i64)>(
-        "SELECT a.schema_id, s.name, a.template_name, a.applied_template_version_id
+    let rows = sqlx::query_as::<_, (i64, String, String, i64, DocumentFormat)>(
+        "SELECT a.schema_id, s.name, a.template_name, a.applied_template_version_id, t.format
          FROM active_templates a JOIN schemas s ON s.id = a.schema_id
          JOIN doc_templates t ON t.id = a.template_id AND t.schema_id = doc_library_schema_id()
          WHERE a.root_table_definition_id = $1 AND a.existing_tables IS NOT NULL
@@ -72,11 +73,12 @@ pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<
     .fetch_all(db)
     .await
     .map_err(database)?;
-    let attached = |(schema, profile, template, version)| Attached {
+    let attached = |(schema, profile, template, version, format)| Attached {
         schema,
         profile,
         template,
         version,
+        format,
     };
     Ok(rows.into_iter().map(attached).collect())
 }

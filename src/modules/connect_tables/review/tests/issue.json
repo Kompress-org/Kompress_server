@@ -2,7 +2,7 @@
   "format": "kompress-profile-blueprint",
   "version": 5,
   "source_profile": "sales",
-  "modules": ["connect_tables", "documents_text"],
+  "modules": ["connect_tables", "documents"],
   "module_tables": [],
   "reports": [],
   "profile": {

@@ -7,9 +7,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord, TextTemplateAttachment};
-use common::typst_contract::RenderInput;
+use super::{DocumentFormat, DocumentTemplateVersionRow, rendering, templates};
+use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, DocumentPdf, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -83,7 +82,6 @@ pub(crate) struct IssuedDocument {
 pub(crate) struct ProfileContext {
     pub schema_id: i64,
     pub profile_name: String,
-    pub format: DocumentFormat,
 }
 
 pub(crate) async fn profile_context(
@@ -92,17 +90,13 @@ pub(crate) async fn profile_context(
 ) -> Result<ProfileContext> {
     let name =
         crate::table_definition::operations::post_table_definition::validate_user_profile(name)?;
-    let selected = crate::capabilities::for_profile_on(&mut **tx, &name).await?;
-    let format = selected.document_format()?.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb")
-    })?;
+    super::format::require_on(&mut **tx, &name).await?;
     let id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &name)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5fc2b18cb67e"))?;
     Ok(ProfileContext {
         schema_id: id,
         profile_name: name,
-        format,
     })
 }
 
@@ -228,7 +222,7 @@ async fn record_document_on(
         }
         None => None,
     };
-    if attached && !snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Finalized) {
+    if snapshot.is_none() || (attached && snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Draft)) {
         let opened = super::autogenerate::open_attachment(
             tx, &context, role, actor, request, root, snapshot,
         ).await?;
@@ -388,14 +382,9 @@ fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<
     Ok(())
 }
 
-pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+pub(super) fn ensure_visible(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
     if template.profile_id.is_some_and(|schema| schema != context.schema_id) {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb").into());
-    }
-    if context.format != template.format {
-        return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
-        );
     }
     Ok(())
 }
@@ -419,20 +408,46 @@ async fn issued_output_on(
     run: i64,
     revision: i32,
 ) -> Result<DocumentOutput> {
-    let (content, output_sha256): (Vec<u8>, String) = sqlx::query_as(
-        "SELECT issued_output, output_sha256 FROM doc_draft_cycles
-         WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
-           AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+    #[derive(sqlx::FromRow)]
+    struct StoredOutput {
+        issued_output: Vec<u8>,
+        output_sha256: String,
+        format: DocumentFormat,
+        printable_pdf: Option<Vec<u8>>,
+        printable_sha256: Option<String>,
+        printable_pages: Option<i32>,
+        pdf_renderer_version: Option<String>,
+    }
+    let stored = sqlx::query_as::<_, StoredOutput>(
+        "SELECT c.issued_output, c.output_sha256, t.format, c.printable_pdf, c.printable_sha256,
+                c.printable_pages, c.pdf_renderer_version
+         FROM doc_draft_cycles c
+         JOIN doc_snapshots s ON s.schema_id = c.schema_id AND s.document_run_id = c.document_run_id
+           AND s.version_number = c.last_revision
+         JOIN doc_versions v ON v.id = s.template_version_id
+         JOIN doc_templates t ON t.id = v.template_id
+         WHERE c.schema_id = $1 AND c.document_run_id = $2 AND c.last_revision = $3
+           AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(revision)
         .fetch_optional(&mut **tx).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"))?;
-    if sha256_hex(&content) != output_sha256 {
+    if sha256_hex(&stored.issued_output) != stored.output_sha256 {
         return Err(crate::error::data_loss("Issued document output digest mismatch").into());
     }
+    let version = stored.pdf_renderer_version.unwrap_or_default();
+    let printable_pdf = match (stored.printable_pdf, stored.printable_sha256, stored.printable_pages) {
+        (None, None, None) => None,
+        (Some(content), Some(hash), Some(pages)) if pages > 0 && hash == sha256_hex(&content) => {
+            Some(DocumentPdf { content, renderer_version: version.clone(), pages: pages as u32 })
+        }
+        _ => return Err(crate::error::data_loss("Issued document PDF digest mismatch").into()),
+    };
     Ok(DocumentOutput {
-        content,
-        format: common::proto::kompress::document_data::DocumentFormat::from(context.format) as i32,
-        output_sha256,
+        content: stored.issued_output,
+        format: common::proto::kompress::document_data::DocumentFormat::from(stored.format) as i32,
+        output_sha256: stored.output_sha256,
+        printable_pdf,
+        pdf_renderer_version: version,
     })
 }
 
@@ -441,11 +456,11 @@ pub async fn finalize_document(
     db: &PgPool,
     input: FinalizeDocumentInput,
     actor: Uuid,
-    pdf: Option<RenderedDocumentPdf>,
     expected_closure: Option<common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Timestamp> {
+    let prepared = prepare_issue(db, &input).await?;
     let finalized = write_transaction::retry(|| async {
-        finalize_attempt(db, &input, actor, pdf.as_ref(), expected_closure.as_ref()).await.map_err(status)
+        finalize_attempt(db, &input, actor, prepared.as_ref(), expected_closure.as_ref()).await.map_err(status)
     }).await?;
     // The replacement draft is committed. A fresh review belongs to the caller.
     finalized.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
@@ -455,11 +470,11 @@ async fn finalize_attempt(
     db: &PgPool,
     input: &FinalizeDocumentInput,
     actor: Uuid,
-    pdf: Option<&RenderedDocumentPdf>,
+    prepared: Option<&PreparedOutput>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
-    let finalized = finalize_on(&mut tx, db, input, actor, pdf, expected_closure).await?;
+    let finalized = finalize_on(&mut tx, db, input, actor, prepared, expected_closure).await?;
     if finalized.is_some() && expected_closure.is_some() {
         write_transaction::commit_rows(tx, Some(actor), &input.profile_name).await?;
     } else {
@@ -475,7 +490,7 @@ async fn finalize_on(
     db: &PgPool,
     input: &FinalizeDocumentInput,
     actor: Uuid,
-    pdf: Option<&RenderedDocumentPdf>,
+    prepared: Option<&PreparedOutput>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let context = profile_context(tx, &input.profile_name).await?;
@@ -489,8 +504,9 @@ async fn finalize_on(
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(tx, &context, &draft, actor).await? else {
         return Ok(None);
     };
-    let output = issue_output(tx, &context, &draft, pdf).await?;
-    let finalized_at = mark_finalized(tx, &context, &draft, sources, &output).await?;
+    let output = prepared.filter(|output| output.snapshot_id == draft.id)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again"))?;
+    let finalized_at = mark_finalized(tx, &context, &draft, sources, output).await?;
     if let Some(closure) = closure {
         closure.apply(tx, db, &context, actor, run, finalized_at).await?;
     }
@@ -502,16 +518,20 @@ async fn mark_finalized(
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
     sources: super::autogenerate::IssuedSources,
-    output: &[u8],
+    output: &PreparedOutput,
 ) -> Result<Timestamp> {
+    let printable = output.printable_pdf.as_ref();
     templates::release(tx, draft.template_version_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
-             issued_output = $5, output_sha256 = $6, issued_graph = $7
+             issued_output = $5, output_sha256 = $6, printable_pdf = $7,
+             printable_sha256 = $8, printable_pages = $9, pdf_renderer_version = $10, issued_graph = $11
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
-        .bind(serde_json::to_value(sources.records)?).bind(output).bind(sha256_hex(output)).bind(sources.graph)
+        .bind(serde_json::to_value(sources.records)?).bind(&output.content).bind(sha256_hex(&output.content))
+        .bind(printable.map(|pdf| pdf.content.as_slice())).bind(printable.map(|pdf| sha256_hex(&pdf.content)))
+        .bind(printable.map(|pdf| i32::try_from(pdf.pages)).transpose()?).bind(output.compiler.as_deref()).bind(sources.graph)
         .fetch_one(&mut **tx).await?;
     // The run advances once per issue. Draft edits never consume a number.
     sqlx::query_scalar::<_, i64>(
@@ -545,62 +565,72 @@ pub(crate) async fn issued_document_for_archive(
     Ok(IssuedDocument { snapshot, template_version, output })
 }
 
-async fn issue_output<'a>(
+struct PreparedOutput {
+    snapshot_id: i64,
+    content: Vec<u8>,
+    printable_pdf: Option<DocumentPdf>,
+    compiler: Option<String>,
+}
+
+impl PreparedOutput {
+    fn text(snapshot: &DocumentDataSnapshotRow, template: &DocumentTemplateVersionRow) -> Result<Self> {
+        if template.format != DocumentFormat::PlainText {
+            return Err(Status::failed_precondition("This document requires a prepared PDF").into());
+        }
+        let text = crate::modules::documents::template::render(&template.source_code, &snapshot.data)?;
+        Ok(Self {
+            snapshot_id: snapshot.id, content: text.into_bytes(), printable_pdf: None, compiler: None,
+        })
+    }
+}
+
+async fn read_template(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     snapshot: &DocumentDataSnapshotRow,
-    pdf: Option<&'a RenderedDocumentPdf>,
-) -> Result<std::borrow::Cow<'a, [u8]>> {
+) -> Result<DocumentTemplateVersionRow> {
     let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    ensure_format(context, &template)?;
-    let output = match context.format {
+    ensure_visible(context, &template)?;
+    Ok(template)
+}
+
+/// Release the read transaction before starting a compiler. The write transaction
+/// then checks the immutable snapshot ID, draft revision, rules and source rows.
+async fn prepare_issue(db: &PgPool, input: &FinalizeDocumentInput) -> Result<Option<PreparedOutput>> {
+    let mut tx = db.begin().await?;
+    let context = profile_context(&mut tx, &input.profile_name).await?;
+    let draft = snapshot_on(&mut tx, &context, input.document_run_id, SnapshotSelection::Working)
+        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+    require_version(&draft, input.expected_version_number)?;
+    if draft.state == DocumentState::Finalized {
+        // Preserve the locked distinction between a closed record and an
+        // already-issued revision without rendering either of them again.
+        return Ok(None);
+    }
+    let template = read_template(&mut tx, &context, &draft).await?;
+    tx.commit().await?;
+    let output = match template.format {
         DocumentFormat::PlainText => {
-            if pdf.is_some() {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-9610f6fca09e",
-                )
-                .into());
+            let mut output = PreparedOutput::text(&draft, &template)?;
+            if let Some(layout) = &template.pdf_layout {
+                let text = std::str::from_utf8(&output.content)?;
+                let pdf = rendering::render(rendering::Input::Text(text, layout)).await?;
+                output.compiler = Some(pdf.renderer_version.clone());
+                output.printable_pdf = Some(pdf);
             }
-            crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?
-                .into_bytes().into()
+            output
         }
         DocumentFormat::Typst => {
-            let invalid_pdf = || crate::i18n::status(tonic::Code::InvalidArgument, "server-ca51195c613f");
-            let pdf = pdf.ok_or_else(invalid_pdf)?;
-            if pdf.renderer_version != template.renderer_version {
-                return Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-b743e2e42990",
-                )
-                .into());
+            let data = draft.data.to_string();
+            let pdf = rendering::render(rendering::Input::Typst(&template.source_code, &data)).await?;
+            PreparedOutput {
+                snapshot_id: draft.id, content: pdf.content, printable_pdf: None, compiler: Some(pdf.renderer_version),
             }
-            if pdf.content.len() > 32 * 1024 * 1024
-                || !pdf.content.starts_with(b"%PDF-")
-                || !pdf.content.trim_ascii_end().ends_with(b"%%EOF")
-            {
-                return Err(invalid_pdf().into());
-            }
-            // Serialize exactly as snapshot_to_document does for the client.
-            let input = RenderInput {
-                snapshot_id: snapshot.id,
-                template_version_id: template.id,
-                template_source: &template.source_code,
-                data_json: &snapshot.data.to_string(),
-            };
-            if !input.matches_pdf(pdf) {
-                return Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-document-pdf-mismatch",
-                )
-                .into());
-            }
-            std::borrow::Cow::Borrowed(pdf.content.as_slice())
         }
     };
-    Ok(output)
+    Ok(Some(output))
 }
 
 pub async fn get_latest_snapshot_for_run(
@@ -865,9 +895,6 @@ pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value)
         let segments = common::typst_contract::path_segments(&path)?;
         validate_field(data, &segments)?;
     }
-    if template.format == DocumentFormat::PlainText {
-        crate::modules::documents_text::template::render(&template.source_code, data)?;
-    }
     Ok(())
 }
 
@@ -1100,6 +1127,16 @@ pub(super) async fn saved_attachment(
          WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
     ).bind(schema).bind(version).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
     else { return Ok(None) };
+    resolve_attachment(connection, schema, template, root_table, stored).await.map(Some)
+}
+
+pub(super) async fn resolve_attachment(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    template: String,
+    root_table: String,
+    stored: Vec<StoredList>,
+) -> Result<SavedAttachment, Status> {
     let mut lists = Vec::with_capacity(stored.len());
     let mut lost_lists = Vec::new();
     if !stored.is_empty() {
@@ -1119,13 +1156,18 @@ pub(super) async fn saved_attachment(
             });
         }
     }
-    Ok(Some(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists }))
+    Ok(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists })
 }
 
-/// The tables that the fields of a template start from.
+/// Include empty parent collections even if the template has fields only on their children.
 pub(super) async fn bound_tables(db: &PgPool, schema: i64, version: i64) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT DISTINCT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2")
-        .bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
+    sqlx::query_scalar(
+        "SELECT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
+         UNION SELECT c.table_definition_id FROM active_templates a
+         CROSS JOIN LATERAL jsonb_to_recordset(a.existing_tables) l(link_column_id BIGINT)
+         JOIN table_definition_columns c ON c.id = l.link_column_id
+         WHERE a.schema_id = $1 AND a.applied_template_version_id = $2",
+    ).bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
 }
 
 /// The columns of a table that show a live value through a link: the column, its
@@ -1159,11 +1201,20 @@ pub(super) async fn column_use(
     columns: &[(i64, String)],
 ) -> Result<Option<(String, String, String)>, Status> {
     let attached = sqlx::query_as::<_, (i64, i64, String, String, sqlx::types::Json<Vec<StoredList>>)>(
-        "SELECT a.schema_id, a.template_id, s.name, a.template_name, a.existing_tables FROM active_templates a
+        "SELECT a.schema_id, a.template_id, s.name, a.template_name, COALESCE(a.existing_tables, '[]'::jsonb) FROM active_templates a
          JOIN schemas s ON s.id = a.schema_id
          JOIN table_definitions t ON t.id = $1 AND (t.is_global OR t.schema_id = a.schema_id)
-         WHERE a.existing_tables IS NOT NULL ORDER BY s.name, a.template_name",
+         ORDER BY s.name, a.template_name",
     ).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    if let Some((profile, name, column)) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT s.name, a.template_name, c.display_name FROM doc_issue_rules r
+         JOIN active_templates a ON a.id = r.enabled_id JOIN schemas s ON s.id = a.schema_id
+         JOIN table_definition_columns c ON c.id IN (r.posting_column_id, r.state_column_id, r.link_column_id)
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2) LIMIT 1",
+    ).bind(table).bind(columns.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        .fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
+        return Ok(Some((profile, name, column)));
+    }
     let shown = shown_columns(tx, table).await?;
     for (schema, template, profile, name, lists) in attached {
         let mut used = lists.0.iter().map(|list| list.link_column_id).collect::<std::collections::HashSet<_>>();

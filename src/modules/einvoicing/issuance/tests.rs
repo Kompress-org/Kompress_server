@@ -8,7 +8,7 @@ fn reviewed() -> (api::OutgoingInvoicePreview, api::IssueOutgoingInvoiceRequest)
     let review_sha256 = sha256_hex(b"review");
     let preview = api::OutgoingInvoicePreview {
         xml: XML.into(),
-        text: "Invoice 42".into(),
+        pdf: PDF.to_vec(),
         review_sha256: review_sha256.clone(),
         can_issue: true,
         ..Default::default()
@@ -16,7 +16,6 @@ fn reviewed() -> (api::OutgoingInvoicePreview, api::IssueOutgoingInvoiceRequest)
     let request = api::IssueOutgoingInvoiceRequest {
         profile_name: PROFILE.into(),
         review_sha256,
-        pdf: PDF.to_vec(),
         ..Default::default()
     };
     (preview, request)
@@ -33,8 +32,7 @@ fn missing_files_and_validation_errors_require_independent_confirmation() {
             preview.xml.clear();
         }
         if !pdf {
-            preview.text.clear();
-            request.pdf.clear();
+            preview.pdf.clear();
         }
         assert_eq!(confirm(&preview, &request).is_ok(), xml && pdf);
         preview.requires_validation_override = true;
@@ -59,12 +57,7 @@ fn confirming_a_missing_xml_does_not_drop_the_reviewed_pdf() {
         Issue { invoice: &Default::default(), preview: &preview, request, snapshot: &Value::Null }.confirm()
     };
     confirm(&request).unwrap();
-    request.pdf = b"%PDF-1.7\ntruncated".to_vec();
-    assert_eq!(confirm(&request).unwrap_err().code(), Code::InvalidArgument);
-    request.pdf.clear();
-    assert_eq!(confirm(&request).unwrap_err().code(), Code::InvalidArgument);
-    request.pdf_render_failed = true;
-    confirm(&request).unwrap();
+    assert_eq!(preview.pdf, PDF);
     request.confirm_missing_file = false;
     assert_eq!(confirm(&request).unwrap_err().code(), Code::FailedPrecondition);
 }
@@ -125,7 +118,7 @@ async fn original_bytes_and_the_first_manual_send_remain_independent(pool: sqlx:
     assert_eq!(read.issue, Some(sent));
     assert_eq!(read.xml, XML);
     assert_eq!(read.pdf, PDF);
-    assert!(!read.derived_xml && read.derived_text.is_empty());
+    assert!(!read.derived_xml && !read.derived_pdf);
     let mut conn = pool.acquire().await.unwrap();
     assert_eq!(legal_archive::chain::verify_chain_on(&mut conn, schema).await.unwrap(), 3);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM einvoicing_deliveries")

@@ -354,8 +354,8 @@ async fn save_lifecycle_policy_attempt(
             .await
             .map_err(crate::error::internal)?;
     }
-    let (row_revision, system): (i64, bool) = sqlx::query_as(
-        "SELECT row_revision, table_kind <> 'dynamic' FROM table_definitions
+    let (row_revision, system, root): (i64, bool, Option<i64>) = sqlx::query_as(
+        "SELECT row_revision, table_kind <> 'dynamic', root_table_definition_id FROM table_definitions
          WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
@@ -378,8 +378,13 @@ async fn save_lifecycle_policy_attempt(
     let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
     // A generated collection's parent is part of the template definition.
     // Other policy edits must leave this relationship intact.
-    if system && existing.owner_link_column != policy.owner_link_column {
-        return Err(invalid_owner());
+    if existing.owner_link_column != policy.owner_link_column {
+        if system {
+            return Err(invalid_owner());
+        }
+        if let Some(root) = root && crate::documents::lifecycle::protects_owner(&mut tx, root).await? {
+            return Err(invalid_owner());
+        }
     }
     if existing.on_profile_approval == ProfileApprovalPolicy::SealAllRows
         && policy.on_profile_approval != ProfileApprovalPolicy::SealAllRows

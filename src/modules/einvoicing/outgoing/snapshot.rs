@@ -19,6 +19,7 @@ type Guards = BTreeSet<(i64, Option<i64>)>;
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Snapshot {
     pub(super) tables: Rows,
+    currencies: Rows,
     // XML defaults are presentation values. Keep them separate so supplying
     // an attribute default cannot create a missing quantity in the XML.
     defaults: Rows,
@@ -125,6 +126,9 @@ impl Capture<'_> {
         for row in rows {
             if let Some(revision) = row.revision {
                 self.data.revisions.entry(table).or_default().insert(row.id, revision);
+            }
+            if !row.currencies.is_empty() {
+                self.data.currencies.entry(table).or_default().entry(row.id).or_default().extend(row.currencies);
             }
             stored.entry(row.id).or_default().extend(row.values);
             matches.push((row.key, row.id));
@@ -239,7 +243,7 @@ impl Capture<'_> {
     /// The plan can explicitly reference a non-owned collection or linked
     /// value. Capture only that route from the rows in this scope. Owned
     /// lists and columns already present in the invoice are reused.
-    async fn text(&mut self, plan: &frozen::Template, record: i64) -> Result<(), Status> {
+    async fn document(&mut self, plan: &frozen::Template, record: i64) -> Result<(), Status> {
         let mut scopes = BTreeMap::<String, Ids>::new();
         for (path, scope) in &plan.scopes {
             let ids = if let Some(link) = &scope.link {
@@ -322,12 +326,12 @@ fn select(row: &Row, columns: &BTreeSet<&str>) -> Result<HashMap<String, String>
 }
 
 impl frozen::Rows for Snapshot {
-    fn value(&self, mut table: i64, mut id: i64, field: &frozen::Binding) -> Result<&str, Status> {
+    fn value(&self, mut table: i64, mut id: i64, field: &frozen::Binding) -> Result<serde_json::Value, Status> {
         let mut via = &field.column;
         let mut value = self.tables.get(&table).and_then(|rows| rows.get(&id))
             .and_then(|row| row.get(via)).ok_or_else(unavailable)?.as_str();
         for (target, column) in &field.source {
-            if value.is_empty() { break; }
+            if value.is_empty() { return Ok(serde_json::Value::Null); }
             let linked = value.parse::<i64>().map_err(|_| unavailable())?;
             value = self.linked_value((table, id), via, (*target, linked), column)?;
             table = *target;
@@ -335,10 +339,15 @@ impl frozen::Rows for Snapshot {
             via = column;
         }
         if value.is_empty() && field.source.is_empty() {
-            return Ok(self.defaults.get(&table).and_then(|rows| rows.get(&id))
-                .and_then(|row| row.get(via)).map_or(value, String::as_str));
+            value = self.defaults.get(&table).and_then(|rows| rows.get(&id))
+                .and_then(|row| row.get(via)).map_or(value, String::as_str);
         }
-        Ok(value)
+        if let Some(currency) = self.currencies.get(&table).and_then(|rows| rows.get(&id)).and_then(|row| row.get(via)) {
+            if value.is_empty() { return Ok(serde_json::Value::Null); }
+            let money = common::iso_money::money_from_strings(currency, value).map_err(|_| unavailable())?;
+            return Ok(common::iso_money::serde::to_value(&money));
+        }
+        Ok(serde_json::Value::String(value.to_owned()))
     }
 
     fn children(&self, parent: i64, id: i64, table: i64, link: &str) -> Result<&[i64], Status> {
@@ -358,7 +367,7 @@ impl Snapshot {
             capture.export(mapping, record).await?;
         }
         if let Some(plan) = print {
-            capture.text(plan, record).await?;
+            capture.document(plan, record).await?;
         }
         Ok(capture.data)
     }

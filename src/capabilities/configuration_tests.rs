@@ -294,7 +294,7 @@ fn scope_requires_an_explicit_valid_target() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(pool: sqlx::PgPool) {
+async fn documents_is_opt_in_per_profile_with_shared_migrations(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
     assert!(module_tables(&pool, "first").await.is_empty());
@@ -303,24 +303,24 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
             .await
             .is_err()
     );
-    set_configuration(&db, request("global", &["documents_typst"]))
+    set_configuration(&db, request("global", &["documents"]))
         .await
         .unwrap();
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     assert!(
         set_configuration(
             &db,
-            request("first", &["documents_typst", "documents_text"])
+            request("first", &["documents", "documents"])
         )
         .await
         .is_err()
     );
-    set_configuration(&db, request("first", &["documents_typst"]))
+    set_configuration(&db, request("first", &["documents"]))
         .await
         .unwrap();
     assert!(module_tables(&pool, "first").await.contains(&"doc_runs".into()));
     assert!(module_tables(&pool, "second").await.is_empty());
-    set_configuration(&db, request("second", &["documents_text"]))
+    set_configuration(&db, request("second", &["documents"]))
         .await
         .unwrap();
     crate::db::migrate(&pool).await.unwrap();
@@ -342,7 +342,7 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
             .await
             .is_err()
     );
-    set_configuration(&db, request("first", &["documents_text"]))
+    set_configuration(&db, request("first", &["documents"]))
         .await
         .unwrap();
     sqlx::query(
@@ -355,14 +355,10 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        set_configuration(&db, request("first", &["documents_typst"]))
-            .await
-            .is_err()
-    );
+    set_configuration(&db, request("first", &["documents"])).await.unwrap();
     assert_eq!(
         for_profile(&pool, "first").await.unwrap().ids(),
-        ["documents_text"]
+        ["documents"]
     );
 }
 
@@ -1428,7 +1424,7 @@ async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaul
     )
     .await
     .unwrap();
-    set_configuration(&db, request("global", &["documents_typst"]))
+    set_configuration(&db, request("global", &["documents"]))
         .await
         .unwrap();
     crate::table_definition::copy_profile(
@@ -1511,7 +1507,7 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
 ) {
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
-    set_configuration(&db, request("global", &["documents_typst"]))
+    set_configuration(&db, request("global", &["documents"]))
         .await
         .unwrap();
     let mut global = request("global", &["exchange_rates"]);
@@ -1564,7 +1560,7 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
     )
     .await
     .unwrap();
-    assert_eq!(defaults.selected_modules, ["documents_typst"]);
+    assert_eq!(defaults.selected_modules, ["documents"]);
     global.enabled_modules.clear();
     assert!(
         set_configuration(&db, global)

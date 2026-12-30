@@ -1178,7 +1178,7 @@ async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_temp
     use common::proto::kompress::{document_data::TextTemplateAttachment, table_definition::ApplyInvoiceTemplateTableRequest};
     use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
-    let (db, writer) = setup(&pool, &["documents_text"]).await;
+    let (db, writer) = setup(&pool, &["documents"]).await;
     import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
     grant_invoice_access(&pool, writer.actor).await;
     let sender = "0245:1234567890";

@@ -84,7 +84,7 @@ async fn generate(
     }
     let profile = repo::profile_context(tx, context.table.profile_name).await?;
     for (template_id, root) in enabled {
-        let plan = load_plan(tx, profile.schema_id, template_id, root, MoneyOutput::Text).await?;
+        let plan = load_plan(tx, profile.schema_id, template_id, root).await?;
         let scopes = &plan.scopes;
         let links = &plan.links;
         // The invoices this write touches: the one the row belongs to now and,
@@ -259,7 +259,7 @@ async fn current_data(
     template: i64,
 ) -> Result<(Value, DocumentSources)> {
     let root = head.source_records.first().ok_or_else(|| anyhow::anyhow!("Missing document root"))?;
-    let plan = load_plan(tx, profile.schema_id, template, root.table_def_id, MoneyOutput::Text).await?;
+    let plan = load_plan(tx, profile.schema_id, template, root.table_def_id).await?;
     prepare_data(tx, &plan, root.record_id).await
 }
 
@@ -332,7 +332,7 @@ pub(super) async fn preserve_reviewed_sources(
         lock_reviewed_source(tx, source, record.record_id).await?;
     }
     let root = draft.source_records.first().ok_or_else(stale_review)?;
-    let plan = load_plan(tx, profile.schema_id, draft.template_version_id, root.table_def_id, MoneyOutput::Text).await?;
+    let plan = load_plan(tx, profile.schema_id, draft.template_version_id, root.table_def_id).await?;
     let mut sources = DocumentSources { positions: Some(Vec::new()), ..Default::default() };
     let data = hydrate(tx, "", root.record_id, &plan, &mut sources).await?;
     repo::validate_source_limits(&sources.records)?;
@@ -348,14 +348,7 @@ pub(super) async fn preserve_reviewed_sources(
     Ok(Some(IssuedSources { records, graph: graph.encode_to_vec() }))
 }
 
-#[derive(Clone, Copy)]
-enum MoneyOutput {
-    Text,
-    WithCurrency,
-}
-
 struct DocumentPlan {
-    money: MoneyOutput,
     scopes: BTreeMap<String, Scope>,
     links: BTreeMap<String, String>,
     bindings: Vec<Binding>,
@@ -366,7 +359,6 @@ async fn load_plan(
     schema_id: i64,
     template_id: i64,
     root: i64,
-    money: MoneyOutput,
 ) -> Result<DocumentPlan> {
     let attachment = repo::attachment(tx, schema_id, template_id).await?;
     let rows = sqlx::query!(
@@ -379,7 +371,7 @@ async fn load_plan(
     )
     .fetch_all(&mut **tx)
     .await?;
-    if attachment.is_some() && rows.is_empty() {
+    if rows.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
     let mut routes = repo::source_routes(tx, schema_id, template_id).await?;
@@ -442,6 +434,23 @@ async fn load_plan(
             source,
         });
     }
+    // A list may only contain subcollections, with no fields of its own.
+    if let Some(tables) = &attachment {
+        let paths = scopes.keys().filter(|path| !path.is_empty()).cloned().collect::<Vec<_>>();
+        for path in paths {
+            let mut parent = String::new();
+            for ancestor in common::typst_contract::collection_paths(&path)? {
+                if !scopes.contains_key(&ancestor) {
+                    let list = tables.lists.iter().find(|list| list.collection_path == ancestor)
+                        .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+                    let table = super::attached::table_id(tx, schema_id, &list.table_name, super::attached::Place::List)
+                        .await?.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+                    scopes.insert(ancestor.clone(), Scope::collection(table, &ancestor, parent)?);
+                }
+                parent = ancestor;
+            }
+        }
+    }
     let mut links = BTreeMap::new();
     let mut pending = scopes.keys().filter(|path| !path.is_empty()).cloned().collect::<Vec<_>>();
     while let Some(path) = pending.pop() {
@@ -466,7 +475,24 @@ async fn load_plan(
             pending.push(parent);
         }
     }
-    Ok(DocumentPlan { money, scopes, links, bindings })
+    Ok(DocumentPlan { scopes, links, bindings })
+}
+
+pub(super) async fn generated_lists(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    version: i64,
+    root: i64,
+) -> Result<Vec<repo::StoredList>> {
+    let plan = load_plan(tx, schema, version, root).await?;
+    let mut lists = Vec::new();
+    for (collection_path, column) in plan.links {
+        let link_column_id = sqlx::query_scalar(
+            "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+        ).bind(plan.scopes[&collection_path].table).bind(column).fetch_one(&mut **tx).await?;
+        lists.push(repo::StoredList { collection_path, link_column_id });
+    }
+    Ok(lists)
 }
 
 // Two lines can read different movements on the same product.
@@ -520,14 +546,14 @@ pub(super) async fn authorize_attachment(
     root: i64,
 ) -> Result<()> {
     let attached = sqlx::query_scalar::<_, bool>(
-        "SELECT a.existing_tables IS NOT NULL FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
-         WHERE a.schema_id = $1 AND v.id = $2",
-    ).bind(schema).bind(version).fetch_optional(&mut **tx).await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4"))?;
-    if attached {
-        let plan = load_plan(tx, schema, version, root, MoneyOutput::Text).await?;
-        authorize_plan(tx, role, &plan).await?;
+        "SELECT EXISTS (SELECT 1 FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
+                        WHERE a.schema_id = $1 AND v.id = $2 AND a.root_table_definition_id = $3)",
+    ).bind(schema).bind(version).bind(root).fetch_one(&mut **tx).await?;
+    if !attached {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
+    let plan = load_plan(tx, schema, version, root).await?;
+    authorize_plan(tx, role, &plan).await?;
     Ok(())
 }
 
@@ -551,7 +577,7 @@ pub(super) async fn open_attachment(
     {
         version = head.template_version_id;
     }
-    let plan = load_plan(tx, profile.schema_id, version, root, MoneyOutput::Text).await?;
+    let plan = load_plan(tx, profile.schema_id, version, root).await?;
     authorize_plan(tx, role, &plan).await?;
     // This is the automatic preview normally produced by a row save. Only
     // issuing or explicitly editing a document requires an update grant.
@@ -576,16 +602,11 @@ pub(super) async fn prepare_document(
     let version = request.expected_template_version_id;
     let root = repo::enabled_root(&mut tx, &profile, &request.template_name, version).await?;
     crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
-    // The editable Typst input carries currency alongside the amount.
-    let money = match profile.format {
-        super::DocumentFormat::PlainText => MoneyOutput::Text,
-        super::DocumentFormat::Typst => MoneyOutput::WithCurrency,
-    };
-    let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
+    let plan = load_plan(&mut tx, profile.schema_id, version, root).await?;
     let tables = authorize_plan(&mut tx, role, &plan).await?;
     let template = templates::get_on(&mut tx, version).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    repo::ensure_format(&profile, &template)?;
+    repo::ensure_visible(&profile, &template)?;
     let (data, sources) = prepare_data(&mut tx, &plan, request.record_id).await?;
     let source_records = sources.records;
     repo::validate_data(&template, &data)?;
@@ -787,13 +808,11 @@ async fn read_row(
 fn cell(
     row: &PgRow,
     column: &TableColumnMapping,
-    money: MoneyOutput,
     position: Option<&LinkPosition>,
 ) -> Result<Value> {
     let name = column.physical_name.as_str();
     use crate::catalog::shared::cell::Cell;
-    let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
-    let render = |cell: Cell| document_value(cell, &column.field_type, include_currency);
+    let render = |cell: Cell| document_value(cell, &column.field_type);
     if let Some(pin) = position {
         if let Some(captured) = pin.cells.get(name) {
             return render(captured.read(column)?);
@@ -807,9 +826,9 @@ fn cell(
 }
 
 // Convert to the template contract once, after resolving any historical pin.
-fn document_value(value: crate::catalog::shared::cell::Cell, field_type: &FieldType, include_currency: bool) -> Result<Value> {
+fn document_value(value: crate::catalog::shared::cell::Cell, field_type: &FieldType) -> Result<Value> {
     use crate::catalog::shared::cell::Cell;
-    match (include_currency, value) {
+    match (field_type.is_money(), value) {
         (true, Cell::Empty) => Ok(Value::Null),
         (true, Cell::Money(amount)) => Ok(common::iso_money::serde::to_value(&amount)),
         (true, _) => anyhow::bail!("Expected a money cell for the document binding"),
@@ -839,7 +858,7 @@ fn hydrate<'a>(
     sources: &'a mut DocumentSources,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
-        let DocumentPlan { scopes, links, bindings, money } = plan;
+        let DocumentPlan { scopes, links, bindings } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let row = read_row(tx, scope.table, record, &columns).await?;
@@ -883,7 +902,7 @@ fn hydrate<'a>(
                             &[("column", column.display_name.clone()), ("record", current.to_string())],
                         ).into());
                     }
-                    set_path(&mut data, &binding.relative, Value::String(String::new()))?;
+                    set_path(&mut data, &binding.relative, Value::Null)?;
                     continue 'fields;
                 };
                 table = source.target.table;
@@ -911,7 +930,7 @@ fn hydrate<'a>(
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
-            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?;
+            let value = cell(linked_row.as_ref().unwrap_or(&row), column, position.as_ref())?;
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
@@ -945,8 +964,8 @@ mod tests {
     #[test]
     fn documents_use_register_names_only_for_register_values() {
         let value = crate::catalog::shared::cell::Cell::Text("cz".into());
-        assert_eq!(document_value(value.clone(), &FieldType::CompanySource, false).unwrap(), "Czechia (ARES)");
-        assert_eq!(document_value(value, &FieldType::Text, false).unwrap(), "cz");
+        assert_eq!(document_value(value.clone(), &FieldType::CompanySource).unwrap(), "Czechia (ARES)");
+        assert_eq!(document_value(value, &FieldType::Text).unwrap(), "cz");
     }
 
     #[test]

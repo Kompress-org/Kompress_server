@@ -252,9 +252,9 @@ async fn shipped_warehouse_forms_match_xml_before_and_after_issue_without_a_temp
     let (db, actor) = (&case.db, case.actor);
     let invoice = sale(&case, "FA-010").await;
     let preview = case.preview(actor, invoice, None).await.unwrap();
-    assert!(preview.can_issue && preview.template.is_none() && preview.text.is_empty());
+    assert!(preview.can_issue && preview.template.is_none() && preview.pdf.is_empty());
     let original = from_xml(&preview.xml);
-    let mut request = reviewed(invoice, &preview, &[]);
+    let mut request = reviewed(invoice, &preview);
     request.confirm_missing_file = true;
     let issued = case.issue(actor, &request).await.unwrap();
     let data = case.archive(invoice, &issued, &preview.xml, &[]).await;
@@ -279,21 +279,20 @@ async fn shipped_warehouse_forms_match_xml_before_and_after_issue_without_a_temp
         let version = attach_to(db, "einvoices", YEAR, name, &source, layout.clone()).await.unwrap();
         let choice = api::InvoiceTemplate {
             profile_name: YEAR.into(), template_name: name.into(),
-            template_version_id: version, may_use: true,
+            template_version_id: version, may_use: true, format: docs::DocumentFormat::PlainText as i32,
         };
         let live = case.preview(actor, current, Some(&choice)).await.unwrap();
         let expected = common::text_template::render(&source, &from_xml(&live.xml)).unwrap();
-        assert_eq!(live.text, expected, "{name}");
-        assert_eq!(live.pdf_layout, Some(layout.clone().into()));
-        assert!(live.text.contains("Adam") && live.text.contains("OR 456/C"));
+        assert!(expected.contains("Adam") && expected.contains("OR 456/C"));
+        assert_layout_pdf(&live.pdf, expected, layout.clone()).await;
 
         let later = without_tables(&case, issued.id, Some(&choice), "adresar").await;
         assert!(later.pdf_unavailable.is_empty(), "{}", later.pdf_unavailable);
-        assert_eq!(later.pdf_layout, live.pdf_layout);
-        assert_eq!(later.derived_text, common::text_template::render(&source, &original).unwrap(), "{name}");
-        assert!(later.derived_text.contains("Eva") && later.derived_text.contains("OR 123/B"));
+        let expected = common::text_template::render(&source, &original).unwrap();
+        assert!(expected.contains("Eva") && expected.contains("OR 123/B"));
+        assert_layout_pdf(&later.pdf, expected, layout.clone()).await;
         assert_eq!(later.xml, preview.xml);
-        assert!(!later.derived_xml && later.pdf.is_empty());
+        assert!(!later.derived_xml && later.derived_pdf);
     }
     assert_eq!(case.archive(invoice, &issued, &preview.xml, &[]).await, data);
 }

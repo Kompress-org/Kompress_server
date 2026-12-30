@@ -108,7 +108,9 @@ async fn store_document_attempt(
                 "template_source": template.source_code,
                 "template_source_sha256": template.source_sha256,
                 "renderer_version": template.renderer_version,
-                "render_provenance": render_provenance(template.format),
+                "render_provenance": "server",
+                "pdf_renderer_version": issued.output.pdf_renderer_version,
+                "printable_sha256": issued.output.printable_pdf.as_ref().map(|pdf| crate::digest::sha256_hex(&pdf.content)),
             }),
             archived_by: actor,
         },
@@ -119,15 +121,6 @@ async fn store_document_attempt(
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
     write_transaction::commit(tx, actor).await?;
     Ok(entry)
-}
-
-/// Who rendered the archived output: the server renders plain text itself,
-/// a Typst PDF is compiled by the client and only checked for its inputs.
-fn render_provenance(format: DocumentFormat) -> &'static str {
-    match format {
-        DocumentFormat::PlainText => "server",
-        DocumentFormat::Typst => "client_supplied",
-    }
 }
 
 /// The entry already archived for a document revision, as (id, content digest).

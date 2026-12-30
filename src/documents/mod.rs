@@ -5,12 +5,15 @@ mod format;
 pub(crate) mod issue;
 pub mod grpc;
 pub(crate) mod lifecycle;
+mod rendering;
 mod repo;
 pub mod table_definition;
 pub(crate) mod tables;
 mod templates;
 
 pub use format::DocumentFormat;
+pub use rendering::run_render_worker;
+pub const ID: &str = "documents";
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotRow, DocumentState,

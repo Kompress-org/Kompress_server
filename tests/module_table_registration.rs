@@ -72,7 +72,7 @@ async fn setup(pool: &PgPool) -> (DatabaseContext, Uuid) {
         )
         .await
         .unwrap();
-        set_modules(&db, actor, profile, &["documents_text"])
+        set_modules(&db, actor, profile, &["documents"])
             .await
             .unwrap();
     }
@@ -159,7 +159,7 @@ async fn attach(db: &DatabaseContext, profile: &str, spec: &TableSpec) -> i64 {
         .await
         .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let id = registration::register(&mut tx, "documents_text", schema_id, profile, spec)
+    let id = registration::register(&mut tx, "documents", schema_id, profile, spec)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -173,7 +173,7 @@ async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTabl
         .await
         .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let id = registration::register_exposed(&mut tx, "documents_text", schema_id, profile, table)
+    let id = registration::register_exposed(&mut tx, "documents", schema_id, profile, table)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -617,7 +617,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         .unwrap();
     let mut tx = db.begin().await.unwrap();
     assert_eq!(
-        registration::register(&mut tx, "documents_text", schema_id, "first", &narrowed)
+        registration::register(&mut tx, "documents", schema_id, "first", &narrowed)
             .await
             .unwrap_err()
             .code(),
@@ -762,7 +762,7 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
     ] {
         let mut tx = db.begin().await.unwrap();
         assert!(
-            registration::register(&mut tx, "documents_text", schema_id, "first", &invalid)
+            registration::register(&mut tx, "documents", schema_id, "first", &invalid)
                 .await
                 .is_err()
         );
@@ -780,7 +780,7 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
     wrong_ids.defaults.row_display_columns.clear();
     let mut tx = db.begin().await.unwrap();
     assert_eq!(
-        registration::register(&mut tx, "documents_text", schema_id, "first", &wrong_ids)
+        registration::register(&mut tx, "documents", schema_id, "first", &wrong_ids)
             .await
             .unwrap_err()
             .code(),
@@ -793,7 +793,7 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
             .await
             .is_err()
     );
-    set_modules(&db, admin, "first", &["documents_text"])
+    set_modules(&db, admin, "first", &["documents"])
         .await
         .unwrap();
     assert_eq!(attach(&db, "first", &spec).await, id);
@@ -1023,7 +1023,7 @@ async fn registration_column_validation_conflicts_roll_back_all_metadata(pool: P
         .unwrap();
     let mut tx = db.begin().await.unwrap();
     let error =
-        registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+        registration::register_exposed(&mut tx, "documents", schema_id, "first", &exposure)
             .await
             .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
@@ -1160,7 +1160,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
         .unwrap();
     let mut tx = db.begin().await.unwrap();
     let error =
-        registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+        registration::register_exposed(&mut tx, "documents", schema_id, "first", &exposure)
             .await
             .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
@@ -1886,7 +1886,7 @@ async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisi
     let mut tx = db.begin().await.unwrap();
     let error = registration::register_exposed(
         &mut tx,
-        "documents_text",
+        "documents",
         schema_id,
         "first",
         &ExposedTable::profile("invalid_lifecycle")
@@ -1916,7 +1916,7 @@ async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisi
     let mut tx = db.begin().await.unwrap();
     let error = registration::register_exposed(
         &mut tx,
-        "documents_text",
+        "documents",
         schema_id,
         "first",
         &ExposedTable::profile("invalid_lifecycle").soft_delete(),
@@ -2382,7 +2382,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
         .unwrap();
     let before = module_reset_columns(&pool, first).await;
     let mut tx = db.begin().await.unwrap();
-    registration::register(&mut tx, "documents_text", schema_id, "first", &conflicting)
+    registration::register(&mut tx, "documents", schema_id, "first", &conflicting)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -2639,7 +2639,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
             &db,
             admin,
             profile,
-            &["documents_text", "accounting", "exchange_rates"],
+            &["documents", "accounting", "exchange_rates"],
         )
         .await
         .unwrap();
@@ -3344,7 +3344,7 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
         .await
         .unwrap();
     let mut tx = db.begin().await.unwrap();
-    registration::register(&mut tx, "documents_text", schema_id, "first", &spec)
+    registration::register(&mut tx, "documents", schema_id, "first", &spec)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -3619,7 +3619,7 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
             .await
             .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register(&mut tx, "documents_text", schema_id, "first", &spec)
+    let error = registration::register(&mut tx, "documents", schema_id, "first", &spec)
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
@@ -3704,7 +3704,7 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
         hidden.defaults.columns[1].required = required;
         hidden.defaults.row_display_columns = vec!["other".into()];
         let mut tx = db.begin().await.unwrap();
-        let error = registration::register(&mut tx, "documents_text", schema_id, "first", &hidden)
+        let error = registration::register(&mut tx, "documents", schema_id, "first", &hidden)
             .await
             .unwrap_err();
         assert_eq!(error.code(), Code::FailedPrecondition);
@@ -3823,7 +3823,7 @@ async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool:
         .bind(table_id).execute(&pool).await.unwrap();
     attach_exposed(&db, "first", &exposure).await;
     assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
-    set_modules(&db, admin, "first", &["documents_typst"])
+    set_modules(&db, admin, "first", &["documents"])
         .await
         .unwrap();
     let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
@@ -3836,7 +3836,7 @@ async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool:
         assert_eq!(
             registration::register_exposed(
                 &mut tx,
-                "documents_typst",
+                "documents",
                 schema_id,
                 "first",
                 &exposure
@@ -4709,7 +4709,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
     assert_eq!(
         registration::register_exposed(
             &mut tx,
-            "documents_text",
+            "documents",
             second_schema,
             "second",
             &ExposedTable::shared("catalog_entries")
@@ -4762,7 +4762,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
 #[serial_test::serial]
 async fn document_catalog_library_is_global_read_only_and_permission_controlled(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
-    set_modules(&db, admin, "second", &["documents_typst"])
+    set_modules(&db, admin, "second", &["documents"])
         .await
         .unwrap();
     let catalogs: Vec<(i64, String)> = sqlx::query_as(
@@ -4782,7 +4782,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
              WHERE profile.name = $1 AND definition.deleted = FALSE
-               AND binding.owner_module IN ('documents_text', 'documents_typst')",
+               AND binding.owner_module = 'documents'",
         )
         .bind(profile)
         .fetch_one(&pool)
@@ -4793,7 +4793,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     let registered_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.deleted = FALSE AND binding.owner_module IN ('documents', 'documents_text', 'documents_typst')",
+         WHERE definition.deleted = FALSE AND binding.owner_module = 'documents'",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(registered_ids.len(), 10);
     for id in registered_ids {
@@ -5000,7 +5000,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                     scope: Some(td::ModuleScope {
                         target: Some(td::module_scope::Target::ProfileName(profile.into())),
                     }),
-                    enabled_modules: vec!["documents_text".into(), "accounting".into()],
+                    enabled_modules: vec!["documents".into(), "accounting".into()],
                     accounting_currency: "EUR".into(),
                 },
             ))
@@ -5423,7 +5423,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let mut recorded = Vec::new();
     let mut targets = Vec::new();
     for (profile, amount) in [("first", "12.34567"), ("second", "98.76543")] {
-        set_modules(&db, admin, profile, &["documents_text", "exchange_rates"])
+        set_modules(&db, admin, profile, &["documents", "exchange_rates"])
             .await
             .unwrap();
         sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = $1")
@@ -5662,7 +5662,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (2, 2));
     assert_eq!(
-        set_modules(&db, admin, "first", &["documents_text"])
+        set_modules(&db, admin, "first", &["documents"])
             .await
             .unwrap_err()
             .code(),

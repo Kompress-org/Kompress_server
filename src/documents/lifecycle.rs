@@ -5,7 +5,6 @@ use common::proto::kompress::document_data::{
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 
-use super::DocumentFormat;
 use crate::catalog::shared::schema_qualifier::qualified_table_name;
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::capabilities::contracts::{
@@ -35,7 +34,6 @@ pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
 pub(crate) async fn activate(
     tx: &mut Transaction<'_, Postgres>,
     context: ModuleContext<'_>,
-    format: DocumentFormat,
 ) -> Result<(), Status> {
     if context.global {
         return Err(crate::i18n::status(
@@ -43,7 +41,7 @@ pub(crate) async fn activate(
             "server-6ecbe945beaf",
         ));
     }
-    format.require_on(&mut **tx, context.profile_name).await?;
+    super::format::require_on(&mut **tx, context.profile_name).await?;
     Ok(())
 }
 
@@ -88,7 +86,10 @@ pub(crate) async fn before_table_delete(
         return Ok(());
     }
     let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1 OR $1 = ANY(generated_table_ids))
+             OR EXISTS (SELECT 1 FROM active_templates a
+                        CROSS JOIN LATERAL jsonb_to_recordset(a.existing_tables) l(link_column_id BIGINT)
+                        JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_bindings WHERE table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)
              OR EXISTS (SELECT 1 FROM doc_bindings b JOIN table_definition_columns c
@@ -123,7 +124,7 @@ pub(crate) async fn before_table_rename(
     }
     let template = sqlx::query_scalar::<_, String>(
         "SELECT template_name FROM active_templates
-         WHERE root_table_definition_id = $1 AND existing_tables IS NOT NULL ORDER BY template_name LIMIT 1",
+         WHERE root_table_definition_id = $1 ORDER BY template_name LIMIT 1",
     ).bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     match template {
         Some(template) => Err(crate::i18n::status_args(
@@ -180,7 +181,6 @@ pub(crate) async fn copy(
     tx: &mut Transaction<'_, Postgres>,
     phase: ProfileCopyPhase,
     context: &ProfileCopyContext<'_>,
-    format: DocumentFormat,
 ) -> Result<(), Status> {
     if phase == ProfileCopyPhase::ProfileCreated || phase == ProfileCopyPhase::BeforeTables {
         return activate(
@@ -190,15 +190,13 @@ pub(crate) async fn copy(
                 profile_name: context.target_profile_name,
                 global: false,
             },
-            format,
         )
         .await;
     }
     if phase != ProfileCopyPhase::AfterTables {
         return Ok(());
     }
-    format
-        .require_on(&mut **tx, context.target_profile_name)
+    super::format::require_on(&mut **tx, context.target_profile_name)
         .await?;
     let rows = sqlx::query_as::<_, (i64, i64, String, String, i64, Vec<i64>)>(
         "SELECT a.template_id, a.applied_template_version_id, a.template_name, a.input_table_name,
@@ -318,10 +316,18 @@ pub(super) async fn remove(
         if closing {
             return Err(blocked("server-document-delete-closure", target));
         }
-        if let Some(sqlx::types::Json(lists)) = existing {
+        let lists = if let Some(sqlx::types::Json(lists)) = existing {
             if !owned.is_empty() {
                 return Err(blocked("server-document-delete-ownership", target));
             }
+            Some(lists)
+        } else if !owned.is_empty() && family_used(tx, Some(template), &owned).await? {
+            // Keep the entire family if any member is still being read.
+            Some(super::autogenerate::generated_lists(tx, schema, version, root).await.map_err(super::repo::status)?)
+        } else {
+            None
+        };
+        if let Some(lists) = lists {
             super::autogenerate::authorize_attachment(tx, role, schema, version, root).await.map_err(super::repo::status)?;
             let sources = std::iter::once((String::new(), None)).chain(
                 lists.into_iter().map(|list| (list.collection_path, Some(list.link_column_id))),
@@ -351,7 +357,7 @@ pub(super) async fn remove(
             // reused blueprint table or an extra child cannot join this drop.
             let rows = sqlx::query_as::<_, (i64, String, i64, bool)>(
                 "SELECT d.id, d.table_name, d.row_revision,
-                        d.schema_id = $1 AND NOT d.deleted AND NOT d.is_global AND d.table_kind = 'system_editable'
+                        d.schema_id = $1 AND NOT d.deleted AND NOT d.is_global AND d.table_kind = 'dynamic'
                         AND (d.id <> $2 OR (d.root_table_definition_id IS NULL AND d.table_name = $3))
                         AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)
                         AND physical.relkind = 'r' AND NOT physical.relispartition
@@ -382,6 +388,7 @@ pub(super) async fn remove(
     }
     review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
     review.deletion_tables.sort_by_key(|t| t.table_definition_id);
+    release_columns(tx, template, None).await?;
     sqlx::query(
         "DELETE FROM doc_bindings b USING doc_versions v, active_templates a
          WHERE b.template_version_id = v.id AND v.template_id = $1 AND a.template_id = $1 AND b.schema_id = a.schema_id
@@ -424,6 +431,62 @@ async fn remove_previews(tx: &mut Transaction<'_, Postgres>, template: i64) -> R
     }
     snapshots.sort_unstable();
     Ok(snapshots)
+}
+
+pub(super) async fn release_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    template: i64,
+    schema: Option<i64>,
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE table_definition_columns c SET invoice_template_managed = FALSE
+         WHERE c.invoice_template_managed AND c.id IN (
+             SELECT b.column_definition_id FROM doc_bindings b
+             JOIN doc_versions v ON v.id = b.template_version_id
+             JOIN active_templates a ON a.template_id = v.template_id AND a.schema_id = b.schema_id
+             WHERE a.template_id = $1 AND a.existing_tables IS NULL AND ($2::bigint IS NULL OR a.schema_id = $2)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM doc_bindings b JOIN doc_versions v ON v.id = b.template_version_id
+             JOIN active_templates a ON a.template_id = v.template_id AND a.schema_id = b.schema_id
+             WHERE b.column_definition_id = c.id AND a.template_id <> $1 AND a.existing_tables IS NULL
+         )",
+    ).bind(template).bind(schema).execute(&mut **tx).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
+// Keep the catalog family for permissions. Its lifecycle owner is editable
+// under ordinary table rules once the last document dependency is gone.
+pub(crate) async fn protects_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    root: i64,
+) -> Result<bool, Status> {
+    if !installed(tx).await? {
+        return Ok(false);
+    }
+    let family = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE id = $1 OR root_table_definition_id = $1",
+    ).bind(root).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    family_used(tx, None, &family).await
+}
+
+async fn family_used(
+    tx: &mut Transaction<'_, Postgres>,
+    except: Option<i64>,
+    tables: &[i64],
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE template_id IS DISTINCT FROM $1 AND root_table_definition_id = ANY($2))
+             OR EXISTS (SELECT 1 FROM doc_bindings b JOIN doc_versions v ON v.id = b.template_version_id
+                        WHERE v.template_id IS DISTINCT FROM $1 AND (b.table_definition_id = ANY($2) OR b.source_table_definition_id = ANY($2)
+                          OR EXISTS (SELECT 1 FROM table_definition_columns c WHERE c.id = ANY(b.later_column_ids) AND c.table_definition_id = ANY($2))))
+             OR EXISTS (SELECT 1 FROM active_templates a
+                        CROSS JOIN LATERAL jsonb_to_recordset(a.existing_tables) l(link_column_id BIGINT)
+                        JOIN table_definition_columns c ON c.id = l.link_column_id
+                        WHERE a.template_id IS DISTINCT FROM $1 AND c.table_definition_id = ANY($2))
+             OR EXISTS (SELECT 1 FROM doc_issue_rules r JOIN table_definition_columns c
+                        ON c.id IN (r.posting_column_id, r.state_column_id, r.link_column_id)
+                        WHERE c.table_definition_id = ANY($2))",
+    ).bind(except).bind(tables).fetch_one(&mut **tx).await.map_err(crate::error::database)
 }
 
 fn blocked(key: &'static str, table: String) -> Status {

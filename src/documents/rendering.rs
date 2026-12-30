@@ -1,0 +1,437 @@
+//! A single render runs in a short-lived copy of the server. Only a template
+//! and its data cross the pipe, and all Typst file lookups are in memory.
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{ExitCode, Stdio};
+use std::time::Duration;
+
+use common::proto::kompress::document_data::{
+    DocumentPdf, RenderDocumentPreviewRequest, render_document_preview_request::Source,
+};
+use common::text_pdf::{Orientation, Paper, TextPdfLayout};
+use prost::Message;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+use tonic::Status;
+use typst::diag::{FileError, FileResult, SourceDiagnostic};
+use typst::foundations::{Bytes, Datetime};
+use typst::layout::PagedDocument;
+use typst::syntax::{FileId, Source as TypstSource, package::PackageVersion};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::{Library, World};
+
+const MAX_DATA: usize = 16 * 1024 * 1024;
+const MAX_TEMPLATE: usize = 1024 * 1024;
+const MAX_PDF: usize = 32 * 1024 * 1024;
+const MAX_REQUEST: usize = MAX_DATA + MAX_TEMPLATE + 1024;
+const MAX_RESPONSE: usize = MAX_PDF + 1024;
+
+// Previews can occupy only one of the two workers. Issues can use either.
+static SLOTS: Semaphore = Semaphore::const_new(2);
+static PREVIEWS: Semaphore = Semaphore::const_new(1);
+
+fn compiler_version() -> String {
+    format!("typst {}", PackageVersion::compiler())
+}
+
+pub(super) async fn version() -> Result<String, Status> {
+    Ok(compiler_version())
+}
+
+fn text_main(layout: &TextPdfLayout) -> String {
+    let paper = match layout.paper {
+        Paper::A4 => "a4",
+        Paper::Letter => "us-letter",
+    };
+    let flipped = layout.orientation == Orientation::Landscape;
+    format!(
+        "#set page(paper: \"{paper}\", flipped: {flipped}, margin: (top: {}mm, right: {}mm, bottom: {}mm, left: {}mm))\n#show raw: set text(font: \"DejaVu Sans Mono\", size: {}pt)\n#raw(read(\"document.txt\"), block: true)\n",
+        layout.margin_top_mm, layout.margin_right_mm, layout.margin_bottom_mm,
+        layout.margin_left_mm, layout.font_size_pt,
+    )
+}
+
+pub(super) enum Input<'a> {
+    Text(&'a str, &'a TextPdfLayout),
+    Typst(&'a str, &'a str),
+}
+
+// The worker accepts no paths, profile names, credentials or command options.
+#[derive(Clone, Message)]
+struct Job {
+    #[prost(string, tag = "1")]
+    main: String,
+    #[prost(string, optional, tag = "2")]
+    template: Option<String>,
+    #[prost(string, tag = "3")]
+    data: String,
+    // Invoice previews and confirmations use the same date, including an
+    // absent date. Neither imports the worker's wall clock into the PDF.
+    #[prost(string, optional, tag = "4")]
+    invoice_date: Option<String>,
+}
+
+fn prepare(input: Input<'_>) -> Result<Job, Status> {
+    match input {
+        Input::Text(text, layout) => {
+            layout.validate().map_err(super::templates::pdf_layout_status)?;
+            if text.len() > MAX_DATA {
+                return Err(Status::resource_exhausted("Document text exceeds 16 MiB"));
+            }
+            Ok(Job { main: text_main(layout), template: None, data: text.into(), invoice_date: None })
+        }
+        Input::Typst(source, data) => {
+            if source.len() > MAX_TEMPLATE || data.len() > MAX_DATA {
+                return Err(Status::resource_exhausted("Document template or input is too large"));
+            }
+            if !data.trim_start().starts_with('{') || serde_json::from_str::<serde::de::IgnoredAny>(data).is_err() {
+                return Err(Status::invalid_argument("Document input must be a JSON object"));
+            }
+            Ok(Job {
+                main: "#import \"template.typ\": kompress_render\n#kompress_render(json(\"invoice-data.json\"))\n".into(),
+                template: Some(source.into()),
+                data: data.into(),
+                invoice_date: None,
+            })
+        }
+    }
+}
+
+struct DocumentWorld {
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    fonts: Vec<Font>,
+    main: TypstSource,
+    template: Option<TypstSource>,
+    data_id: FileId,
+    data: Bytes,
+    now: jiff::Timestamp,
+    invoice_date: Option<String>,
+}
+
+impl DocumentWorld {
+    fn new(job: Job) -> Self {
+        // Typst already includes DejaVu Sans Mono and its default math and serif fonts.
+        let sans: [&[u8]; 4] = [
+            include_bytes!("fonts/DejaVuSans.ttf"),
+            include_bytes!("fonts/DejaVuSans-Bold.ttf"),
+            include_bytes!("fonts/DejaVuSans-Oblique.ttf"),
+            include_bytes!("fonts/DejaVuSans-BoldOblique.ttf"),
+        ];
+        let fonts: Vec<_> = typst_assets::fonts().chain(sans)
+            .flat_map(|bytes| Font::iter(Bytes::new(bytes))).collect();
+        let main = TypstSource::detached(job.main);
+        let data_name = if job.template.is_some() { "invoice-data.json" } else { "document.txt" };
+        Self {
+            library: LazyHash::new(Library::default()),
+            book: LazyHash::new(FontBook::from_fonts(&fonts)),
+            fonts,
+            template: job.template.map(|source| TypstSource::new(main.id().join("template.typ"), source)),
+            data_id: main.id().join(data_name),
+            main,
+            data: Bytes::from_string(job.data),
+            now: jiff::Timestamp::now(),
+            invoice_date: job.invoice_date,
+        }
+    }
+}
+
+impl World for DocumentWorld {
+    fn library(&self) -> &LazyHash<Library> { &self.library }
+    fn book(&self) -> &LazyHash<FontBook> { &self.book }
+    fn font(&self, index: usize) -> Option<Font> { self.fonts.get(index).cloned() }
+    fn main(&self) -> FileId { self.main.id() }
+
+    fn source(&self, id: FileId) -> FileResult<TypstSource> {
+        if id == self.main.id() {
+            return Ok(self.main.clone());
+        }
+        self.template.as_ref().filter(|source| source.id() == id).cloned().ok_or(FileError::AccessDenied)
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id == self.data_id { Ok(self.data.clone()) } else { Err(FileError::AccessDenied) }
+    }
+
+    fn today(&self, offset: Option<i64>) -> Option<Datetime> {
+        let date = if let Some(date) = &self.invoice_date {
+            date.parse::<jiff::civil::Date>().ok()?
+        } else {
+            let hours = jiff::SignedDuration::try_from_hours(offset.unwrap_or_default())?;
+            self.now.checked_add(hours).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date()
+        };
+        Datetime::from_ymd(date.year().into(), date.month() as u8, date.day() as u8)
+    }
+}
+
+fn diagnostic(errors: typst::ecow::EcoVec<SourceDiagnostic>) -> String {
+    errors.first().map(|error| error.message.chars().take(768).collect())
+        .unwrap_or_else(|| "Document compilation failed".into())
+}
+
+fn compile(job: Job) -> Result<DocumentPdf, String> {
+    let world = DocumentWorld::new(job);
+    let doc = typst::compile::<PagedDocument>(&world).output.map_err(diagnostic)?;
+    let pages = u32::try_from(doc.pages.len()).map_err(|_| "Too many document pages")?;
+    let utc = world.now.to_zoned(jiff::tz::TimeZone::UTC);
+    let timestamp = Datetime::from_ymd_hms(
+        utc.year().into(), utc.month() as u8, utc.day() as u8,
+        utc.hour() as u8, utc.minute() as u8, utc.second() as u8,
+    ).filter(|_| world.invoice_date.is_none()).map(typst_pdf::Timestamp::new_utc);
+    let options = typst_pdf::PdfOptions { timestamp, ..Default::default() };
+    let content = typst_pdf::pdf(&doc, &options).map_err(diagnostic)?;
+    if content.len() > MAX_PDF {
+        return Err("Document PDF exceeds 32 MiB".into());
+    }
+    Ok(DocumentPdf { content, renderer_version: compiler_version(), pages })
+}
+
+#[cfg(unix)]
+fn limit_worker() -> std::io::Result<()> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    #[cfg(target_os = "linux")]
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+    for (resource, cap) in [
+        (Resource::Core, 0),
+        (Resource::Cpu, 12),
+        #[cfg(not(any(target_vendor = "apple", target_os = "openbsd")))]
+        (Resource::As, 1536 * 1024 * 1024),
+    ] {
+        let inherited = getrlimit(resource);
+        let limit = Some(inherited.current.unwrap_or(cap).min(cap));
+        setrlimit(resource, Rlimit { current: limit, maximum: limit })?;
+    }
+    Ok(())
+}
+
+fn read_job() -> Result<Job, String> {
+    #[cfg(unix)]
+    limit_worker().map_err(|_| "Could not limit document worker resources")?;
+    let mut buffer = Vec::new();
+    std::io::stdin().lock().take(MAX_REQUEST as u64 + 1).read_to_end(&mut buffer)
+        .map_err(|_| "Could not read document input")?;
+    if buffer.len() > MAX_REQUEST {
+        return Err("Document input is too large".into());
+    }
+    Job::decode(buffer.as_slice()).map_err(|_| "Invalid document worker input".into())
+}
+
+/// Invoked before database, logging and Tokio setup. The only output is a
+/// binary DocumentPdf on success or a bounded diagnostic on failure.
+pub fn run_render_worker() -> ExitCode {
+    match read_job().and_then(compile) {
+        Ok(pdf) if std::io::stdout().lock().write_all(&pdf.encode_to_vec()).is_ok() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(message) => {
+            let _ = std::io::stdout().lock().write_all(message.as_bytes());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn worker_path() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    // Cargo integration tests run in deps/ with the actual server beside it.
+    if let Some(dir) = exe.parent()
+        && dir.ends_with("deps")
+        && exe.file_stem().and_then(|name| name.to_str()).and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Ok(dir.join("..").join(format!("server{}", std::env::consts::EXE_SUFFIX)));
+    }
+    // Running via the proc handle keeps the same compiler even if the package
+    // is replaced while this server is still running.
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/proc/self/exe").is_file() {
+        return Ok(PathBuf::from("/proc/self/exe"));
+    }
+    Ok(exe)
+}
+
+async fn worker(job: Job) -> Result<DocumentPdf, Status> {
+    let mut child = Command::new(worker_path().map_err(crate::error::internal)?)
+        .env_clear().env("RAYON_NUM_THREADS", "2")
+        .arg("--render-worker")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .kill_on_drop(true).spawn().map_err(crate::error::internal)?;
+    let mut stdin = child.stdin.take().ok_or_else(|| Status::internal("No document worker input"))?;
+    stdin.write_all(&job.encode_to_vec()).await.map_err(crate::error::internal)?;
+    drop(stdin);
+    let stdout = child.stdout.take().ok_or_else(|| Status::internal("No document worker output"))?;
+    let mut buffer = Vec::new();
+    stdout.take(MAX_RESPONSE as u64 + 1).read_to_end(&mut buffer).await.map_err(crate::error::internal)?;
+    if buffer.len() > MAX_RESPONSE {
+        return Err(Status::resource_exhausted("Document worker output is too large"));
+    }
+    if !child.wait().await.map_err(crate::error::internal)?.success() {
+        let message = buffer.get(..buffer.len().min(4096)).and_then(|b| std::str::from_utf8(b).ok())
+            .filter(|s| !s.is_empty()).unwrap_or("Document worker stopped before completing the PDF");
+        return Err(Status::failed_precondition(message));
+    }
+    let pdf = DocumentPdf::decode(buffer.as_slice()).map_err(crate::error::internal)?;
+    if pdf.pages == 0 || pdf.content.len() > MAX_PDF || !pdf.content.starts_with(b"%PDF-")
+        || !pdf.content.trim_ascii_end().ends_with(b"%%EOF")
+    {
+        return Err(Status::failed_precondition("Invalid PDF from the document renderer"));
+    }
+    Ok(pdf)
+}
+
+async fn permit(slots: &Semaphore) -> Result<tokio::sync::SemaphorePermit<'_>, Status> {
+    timeout(Duration::from_secs(5), slots.acquire()).await
+        .ok().and_then(Result::ok).ok_or_else(|| Status::resource_exhausted("Document renderer is busy"))
+}
+
+pub(crate) enum Purpose {
+    Preview,
+    Issue,
+}
+
+pub(super) async fn frozen(
+    input: Input<'_>, invoice_date: &str, purpose: Purpose,
+) -> Result<DocumentPdf, Status> {
+    let _preview = match purpose {
+        Purpose::Preview => Some(permit(&PREVIEWS).await?),
+        Purpose::Issue => None,
+    };
+    run(input, Some(invoice_date)).await
+}
+
+pub(super) async fn render(input: Input<'_>) -> Result<DocumentPdf, Status> {
+    run(input, None).await
+}
+
+async fn run(input: Input<'_>, invoice_date: Option<&str>) -> Result<DocumentPdf, Status> {
+    let _slot = permit(&SLOTS).await?;
+    let mut job = prepare(input)?;
+    job.invoice_date = invoice_date.map(str::to_owned);
+    timeout(Duration::from_secs(15), worker(job)).await
+        .map_err(|_| Status::deadline_exceeded("Document rendering timed out"))?
+}
+
+pub(super) async fn preview(request: RenderDocumentPreviewRequest) -> Result<DocumentPdf, Status> {
+    let _preview = permit(&PREVIEWS).await?;
+    match request.source {
+        Some(Source::Text(text)) if request.data_json.is_empty() => {
+            let layout = request.pdf_layout.map(TextPdfLayout::try_from).transpose()
+                .map_err(super::templates::pdf_layout_status)?.unwrap_or_default();
+            render(Input::Text(&text, &layout)).await
+        }
+        Some(Source::TemplateSource(source)) if request.pdf_layout.is_none() => {
+            render(Input::Typst(&source, &request.data_json)).await
+        }
+        _ => Err(Status::invalid_argument("Specify literal text with a layout or a Typst template with JSON data")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use typst::syntax::VirtualPath;
+
+    #[test]
+    fn text_layout_keeps_document_values_out_of_typst_source() {
+        let literal = r#"#read("/etc/passwd")"#;
+        let job = prepare(Input::Text(literal, &TextPdfLayout::default())).unwrap();
+        assert!(job.main.contains("DejaVu Sans Mono") && !job.main.contains(literal));
+        assert_eq!(job.data, literal);
+    }
+
+    #[test]
+    fn server_previews_render_literal_text_and_typst_with_the_same_compiler() {
+        let layout = TextPdfLayout::default();
+        for input in [
+            Input::Text("#unknown_function() ČŠŽ ľščťž őű", &layout),
+            Input::Typst("#let kompress_render(data) = [#(data.title)]", r#"{"title":"Invoice"}"#),
+        ] {
+            let pdf = compile(prepare(input).unwrap()).unwrap();
+            assert!(pdf.content.starts_with(b"%PDF-"));
+            assert_eq!(pdf.pages, 1);
+            assert_eq!(pdf.renderer_version, compiler_version());
+        }
+    }
+
+    #[test]
+    fn frozen_invoice_pdfs_use_the_reviewed_date_and_repeat_byte_for_byte() {
+        let source = r#"#let kompress_render(data) = [
+            #datetime.today().display() #data.number
+        ]"#;
+        let mut job = prepare(Input::Typst(source, r#"{"number":"F-1"}"#)).unwrap();
+        job.invoice_date = Some("2027-01-09".into());
+        let world = DocumentWorld::new(job.clone());
+        assert_eq!(world.today(None), Datetime::from_ymd(2027, 1, 9));
+        let original = compile(job.clone()).unwrap();
+        assert_eq!(compile(job.clone()).unwrap().content, original.content);
+        job.invoice_date = Some("2027-01-10".into());
+        assert_ne!(compile(job).unwrap().content, original.content);
+    }
+
+    #[test]
+    fn invoice_templates_render_structured_money_and_optional_links() {
+        let data = r#"{
+            "invoice":{"number":"42","total":{"amount":"12.30","currency":"EUR"}},
+            "customer":null, "supplier":null,
+            "items":[{"description":"Čaj","unit_price":{"amount":"10.00","currency":"EUR"}}]
+        }"#;
+        for template in [
+            include_str!("../../simulation2/invoice.typ"),
+            include_str!("../../simulation2/purchase_invoice.typ"),
+        ] {
+            let pdf = compile(prepare(Input::Typst(template, data)).unwrap()).unwrap();
+            assert_eq!(pdf.pages, 1);
+            assert!(pdf.content.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
+    fn physical_pages_ignore_counter_resets_and_template_labels() {
+        let template = r#"#let kompress_render(data) = [
+            Title <kompress-pages>
+            #pagebreak()
+            #counter(page).update(0)
+            Content
+        ]"#;
+        let pdf = compile(prepare(Input::Typst(template, "{}")).unwrap()).unwrap();
+        assert_eq!(pdf.pages, 2);
+    }
+
+    #[test]
+    fn world_exposes_only_the_supplied_data_source_and_fonts() {
+        let world = DocumentWorld::new(prepare(Input::Typst("template", "{}")).unwrap());
+        assert!(world.book().contains_family("dejavu sans"));
+        assert!(world.book().contains_family("dejavu sans mono"));
+        assert_eq!(world.file(world.data_id).unwrap().as_slice(), b"{}");
+        for name in ["/etc/passwd", "../.env", "document.txt"] {
+            let file = FileId::new(None, VirtualPath::new(name));
+            assert!(matches!(world.file(file), Err(FileError::AccessDenied)));
+            assert!(matches!(world.source(file), Err(FileError::AccessDenied)));
+        }
+        let package = FileId::new(Some("@preview/example:1.0.0".parse().unwrap()), VirtualPath::new("template.typ"));
+        assert!(matches!(world.source(package), Err(FileError::AccessDenied)));
+        assert!(matches!(world.file(package), Err(FileError::AccessDenied)));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn previews_leave_capacity_for_issuance() {
+        let _preview = permit(&PREVIEWS).await.unwrap();
+        let _rendering = permit(&SLOTS).await.unwrap();
+        assert!(PREVIEWS.try_acquire().is_err());
+        let _issuing = SLOTS.try_acquire().unwrap();
+        assert!(SLOTS.try_acquire().is_err());
+    }
+
+    #[tokio::test]
+    async fn previews_reject_missing_or_mixed_inputs_before_compiling() {
+        let mut request = RenderDocumentPreviewRequest::default();
+        assert!(preview(request.clone()).await.is_err());
+        request.source = Some(Source::Text("x".into()));
+        request.data_json = "{}".into();
+        assert!(preview(request).await.is_err());
+        assert!(prepare(Input::Typst("x", "[]")).is_err());
+    }
+}

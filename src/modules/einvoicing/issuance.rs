@@ -43,18 +43,8 @@ impl Issue<'_> {
         if preview.requires_validation_override && !request.accept_validation_errors {
             return Err(refuse("server-manual-override"));
         }
-        if (request.pdf.is_empty() || preview.xml.is_empty()) && !request.confirm_missing_file {
+        if (preview.pdf.is_empty() || preview.xml.is_empty()) && !request.confirm_missing_file {
             return Err(refuse("server-manual-missing"));
-        }
-        // Confirming a missing XML must never silently discard the reviewed PDF.
-        let rendered = !preview.text.is_empty() && !request.pdf_render_failed;
-        if rendered != !request.pdf.is_empty()
-            || (request.pdf_render_failed && preview.text.is_empty())
-            || (rendered && (request.pdf.len() > 32 * 1024 * 1024
-                || !request.pdf.starts_with(b"%PDF-")
-                || !request.pdf.trim_ascii_end().ends_with(b"%%EOF")))
-        {
-            return Err(crate::i18n::status(Code::InvalidArgument, "server-manual-pdf"));
         }
         Ok(())
     }
@@ -163,7 +153,7 @@ pub(super) async fn store(
         "mapping": snapshot["mapping"],
     });
     let xml = archive.file(tx, EntryKind::Xml, "application/xml", preview.xml.as_bytes(), &origin).await?;
-    let pdf = archive.file(tx, EntryKind::Document, "application/pdf", &request.pdf, &origin).await?;
+    let pdf = archive.file(tx, EntryKind::Document, "application/pdf", &preview.pdf, &origin).await?;
     let draft_kinds = xml::parse(&preview.xml).ok().map(|document| {
         service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect()
     }).unwrap_or_default();
@@ -177,16 +167,12 @@ pub(super) async fn store(
         xml,
         pdf,
         xml_unavailable: preview.xml_unavailable.clone(),
-        pdf_unavailable: if request.pdf_render_failed {
-            crate::i18n::text("server-manual-render-failed")
-        } else {
-            preview.pdf_unavailable.clone()
-        },
+        pdf_unavailable: preview.pdf_unavailable.clone(),
         draft_kinds,
     };
     origin["summary"] = serde_json::to_value(&summary).map_err(crate::error::internal)?;
     origin["confirmed_missing_file"] = request.confirm_missing_file.into();
-    origin["pdf_render_failed"] = request.pdf_render_failed.into();
+    origin["pdf_render_failed"] = (preview.template.is_some() && preview.pdf.is_empty()).into();
     origin["accepted_validation_errors"] = (preview.requires_validation_override && request.accept_validation_errors).into();
     origin["official_validation"] = json!(preview.official_validation);
     origin["issues"] = json!(preview.issues);
@@ -394,15 +380,29 @@ pub(super) async fn get(
     if let Some(pdf) = &row.summary.pdf {
         files.pdf = content(&mut tx, schema, pdf.archive_id, &pdf.sha256).await?;
     }
-    if row.summary.xml.is_none() || row.summary.pdf.is_none() {
+    let print = if row.summary.xml.is_none() || row.summary.pdf.is_none() {
         let data = content(&mut tx, schema, row.archive_id, &row.content_sha256).await?;
         let snapshot = serde_json::from_slice(&data).map_err(crate::error::data_loss)?;
         outgoing::authorize_snapshot(&mut tx, role, &snapshot).await?;
         outgoing::render_missing(
             &mut tx, role, &request.profile_name, &snapshot, request.template.as_ref(), &mut files,
-        ).await?;
-    }
+        ).await?
+    } else {
+        None
+    };
     tx.rollback().await.map_err(crate::error::database)?;
+    if let Some(print) = print {
+        let date = &row.summary.invoice.issue_date;
+        match print.pdf(date, crate::documents::autogenerate::frozen::Purpose::Preview).await {
+            Ok(rendered) => {
+                files.pdf = rendered.content;
+                files.derived_pdf = true;
+                files.pdf_unavailable.clear();
+            }
+            Err(error) if outgoing::missing_pdf(&error) => files.pdf_unavailable = error.message().into(),
+            Err(error) => return Err(error),
+        }
+    }
     Ok(files)
 }
 

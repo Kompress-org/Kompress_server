@@ -28,7 +28,7 @@ pub(crate) async fn may_read_sources(
         return Ok(false);
     }
     for source in sources {
-        if !rbac::may_read_table(pool, role, &source.profile_name, &source.table_name).await? {
+        if !rbac::may_read_table_definition(pool, role, source.table_def_id).await? {
             return Ok(false);
         }
     }
@@ -196,21 +196,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
             let mut sources: std::collections::HashSet<_> = bindings.iter()
                 .flat_map(|binding| binding.source_tables.iter().copied())
                 .collect();
-            if attachment.is_some() {
-                sources.extend(repo::bound_tables(&self.db_pool, schema_id, version.id).await?);
-            }
+            sources.extend(repo::bound_tables(&self.db_pool, schema_id, version.id).await?);
             for id in sources {
                 if !rbac::may_read_table_definition(&self.db_pool, &role, id).await? {
                     readable = false;
                     break;
-                }
-            }
-            if let Some(saved) = &attachment {
-                for list in &saved.tables.lists {
-                    if !rbac::may_read_table(&self.db_pool, &role, &request.profile_name, &list.table_name).await? {
-                        readable = false;
-                        break;
-                    }
                 }
             }
             if !readable {
@@ -218,7 +208,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                     // Keep the record button so opening it can explain the denial.
                     visible.push(DocumentTemplateVersion {
                         id: version.id, template_name: version.template_name,
-                        input_table_name: version.input_table_name, format: DocumentFormat::PlainText.into(),
+                        input_table_name: version.input_table_name, format: DocumentFormat::from(version.format).into(),
                         ..Default::default()
                     });
                 }
@@ -233,6 +223,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 .chain(attachment.iter().flat_map(|saved| &saved.lost_lists))
                 .cloned().collect();
             version.existing_tables = attachment.map(|saved| saved.tables);
+            if version.existing_tables.is_none() && version.lost_fields.is_empty() {
+                version.generated_tables = super::table_definition::generated_tables(&self.db_pool, schema_id, version.id).await?;
+            }
             version.issue_closure = super::issue::read(
                 &mut *self.db_pool.acquire().await.map_err(crate::error::database)?, schema_id, version.template_id,
             ).await?;
@@ -321,6 +314,77 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(issued)).await? }))
     }
 
+    async fn get_document_renderer(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<DocumentRenderer>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(DocumentRenderer { version: super::rendering::version().await? }))
+    }
+
+    async fn render_document_preview(
+        &self,
+        request: Request<RenderDocumentPreviewRequest>,
+    ) -> Result<Response<DocumentPdf>, Status> {
+        use render_document_preview_request::Source;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut input = request.into_inner();
+        match input.source.take() {
+            Some(Source::Revision(revision)) => {
+                if !input.data_json.is_empty() || !input.profile_name.is_empty() {
+                    return Err(Status::invalid_argument("A stored revision supplies its own profile and input"));
+                }
+                let profile = &revision.profile_name;
+                let id = revision.document_id;
+                let version = revision.expected_version_number;
+                let snapshot = self.require_document(&role, profile, id, version).await?;
+                if snapshot.state == repo::DocumentState::Finalized {
+                    let output = repo::get_document_output(&self.db_pool, profile, id, version).await.map_err(repo::status)?;
+                    if output.format() != DocumentFormat::PlainText {
+                        return Err(Status::failed_precondition("Use the stored PDF for an issued Typst document"));
+                    }
+                    if input.pdf_layout.is_none() && let Some(pdf) = output.printable_pdf {
+                        return Ok(Response::new(pdf));
+                    }
+                    let text = String::from_utf8(output.content)
+                        .map_err(|_| crate::error::data_loss("Invalid text in issued document"))?;
+                    input.source = Some(Source::Text(text));
+                } else {
+                    let template = templates::get_document_template_version(&self.db_pool, profile, snapshot.template_version_id)
+                        .await.map_err(repo::status)?
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
+                    input.source = Some(match template.format {
+                        super::DocumentFormat::PlainText => {
+                            input.pdf_layout = input.pdf_layout.or_else(|| template.pdf_layout.map(Into::into));
+                            Source::Text(crate::modules::documents::template::render(&template.source_code, &snapshot.data)?)
+                        }
+                        super::DocumentFormat::Typst => {
+                            input.data_json = snapshot.data.to_string();
+                            Source::TemplateSource(template.source_code)
+                        }
+                    });
+                }
+            }
+            Some(source) => {
+                let profile = &input.profile_name;
+                let admin = rbac::may_manage_area(&role, rbac::area::TABLE)?;
+                if !admin {
+                    templates::require_template_grant(&role, profile)?;
+                }
+                let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
+                if admin && profile == crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME {
+                    templates::require_available(&mut tx).await.map_err(repo::status)?;
+                } else {
+                    repo::profile_context(&mut tx, profile).await.map_err(repo::status)?;
+                }
+                tx.commit().await.map_err(crate::error::database)?;
+                input.source = Some(source);
+            }
+            None => return Err(Status::invalid_argument("Missing document preview source")),
+        }
+        Ok(Response::new(super::rendering::preview(input).await?))
+    }
+
     async fn get_document_output(
         &self,
         request: Request<DocumentRevisionRequest>,
@@ -373,12 +437,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf, expected_closure } = request.into_inner();
+        let FinalizeDocumentRequest { revision, expected_closure } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
             .await?;
         let finalized_at = repo::finalize_document(
-            &self.db_pool, request.into(), actor, pdf, expected_closure,
+            &self.db_pool, request.into(), actor, expected_closure,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
@@ -701,6 +765,7 @@ pub(crate) fn template_version_to_proto(
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
         existing_tables: None,
+        generated_tables: None,
         lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,
