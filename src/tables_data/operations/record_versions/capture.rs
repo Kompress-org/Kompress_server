@@ -55,10 +55,9 @@ async fn exclusions(conn: &mut PgConnection, scope: i64) -> Result<BTreeSet<i64>
 // The instant belongs to the accepting edge. Two customers accepting the
 // same source at different times can safely share a single immutable member.
 fn fingerprint(pin: &LinkPosition) -> Result<[u8; 32], Status> {
-    let children = pin.links.iter()
-        .map(|(key, child)| Ok((key, fingerprint(child)?)))
-        .collect::<Result<BTreeMap<_, _>, Status>>()?;
-    let content = (pin.table, &pin.table_name, pin.id, pin.revision, &pin.cells, &pin.ledger_entry_ids, &pin.label, children);
+    // Child acceptance times belong to this payload. Only the time of
+    // the outer edge is supplied independently by its parent.
+    let content = (pin.table, &pin.table_name, pin.id, pin.revision, &pin.cells, &pin.ledger_entry_ids, &pin.label, &pin.links);
     Ok(Sha256::digest(serde_json::to_vec(&content).map_err(internal)?).into())
 }
 
@@ -83,7 +82,7 @@ enum Membership {
 struct Traversal {
     connections_enabled: bool,
     excluded: BTreeSet<i64>,
-    accepted: HashMap<(u32, u32, String, bool), jiff::Timestamp>,
+    accepted: HashMap<(u32, u32, i64, bool), jiff::Timestamp>,
     main: BTreeSet<Row>,
     direct: HashSet<Row>,
     // A row can have several different copies even at the same revision.
@@ -154,7 +153,7 @@ impl Traversal {
         let to = self.pinned(pin)?;
         self.field_link(from, to, key, column, baseline);
         if let Some(time) = captured {
-            self.accepted.insert((from, to, column.to_owned(), baseline), time);
+            self.accepted.insert((from, to, key, baseline), time);
         }
         Ok(to)
     }
@@ -168,14 +167,14 @@ impl Traversal {
                     column: column.clone(),
                     member_index: to,
                     incoming: false,
-                    captured_at: self.accepted.get(&(from, to, column.clone(), baseline)).copied().map(wire::record_timestamp),
+                    captured_at: key.and_then(|id| self.accepted.get(&(from, to, id, baseline)).copied()).map(wire::record_timestamp),
                     baseline,
                 });
             self.incoming.insert((to, from, column, baseline, key));
         }
         for (to, from, column, baseline, key) in self.incoming {
             members[to as usize].relations.push(wire::VersionRelation {
-                captured_at: self.accepted.remove(&(from, to, column.clone(), baseline)).map(wire::record_timestamp),
+                captured_at: key.and_then(|id| self.accepted.remove(&(from, to, id, baseline))).map(wire::record_timestamp),
                 key,
                 column,
                 member_index: from,

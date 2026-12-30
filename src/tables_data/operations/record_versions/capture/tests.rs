@@ -63,7 +63,13 @@ fn copies_share_content_without_losing_their_acceptance_times() {
     let mut changed = pin(later);
     changed.ledger_entry_ids.insert("stock".into(), Some(10));
     assert_ne!(one, traversal.link_copy(root, 3, "third", changed, true).unwrap());
-    let mut members = vec![wire::VersionMember::default(); 3];
+    let nested = |time| LinkPosition {
+        id: 9, links: BTreeMap::from([("child".to_owned(), pin(time))]), ..pin(first)
+    };
+    let earlier_parent = traversal.link_copy(root, 4, "parent", nested(first), true).unwrap();
+    let later_parent = traversal.link_copy(root, 5, "other", nested(later), true).unwrap();
+    assert_ne!(earlier_parent, later_parent);
+    let mut members = vec![wire::VersionMember::default(); 5];
     traversal.finish(&mut members);
     let times = members[0].relations.iter()
         .filter(|r| r.member_index == one)

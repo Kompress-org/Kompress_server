@@ -267,8 +267,8 @@ impl Table {
                     let (_, saved) = baseline
                         .filter(|(source, _)| *source == id)
                         .ok_or_else(|| data_loss("Missing accepted COPIED source"))?;
-                    if let Some(time) = traversal.accepted.get(&(index, saved, field.name.clone(), true)).copied() {
-                        traversal.accepted.insert((index, saved, field.name.clone(), false), time);
+                    if let Some(time) = traversal.accepted.get(&(index, saved, field.id, true)).copied() {
+                        traversal.accepted.insert((index, saved, field.id, false), time);
                     }
                     Some(saved)
                 }
