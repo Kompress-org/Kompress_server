@@ -402,6 +402,19 @@ mod tests {
         assert!(unavailable(&Status::invalid_argument("invalid XML")));
     }
 
+    #[test]
+    fn a_busy_renderer_cannot_be_acknowledged_as_a_missing_pdf() {
+        use common::grpc_error::{DOCUMENT_RENDERER_BUSY_REASON, ERROR_REASON_METADATA_KEY};
+
+        let mut error = Status::resource_exhausted("capacity");
+        assert!(missing_pdf(&error));
+        error.metadata_mut().insert(
+            ERROR_REASON_METADATA_KEY, tonic::metadata::MetadataValue::from_static(DOCUMENT_RENDERER_BUSY_REASON),
+        );
+        assert!(!missing_pdf(&error));
+        assert!(missing_pdf(&Status::failed_precondition("invalid template")));
+    }
+
     #[tokio::test]
     async fn data_only_review_binds_values_even_without_a_template_or_mapping() {
         let original = reviewed("before", &LocalCheck::Skipped).await;
