@@ -3,7 +3,7 @@
 //! the rows that need it wait with it. The review of a person is not touched.
 
 use super::super::data::{Filter, Record};
-use super::super::evaluate::usable;
+use super::super::evaluate::{resolved_links, usable};
 use super::super::repeats::{Measure, number, origin};
 use super::super::sources::{Document, SourcePath};
 use super::*;
@@ -492,10 +492,9 @@ impl Look<'_> {
             }
             let mut keys = remember.keys.clone();
             keys.retain(|pair| !self.reads_unit(pair.value.as_ref()));
-            let same = eval.pairs(&keys).await?;
-            if !usable(&same) {
+            let Some(same) = eval.memory_keys(&keys).await?.filter(resolved_links) else {
                 continue;
-            }
+            };
             let goods = need(&remember.row)?;
             let known = eval.store.rows(need(&remember.table)?.id, Filter::equal(&same)).await?;
             for row in known {
@@ -831,8 +830,7 @@ impl Look<'_> {
                 continue;
             };
             let memory = eval.remember(remember).await?;
-            let nameless = memory.keys.values().any(Cell::is_empty);
-            if !nameless && memory.old.is_none() && !memory.retired {
+            if memory.keys.is_some() && memory.old.is_none() && !memory.retired {
                 fresh.push(target.key.clone());
             }
         }

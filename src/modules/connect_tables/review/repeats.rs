@@ -268,7 +268,7 @@ impl Reader<'_> {
             .filter_map(|target| target.remember.as_ref())
         {
             let memory = eval.remember(remember).await?;
-            if !remember.inputs.is_empty() && memory.keys.values().any(Cell::is_empty) {
+            if !remember.inputs.is_empty() && memory.keys.is_none() {
                 return Ok(None);
             }
         }

@@ -470,15 +470,14 @@ impl Plan {
     ) -> Result<()> {
         let config = need(&target.remember)?;
         // A key can reference a new row from earlier in this same group.
-        if memory.keys.values().any(Cell::is_empty) && !leave_out {
-            memory.keys = eval.pairs(&config.keys).await?;
+        if memory.keys.is_none() && !leave_out {
+            memory.keys = eval.memory_keys(&config.keys).await?;
         }
-        if memory.keys.values().any(Cell::is_empty) {
+        let Some(mut values) = memory.keys.clone() else {
             return Ok(());
-        }
+        };
         let table = need(&config.table)?;
         let relation = eval.store.relation(table.id).await?;
-        let mut values = memory.keys.clone();
         let picked = if leave_out {
             Cell::Empty
         } else {

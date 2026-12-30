@@ -1,5 +1,5 @@
 use super::data::{Filter, Record};
-use super::evaluate::{Eval, Values, usable};
+use super::evaluate::{Eval, Values, resolved_links};
 use super::plan::Edit;
 use super::*;
 use std::collections::{BTreeSet, HashMap};
@@ -14,7 +14,7 @@ pub(super) struct Selection {
 
 #[derive(Clone)]
 pub(super) struct Memory {
-    pub keys: Values,
+    pub keys: Option<Values>,
     pub old: Option<Record>,
     pub retired: bool,
     // Answers the person typed or confirmed before, by ask key.
@@ -40,11 +40,35 @@ fn requested(
 }
 
 impl Eval<'_, '_> {
+    // An unanswered question on an optional key matches a stored blank.
+    // Missing source identifiers and unresolved links still prevent matching.
+    pub(super) async fn memory_keys(&mut self, pairs: &[api::Pair]) -> Result<Option<Values>> {
+        let keys = self.pairs(pairs).await?;
+        let mut complete = keys.values().any(|value| !value.is_empty());
+        for pair in pairs {
+            let column = need(&pair.column)?;
+            if !keys[&column.id].is_empty() {
+                continue;
+            }
+            if let Some(api::value::Kind::Ask(ask)) = &need(&pair.value)?.kind
+                && !self.store.required(need(&column.table)?.id).await?.contains(&column.id)
+            {
+                if let Some(q) = self.questions.iter_mut().find(|q| q.key == ask.key) {
+                    q.missing = false;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        Ok(complete.then_some(keys))
+    }
+
     pub(super) async fn remember(&mut self, remember: &api::Remember) -> Result<Memory> {
-        let keys = self.pairs(&remember.keys).await?;
+        let keys = self.memory_keys(&remember.keys).await?;
         let table = need(&remember.table)?.id;
-        let old = if usable(&keys) {
-            let mut rows = self.store.rows(table, Filter::equal(&keys)).await?;
+        let stored = keys.as_ref().filter(|keys| resolved_links(keys));
+        let old = if let Some(keys) = stored {
+            let mut rows = self.store.rows(table, Filter::equal(keys)).await?;
             match rows.len() {
                 0 | 1 => rows.pop(),
                 _ => {
@@ -64,10 +88,14 @@ impl Eval<'_, '_> {
             }
         }
         // Retirement leaves the unique key occupied. Leave that row untouched.
-        let retired = old.is_none() && usable(&keys) && !self.store.rows(table, Filter {
-            include_retired: true,
-            ..Filter::equal(&keys)
-        }).await?.is_empty();
+        let retired = if let (None, Some(keys)) = (&old, stored) {
+            !self.store.rows(table, Filter {
+                include_retired: true,
+                ..Filter::equal(keys)
+            }).await?.is_empty()
+        } else {
+            false
+        };
         Ok(Memory { keys, old, retired, inputs: HashMap::new() })
     }
 
