@@ -739,6 +739,60 @@ async fn a_shared_documents_draft_cannot_issue_or_replace_the_invoice_review(poo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-DATE").await;
+    let first = case.preview(actor, order.invoice, None).await.unwrap();
+    let original = values(db, YEAR, "orders", order.id, &["Date"]).await.remove(0);
+    assert_eq!(first.issue_date, original);
+    let chosen = if original == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
+    try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", chosen)]).await.unwrap();
+    let stale = case.issue(actor, &reviewed(order.invoice, &first, PDF)).await.unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    assert_eq!(case.state(order).await, "k");
+    assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Delivery date", chosen)]).await.is_err());
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-01-06")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Issue date", "Delivery date"]).await,
+        [chosen, "2027-01-06"]);
+    assert_eq!(case.offered(order).await.issue_date, chosen);
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert_eq!(seen.issue_date, chosen);
+    assert!(seen.text.contains(chosen));
+    assert!(seen.xml.contains(&format!("<cbc:IssueDate>{chosen}</cbc:IssueDate>")));
+    assert_eq!(case.preview(actor, order.invoice, None).await.unwrap(), seen);
+    let issued = case.issue(actor, &reviewed(order.invoice, &seen, PDF)).await.unwrap();
+    assert_eq!(issued.invoice.as_ref().unwrap().issue_date, chosen);
+    assert_eq!(case.files(actor, issued.id, None).await.unwrap().xml, seen.xml);
+    assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", "2027-02-01")]).await.is_err());
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_source(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    // Keep on_seal, seal_date and seal_source as in the older order setup.
+    sqlx::query("UPDATE table_connections SET definition = definition #- '{groups,0,targets,3,on_issue}'")
+        .execute(&pool).await.unwrap();
+    let order = case.order(YEAR, "F-KEEP").await;
+    let before = values(db, YEAR, "postings", order.posting, &["Day", "row_revision"]).await;
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    let mut request = reviewed(order.invoice, &seen, &[]);
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+    case.archive(order.invoice, &issued, &seen.xml, &[]).await;
+    case.closed(order, "k").await;
+    case.mark_sent(actor, issued.id).await.unwrap();
+    assert_eq!(case.state(order).await, "k");
+    assert_eq!(values(db, YEAR, "postings", order.posting, &["Day", "row_revision"]).await, before);
+    assert!(case.deliveries(order).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn a_failed_order_closure_rolls_back_the_archive_and_concurrent_issue_wins_once(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
@@ -752,13 +806,14 @@ async fn a_failed_order_closure_rolls_back_the_archive_and_concurrent_issue_wins
         .fetch_one(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE table_connections SET definition = definition #- '{groups,0,targets,3,on_issue}'",
-    )
+    // A configured action whose target column is gone must still abort the
+    // transaction after the invoice was archived and the seal was acquired.
+    sqlx::query("UPDATE table_connections SET definition =
+        jsonb_set(definition, '{groups,0,targets,3,on_issue,0,column,id}', '-1')")
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-connect-issue-missing");
+    assert!(case.issue(actor, &request).await.is_err());
     assert_eq!(case.state(order).await, "k");
     assert!(case.issued(actor).await.unwrap().invoices.is_empty());
     assert_eq!(case.footprint().await, before);
