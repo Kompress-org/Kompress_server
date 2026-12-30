@@ -14,6 +14,7 @@ use crate::column_types::{money::money_from_decimal, stored_decimal::StoredDecim
 use crate::error::{data_loss, database};
 use crate::ledgers::numeric::{get_column_ledger_entry, ledger};
 use crate::tables_data::ledger_position::movement;
+use crate::tables_data::operations::link_positions::CapturedCell;
 
 // These are the assignments still in effect. Boolean and enum ledgers
 // replace or remove assignments and do not have a historical stream.
@@ -207,12 +208,17 @@ impl Table {
         conn: &mut PgConnection,
         member: &mut wire::VersionMember,
         heads: BTreeMap<String, Option<i64>>,
+        copied: Option<&BTreeMap<String, CapturedCell>>,
     ) -> Result<(), Status> {
         for (physical, head) in heads {
-            let Some(column) = self.visible(&physical) else {
-                continue;
+            let name = if let Some(cells) = copied {
+                let cell = cells.get(&physical).ok_or_else(|| data_loss("Missing accepted ledger field"))?;
+                if !self.visible_copy(&physical, cell) { continue }
+                cell.name.clone()
+            } else {
+                let Some(column) = self.visible(&physical) else { continue };
+                column.display_name.clone()
             };
-            let name = column.display_name.clone();
             let position = match head {
                 None => wire::LedgerMovement { column: name, ..Default::default() },
                 Some(id) => {

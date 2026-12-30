@@ -343,6 +343,24 @@ impl Table {
             }
             traversal.link_copy(index, cell.id, &cell.name, pin, false)?;
         }
-        self.selective(traversal, index, pins)
+        // An accepted output can be renamed or removed independently of
+        // its parent. Both identifiers belong to the saved schema here.
+        for (key, pin) in pins {
+            if traversal.excluded.contains(&pin.table) {
+                continue;
+            }
+            for (parent, cell) in cells {
+                if let Some(link) = &cell.link_key
+                    && let Some(output) = key.strip_prefix(&field_position_key(link, ""))
+                    && let Some(selected) = cells.get(output)
+                    && self.visible_copy(parent, cell)
+                    && self.visible_copy(output, selected)
+                {
+                    traversal.link_copy(index, selected.id, &selected.name, pin, true)?;
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 }

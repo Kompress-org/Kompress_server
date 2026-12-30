@@ -8,7 +8,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use common::proto::kompress::tables_data as wire;
@@ -280,7 +280,7 @@ async fn materialize(
             member.row_revision = pin.revision;
             member.label = pin.label.unwrap_or_default();
             table.copied_fields(&mut member, &pin.cells);
-            table.save_heads(tx, &mut member, pin.ledger_entry_ids).await?;
+            table.save_heads(tx, &mut member, pin.ledger_entry_ids, Some(&pin.cells)).await?;
             // A saved copy already carries the effective links of its own
             // capture. Never fill gaps from a newer generation of the row.
             table.nested(&mut traversal, index, &pin.cells, pin.links)?;
@@ -325,7 +325,7 @@ async fn materialize(
             let heads = table.heads(tx, key.id, &live.fields).await?;
             let membership = traversal.membership(key);
             member.include_movements = membership != Membership::Reference;
-            table.save_heads(tx, &mut member, heads).await?;
+            table.save_heads(tx, &mut member, heads, None).await?;
             let inputs = table
                 .outgoing(tx, &mut traversal, index, key.id, &live.fields, &modules)
                 .await?;

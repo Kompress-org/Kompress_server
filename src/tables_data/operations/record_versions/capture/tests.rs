@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::capabilities::RowOptions;
 use crate::catalog::shared::table_resolution::resolve_visible_table;

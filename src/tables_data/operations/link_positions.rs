@@ -23,11 +23,12 @@ pub(crate) type Positions = BTreeMap<String, LinkPosition>;
 struct Traversal {
     ancestors: BTreeSet<(i64, i64)>,
     remaining: usize,
+    live_lookup: bool,
 }
 
 impl Traversal {
     fn new(table: i64, row: i64) -> Self {
-        Self { ancestors: BTreeSet::from([(table, row)]), remaining: 4096 }
+        Self { ancestors: BTreeSet::from([(table, row)]), remaining: 4096, live_lookup: false }
     }
 
     fn visit(&mut self) -> Result<(), Status> {
@@ -382,6 +383,7 @@ pub(crate) async fn after_write(
             if edge.is_owner && edge.mode == LinkMode::Lookup && !edge.copied_values {
                 continue;
             }
+            path.live_lookup = edge.mode == LinkMode::Lookup && !edge.copied_values;
             if let Some(mut position) = capture(conn, edge.target, id, version, &mut path).await? {
                 if edge.is_owner && edge.mode == LinkMode::Lookup {
                     owner_fields(conn, table, &edge, &mut position).await?;
@@ -505,8 +507,10 @@ async fn capture(
     let source = table_source::load(&mut *conn, table).await?;
     // Lock the physical record independently of its public read view. A
     // module can expose a synthetic revision or combine multiple relations.
+    // A live LOOKUP reads the transaction snapshot without blocking postings.
+    let lock = if path.live_lookup { "FOR KEY SHARE" } else { "FOR SHARE" };
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
+        "SELECT 1 FROM {} WHERE id = $1 AND {} {lock}",
         source.physical_relation(), source.scope_predicate(),
     )))
     .bind(id).execute(&mut *conn).await.map_err(internal)?;
@@ -577,7 +581,7 @@ async fn capture(
         }
     }
     if recurse {
-        position.links = Box::pin(capture_links(conn, table, &source, id, path, edges)).await?;
+        position.links = Box::pin(capture_links(conn, table, &source, id, path, edges, &position.cells)).await?;
         path.ancestors.remove(&(table, id));
     }
     use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
@@ -595,6 +599,7 @@ async fn capture_links(
     row: i64,
     path: &mut Traversal,
     edges: Vec<Edge>,
+    cells: &BTreeMap<String, CapturedCell>,
 ) -> Result<Positions, Status> {
     if edges.is_empty() {
         return Ok(Positions::new());
@@ -608,10 +613,11 @@ async fn capture_links(
     .flatten().map(|v| v.0).unwrap_or_default();
     let ids = targets(conn, source, row, &edges).await?;
     let mut result = Positions::new();
-    for (edge, (id, version)) in edges.into_iter().zip(ids) {
+    for (edge, (id, version)) in edges.iter().zip(ids) {
+        let accepted = copied.remove(&edge.key);
         let Some(id) = id else { continue };
         let held = match edge.mode {
-            LinkMode::Copied => copied.remove(&edge.key),
+            LinkMode::Copied => accepted,
             LinkMode::Lookup => suspended.remove(&edge.key),
         };
         let position = if let Some(mut p) = held.filter(|p| p.table == edge.target && p.id == id) {
@@ -622,7 +628,18 @@ async fn capture_links(
             capture(conn, edge.target, id, at, path).await?
         };
         if let Some(position) = position {
-            result.insert(edge.key, position);
+            result.insert(edge.key.clone(), position);
+        }
+    }
+    // A refreshed output may have a different position from its parent.
+    // Carry it with the copied row, using only outputs present at acceptance.
+    for (key, mut pin) in copied {
+        if edges.iter().any(|edge| {
+            key.strip_prefix(&crate::catalog::shared::link_paths::field_position_key(&edge.key, ""))
+                .is_some_and(|output| cells.contains_key(output))
+        }) {
+            pin.trim_cycles(path)?;
+            result.insert(key, pin);
         }
     }
     Ok(result)

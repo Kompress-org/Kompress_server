@@ -659,6 +659,23 @@ async fn refreshed_stock_keeps_the_selected_movement_after_later_postings() {
     assert_eq!(new.after, Some(integer(85)));
     assert_eq!(new.source_version, stock.latest_version);
     assert_eq!(new.copied, Some(integer(90)));
+
+    use super::super::lifecycle_policy_test::{field, linked};
+    f.define("document", vec![copied("line", "lines")]).await;
+    let document = f.post("document", vec![("line", link_cell(line))]).await.unwrap();
+    for (table, old, new) in [("lines", "quantity", "reserved"), (goods.table_name.as_str(), "stock", "balance")] {
+        crate::common::set_single_column_alias(&f.pool, crate::common::SingleColumnAliasChange {
+            profile_name: f.profile.clone(), table_name: table.into(),
+            old_column_name: old.into(), new_column_name: new.into(),
+        }).await.unwrap();
+    }
+    f.snapshot("document", document).await.unwrap();
+    let graph = f.graph("document", document, 1).await;
+    let saved = linked(&graph, &graph.members[0], "line", false);
+    let refreshed = linked(&graph, saved, "quantity", true);
+    assert_eq!(field(refreshed, "stock"), integer(90));
+    let movement = refreshed.movements.iter().find(|pos| pos.column == "stock").unwrap();
+    assert_eq!(movement.entry_id, stock.latest_entry_id);
 }
 
 #[tokio::test]
