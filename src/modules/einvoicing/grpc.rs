@@ -1,5 +1,4 @@
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
-use jiff::civil::Date;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -29,40 +28,15 @@ impl EinvoicingService {
         Ok(())
     }
 
-    async fn authorize_document<T>(
-        &self,
-        request: &Request<T>,
-        profile: &str,
-        channel: &str,
-    ) -> Result<(Uuid, Date), Status> {
-        let (_, channel) = service::load_channel(&self.db_pool, profile, channel).await?;
-        self.authorize_layouts(request, profile, &channel, action::UPDATE).await
-    }
-
-    /// The same rights without a connected account. A correction only reads the original.
-    async fn authorize_printing<T>(
-        &self, request: &Request<T>, profile: &str, right: &'static str,
-    ) -> Result<(Uuid, Date, String), Status> {
+    /// A correction only reads the original, so it needs no connected account.
+    async fn authorize_printing<T>(&self, request: &Request<T>, profile: &str) -> Result<(), Status> {
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut tx, profile).await?;
         let channel = storage::setup(&mut tx, schema).await?;
         tx.rollback().await.map_err(crate::error::internal)?;
-        let (actor, today) = self.authorize_layouts(request, profile, &channel, right).await?;
-        Ok((actor, today, rbac::role_of(&self.db_pool, request).await?))
-    }
-
-    async fn authorize_layouts<T>(
-        &self,
-        request: &Request<T>,
-        profile: &str,
-        channel: &storage::Channel,
-        right: &'static str,
-    ) -> Result<(Uuid, Date), Status> {
         let template = crate::modules::xml::service::template(&self.db_pool, profile, &channel.mapping).await?;
-        let actor = authorize_table_action(
-            &self.db_pool, request, profile, &template.scopes[0].table_name, right,
-        ).await?;
         let mut tables = template.read_tables().into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        tables.insert(template.scopes[0].table_name.clone());
         for layout in &channel.layouts {
             let alternative = crate::modules::xml::service::template(&self.db_pool, profile, &layout.mapping).await?;
             tables.extend(alternative.read_tables().into_iter().map(str::to_owned));
@@ -70,12 +44,7 @@ impl EinvoicingService {
         for table in tables {
             authorize_table_action(&self.db_pool, request, profile, &table, action::READ).await?;
         }
-        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let today = jiff::Timestamp::now()
-            .in_tz(&preferences.timezone)
-            .map_err(crate::error::internal)?
-            .date();
-        Ok((actor, today))
+        Ok(())
     }
 
     /// Resolve the original source for an action on a historical delivery.
@@ -299,20 +268,6 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(DeleteChannelResponse {}))
     }
 
-    async fn check_document(
-        &self,
-        _request: Request<CheckDocumentRequest>,
-    ) -> Result<Response<CheckDocumentResponse>, Status> {
-        Err(postman::outgoing_disabled())
-    }
-
-    async fn send_document(
-        &self,
-        _request: Request<SendDocumentRequest>,
-    ) -> Result<Response<SendDocumentResponse>, Status> {
-        Err(postman::outgoing_disabled())
-    }
-
     async fn preview_outgoing_invoice(
         &self,
         request: Request<PreviewOutgoingInvoiceRequest>,
@@ -357,20 +312,6 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(super::issuance::mark_sent(&self.db_pool, &role, actor, request.get_ref()).await?))
     }
 
-    async fn check_printed_invoice(
-        &self,
-        _request: Request<CheckPrintedInvoiceRequest>,
-    ) -> Result<Response<CheckPrintedInvoiceResponse>, Status> {
-        Err(super::outgoing::retired())
-    }
-
-    async fn issue_printed_invoice(
-        &self,
-        _request: Request<IssuePrintedInvoiceRequest>,
-    ) -> Result<Response<PrintedInvoice>, Status> {
-        Err(super::outgoing::retired())
-    }
-
     async fn list_printed_invoices(
         &self,
         request: Request<ListPrintedInvoicesRequest>,
@@ -385,7 +326,7 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<InvoiceDraft>, Status> {
         let input = request.get_ref();
         if input.record_id > 0 {
-            self.authorize_printing(&request, &input.profile_name, action::READ).await?;
+            self.authorize_printing(&request, &input.profile_name).await?;
         } else {
             self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
         }
@@ -464,24 +405,12 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(DeliveryXml { xml: service::delivery_xml(&self.db_pool, input).await? }))
     }
 
-    async fn add_sandbox_invoice(
-        &self, _request: Request<AddSandboxInvoiceRequest>,
-    ) -> Result<Response<SandboxReceipt>, Status> {
-        Err(postman::outgoing_disabled())
-    }
-
     async fn set_notify_threshold(
         &self, request: Request<SetNotifyThresholdRequest>,
     ) -> Result<Response<ThresholdSaved>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         postman::account::set_threshold(&self.db_pool, request.get_ref()).await?;
         Ok(Response::new(ThresholdSaved {}))
-    }
-
-    async fn lookup_participant(
-        &self, _request: Request<LookupParticipantRequest>,
-    ) -> Result<Response<Participant>, Status> {
-        Err(postman::outgoing_disabled())
     }
 
     async fn get_received_envelope(

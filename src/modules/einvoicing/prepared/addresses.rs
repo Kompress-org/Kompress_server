@@ -91,22 +91,15 @@ async fn tax_number(
     tx: &mut PgConnection,
     table: i64,
     party: &Party<'_>,
-) -> Result<Option<(String, i64, String, super::AddressBook)>, Status> {
-    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT link.physical_name, linked.linked_table_id, number.physical_name,
-                book.table_name, origin.overridable, address.display_name, scheme.display_name
+) -> Result<Option<(String, i64, String)>, Status> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT link.physical_name, linked.linked_table_id, number.physical_name
          {TAX_SOURCE}
-         JOIN table_definitions book ON book.id = linked.linked_table_id
-         JOIN table_definition_columns scheme ON scheme.table_definition_id = address.table_definition_id
-              AND scheme.physical_name = $4
          WHERE address.table_definition_id = $1 AND address.physical_name = $3
          ORDER BY number.id LIMIT 1"
     )))
-    .bind(table).bind(common::company_registry::DIRECTORY_TABLE).bind(party.address).bind(party.scheme)
-    .fetch_optional(tx).await.map_err(crate::error::internal)?;
-    Ok(row.map(|(link, id, column, name, tax_id_overridable, draft_address, draft_scheme)| {
-        (link, id, column, super::AddressBook { name, tax_id_overridable, draft_address, draft_scheme })
-    }))
+    .bind(table).bind(common::company_registry::DIRECTORY_TABLE).bind(party.address)
+    .fetch_optional(tx).await.map_err(crate::error::internal)
 }
 
 #[derive(sqlx::FromRow)]
@@ -182,14 +175,12 @@ impl TaxSource {
 }
 
 /// Without the right to read the linked records the addresses stay as they are.
-/// Keep the actual source names for any addresses the user still needs to fill in.
 pub(super) async fn complete(
     tx: &mut PgConnection,
     template: &Template,
     role: Option<&str>,
     mut records: Vec<&mut Record>,
-) -> Result<super::AddressBooks, Status> {
-    let mut books = super::AddressBooks::new();
+) -> Result<(), Status> {
     for role_name in ["AccountingSupplierParty", "AccountingCustomerParty"] {
         let Some(party) = Party::of(&template.root, role_name) else { continue };
         records.sort_by_key(|record| !party.incomplete(record));
@@ -197,13 +188,12 @@ pub(super) async fn complete(
         if open == 0 {
             continue;
         }
-        let Some((link, table, column, book)) = tax_number(tx, template.scopes[0].table_id, &party).await? else {
+        let Some((link, table, column)) = tax_number(tx, template.scopes[0].table_id, &party).await? else {
             continue;
         };
         if let Some(role) = role && rbac::authorize_catalogue_read_on(tx, role, table).await.is_err() {
             continue;
         }
-        books.insert(role_name, book);
         let linked = |record: &Record| value(record, &link).parse::<i64>().ok();
         let ids: Vec<_> = records[..open].iter().filter_map(|record| linked(record)).collect();
         let source = table_source::load(&mut *tx, table).await?;
@@ -217,7 +207,7 @@ pub(super) async fn complete(
             }
         }
     }
-    Ok(books)
+    Ok(())
 }
 
 #[test]

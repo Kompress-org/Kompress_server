@@ -1,6 +1,3 @@
-use std::num::NonZeroU64;
-
-use jiff::{Timestamp, civil::Date};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
@@ -63,33 +60,6 @@ pub(super) fn warnings(input: Option<&Value>) -> Option<Vec<InvoiceWarning>> {
     (list.is_empty() || !warnings.is_empty()).then_some(warnings)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccessPoint {
-    pub name: Option<String>,
-    pub peppol_certificate: Option<String>,
-    pub host: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Participant {
-    pub peppol_id: String,
-    pub registered: Option<bool>,
-    pub receives_invoices: Option<bool>,
-    pub access_point: Option<AccessPoint>,
-    pub name: Option<String>,
-    pub country: Option<String>,
-    pub registered_on: Option<Date>,
-    pub checked_at: Timestamp,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Injection {
-    pub id: NonZeroU64,
-    pub message_id: String,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PdfSource {
     Auto,
@@ -137,44 +107,6 @@ impl Provider<'_> {
     pub async fn download_state(&self, id: &str) -> Result<DownloadState, Failure> {
         let detail = self.inbox_detail(id).await?;
         Ok(DownloadState { read: detail["read"].as_bool(), downloaded: detail["downloaded"].as_bool() })
-    }
-
-    pub async fn participant(&self, id: &str) -> Result<Participant, Failure> {
-        let id = id.trim();
-        let dic = id.strip_prefix("SK").unwrap_or(id);
-        let is_dic = |text: &str| text.len() == 10 && text.bytes().all(|c| c.is_ascii_digit());
-        let canonical = if is_dic(dic) {
-            format!("0245:{dic}")
-        } else if id.len() <= 256 && sync::valid_participant(id)
-            // Under a mistyped number nobody is registered, which would hide the mistake.
-            && id.strip_prefix("0245:").is_none_or(is_dic)
-        {
-            id.to_owned()
-        } else {
-            return Err(Failure::local("Enter a Peppol ID or Slovak tax number."));
-        };
-        let answer: Participant = object(&self.native()?.get(&["participants", id]).await?)?;
-        if !answer.peppol_id.eq_ignore_ascii_case(&canonical) {
-            return Err(Failure::invalid_response());
-        }
-        Ok(answer)
-    }
-
-    pub async fn inject(&self, participant: &str, xml: &str) -> Result<Injection, Failure> {
-        let provider = self.native()?;
-        if provider.account(participant).await?.sandbox != Some(true) {
-            return Err(Failure::local(
-                "Use a sandbox account to add test invoices.",
-            ));
-        }
-        let reply = provider
-            .request(provider.url(&["sandbox", "inbox"]), Request::Inject(xml))
-            .await?;
-        let answer: Injection = object(&reply.body)?;
-        if answer.message_id.is_empty() || answer.message_id.contains('\0') {
-            return Err(Failure::invalid_response());
-        }
-        Ok(answer)
     }
 
     pub async fn set_threshold(&self, pct: u8) -> Result<(), Failure> {
@@ -231,7 +163,7 @@ impl Ipostar<'_> {
         let mut secret =
             HeaderValue::from_str(self.api_key).map_err(|_| Failure::account_mismatch())?;
         secret.set_sensitive(true);
-        let _slot = PACER.admit(None).await?;
+        let _slot = PACER.admit().await?;
         let response = client()
             .get(url)
             .header("X-API-Key", secret)

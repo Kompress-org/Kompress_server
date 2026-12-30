@@ -18,7 +18,7 @@ pub(super) mod certain;
 pub(super) enum Purpose {
     Preview,
     Allow,
-    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
+    Follow { previous: Taken, deleting: Option<(i64, i64)>, direct: bool },
 }
 
 #[derive(Clone)]
@@ -40,7 +40,6 @@ pub(super) struct Plan {
     pub made: super::taken::Made,
     pub tracking_changed: bool,
     prior: Option<Line>,
-    refresh_dates: bool,
     direct: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
@@ -141,10 +140,9 @@ impl Plan {
         let mut plan = Plan::default();
         let mut previous = Taken::default();
         let mut omitted = None;
-        let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates, direct } = purpose {
+        let root = if let Purpose::Follow { previous: saved, deleting, direct } = purpose {
             previous = saved;
             omitted = deleting;
-            plan.refresh_dates = refresh_dates;
             plan.direct = direct;
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
@@ -396,7 +394,7 @@ impl Plan {
                         let back = if main { group.link_back.as_ref() } else { None };
                         let next = self.edits.len();
                         if let Some((values, sources)) = line.values(eval, scope, group, target, pick.row.as_ref(),
-                            self.prior.as_ref(), back, self.refresh_dates).await?
+                            self.prior.as_ref(), back).await?
                         {
                             let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
                             eval.rows.insert(target.key.clone(), value);

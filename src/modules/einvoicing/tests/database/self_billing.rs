@@ -42,77 +42,28 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
 }
 
 #[sqlx::test(migrations = false)]
-async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::PgPool) {
-    use super::{
-        access_point, fill_invoice, import_blueprint, outgoing_sapi_channel, sapi_stub,
-        send_current, setup, try_type_over,
-    };
+async fn bundled_self_billed_debit_note_names_the_buyer_as_sender(pool: sqlx::PgPool) {
+    use super::{fill_invoice, import_blueprint, preview, setup, try_type_over};
+    use crate::modules::einvoicing::postman::routing;
     let (db, writer) = setup(&pool, &[]).await;
     let profile = "buyer";
     import_blueprint(&db, profile, &super::local_setup(), writer.actor).await;
     let invoice = fill_invoice(&db, profile, "2020123456").await;
-    let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
-    let name = super::CHANNEL;
-    service::put_channel(
-        &db,
-        api::Channel {
-            name: name.into(),
-            profile_name: profile.into(),
-            participant_id: "0245:2020654321".into(),
-            ..outgoing_sapi_channel(endpoint)
-        },
-    )
-    .await
-    .unwrap();
-    let today = super::date(2027, 1, 10);
-    let request = api::CheckDocumentRequest {
-        profile_name: profile.into(),
-        channel: name.into(),
-        record_id: invoice,
-    };
     try_type_over(&db, profile, "einvoices", invoice, &[("Type code", "527")])
         .await
         .unwrap();
     super::insert(&db, profile, "einvoice_references", &[
         ("Invoice", &invoice.to_string()), ("Original invoice number", "SB-41"), ("Purpose", "change"),
     ]).await;
-    let checked = super::local_gate::fixture_check(&db, &request, None, today)
-        .await
-        .unwrap();
-    assert!(checked.can_send, "{:?}", checked.issues);
-    let sent = send_current(
-        &db,
-        &api::SendDocumentRequest {
-            profile_name: profile.into(),
-            channel: name.into(),
-            record_id: invoice,
-            ..Default::default()
-        },
-        None,
-        today,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        sent.delivery.unwrap().status(),
-        api::DeliveryStatus::Accepted
-    );
-    let request = seen.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(request.path, "/sapi/document/send");
-    let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
-    assert_eq!(body["metadata"]["senderParticipantId"], "0245:2020654321");
-    assert_eq!(body["metadata"]["receiverParticipantId"], "0245:2020123456");
-    assert_eq!(body["metadata"]["processId"], presets::SELF_BILLING_PROCESS);
-    assert_eq!(
-        body["metadata"]["documentTypeId"],
-        format!("{}::Invoice##{}::2.1", super::UBL, presets::SELF_BILLING)
-    );
-    assert!(
-        body["payload"]
-            .as_str()
-            .unwrap()
-            .contains("<cbc:InvoiceTypeCode>527</cbc:InvoiceTypeCode>")
-    );
+    let seen = preview(&db, profile, invoice).await.unwrap();
+    assert!(seen.can_issue && !seen.requires_validation_override, "{:?}", seen.issues);
+    assert!(seen.xml.contains("<cbc:InvoiceTypeCode>527</cbc:InvoiceTypeCode>"));
+    let document = crate::modules::xml::parse(&seen.xml).unwrap();
+    let route = routing::Metadata::for_sender(&document, jiff::Timestamp::now(), "0245:2020654321").unwrap();
+    assert_eq!(route.sender_participant_id, "0245:2020654321");
+    assert_eq!(route.receiver_participant_id, "0245:2020123456");
+    assert_eq!(route.process_id, presets::SELF_BILLING_PROCESS);
+    assert_eq!(route.document_type_id, format!("{}::Invoice##{}::2.1", super::UBL, presets::SELF_BILLING));
 }
 
 #[sqlx::test(migrations = false)]

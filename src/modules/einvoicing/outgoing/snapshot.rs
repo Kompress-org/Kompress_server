@@ -689,6 +689,6 @@ mod tests {
         let live = prepared::export(&mut tx, schema, &layout, id, Some(rbac::SUPERADMIN)).await.unwrap();
         tx.rollback().await.unwrap();
         assert!(live.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
-        assert_eq!(render(&mut saved, table, id, &layout).unwrap(), (live.xml, live.linked_repeats));
+        assert_eq!(render(&mut saved, table, id, &layout).unwrap().0, live.xml);
     }
 }

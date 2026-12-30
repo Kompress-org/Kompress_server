@@ -18,18 +18,6 @@ pub(crate) struct Submission {
 }
 
 impl Submission {
-    pub(super) fn of(outcome: &digital_postman::Outcome) -> Self {
-        let wait = outcome.retry_after_seconds.and_then(|seconds| i64::try_from(seconds).ok());
-        Self {
-            issue: outcome.issue,
-            wait_until: wait.and_then(|seconds| {
-                jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(seconds)).ok()
-            }),
-            receiver_not_in_peppol: outcome.receiver_not_in_peppol,
-            let_go: false,
-        }
-    }
-
     /// The refusal says nothing about the invoice, so nothing on it needs a change.
     pub(super) fn outside_invoice(&self) -> bool {
         use SubmissionIssue::*;

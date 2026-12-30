@@ -5,7 +5,7 @@ pub(super) mod addresses;
 use std::collections::BTreeMap;
 
 use super::{postman::routing, presets::SELF_BILLING_PROCESS, printed, received::{CAC, CBC}, service, storage, ubl::Node};
-use crate::{auth::rbac, catalog::shared::{schema_qualifier::quote_identifier, table_source}, db::DatabaseContext, modules::xml};
+use crate::{auth::rbac, catalog::shared::table_source, db::DatabaseContext, modules::xml};
 use common::iso_money::{money_from_strings, money_to_proto};
 use common::proto::kompress::einvoicing as api;
 use sqlx::PgConnection;
@@ -19,29 +19,10 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     }
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let schema = service::require_enabled(&mut tx, &request.profile_name).await?;
-    let channel = if request.channel.is_empty() {
-        storage::setup(&mut tx, schema).await?
-    } else {
-        let channel = storage::load_channel(&mut tx, schema, &request.channel).await?;
-        storage::require_current(&mut tx, &channel).await?;
-        channel
-    };
+    let channel = storage::setup(&mut tx, schema).await?;
     let table = channel.table_id;
     rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
     let source = table_source::load(&mut *tx, table).await?;
-    // A named sandbox can still show which numbers have been tried. The
-    // account-independent manual list includes every sandbox draft.
-    let same_number = if request.channel.is_empty() {
-        "FALSE".to_owned()
-    } else {
-        match xml::service::mapping_on(&mut tx, schema, &channel.mapping).await {
-            Ok((_, base)) => storage::header_column(&base, "ID").map_or("TRUE".into(), |number| {
-                format!("(d.route->>'number' = h.{}::TEXT) IS NOT FALSE", quote_identifier(number))
-            }),
-            Err(error) if super::outgoing::unavailable(&error) => "TRUE".to_owned(),
-            Err(error) => return Err(error),
-        }
-    };
     let active = if source.has_retirement_columns() { "AND h.retired_at IS NULL" } else { "" };
     let printed_alone = printed::closed_sql("$2", "$3", "h.id");
     let mut ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -52,10 +33,9 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
            AND NOT EXISTS (
              SELECT 1 FROM einvoicing_deliveries d
              WHERE d.schema_id = $2 AND d.source_table_id = $3 AND d.record_id = h.id AND NOT d.retried
-               AND (d.status IN ('accepted', 'pending', 'submitted', 'unconfirmed', 'failed')
-                 OR (d.status = 'tested' AND {same_number} AND (SELECT sandbox FROM einvoicing_channels WHERE id = $4))))
-         ORDER BY h.id DESC LIMIT $5", source.read_sql()
-    ))).bind(request.before_id).bind(schema).bind(table).bind(channel.id).bind(PAGE as i64 + 1)
+               AND d.status IN ('accepted', 'pending', 'submitted', 'unconfirmed', 'failed'))
+         ORDER BY h.id DESC LIMIT $4", source.read_sql()
+    ))).bind(request.before_id).bind(schema).bind(table).bind(PAGE as i64 + 1)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if ids.len() > PAGE { ids.truncate(PAGE); ids[PAGE - 1] } else { 0 };
     let mut invoices = match read(&mut tx, role, schema, &channel, &ids, false).await {
@@ -79,7 +59,6 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     Ok(api::ListPreparedInvoicesResponse {
         invoices: invoices.into_values().rev().map(|header| header.invoice).collect(),
         next_before_id,
-        may_send: false,
         may_issue: may_act,
     })
 }
@@ -119,14 +98,6 @@ pub(super) async fn read(
 }
 
 type Headers = BTreeMap<i64, xml::service::Record>;
-pub(super) type AddressBooks = BTreeMap<&'static str, AddressBook>;
-
-pub(super) struct AddressBook {
-    pub name: String,
-    pub tax_id_overridable: bool,
-    pub draft_address: String,
-    pub draft_scheme: String,
-}
 
 async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Template, ids: &[i64]) -> Result<Headers, Status> {
     for (_, target) in &template.scopes[0].linked {
@@ -146,7 +117,7 @@ async fn summarize(tx: &mut PgConnection, role: &str, template: &xml::service::T
                 invoice: summary(record_id, &document),
                 drafts: if drafts { service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect() } else { Vec::new() },
             },
-            // Only this invoice is broken. Check names the place.
+            // Only this invoice is broken. Its review names the place.
             Err(_) => Header {
                 invoice: api::PreparedInvoice {
                     record_id,
@@ -161,11 +132,11 @@ async fn summarize(tx: &mut PgConnection, role: &str, template: &xml::service::T
     Ok(())
 }
 
-pub(super) fn recipient(root: Node<'_>) -> &'static str {
+fn recipient(root: Node<'_>) -> &'static str {
     if root.value("ProfileID").ok() == Some(SELF_BILLING_PROCESS) { "AccountingSupplierParty" } else { "AccountingCustomerParty" }
 }
 
-pub(super) fn name<'a>(root: Node<'a>, party: &'static str) -> &'a str {
+fn name<'a>(root: Node<'a>, party: &'static str) -> &'a str {
     root.one(CAC, party).and_then(|n| n.one(CAC, "Party")).and_then(|n| {
         n.one(CAC, "PartyLegalEntity").and_then(|entity| entity.value("RegistrationName"))
             .or_else(|_| n.one(CAC, "PartyName").and_then(|p| p.value("Name")))
@@ -190,22 +161,15 @@ pub(super) fn summary(record_id: i64, document: &xml::XmlElement) -> api::Prepar
         issue_date: root.value("IssueDate").unwrap_or_default().into(),
         recipient_participant_id: routing::participant(document, party).unwrap_or_default(),
         unreadable: false,
-        suggestion: printed::suggestion(document).into(),
         ..Default::default()
     }
 }
 
-/// The invoice as it goes out. The list, Check and Send all complete the addresses alike.
+/// The invoice as it goes out. The list and the correction of a printed invoice complete the addresses alike.
 pub(super) async fn export(tx: &mut PgConnection, schema: i64, template: &xml::service::Template, id: i64, role: Option<&str>) -> Result<xml::service::ExportedRecord, Status> {
-    Ok(export_for_review(tx, schema, template, id, role).await?.0)
-}
-
-pub(super) async fn export_for_review(
-    tx: &mut PgConnection, schema: i64, template: &xml::service::Template, id: i64, role: Option<&str>,
-) -> Result<(xml::service::ExportedRecord, AddressBooks), Status> {
-    let mut loaded = xml::service::load_template_on(tx, schema, template, id).await?;
-    let books = addresses::complete(tx, template, role, vec![&mut loaded.record]).await?;
-    Ok((xml::service::exported(template, loaded)?, books))
+    let mut record = xml::service::load_template_on(tx, schema, template, id).await?;
+    addresses::complete(tx, template, role, vec![&mut record]).await?;
+    xml::service::exported(template, &record)
 }
 
 #[test]

@@ -34,10 +34,6 @@ pub(super) fn unavailable(error: &Status) -> bool {
     matches!(error.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::NotFound | Code::ResourceExhausted)
 }
 
-pub(super) fn retired() -> Status {
-    crate::i18n::status(Code::FailedPrecondition, "server-outgoing-use-review")
-}
-
 fn stale() -> Status {
     crate::i18n::status(Code::Aborted, "server-document-review-again")
 }

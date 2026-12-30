@@ -144,39 +144,6 @@ entry with the exact XML and a link to the invoice even after a duplicate arriva
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
 ```
 
-### Developer tools for testing the sandbox
-
-The optional integration suite sends sample documents to a real sandbox.
-These test-only operations are unavailable in the desktop and production server.
-
-[Register a sandbox account](https://ipostar.app/zona/register?sandbox=1).
-Copy the Peppol ID from the account overview and generate a REST API key
-under **Prepojenie s ERP**.
-
-Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
-The sandbox suite works without `KOMPRESS_PEPPOL_VALIDATORS`. To include
-[local Billing checks](peppol_validation.md), export the absolute path to the
-validator in that variable. If no local report blocks the invalid sample,
-the suite checks its rejection at the provider’s validation endpoint without
-submitting the sample for delivery.
-
-In the server directory, run `make test_ipostar`. Enter the ID and key when
-prompted (the key is hidden), or supply them through
-`IPOSTAR_SANDBOX_PARTICIPANT` and `IPOSTAR_SANDBOX_API_KEY`.
-
-The test uses temporary PostgreSQL data and verifies the sandbox before
-sending. It validates EUR, CZK and JPY invoices and checks VAT, rounding
-and optional fields. After delivering an invoice for two chairs, it selects
-the original invoice and credits one chair. It also issues a separate
-invoice and corrects its buyer address. Invoices (380), credit notes (381)
-and corrections (384) use `einvoices` and the same postman
-in `global`. The test reads incoming documents from `received_invoices`.
-
-The test also checks simulated delivery outcomes, duplicates and incoming
-supplier invoices. It compares the returned XML and table values with the
-originals. Each run uses new numbers and leaves the synthetic documents in
-the sandbox account.
-
 ### Change or rotate credentials
 
 Choose **Change key**, paste the replacement and save it. Kompress checks
@@ -224,7 +191,7 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 
 ## Outgoing API
 
-- `ListPreparedInvoices` with an empty channel lists unissued records.
+- `ListPreparedInvoices` lists unissued records.
   `PreviewOutgoingInvoice` returns the XML, PDF rendering inputs, local
   findings and a review hash. The desktop renders the PDF locally.
 - `IssueOutgoingInvoice` checks the hash again and takes the exact reviewed
@@ -233,9 +200,6 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 - `ListIssuedInvoices` and `GetIssuedInvoice` use the invoice and source
   table permissions. A separate Legal Archive grant is unnecessary.
   `MarkInvoiceSent` additionally requires update access to the invoice table.
-- The server refuses legacy check, send and PDF issue calls, remote customer
-  lookups and sandbox invoice uploads. It does not submit outgoing XML to a
-  provider for validation.
 
 ## Read the delivery status
 
@@ -331,8 +295,8 @@ An accepted record remains protected across channels.
 ## Implementation and provider limits
 
 The server's standalone [`digital-postman` crate](../crates/digital-postman/)
-contains the two network adapters, bounded responses, validation reports
-and typed submission outcomes.
+contains the two network adapters and bounded responses. It has no
+operation that submits an invoice.
 [The server](../src/modules/einvoicing/postman/) maintains the channel
 identity, review integration, inbox checkpoints and delivery tracking.
 `ListProviders` reports supported capabilities and credential names.
@@ -422,8 +386,7 @@ a private process environment. Keep keys out of command history and logs.
 cargo test -p digital-postman --lib ipostar::tests::sandbox_account_smoke -- --ignored --exact
 ```
 
-This probe does not test validation, submission, receipt retrieval or
-production access.
+This probe does not test receipt retrieval or production access.
 
 ## Sources
 

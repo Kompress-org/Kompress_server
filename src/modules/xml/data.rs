@@ -161,7 +161,6 @@ impl TableReader {
 struct Loader<'t> {
     template: &'t Template,
     readers: HashMap<i64, TableReader>,
-    linked_repeats: BTreeSet<(i64, Option<i64>)>,
 }
 
 impl Loader<'_> {
@@ -222,11 +221,6 @@ impl Loader<'_> {
                 .link
                 .as_deref()
                 .expect("a child scope has a link");
-            let target = child_scope.via.as_ref().map(|via| {
-                let (_, table) = template.scopes[scope].linked.iter().find(|(column, _)| column == via)
-                    .expect("a linked repeat has a target");
-                table.id
-            });
             let mut positions = HashMap::<i64, Vec<usize>>::new();
             for (position, record) in records.iter_mut().enumerate() {
                 record.children.insert(child, Vec::new());
@@ -237,9 +231,6 @@ impl Loader<'_> {
                     Some(_) => None,
                     None => Some(ids[position]),
                 };
-                if let Some(table) = target {
-                    self.linked_repeats.insert((table, key));
-                }
                 if let Some(key) = key {
                     positions.entry(key).or_default().push(position);
                 }
@@ -272,12 +263,6 @@ impl Loader<'_> {
     }
 }
 
-pub(crate) struct LoadedRecord {
-    pub record: Record,
-    /// Target table and row for each repeat selected through a link. A missing link has no row.
-    pub linked_repeats: BTreeSet<(i64, Option<i64>)>,
-}
-
 /// Load a page of header values and direct links without reading any
 /// repeating groups (in particular, embedded files).
 pub(crate) async fn load_headers(
@@ -287,7 +272,7 @@ pub(crate) async fn load_headers(
 ) -> Result<BTreeMap<i64, Record>, Status> {
     let mut header = template.clone();
     header.scopes.truncate(1);
-    let mut loader = Loader { template: &header, readers: HashMap::new(), linked_repeats: BTreeSet::new() };
+    let mut loader = Loader { template: &header, readers: HashMap::new() };
     let rows = loader.reader(connection, header.scopes[0].table_id).await?
         .rows(connection, "id", ids).await?;
     let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
@@ -300,11 +285,10 @@ pub(crate) async fn load_record(
     connection: &mut PgConnection,
     template: &Template,
     id: i64,
-) -> Result<LoadedRecord, Status> {
+) -> Result<Record, Status> {
     let mut loader = Loader {
         template,
         readers: HashMap::new(),
-        linked_repeats: BTreeSet::new(),
     };
     let rows = loader
         .reader(connection, template.scopes[0].table_id)
@@ -323,7 +307,7 @@ pub(crate) async fn load_record(
             .map_or(physical, |(_, column)| column.display_name.as_str());
         return Err(super::write::invalid_character(column, character));
     }
-    Ok(LoadedRecord { record, linked_repeats: loader.linked_repeats })
+    Ok(record)
 }
 
 /// Who writes imported rows.

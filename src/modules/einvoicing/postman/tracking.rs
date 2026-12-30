@@ -9,7 +9,6 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
-use super::super::submission::Submission;
 use super::super::{archive, provider_failed, service, transport};
 use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
@@ -205,56 +204,6 @@ pub(in crate::modules::einvoicing) fn decode(
     Ok(Summary::read(bytes)?.to_proto())
 }
 
-pub(in crate::modules::einvoicing) fn initial(
-    outcome: digital_postman::Outcome,
-    sandbox: Option<bool>,
-) -> transport::Outcome {
-    use digital_postman::DeliveryStatus as Remote;
-    let status = match outcome.status {
-        Remote::Accepted if sandbox.is_none() && outcome.sandbox.is_none() => DeliveryStatus::Accepted,
-        // The provider returned our exact XML for an earlier hand-over. Its
-        // state is read from that document, like after any other submission.
-        Remote::Accepted if outcome.transfer.is_none() && outcome.http_status == 409 => DeliveryStatus::Submitted,
-        Remote::Rejected => DeliveryStatus::Rejected,
-        Remote::Failed => DeliveryStatus::Failed,
-        Remote::Accepted | Remote::Unconfirmed => DeliveryStatus::Unconfirmed,
-    };
-    let submission = Submission::of(&outcome);
-    let tracking = match (sandbox, outcome.transfer) {
-        (Some(sandbox), Some(transfer)) if outcome.sandbox == Some(sandbox)
-            && (200..300).contains(&outcome.http_status)
-            && !outcome.provider_document_id.is_empty() => Some(Summary {
-            transfer,
-            sandbox,
-            mls: None,
-            failure: None,
-            mls_reason: None,
-            mls_at: None,
-            provider_updated_at: None,
-            synced_at: Timestamp::now(),
-            receipt_received: None,
-            evidence_sha256: None,
-            receipt_sha256: None,
-        }),
-        _ => None,
-    };
-    let response = if tracking.is_none() && status == DeliveryStatus::Unconfirmed
-        && sandbox.is_some() && outcome.response.is_empty()
-    {
-        crate::i18n::text("server-postman-unconfirmed")
-    } else {
-        outcome.response
-    };
-    transport::Outcome {
-        status: if tracking.is_some() { DeliveryStatus::Submitted } else { status },
-        tracking,
-        http_status: outcome.http_status,
-        response: super::super::retry_message(response, outcome.retry_after_seconds),
-        provider_document_id: outcome.provider_document_id,
-        submission,
-    }
-}
-
 pub(in crate::modules::einvoicing) struct Report {
     summary: Summary,
     evidence: String,
@@ -308,28 +257,6 @@ async fn lock_latest(
     )
     .bind(delivery).fetch_optional(connection).await.map_err(crate::error::internal)?;
     Ok((DeliveryStatus::parse(&status)?, latest))
-}
-
-/// Persist the initial observation separately from the durable submission.
-/// A background check may already have recorded a newer status.
-pub(in crate::modules::einvoicing) async fn record(
-    db: &DatabaseContext,
-    schema: i64,
-    delivery: i64,
-    summary: Summary,
-) -> Result<(), Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    if let (DeliveryStatus::Submitted, None) = lock_latest(&mut tx, schema, delivery).await? {
-        Report {
-            summary,
-            evidence: String::new(),
-            receipt: vec![],
-        }
-        .save(&mut tx, delivery)
-        .await?;
-        storage::notify_delivery(&mut tx, delivery).await?;
-    }
-    tx.commit().await.map_err(crate::error::database)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -665,22 +592,6 @@ fn test_report(
 mod tests {
     use super::*;
 
-    fn accepted(sandbox: bool) -> digital_postman::Outcome {
-        digital_postman::Outcome {
-            receiver_not_in_peppol: false,
-            issue: None,
-            billing: None,
-            status: digital_postman::DeliveryStatus::Accepted,
-            http_status: 202,
-            provider_document_id: "27".into(),
-            response: String::new(),
-            transfer: Some(TransferStatus::Queued),
-            sandbox: Some(sandbox),
-            replayed: false,
-            retry_after_seconds: None,
-        }
-    }
-
     pub(super) const RECEIPT: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
         xmlns:eb="http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/">
       <s:Header>
@@ -770,35 +681,13 @@ mod tests {
 
     #[test]
     fn acceptance_does_not_imply_receipt_or_mls() {
-        let outcome = initial(accepted(true), Some(true));
-        assert_eq!(outcome.status, DeliveryStatus::Submitted);
-        let summary = outcome.tracking.unwrap();
+        let summary = test_report(TransferStatus::Queued, true, None).summary;
         let view = decode(&serde_json::to_vec(&summary).unwrap()).unwrap();
         assert_eq!(view.transfer(), api::TransferStatus::Queued);
         assert_eq!(view.environment(), api::ProviderEnvironment::Sandbox);
         assert_eq!(view.mls(), api::MlsStatus::Unspecified);
         assert_eq!(view.receipt_received, None);
         assert!(!view.has_evidence && !view.has_receipt);
-        for transfer in [TransferStatus::Issued, TransferStatus::Sending, TransferStatus::Sent, TransferStatus::Failed] {
-            let mut answer = accepted(false);
-            answer.status = digital_postman::DeliveryStatus::Unconfirmed;
-            answer.transfer = Some(transfer);
-            let result = initial(answer, Some(false));
-            assert_eq!(result.status, DeliveryStatus::Submitted);
-            assert_eq!(result.tracking.unwrap().transfer, transfer);
-        }
-        let mut missing = accepted(false);
-        missing.transfer = None;
-        assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
-        let mut missing = accepted(false);
-        missing.provider_document_id.clear();
-        assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
-        // The same number with the very same XML is our own earlier hand-over.
-        let ours = digital_postman::Outcome { transfer: None, sandbox: None, http_status: 409, ..accepted(false) };
-        assert_eq!(initial(ours, Some(false)).status, DeliveryStatus::Submitted);
-        let mismatch = initial(accepted(true), Some(false));
-        assert_eq!(mismatch.status, DeliveryStatus::Unconfirmed);
-        assert!(mismatch.tracking.is_none());
     }
 
     #[test]
@@ -899,8 +788,7 @@ mod tests {
 
     #[test]
     fn mls_rejection_preserves_transfer_and_receipt_integrity() {
-        let mut sent = initial(accepted(false), Some(false)).tracking.unwrap();
-        sent.transfer = TransferStatus::Sent;
+        let mut sent = test_report(TransferStatus::Sent, false, None).summary;
         sent.receipt_received = Some(true);
         sent.evidence_sha256 = digest(b"{}");
         sent.receipt_sha256 = digest(b"<receipt/>");
