@@ -4,7 +4,7 @@ use common::money::MoneyRounding;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, calculations::Calculation, row_history, wire};
+use super::{calculations::Calculation, row_history, wire};
 use crate::auth::rbac;
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
@@ -37,8 +37,9 @@ impl Table {
         scope: i64,
         id: i64,
         role: Option<&str>,
+        excluded: &BTreeSet<i64>,
     ) -> Result<Self, Status> {
-        if EXCLUDED_TABLE_IDS.contains(&id) {
+        if excluded.contains(&id) {
             return Err(row_history::missing());
         }
         let (schema_id, schema_name, table_name, is_global) =
@@ -86,7 +87,7 @@ impl Table {
         let aliases = option_aliases::load_output_aliases(&mut **tx, id).await?;
         let balances = row_versioning::ledger_column_names(tx, id, &columns).await?;
         let outgoing = link_positions::edges(tx, id).await?;
-        let scripts = Calculation::load(tx, &target, &columns, &visibility).await?;
+        let scripts = Calculation::load(tx, &target, &columns, &visibility, excluded).await?;
         Ok(Self {
             target,
             source,

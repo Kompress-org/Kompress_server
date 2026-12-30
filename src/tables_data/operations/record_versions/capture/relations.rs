@@ -1,10 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{PgConnection, types::Json};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Row, Table, Traversal, row_history::Field};
+use super::{MAX_MEMBERS, Row, Table, Traversal, row_history::Field};
 use crate::catalog::shared::{
     link_paths::field_position_key,
     table_source::{self, quote},
@@ -20,7 +20,7 @@ struct Incoming {
 }
 
 impl Incoming {
-    pub async fn load(conn: &mut PgConnection, scope: i64, id: i64) -> Result<Vec<Self>, Status> {
+    pub async fn load(conn: &mut PgConnection, scope: i64, id: i64, excluded: &BTreeSet<i64>) -> Result<Vec<Self>, Status> {
         // A shared global product can have dependents in several profiles.
         // Discover only the edges belonging to the initiating profile.
         let links = sqlx::query_as::<_, (i64, String, String, bool)>(
@@ -39,7 +39,7 @@ impl Incoming {
         .map_err(database)?;
         let mut incoming = Vec::new();
         for (table, physical, column, owner) in links {
-            if EXCLUDED_TABLE_IDS.contains(&table) {
+            if excluded.contains(&table) {
                 continue;
             }
             let source = table_source::load(&mut *conn, table).await?;
@@ -69,7 +69,7 @@ impl Traversal {
         scope: i64,
         root: Row,
     ) -> Result<(), Status> {
-        if EXCLUDED_TABLE_IDS.contains(&root.table) {
+        if self.excluded.contains(&root.table) {
             return Err(super::row_history::missing());
         }
         self.connections_enabled = sqlx::query_scalar(
@@ -87,7 +87,7 @@ impl Traversal {
         while let Some(row) = main.pop_front() {
             let index = self.live(row.table, row.id)?;
             if let std::collections::hash_map::Entry::Vacant(slot) = incoming.entry(row.table) {
-                slot.insert(Incoming::load(conn, scope, row.table).await?);
+                slot.insert(Incoming::load(conn, scope, row.table, &self.excluded).await?);
             }
             for link in &incoming[&row.table] {
                 let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(link.query.as_str()))
@@ -120,7 +120,7 @@ impl Traversal {
                 crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, true)
                     .await?
             {
-                if EXCLUDED_TABLE_IDS.contains(&link.table) || (!link.main && link.incoming) {
+                if self.excluded.contains(&link.table) || (!link.main && link.incoming) {
                     continue;
                 }
                 let other = Row {
@@ -155,7 +155,7 @@ impl Traversal {
             crate::modules::connect_tables::version_links(conn, scope, row.table, row.id, false)
                 .await?
         {
-            if link.incoming || link.main || EXCLUDED_TABLE_IDS.contains(&link.table) {
+            if link.incoming || link.main || self.excluded.contains(&link.table) {
                 continue;
             }
             let target = self.live(link.table, link.row)?;
@@ -194,7 +194,7 @@ impl Table {
         .map(|pins| pins.0)
         .unwrap_or_default();
         for edge in &self.outgoing {
-            if EXCLUDED_TABLE_IDS.contains(&edge.target) {
+            if traversal.excluded.contains(&edge.target) {
                 continue;
             }
             let Some(field) = fields.iter().find(|field| field.physical == edge.column) else {
@@ -213,13 +213,17 @@ impl Table {
                 inputs.insert(field.id, target);
                 continue;
             }
-            let baseline = if let Some(pin) = accepted.remove(&edge.key) {
+            let accepted_source = accepted.remove(&edge.key);
+            let baseline = if edge.mode == LinkMode::Lookup && edge.is_owner && !edge.copied_values {
+                // The effective owner already belongs to this graph. An empty
+                // owner baseline carries no separate values to display.
+                None
+            } else if let Some(pin) = accepted_source {
                 if pin.table != edge.target {
                     return Err(data_loss("Incorrect source table on accepted position"));
                 }
                 let id = pin.id;
-                let saved = traversal.pinned(pin)?;
-                traversal.connect(index, saved, &field.name, true);
+                let saved = traversal.link_copy(index, &field.name, pin, true)?;
                 Some((id, saved))
             } else {
                 None
@@ -232,6 +236,9 @@ impl Table {
                     let (_, saved) = baseline
                         .filter(|(source, _)| *source == id)
                         .ok_or_else(|| data_loss("Missing accepted COPIED source"))?;
+                    if let Some(time) = traversal.accepted.get(&(index, saved, field.name.clone(), true)).copied() {
+                        traversal.accepted.insert((index, saved, field.name.clone(), false), time);
+                    }
                     Some(saved)
                 }
                 LinkMode::Lookup => {
@@ -239,7 +246,7 @@ impl Table {
                         if pin.table != edge.target || pin.id != id {
                             return Err(data_loss("Incorrect held LOOKUP position"));
                         }
-                        Some(traversal.pinned(pin)?)
+                        Some(traversal.link_copy(index, &field.name, pin, false)?)
                     } else {
                         None
                     }
@@ -269,7 +276,7 @@ impl Table {
         pins: Positions,
     ) -> Result<(), Status> {
         for (key, pin) in pins {
-            if EXCLUDED_TABLE_IDS.contains(&pin.table) {
+            if traversal.excluded.contains(&pin.table) {
                 continue;
             }
             for edge in &self.outgoing {
@@ -279,8 +286,7 @@ impl Table {
                     if edge.target != pin.table {
                         return Err(data_loss("Incorrect selective source table"));
                     }
-                    let saved = traversal.pinned(pin)?;
-                    traversal.connect(index, saved, &column.display_name, true);
+                    traversal.link_copy(index, &column.display_name, pin, true)?;
                     break;
                 }
             }
@@ -295,7 +301,7 @@ impl Table {
         mut pins: Positions,
     ) -> Result<(), Status> {
         for edge in &self.outgoing {
-            if EXCLUDED_TABLE_IDS.contains(&edge.target) {
+            if traversal.excluded.contains(&edge.target) {
                 continue;
             }
             let Some(column) = self.visible(&edge.column) else {
@@ -305,8 +311,7 @@ impl Table {
                 if pin.table != edge.target {
                     return Err(data_loss("Incorrect nested position table"));
                 }
-                let nested = traversal.pinned(pin)?;
-                traversal.connect(index, nested, &column.display_name, false);
+                traversal.link_copy(index, &column.display_name, pin, false)?;
             }
         }
         self.selective(traversal, index, pins)

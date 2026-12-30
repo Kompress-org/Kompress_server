@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Table, Traversal, wire};
+use super::{MAX_MEMBERS, Membership, Table, Traversal, wire};
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
     column_mapping::TableColumnMapping,
@@ -41,6 +41,7 @@ impl Calculation {
         table: &ResolvedTable,
         columns: &[TableColumnMapping],
         visibility: &ColumnVisibility,
+        exclusions: &BTreeSet<i64>,
     ) -> Result<Vec<Self>, Status> {
         let id = table.table_definition_id;
         let scripts = sqlx::query_as::<_, (i64, String, String)>(
@@ -74,7 +75,7 @@ impl Calculation {
             .map_err(database)?;
             let mut inputs = Vec::new();
             for (kind, context, link, target, name) in dependencies {
-                if EXCLUDED_TABLE_IDS.contains(&target) {
+                if exclusions.contains(&target) {
                     continue;
                 }
                 match decode_dependency(kind, context)? {
@@ -97,7 +98,7 @@ impl Calculation {
                             let resolved =
                                 resolve_visible_table(&mut **tx, &table.schema_name, table_name)
                                     .await?;
-                            if EXCLUDED_TABLE_IDS.contains(&resolved.table_definition_id) {
+                            if exclusions.contains(&resolved.table_definition_id) {
                                 excluded = true;
                                 break;
                             }

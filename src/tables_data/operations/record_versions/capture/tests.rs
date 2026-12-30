@@ -40,6 +40,37 @@ fn traversal_visits_a_cycle_once_and_refuses_an_oversized_graph() {
     );
 }
 
+#[test]
+fn copies_share_content_without_losing_their_acceptance_times() {
+    let first = jiff::civil::date(2026, 3, 5).at(8, 30, 0, 0).in_tz("UTC").unwrap().timestamp();
+    let later = jiff::civil::date(2026, 3, 6).at(8, 30, 0, 0).in_tz("UTC").unwrap().timestamp();
+    let pin = |time| LinkPosition {
+        table: 2,
+        id: 8,
+        revision: 3,
+        captured_at: Some(time),
+        cells: BTreeMap::new(),
+        ledger_entry_ids: BTreeMap::from([("stock".into(), Some(9))]),
+        links: BTreeMap::new(),
+        label: Some(vec!["Blue pen".into()]),
+    };
+    let mut traversal = Traversal::default();
+    let root = traversal.live(1, 3).unwrap();
+    let one = traversal.link_copy(root, "first", pin(first), true).unwrap();
+    let two = traversal.link_copy(root, "second", pin(later), true).unwrap();
+    assert_eq!(one, two);
+    let mut changed = pin(later);
+    changed.ledger_entry_ids.insert("stock".into(), Some(10));
+    assert_ne!(one, traversal.link_copy(root, "third", changed, true).unwrap());
+    let mut members = vec![wire::VersionMember::default(); 3];
+    traversal.finish(&mut members);
+    let times = members[0].relations.iter()
+        .filter(|r| r.member_index == one)
+        .map(|r| r.captured_at.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(times, [Some(wire::record_timestamp(first)), Some(wire::record_timestamp(later))]);
+}
+
 const PROFILE: &str = "version_data";
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -111,8 +142,6 @@ async fn write(
                 Uuid::nil(),
                 "UTC",
                 None,
-                false,
-                &[],
             )
             .await
             .unwrap();
@@ -304,7 +333,9 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
     let root = &saved.members[0];
     assert_eq!(value(root, "stock"), Kind::Integer(5));
     assert_eq!(value(root, "total"), Kind::Integer(5));
-    assert_eq!(root.movements.len(), 2);
+    assert_eq!(root.movements.len(), 1);
+    assert!(root.include_movements);
+    assert!(root.movements[0].added.is_none());
     assert!(root.movements.iter().all(|entry| entry.entry_id.is_some()));
     let computation = &root.calculations[0];
     assert_eq!(computation.formula, script);
@@ -348,6 +379,24 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
                 .iter()
                 .all(|c| c.contributor_indices.is_empty())
         );
+    }
+
+    // A later posting must not extend a saved stream. Only opening the
+    // main row resolves its two movements. Reference-only reads stay small.
+    write(&db, "movement", None, &[("product", link(selected)), ("quantity", Kind::Integer(7))]).await;
+    let mut conn = db.pool().acquire().await.unwrap();
+    let mut reopened = saved.clone();
+    ledger::hydrate(&mut conn, &mut reopened).await.unwrap();
+    let stream = &reopened.members[0].movements;
+    assert_eq!(stream.len(), 2);
+    assert_eq!(stream.last().unwrap().entry_id, head);
+    assert!(stream.iter().all(|entry| entry.added.is_some()));
+    let mut reference = order.clone();
+    ledger::hydrate(&mut conn, &mut reference).await.unwrap();
+    for member in reference.members.iter().filter(|m| m.table_name == "product") {
+        assert_eq!(member.movements.len(), 1);
+        assert!(member.movements[0].added.is_none());
+        assert_eq!(member.movements[0].entry_id, head);
     }
 }
 

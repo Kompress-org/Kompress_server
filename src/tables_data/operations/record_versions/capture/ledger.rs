@@ -5,13 +5,13 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
-    EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Table, Traversal, oversized, row_history::Field,
+    MAX_MEMBERS, Membership, Table, Traversal, oversized, row_history::Field,
     wire,
 };
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use crate::column_types::{money::money_from_decimal, stored_decimal::StoredDecimal};
 use crate::error::{data_loss, database};
-use crate::ledgers::numeric::{column_ledger_name, ledger};
+use crate::ledgers::numeric::{get_column_ledger_entry, ledger};
 use crate::tables_data::ledger_position::movement;
 
 // These are the assignments still in effect. Boolean and enum ledgers
@@ -145,8 +145,8 @@ impl Table {
         }
         let mut assignments = Vec::new();
         for posting in postings {
-            if EXCLUDED_TABLE_IDS.contains(&posting.source_table)
-                || EXCLUDED_TABLE_IDS.contains(&posting.target_table)
+            if traversal.excluded.contains(&posting.source_table)
+                || traversal.excluded.contains(&posting.target_table)
             {
                 continue;
             }
@@ -161,70 +161,82 @@ impl Table {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Movements {
-    count: usize,
-}
-
-impl Movements {
-    pub async fn append(
-        &mut self,
+impl Table {
+    /// Validate each position against its exact table, row and column while
+    /// the row is still available. Keep just the immutable id and balance.
+    pub async fn save_heads(
+        &self,
         conn: &mut PgConnection,
-        table: &Table,
         member: &mut wire::VersionMember,
         heads: BTreeMap<String, Option<i64>>,
-        membership: Membership,
     ) -> Result<(), Status> {
-        // Bound memory even for a single record with a very long stream.
-        const MAX_MOVEMENTS: usize = 100_000;
         for (physical, head) in heads {
-            let Some(column) = table.visible(&physical) else {
+            let Some(column) = self.visible(&physical) else {
                 continue;
             };
-            let Some(head) = head else {
-                member.movements.push(wire::LedgerMovement {
-                    column: column.display_name.clone(),
-                    ..Default::default()
-                });
+            let name = column.display_name.clone();
+            let position = match head {
+                None => wire::LedgerMovement { column: name, ..Default::default() },
+                Some(id) => {
+                    let entry = get_column_ledger_entry(
+                        conn, self.target.schema_id, member.table_id, member.row_id, &physical, id,
+                    ).await?;
+                    let mut position = movement(name, entry);
+                    position.added = None;
+                    position.subtracted = None;
+                    position.corrects = None;
+                    position
+                }
+            };
+            member.movements.push(position);
+        }
+        Ok(())
+    }
+}
+
+/// Called after the graph's table permissions have been checked. The head
+/// and its stream are append-only. A later write, correction or column rename
+/// never changes which entries belong to this version.
+pub(crate) async fn hydrate(
+    conn: &mut PgConnection,
+    graph: &mut wire::RecordVersionGraph,
+) -> Result<(), Status> {
+    const MAX_MOVEMENTS: usize = 100_000;
+    let mut remaining = MAX_MOVEMENTS;
+    let mut size = 0;
+    for member in &mut graph.members {
+        if !member.include_movements || member.baseline {
+            continue;
+        }
+        for position in std::mem::take(&mut member.movements) {
+            let Some(head) = position.entry_id else {
+                member.movements.push(position);
                 continue;
             };
-            let stream = column_ledger_name(member.table_id, member.row_id, &physical);
             let rows = sqlx::query(
                 "SELECT profile.name AS profile_name, entry.id, entry.corrects_entry_id,
                         entry.source_table_definition_id, entry.source_row_id, entry.source_row_revision,
                         entry.source_script_id, entry.source_effect_index, entry.name,
                         entry.quantity_type::SMALLINT AS quantity_type, entry.unit,
                         entry.subtracted_amount, entry.added_amount, entry.balance, entry.created_at
-                 FROM quantity_ledger entry
+                 FROM quantity_ledger head
+                 JOIN quantity_ledger entry ON entry.schema_id = head.schema_id
+                   AND entry.name = head.name AND entry.id <= head.id
                  JOIN schemas profile ON profile.id = entry.schema_id
-                 WHERE entry.schema_id = $1 AND entry.name = $2 AND entry.id <= $3
-                   AND ($5 OR entry.id = $3)
-                 ORDER BY entry.id LIMIT $4",
+                 WHERE head.id = $1 ORDER BY entry.id LIMIT $2",
             )
-            .bind(table.target.schema_id)
-            .bind(stream)
             .bind(head)
-            .bind((MAX_MOVEMENTS + 1 - self.count) as i64)
-            .bind(membership != Membership::Reference)
+            .bind((remaining + 1) as i64)
             .fetch_all(&mut *conn)
             .await
             .map_err(database)?;
-            self.count += rows.len();
-            if self.count > MAX_MOVEMENTS {
-                return Err(oversized());
-            }
+            remaining = remaining.checked_sub(rows.len()).ok_or_else(oversized)?;
             let mut last = None;
             for row in rows {
-                let mut item = movement(
-                    column.display_name.clone(),
-                    ledger::column_entry_from_row(row)?,
-                );
-                // A reference carries the balance and its exact position.
-                // The change at that position can belong to another order.
-                if membership == Membership::Reference {
-                    item.added = None;
-                    item.subtracted = None;
-                    item.corrects = None;
+                let item = movement(position.column.clone(), ledger::column_entry_from_row(row)?);
+                size += prost::Message::encoded_len(&item);
+                if size > 15 * 1024 * 1024 {
+                    return Err(oversized());
                 }
                 last = item.entry_id;
                 member.movements.push(item);
@@ -233,6 +245,7 @@ impl Movements {
                 return Err(data_loss("Missing saved ledger movement"));
             }
         }
-        Ok(())
+        member.include_movements = false;
     }
+    Ok(())
 }

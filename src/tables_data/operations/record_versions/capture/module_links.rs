@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlx::{PgConnection, types::Json};
 use tonic::Status;
 
-use super::{EXCLUDED_TABLE_IDS, MAX_MEMBERS, Membership, Row, Traversal, oversized};
+use super::{MAX_MEMBERS, Membership, Row, Traversal, oversized};
 use crate::catalog::shared::{
     schema_qualifier::qualified_table_name,
     table_source::{self, quote},
@@ -96,7 +96,7 @@ pub(super) struct ModuleLinks {
 }
 
 impl ModuleLinks {
-    pub async fn load(conn: &mut PgConnection, scope: i64) -> Result<Self, Status> {
+    pub async fn load(conn: &mut PgConnection, scope: i64, excluded: &BTreeSet<i64>) -> Result<Self, Status> {
         let bindings = sqlx::query_as::<_, (i64, String, String, String, Json<BTreeMap<String, String>>)>(
             "SELECT d.id, b.owner_module, b.storage ->> 'schema', b.storage ->> 'relation',
                     (SELECT COALESCE(jsonb_object_agg(c.physical_name, c.display_name), '{}'::jsonb)
@@ -115,7 +115,7 @@ impl ModuleLinks {
         let mut tables = BTreeMap::new();
         let mut immutable = BTreeSet::new();
         for (id, owner, schema, relation, Json(aliases)) in bindings {
-            if EXCLUDED_TABLE_IDS.contains(&id) {
+            if excluded.contains(&id) {
                 continue;
             }
             if let Some(kind) = Storage::parse(&owner, &relation) {
@@ -236,7 +236,7 @@ impl ModuleLinks {
             return Err(oversized());
         }
         for (source, source_row, target, target_row, rule) in rows {
-            if EXCLUDED_TABLE_IDS.contains(&target) {
+            if traversal.excluded.contains(&target) {
                 continue;
             }
             let rule = self
