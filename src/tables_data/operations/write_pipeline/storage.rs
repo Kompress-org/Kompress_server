@@ -436,7 +436,7 @@ impl PendingFinish {
 }
 
 /// The result to publish once the owning transaction commits. Batch,
-/// preview and restore callers retain ownership of their outer transaction.
+/// preview callers retain ownership of their outer transaction.
 pub(in crate::tables_data::operations) struct CommittedRow {
     pub id: i64,
     pub revision: i64,
@@ -848,7 +848,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_only_changes_protect_the_row_and_its_history_once() {
+    fn mode_only_changes_protect_the_row_once() {
         let previous = HashSet::from(["old".to_owned(), "retained".to_owned()]);
         let overrides = [
             ("old".to_owned(), None),

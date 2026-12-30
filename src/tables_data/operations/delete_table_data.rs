@@ -6,7 +6,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Row};
 
 use super::row_batch::TransactionScope;
 use tokio::sync::mpsc;
@@ -61,22 +61,6 @@ pub(crate) enum DeletePurpose {
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
     IfUnused,
-    Restore,
-}
-
-/// An individually approved extra item still goes through every ordinary
-/// delete guard, including the refusal to cascade to owned descendants.
-pub(super) async fn remove_extra(
-    pool: &PgPool, tx: &mut Transaction<'_, Postgres>, request: DeleteTableDataRequest,
-    indexer: &mpsc::Sender<IndexCommand>, actor: uuid::Uuid,
-) -> Result<(), Status> {
-    let result = Box::pin(delete_table_data_attempt_with_transaction(
-        pool, request, indexer, Some(actor), Some(TransactionScope::Borrowed(tx)), None, DeletePurpose::Restore,
-    )).await?;
-    if !result.success {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-stale"));
-    }
-    Ok(())
 }
 
 async fn delete_table_data_attempt_with_transaction(
@@ -378,18 +362,14 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
         super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut follow_review).await?;
-        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.rows.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
-        }
         results.events(
             &mut transaction, touched_ledger_targets, (resolved.table_definition_id, request.record_id),
             db_pool, actor_id, indexer_tx,
         ).await?;
     }
     let mut tx = transaction.as_mut();
-    // Retain suspended values in any snapshot taken above, and until the sums
-    // that counted the row under them have dropped it. Then release this live
-    // consumer's temporary pins as part of the same transaction.
+    // Release suspended values only after the sums that counted this row
+    // have dropped it.
     sqlx::query(
         "DELETE FROM table_row_lookup_suspensions
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",

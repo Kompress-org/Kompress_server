@@ -806,7 +806,7 @@ async fn empty_lookup_through_a_linked_formula_names_the_editable_source(pool: s
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn connected_and_restored_inserts_name_the_new_record(pool: sqlx::PgPool) {
+async fn connected_inserts_name_the_new_record(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("Dodavky", vec![column("Number", "text"), column("Termin", "text"), column("Review", "text")]).await;
     review(&f, "Dodavky", r#"(if (has-var? "Termin") "ok" "bad")"#, "Doplňte termín").await;
@@ -815,7 +815,6 @@ async fn connected_and_restored_inserts_name_the_new_record(pool: sqlx::PgPool) 
     reader(&f, rbac::profile_object(PROFILE)).await;
     let number = f.physical("Dodavky", "Number").await;
     let date = f.physical("Dodavky", "Termin").await;
-    let terms = crate::tables_data::operations::copied_fields::Plan::default();
     let mut batch = f.batch().await;
     let insert = |row| TransactionalInsert {
         profile_name: PROFILE.into(), table_name: "Dodavky".into(), actor: Uuid::nil(),
@@ -829,17 +828,13 @@ async fn connected_and_restored_inserts_name_the_new_record(pool: sqlx::PgPool) 
     }
     let missing = PhysicalRow::from_storage([(number, Cell::Text("4".into()))].into());
     let expected = "The change cannot be saved because of a new record in Dodavky.\nDoplňte termín.\nNot filled in: Termin.";
-    let error = batch.insert(insert(IncomingRow::Connected(MappedRow { data: missing.clone(), sources: &[] }))).await.unwrap_err();
-    assert_eq!(error.message(), expected);
-    drop(batch);
-    let restored = IncomingRow::Restore { data: missing, modes: Default::default(), terms: &terms };
-    let error = f.batch().await.insert(insert(restored)).await.unwrap_err();
+    let error = batch.insert(insert(IncomingRow::Connected(MappedRow { data: missing, sources: &[] }))).await.unwrap_err();
     assert_eq!(error.message(), expected);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx::PgPool) {
+async fn mapped_and_ledger_edits_identify_only_other_records(pool: sqlx::PgPool) {
     use crate::tables_data::operations::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction};
     use crate::tables_data::operations::row_batch::MappedLinks;
 
@@ -866,17 +861,11 @@ async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx:
         data: PhysicalRow::from_storage([(f.physical("Dodavky", "Termin").await, Cell::Empty)].into()),
         sources: &[],
     };
-    let copies = crate::tables_data::operations::copied_fields::Plan::default();
-    let restore = |root| UpdatePurpose::Restore {
-        open: (table, root), version: 1, already_preserved: false, copies: &copies, owner_review: None,
-    };
     let reason = "Doplňte termín.\nNot filled in: Termin.";
     let other = format!("The change cannot be saved because of record “D4” (no. {id}) in Dodavky.\n{reason}");
     for (purpose, expected) in [
         (UpdatePurpose::Mapped(&mapped, MappedLinks::RequireReview, &[]), other.as_str()),
-        (restore(open), other.as_str()),
         (UpdatePurpose::CorrectLedgers([(table, open), (table, id)]), other.as_str()),
-        (restore(id), reason),
         (UpdatePurpose::Edit, reason),
     ] {
         let error = put_table_data_attempt_with_transaction(
@@ -906,19 +895,14 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
     let open = f.insert("Karty", vec![("Number", text("K1")), ("State", text("ok"))]).await;
     let id = f.insert("Karty", vec![("Number", text("K2")), ("State", text("ok"))]).await;
     let (number, state) = (f.physical("Karty", "Number").await, f.physical("Karty", "State").await);
-    let copies = crate::tables_data::operations::copied_fields::Plan::default();
     let new = "The change cannot be saved because of a new record in Karty.";
     let other = format!("The change cannot be saved because of record “K2” (no. {id}) in Karty.");
     let option = "The column State does not allow the value “bad”.";
     let unique = "Column 'Number' must be unique, and another row already has this value.";
     let revision = f.revision("Karty", id).await;
 
-    let insert = async |restored: bool, data: PhysicalRow<Cell>| {
-        let row = if restored {
-            IncomingRow::Restore { data, modes: Default::default(), terms: &copies }
-        } else {
-            IncomingRow::Connected(MappedRow { data, sources: &[] })
-        };
+    let insert = async |data: PhysicalRow<Cell>| {
+        let row = IncomingRow::Connected(MappedRow { data, sources: &[] });
         f.batch().await.insert(TransactionalInsert {
             profile_name: PROFILE.into(), table_name: "Karty".into(), actor: Uuid::nil(),
             row, user_timezone: "UTC".into(), phone_country: None,
@@ -935,12 +919,10 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
     let row = |number_value: &str, state_value: &str| PhysicalRow::from_storage([
         (number.clone(), Cell::Text(number_value.into())), (state.clone(), Cell::Text(state_value.into())),
     ].into());
-    for restored in [false, true] {
-        assert_eq!(insert(restored, row("K3", "bad")).await.message(), format!("{new}\n{option}"));
-        let error = insert(restored, row("K1", "ok")).await;
-        assert_eq!(error.code(), Code::AlreadyExists);
-        assert_eq!(error.message(), format!("{new}\n{unique}"));
-    }
+    assert_eq!(insert(row("K3", "bad")).await.message(), format!("{new}\n{option}"));
+    let error = insert(row("K1", "ok")).await;
+    assert_eq!(error.code(), Code::AlreadyExists);
+    assert_eq!(error.message(), format!("{new}\n{unique}"));
     for (name, value, reason) in [("State", "bad", option), ("Number", "K1", unique)] {
         let physical = f.physical("Karty", name).await;
         let mapped = MappedRow {
@@ -952,18 +934,13 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
         assert_eq!(error.message(), format!("{other}\n{reason}"));
         assert_eq!(update(UpdatePurpose::Edit, name, value).await.message(), reason);
     }
-    let restore = |root| UpdatePurpose::Restore {
-        open: (table, root), version: 1, already_preserved: false, copies: &copies, owner_review: None,
-    };
-    assert_eq!(update(restore(open), "State", "bad").await.message(), format!("{other}\n{option}"));
-    assert_eq!(update(restore(id), "State", "bad").await.message(), option);
 
     sqlx::query("UPDATE role_permissions SET object = $1 WHERE role = 'accountant' AND object = $2")
         .bind(rbac::table_object(PROFILE, "other")).bind(rbac::profile_object(PROFILE))
         .execute(f.pool.pool()).await.unwrap();
     rbac::reload(&f.pool).await.unwrap();
     for data in [row("K3", "bad"), row("K1", "ok")] {
-        let error = insert(false, data).await;
+        let error = insert(data).await;
         assert_eq!(error.message(), "The change would violate a rule in a table you cannot access. Contact an administrator.");
         assert!(error.metadata().get_bin("kompress-message-args-bin").is_none());
         assert!(import_row_problem(&error).unwrap().column.is_empty());
