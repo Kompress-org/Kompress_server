@@ -2226,6 +2226,8 @@ async fn missing_link_targets(
 /// display equation is compared as a blueprint records it, so one spelling
 /// out the suggested equation matches the stored suggestion. Interaction
 /// rules are compared in the order they are checked, as they are stored.
+/// Hidden columns are stored without an order of their own, so they take the
+/// one the existing table lists them in.
 fn with_resolved_currencies(
     expected: &TableDeclaration,
     actual: &TableDeclaration,
@@ -2259,6 +2261,12 @@ fn with_resolved_currencies(
         );
     }
     crate::table_interaction::repo::sort_rules(&mut resolved.interactions);
+    resolved.hidden_from_forms.sort_by_key(|name| {
+        actual
+            .hidden_from_forms
+            .iter()
+            .position(|hidden| canonical_alias(hidden) == canonical_alias(name))
+    });
     resolved
 }
 
@@ -4720,6 +4728,29 @@ mod tests {
         assert!(reuse_completion(&with_resolved_currencies(&expected, &actual), &actual).is_none());
     }
 
+    #[test]
+    fn hidden_columns_match_in_any_order() {
+        let hiding = |hidden: &[&str]| declaration(serde_json::json!({
+            "name": "Zakazka",
+            "columns": [
+                { "name": "Cislo", "field_type": "text" },
+                { "name": "Vydaj_cislo", "field_type": "text" },
+                { "name": "Ucet_dodavatela", "field_type": "text" },
+            ],
+            "hidden_from_forms": hidden,
+        }));
+        let matches = |file: &[&str], stored: &[&str]| {
+            let stored = hiding(stored);
+            with_resolved_currencies(&hiding(file), &stored) == stored
+        };
+        let stored = ["Vydaj_cislo", "Ucet_dodavatela"];
+
+        assert!(matches(&["Ucet_dodavatela", "Vydaj_cislo"], &stored));
+        assert!(matches(&stored, &stored));
+        assert!(!matches(&["Ucet_dodavatela"], &stored));
+        assert!(!matches(&["Ucet_dodavatela", "Vydaj_cislo"], &["Vydaj_cislo"]));
+        assert!(!matches(&["Ucet_dodavatela", "Cislo"], &stored));
+    }
 
     #[test]
     fn blueprint_refuses_register_lists_even_on_renamed_and_linked_companions() {
