@@ -1,17 +1,24 @@
+CREATE FUNCTION doc_library_schema_id() RETURNS BIGINT
+LANGUAGE SQL STABLE AS $$SELECT id FROM schemas WHERE name = 'global'$$;
+
 CREATE TABLE doc_templates (
     id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL DEFAULT doc_library_schema_id() REFERENCES schemas(id),
     template_name TEXT NOT NULL CHECK (btrim(template_name) <> ''),
     canonical_template_name TEXT GENERATED ALWAYS AS (lower(btrim(template_name))) STORED,
     format TEXT NOT NULL,
     input_table_name TEXT NOT NULL CHECK (btrim(input_table_name) <> ''),
     created_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (canonical_template_name, format)
+    UNIQUE (schema_id, canonical_template_name, format),
+    UNIQUE (id, schema_id)
 );
 
 CREATE TABLE doc_versions (
     id BIGSERIAL PRIMARY KEY,
-    template_id BIGINT NOT NULL REFERENCES doc_templates(id) ON DELETE CASCADE,
+    template_id BIGINT NOT NULL,
+    schema_id BIGINT NOT NULL DEFAULT doc_library_schema_id(),
+    FOREIGN KEY (template_id, schema_id) REFERENCES doc_templates(id, schema_id) ON DELETE CASCADE,
     version INTEGER NOT NULL CHECK (version > 0),
     version_number INTEGER GENERATED ALWAYS AS (version) STORED,
     source_code TEXT NOT NULL CHECK (source_code <> ''),

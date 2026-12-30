@@ -33,6 +33,7 @@ pub mod action {
     pub const INSERT: &str = "insert";
     pub const UPDATE: &str = "update";
     pub const DELETE: &str = "delete";
+    pub const CREATE_DELETE: &str = "create_delete";
     /// Taking a whole table out as a file.
     pub const EXPORT: &str = "export";
     /// Loading a whole file's worth of rows in.
@@ -121,7 +122,9 @@ pub fn is_internal_error_object(object: &str) -> bool {
 }
 
 pub fn is_grantable_action(object: &str, action: &str) -> bool {
-    if is_internal_error_object(object) {
+    if object.starts_with("templates:") {
+        action == action::CREATE_DELETE
+    } else if is_internal_error_object(object) {
         action == action::DENY_READ
     } else {
         DATA_ACTIONS.contains(&action) || DENY_ACTIONS.contains(&action)
@@ -145,6 +148,10 @@ pub fn profile_object(profile: &str) -> String {
 
 pub fn journal_object(profile: &str) -> String {
     format!("journal:{profile}")
+}
+
+pub fn templates_object(profile: &str) -> String {
+    format!("templates:{profile}")
 }
 
 /// Exchange-rate previews and conversion evidence for one profile. Separate from the
@@ -192,6 +199,9 @@ pub fn is_grantable_object(object: &str) -> bool {
     {
         return true;
     }
+    if let Some(profile) = object.strip_prefix("templates:") {
+        return is_identifier(profile) && profile != crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+    }
     if let Some(profile) = object.strip_prefix("journal:") {
         return is_identifier(profile);
     }
@@ -211,6 +221,9 @@ pub fn is_grantable_object(object: &str) -> bool {
 pub fn object_profile(object: &str) -> Option<&str> {
     if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_EXCHANGE_RATES {
         return None;
+    }
+    if let Some(profile) = object.strip_prefix("templates:") {
+        return Some(profile);
     }
     if let Some(profile) = object.strip_prefix("journal:") {
         return Some(profile);

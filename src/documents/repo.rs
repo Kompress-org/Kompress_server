@@ -389,6 +389,9 @@ fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<
 }
 
 pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+    if template.profile_id.is_some_and(|schema| schema != context.schema_id) {
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb").into());
+    }
     if context.format != template.format {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
