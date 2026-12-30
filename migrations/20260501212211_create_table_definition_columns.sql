@@ -185,10 +185,24 @@ CREATE TABLE record_version_tables_map (
 CREATE INDEX record_version_snapshots ON record_version_tables_map (table_version_id);
 CREATE INDEX record_version_history ON record_version_tables_map (table_id, snapshot_id);
 
--- Only the empty variant is a table row. Other variants preserve accepted
--- copies, reachable solely by the exact outgoing binding that selected them.
 CREATE TABLE record_version_members (
     table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    row_id BIGINT NOT NULL,
+    row_revision BIGINT NOT NULL,
+    state_id BIGINT NOT NULL REFERENCES record_states(id),
+    evidence_id BIGINT NOT NULL REFERENCES record_version_evidence(id),
+    context BYTEA NOT NULL,
+    targets JSONB NOT NULL,
+    PRIMARY KEY (table_version_id, row_id)
+);
+
+CREATE INDEX record_version_incoming ON record_version_members USING GIN (targets jsonb_path_ops);
+
+-- An accepted copy can outlive its source row. Only a saved outgoing
+-- reference in the same workspace can select its exact variant.
+CREATE TABLE record_version_copies (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id),
     row_id BIGINT NOT NULL,
     variant BYTEA NOT NULL,
     row_revision BIGINT NOT NULL,
@@ -196,22 +210,23 @@ CREATE TABLE record_version_members (
     evidence_id BIGINT NOT NULL REFERENCES record_version_evidence(id),
     context BYTEA NOT NULL,
     targets JSONB NOT NULL,
-    PRIMARY KEY (table_version_id, row_id, variant)
+    PRIMARY KEY (schema_id, table_id, row_id, variant)
 );
 
-CREATE INDEX record_version_incoming ON record_version_members USING GIN (targets jsonb_path_ops)
-    WHERE variant = ''::bytea;
+CREATE TRIGGER record_version_copies_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_version_copies
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
 
 -- Reverse aggregate inputs and ledger assignments belong to the named
 -- capture's scope. Also retain a later revision when the content reverts.
 CREATE TABLE record_version_contexts (
-    snapshot_id BIGINT NOT NULL REFERENCES record_versions(id),
-    table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    snapshot_id BIGINT NOT NULL,
+    table_id BIGINT NOT NULL,
     row_id BIGINT NOT NULL,
     row_revision BIGINT NOT NULL,
     details BYTEA NOT NULL,
     targets JSONB NOT NULL,
-    PRIMARY KEY (snapshot_id, table_version_id, row_id)
+    PRIMARY KEY (snapshot_id, table_id, row_id),
+    FOREIGN KEY (snapshot_id, table_id) REFERENCES record_version_tables_map(snapshot_id, table_id)
 );
 
 CREATE INDEX record_version_context_incoming ON record_version_contexts USING GIN (targets jsonb_path_ops);

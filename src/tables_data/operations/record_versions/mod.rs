@@ -92,7 +92,7 @@ pub(crate) async fn list(
              SELECT t.snapshot_id FROM record_version_tables_map t
              WHERE t.table_id = $2 AND ($3::bigint IS NULL OR EXISTS (
                  SELECT 1 FROM record_version_members m
-                 WHERE m.table_version_id = t.table_version_id AND m.row_id = $3 AND m.variant = ''::bytea
+                 WHERE m.table_version_id = t.table_version_id AND m.row_id = $3
              ))
          ) ORDER BY id DESC",
     )

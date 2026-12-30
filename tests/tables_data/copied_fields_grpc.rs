@@ -238,7 +238,7 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
          JOIN table_definition_link_projections term ON term.output_column_id = output.id
          JOIN table_definition_links link ON link.column_id = term.link_column_id
          WHERE v.table_id = $1 AND v.row_id = $2 AND v.number = $3 AND map.table_version_id = $4
-           AND member.row_id = $5 AND member.variant = ''::bytea",
+           AND member.row_id = $5",
     ).bind(root.table_id).bind(line).bind(version).bind(card_member.table_version_id).bind(card_member.row_id)
         .fetch_one(&*f.pool).await.unwrap();
     assert_eq!(accepted, reviewed);

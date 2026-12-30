@@ -893,7 +893,7 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
         member.fields.iter().find(|field| field.name == name).unwrap().value.as_ref().unwrap().kind.clone()
     };
     let state = async |version, id| sqlx::query_scalar::<_, i64>(
-        "SELECT state_id FROM record_version_members WHERE table_version_id = $1 AND row_id = $2 AND variant = ''::bytea",
+        "SELECT state_id FROM record_version_members WHERE table_version_id = $1 AND row_id = $2",
     ).bind(version).bind(id).fetch_one(f.pool.pool()).await.unwrap();
     let (a, v1) = snapshot(first).await;
     assert_eq!(v1["orders"].row_count, 2);
@@ -921,7 +921,7 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
     let old = v1["customers"].table_version_id;
     let new = v2["customers"].table_version_id;
     assert_ne!(old, new);
-    assert_ne!(v1["orders"].table_version_id, v2["orders"].table_version_id);
+    assert_eq!(v1["orders"], v2["orders"]);
     assert_eq!(v1["products"], v2["products"]);
     assert_eq!(v1["discounts"], v2["discounts"]);
     assert_eq!(state(old, john).await, state(new, john).await);
@@ -942,11 +942,21 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
         assert_eq!(field(&unlinked.members[0], "name"), Some(Kind::Text(name.into())));
         for (row, buyer) in [(first, john), (second, peter)] {
             let graph = open(id, tables["orders"].table_version_id, row).await.unwrap();
-            let edge = graph.members[0].relations.iter()
-                .find(|e| !e.baseline && !e.incoming && e.column == "buyer").unwrap();
+            let (ordinal, edge) = graph.members[0].relations.iter().enumerate()
+                .find(|(_, e)| !e.baseline && !e.incoming && e.column == "buyer").unwrap();
             assert_eq!((edge.table_version_id, edge.row_id), (buyers, buyer));
             let target = &graph.members[edge.member_index as usize];
             assert_eq!((target.table_version_id, target.row_id), (buyers, buyer));
+            let replay = record_versions::row(&f.pool, "accountant", orders, GetVersionRowRequest {
+                version: Some(request(id)), table_version_id: tables["orders"].table_version_id,
+                row_id: row, relation_path: vec![ordinal as u32],
+            }).await.unwrap();
+            let buyer_row = &replay.members[0];
+            assert_eq!((buyer_row.table_version_id, buyer_row.row_id), (buyers, buyer));
+            let expected = if buyer == peter { city } else { "Prague" };
+            assert_eq!(field(buyer_row, "city"), Some(Kind::Text(expected.into())));
+            assert!(buyer_row.relations.iter().any(|e| e.incoming && !e.baseline
+                && e.table_version_id == tables["orders"].table_version_id && e.row_id == row));
         }
     }
     let (c, v3) = snapshot(second).await;
@@ -956,6 +966,15 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
     assert_ne!(snapshot(first).await.1, v2);
     f.update("customers", peter, vec![("city", text("Brno"))]).await;
     assert_eq!(snapshot(first).await.1, v2);
+    f.delete("customers", mark).await;
+    let (after_delete, remaining) = snapshot(first).await;
+    assert_eq!(remaining["customers"].row_count, 2);
+    assert_ne!(remaining["customers"].table_version_id, new);
+    for table in ["orders", "products", "discounts"] {
+        assert_eq!(remaining[table], v2[table]);
+    }
+    assert!(open(after_delete, remaining["customers"].table_version_id, mark).await.is_err());
+    assert!(open(b, new, mark).await.is_ok());
     f.delete("orders", first).await;
     f.delete("orders", second).await;
     let history = record_versions::list(&f.pool, "accountant", orders, GetTableDataRequest {
@@ -967,6 +986,183 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
     }).await.unwrap();
     assert_eq!(reopened.members[0].row_id, first);
     assert_eq!(field(&reopened.members[0], "number"), Some(Kind::Integer(101)));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn copied_price_reuses_orders_and_stays_out_of_product_versions(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::{GetVersionRowRequest, GetVersionRowsRequest, VersionMember};
+    let f = Fixture::new(pool).await;
+    f.define("products", vec![column("price", "int")]).await;
+    let mut price = linked_value("price", "product", "price");
+    price.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define("orders", vec![copied("product", "link(products)"), price]).await;
+    let product = f.insert("products", vec![("price", int(10))]).await;
+    let order = f.insert("orders", vec![("product", link(product))]).await;
+    let actor = editor(&f).await;
+    let (scope, orders) = f.ids("orders").await;
+    let products = f.ids("products").await.1;
+    let first = f.save(actor, "orders", order).await;
+    f.update("products", product, vec![("price", int(15))]).await;
+    let second = f.save(actor, "orders", order).await;
+    let price = |row: &VersionMember| {
+        row.fields.iter().find(|f| f.name == "price").unwrap().value.as_ref().unwrap().kind.clone()
+    };
+    let mut versions = Vec::new();
+    for (snapshot_id, current) in [(first, 10), (second, 15)] {
+        let version = GetRecordVersionRequest {
+            profile_name: PROFILE.into(), table_name: "orders".into(), id: order, snapshot_id,
+        };
+        let graph = record_versions::open(&f.pool, "accountant", orders, version.clone()).await.unwrap();
+        let order_row = &graph.members[0];
+        let product_version = graph.tables.iter().find(|t| t.table_id == products).unwrap();
+        versions.push((order_row.table_version_id, product_version.table_version_id));
+        assert_eq!(price(order_row), Some(Kind::Integer(10)));
+        let (ordinal, edge) = order_row.relations.iter().enumerate()
+            .find(|(_, e)| !e.incoming && !e.baseline && e.column == "product").unwrap();
+        assert_eq!((edge.table_version_id, edge.row_id), (product_version.table_version_id, product));
+        let copy = record_versions::row(&f.pool, "accountant", orders, GetVersionRowRequest {
+            version: Some(version.clone()), table_version_id: order_row.table_version_id,
+            row_id: order, relation_path: vec![ordinal as u32],
+        }).await.unwrap();
+        let accepted = &copy.members[0];
+        assert!(accepted.baseline);
+        assert_eq!(accepted.fields, graph.members[edge.member_index as usize].fields);
+        assert_eq!(price(accepted), Some(Kind::Integer(10)));
+        let page = record_versions::page(&f.pool, "accountant", orders, GetVersionRowsRequest {
+            version: Some(version), table_version_id: product_version.table_version_id, ..Default::default()
+        }).await.unwrap();
+        assert_eq!(product_version.row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.rows[0].baseline);
+        assert_eq!(price(&page.rows[0]), Some(Kind::Integer(current)));
+        assert_eq!(sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM record_version_members WHERE table_version_id = $1",
+        ).bind(product_version.table_version_id).fetch_one(f.pool.pool()).await.unwrap(), 1);
+    }
+    assert_eq!(versions[0].0, versions[1].0);
+    assert_ne!(versions[0].1, versions[1].1);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM record_version_copies WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
+    ).bind(scope).bind(products).bind(product).fetch_one(f.pool.pool()).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn held_lookup_keeps_its_accepted_price_until_release(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("products", vec![column("price", "int")]).await;
+    f.define("orders", vec![column("product", "link(products)"), linked_value("price", "product", "price")]).await;
+    let product = f.insert("products", vec![("price", int(10))]).await;
+    let order = f.insert("orders", vec![("product", link(product))]).await;
+    let actor = editor(&f).await;
+    let orders = f.ids("orders").await.1;
+    f.lock("orders", order, RowLockLevel::Frozen, vec![]).await;
+    let first = f.save(actor, "orders", order).await;
+    f.update("products", product, vec![("price", int(15))]).await;
+    let second = f.save(actor, "orders", order).await;
+    f.unlock("orders", order).await;
+    let released = f.save(actor, "orders", order).await;
+    let mut versions = Vec::new();
+    for (snapshot_id, held, price) in [(first, true, 10), (second, true, 10), (released, false, 15)] {
+        let graph = record_versions::open(&f.pool, "accountant", orders, GetRecordVersionRequest {
+            profile_name: PROFILE.into(), table_name: "orders".into(), id: order, snapshot_id,
+        }).await.unwrap();
+        let root = &graph.members[0];
+        versions.push(root.table_version_id);
+        let edge = root.relations.iter().find(|e| !e.incoming && !e.baseline && e.column == "product").unwrap();
+        let source = &graph.members[edge.member_index as usize];
+        assert_eq!(source.baseline, held);
+        for row in [root, source] {
+            let value = row.fields.iter().find(|field| field.name == "price").unwrap();
+            assert_eq!(value.value.as_ref().unwrap().kind, Some(Kind::Integer(price)));
+        }
+    }
+    assert_eq!(versions[0], versions[1]);
+    assert_ne!(versions[1], versions[2]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn order_versions_include_saved_titles_and_lookup_values_but_not_unshown_cities(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::{GetVersionRowRequest, GetVersionRowsRequest, VersionMember};
+    let f = Fixture::new(pool).await;
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: PROFILE.into(), table_name: "customers".into(),
+        columns: vec![column("name", "text"), column("city", "text")],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    f.define("products", vec![column("price", "int")]).await;
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(),
+        columns: vec![column("buyer", "link(customers)"), column("product", "link(products)"),
+            linked_value("price", "product", "price")],
+        row_display_columns: vec!["buyer".into()], ..Default::default()
+    }).await.unwrap();
+    let buyer = f.insert("customers", vec![("name", text("Peter")), ("city", text("Berlin"))]).await;
+    let product = f.insert("products", vec![("price", int(10))]).await;
+    let order = f.insert("orders", vec![("buyer", link(buyer)), ("product", link(product))]).await;
+    let actor = editor(&f).await;
+    let orders = f.ids("orders").await.1;
+    let initial = f.save(actor, "orders", order).await;
+    f.update("customers", buyer, vec![("city", text("Vienna"))]).await;
+    let moved = f.save(actor, "orders", order).await;
+    f.update("customers", buyer, vec![("name", text("Petr"))]).await;
+    let renamed = f.save(actor, "orders", order).await;
+    f.update("products", product, vec![("price", int(15))]).await;
+    let repriced = f.save(actor, "orders", order).await;
+
+    let mut versions = Vec::new();
+    for (snapshot_id, name, city, price) in [
+        (initial, "Peter", "Berlin", 10), (moved, "Peter", "Vienna", 10),
+        (renamed, "Petr", "Vienna", 10), (repriced, "Petr", "Vienna", 15),
+    ] {
+        let version = GetRecordVersionRequest {
+            profile_name: PROFILE.into(), table_name: "orders".into(), id: order, snapshot_id,
+        };
+        let graph = record_versions::open(&f.pool, "accountant", orders, version.clone()).await.unwrap();
+        let table_version_id = graph.members[0].table_version_id;
+        versions.push(table_version_id);
+        let page = record_versions::page(&f.pool, "accountant", orders, GetVersionRowsRequest {
+            version: Some(version.clone()), table_version_id, ..Default::default()
+        }).await.unwrap();
+        let row = record_versions::row(&f.pool, "accountant", orders, GetVersionRowRequest {
+            version: Some(version), table_version_id, row_id: order, ..Default::default()
+        }).await.unwrap();
+        let field = |member: &VersionMember, name: &str| {
+            member.fields.iter().find(|f| f.name == name).unwrap().value.as_ref().unwrap().kind.clone()
+        };
+        for saved in [&page.rows[0], &row.members[0], &graph.members[0]] {
+            assert_eq!(saved.label, [name]);
+            assert_eq!(field(saved, "price"), Some(Kind::Integer(price)));
+        }
+        let link = graph.members[0].relations.iter().find(|e| !e.baseline && e.column == "buyer").unwrap();
+        assert_eq!(field(&graph.members[link.member_index as usize], "city"), Some(Kind::Text(city.into())));
+    }
+    assert_eq!(versions[0], versions[1]);
+    assert_ne!(versions[1], versions[2]);
+    assert_ne!(versions[2], versions[3]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn stored_formula_total_versions_the_order_after_a_price_change(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [product, order, _] = f.order(true).await;
+    let actor = editor(&f).await;
+    let orders = f.ids("orders").await.1;
+    let first = f.save(actor, "orders", order).await;
+    f.update("product", product, vec![("price", int(12))]).await;
+    let second = f.save(actor, "orders", order).await;
+    let version = async |snapshot_id| {
+        let graph = record_versions::open(&f.pool, "accountant", orders, GetRecordVersionRequest {
+            profile_name: PROFILE.into(), table_name: "orders".into(), id: order, snapshot_id,
+        }).await.unwrap();
+        graph.members[0].table_version_id
+    };
+    assert_ne!(version(first).await, version(second).await);
+    assert_eq!(f.saved_int("orders", order, first, "total").await, 20);
+    assert_eq!(f.saved_int("orders", order, second, "total").await, 24);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1024,6 +1220,10 @@ async fn deferred_reference_follows_the_accepted_path_after_source_deletion(pool
     let source = view.members[0].table_version_id;
     let target = view.tables.iter().find(|t| t.table_name == "buyers").unwrap();
     assert_eq!(target.row_count, 0);
+    assert!(record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
+        version: Some(version.clone()), table_version_id: target.table_version_id, row_id: buyer,
+        ..Default::default()
+    }).await.is_err());
     let read = async |relation_path| record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
         version: Some(version.clone()), table_version_id: source, row_id: order, relation_path,
     }).await;
@@ -1036,6 +1236,14 @@ async fn deferred_reference_follows_the_accepted_path_after_source_deletion(pool
     assert!(read(vec![0, 0]).await.is_err());
     assert!(read(vec![u32::MAX]).await.is_err());
     assert_eq!(read(vec![0; 65]).await.unwrap_err().code(), Code::ResourceExhausted);
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: "another_year".into(), table_name: "orders".into(),
+        columns: vec![column("number", "int")], ..Default::default()
+    }).await.unwrap();
+    assert!(record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
+        version: Some(GetRecordVersionRequest { profile_name: "another_year".into(), ..version.clone() }),
+        table_version_id: source, row_id: order, relation_path: vec![0],
+    }).await.is_err());
 }
 
 #[sqlx::test(migrations = false)]
@@ -1160,7 +1368,7 @@ async fn switching_trigger_tables_reuses_versions_and_rebinds_scoped_evidence(po
     let next_graph = reopen(next, "customers", customer).await;
     assert_eq!(version(&from_contact, "customers"), version(&next_graph, "customers"));
     assert_ne!(version(&next_graph, "customers"), original[1]);
-    assert_ne!(version(&next_graph, "orders"), changed_ids[0]);
+    assert_eq!(version(&next_graph, "orders"), changed_ids[0]);
     verify(&next_graph, true);
     assert!(active(&reopen(sparse, "contacts", contact).await, "customers", customer)
         .calculations[0].contributor_indices.is_empty());
@@ -1201,6 +1409,14 @@ async fn copies_accepted_before_and_after_a_revert_keep_their_own_revisions(pool
     let original = record_versions::open(&f.pool, "accountant", table, request(initial)).await.unwrap();
     let buyer_version = original.tables.iter().find(|t| t.table_name == "buyers").unwrap().table_version_id;
     let current = record_versions::open(&f.pool, "accountant", table, request(next)).await.unwrap();
+    assert_ne!(original.members[0].table_version_id, current.members[0].table_version_id);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM record_version_members WHERE table_version_id = $1",
+    ).bind(buyer_version).fetch_one(f.pool.pool()).await.unwrap(), 1);
+    assert!(record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
+        version: Some(request(initial)), table_version_id: current.members[0].table_version_id,
+        row_id: second, relation_path: vec![0],
+    }).await.is_err());
     for (row_id, revision) in [(first, before), (second, after)] {
         let graph = record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
             version: Some(request(next)), table_version_id: current.members[0].table_version_id,

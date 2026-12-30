@@ -109,7 +109,7 @@ async fn named_versions_reject_update_delete_and_truncate() {
             .await,
     );
     assert_immutable(
-        sqlx::query("TRUNCATE record_versions, record_version_contexts, record_version_tables_map, record_table_versions, record_version_members")
+        sqlx::query("TRUNCATE record_versions, record_version_contexts, record_version_tables_map, record_table_versions, record_version_members, record_version_copies")
             .execute(&pool)
             .await,
     );
@@ -120,6 +120,9 @@ async fn named_versions_reject_update_delete_and_truncate() {
         "DELETE FROM record_version_tables_map",
         "DELETE FROM record_table_versions",
         "DELETE FROM record_version_members",
+        "UPDATE record_version_copies SET row_revision = 0",
+        "DELETE FROM record_version_copies",
+        "TRUNCATE record_version_copies",
         "DELETE FROM record_version_evidence",
     ] {
         assert_immutable(sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&pool).await);

@@ -13,6 +13,7 @@ use crate::tables_data::operations::link_positions;
 const MAX_RELATION_PATH: usize = 64;
 
 struct View {
+    scope: i64,
     header: Header,
     selected: Option<i64>,
     expanded: HashSet<i64>,
@@ -34,7 +35,7 @@ impl View {
                  SELECT 1 FROM record_version_tables_map t
                  WHERE t.snapshot_id = $4 AND t.table_id = $2 AND ($3::bigint IS NULL OR EXISTS (
                      SELECT 1 FROM record_version_members m
-                     WHERE m.table_version_id = t.table_version_id AND m.row_id = $3 AND m.variant = ''::bytea
+                     WHERE m.table_version_id = t.table_version_id AND m.row_id = $3
                  ))
              )",
         ).bind(scope).bind(table).bind(selected).bind(input.snapshot_id)
@@ -52,7 +53,7 @@ impl View {
         let tables = rows.into_iter().map(|(table_id, table_name, table_version_id, number, row_count, _)| {
             wire::VersionTable { table_id, table_name, table_version_id, number, row_count }
         }).collect();
-        Ok(Self { header, selected, expanded, tables })
+        Ok(Self { scope, header, selected, expanded, tables })
     }
 
     fn version(&self, table: i64) -> Result<i64, Status> {
@@ -112,6 +113,11 @@ impl Stored {
             super::store::apply(&mut member, details, targets.len() as u32)?;
             targets.extend(bindings.0);
         }
+        for edge in &mut member.relations {
+            if edge.table_version_id != 0 { return Err(data_loss("Unexpected stored table version")) }
+            let target = targets.get(edge.member_index as usize).ok_or_else(|| data_loss("Missing version binding"))?;
+            edge.table_version_id = view.version(target.table)?;
+        }
         Ok((member, targets))
     }
 }
@@ -150,13 +156,14 @@ async fn previews(
     limit: usize,
 ) -> Result<wire::VersionRows, Status> {
     let rows = sqlx::query_as::<_, Stored>(
-        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
+        "SELECT m.table_version_id, m.row_id, ''::bytea AS variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
                 COALESCE(c.row_revision, m.row_revision) AS row_revision, NULL::bytea AS extra, NULL::jsonb AS extra_targets
          FROM record_version_members m
+         JOIN record_version_tables_map t ON t.snapshot_id = $4 AND t.table_version_id = m.table_version_id
+         LEFT JOIN record_version_contexts c ON c.snapshot_id = t.snapshot_id AND c.table_id = t.table_id AND c.row_id = m.row_id
          JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
          JOIN record_version_evidence e ON e.id = m.evidence_id
-         LEFT JOIN record_version_contexts c ON c.snapshot_id = $4 AND c.table_version_id = m.table_version_id AND c.row_id = m.row_id
-         WHERE m.table_version_id = $1 AND m.variant = ''::bytea AND m.row_id >= $2 ORDER BY m.row_id LIMIT $3",
+         WHERE m.table_version_id = $1 AND m.row_id >= $2 ORDER BY m.row_id LIMIT $3",
     ).bind(version).bind(start.unwrap_or(i64::MIN)).bind(limit as i64 + 1).bind(view.header.id)
         .fetch_all(conn).await.map_err(database)?;
     let mut page = wire::VersionRows::default();
@@ -189,9 +196,9 @@ pub(crate) async fn open(
 ) -> Result<wire::RecordVersionGraph, Status> {
     let mut tx = db.begin().await.map_err(database)?;
     let view = View::load(&mut tx, role, table, &input).await?;
-    let root = Address::active(view.version(view.header.table_id)?, view.header.row_id);
+    let root = Address::active(view.header.table_id, view.header.row_id);
     let selected = match view.selected {
-        Some(id) => Address::active(view.version(table)?, id),
+        Some(id) => Address::active(table, id),
         None => root.clone(),
     };
     let tables = view.tables.clone();
@@ -213,18 +220,18 @@ pub(crate) async fn row(
 ) -> Result<wire::RecordVersionGraph, Status> {
     let mut tx = db.begin().await.map_err(database)?;
     let view = View::load(&mut tx, role, table, input.version.as_ref().ok_or_else(missing)?).await?;
-    view.table(input.table_version_id)?;
+    let origin = view.table(input.table_version_id)?;
     if input.row_id < 1 { return Err(missing()) }
     if input.relation_path.len() > MAX_RELATION_PATH { return Err(oversized()) }
-    let mut selected = Address::active(input.table_version_id, input.row_id);
+    let mut selected = Address::active(origin, input.row_id);
     // A variant key alone would also address copies accepted in other
     // snapshots. Replay only outgoing edges from this authorized active row.
     for &ordinal in &input.relation_path {
         let mut rows = load_members(&mut tx, &view, std::slice::from_ref(&selected)).await?;
         let (member, targets) = rows.pop().ok_or_else(missing)?.decode(&view)?;
         let edge = member.relations.get(ordinal as usize).ok_or_else(missing)?;
-        selected = binding(edge, &targets)?.clone();
-        view.table(selected.version)?;
+        let (target, _) = binding(edge, &targets, &view.tables)?;
+        selected = target.clone();
     }
     graph(&mut tx, view, selected.clone(), selected, &input.relation_path).await
 }
@@ -244,12 +251,17 @@ impl Queue {
     }
 }
 
-fn binding<'a>(edge: &wire::VersionRelation, targets: &'a [Address]) -> Result<&'a Address, Status> {
+fn binding<'a>(
+    edge: &wire::VersionRelation,
+    targets: &'a [Address],
+    tables: &'a [wire::VersionTable],
+) -> Result<(&'a Address, &'a wire::VersionTable), Status> {
     let address = targets.get(edge.member_index as usize).ok_or_else(|| data_loss("Missing version binding"))?;
-    if edge.incoming || (edge.table_version_id, edge.row_id) != (address.version, address.row) {
+    let table = tables.iter().find(|table| table.table_id == address.table).ok_or_else(missing)?;
+    if edge.incoming || (edge.table_version_id, edge.row_id) != (table.table_version_id, address.row) {
         return Err(data_loss("Incorrect version binding"));
     }
-    Ok(address)
+    Ok((address, table))
 }
 
 async fn graph(
@@ -285,8 +297,7 @@ fn direct(
     let mut bytes = member.encoded_len();
     for (ordinal, edge) in member.relations.iter_mut().enumerate() {
         if path.len() == MAX_RELATION_PATH || bytes > MAX_GRAPH_BYTES { return Err(oversized()) }
-        let target = binding(edge, targets)?;
-        let table = tables.iter().find(|table| table.table_version_id == target.version).ok_or_else(missing)?;
+        let (target, table) = binding(edge, targets, &tables)?;
         let mut relation_path = path.to_vec();
         relation_path.push(ordinal as u32);
         if target.variant.is_empty() && edge.key.is_some() {
@@ -295,7 +306,7 @@ fn direct(
         edge.member_index = 1 + ordinal as u32;
         let child = wire::VersionMember {
             table_id: table.table_id,
-            table_version_id: target.version,
+            table_version_id: table.table_version_id,
             table_name: table.table_name.clone(),
             row_id: target.row,
             baseline: !target.variant.is_empty(),
@@ -319,21 +330,29 @@ async fn load_members(
     view: &View,
     pending: &[Address],
 ) -> Result<Vec<Stored>, Status> {
-    for address in pending { view.table(address.version)?; }
+    for address in pending { view.version(address.table)?; }
     let rows = sqlx::query_as::<_, Stored>(
-        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
+        "SELECT t.table_version_id, i.row_id, i.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets,
                 COALESCE(c.row_revision, m.row_revision) AS row_revision, c.details AS extra, c.targets AS extra_targets
-         FROM unnest($1::bigint[], $2::bigint[], $3::bytea[]) WITH ORDINALITY AS i(version, row_id, variant, ordinal)
-         JOIN record_version_members m ON m.table_version_id = i.version AND m.row_id = i.row_id AND m.variant = i.variant
-         JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
+         FROM unnest($1::bigint[], $2::bigint[], $3::bytea[]) WITH ORDINALITY AS i(table_id, row_id, variant, ordinal)
+         JOIN record_version_tables_map t ON t.snapshot_id = $4 AND t.table_id = i.table_id
+         JOIN LATERAL (
+             SELECT row_revision, state_id, evidence_id, context, targets FROM record_version_members r
+             WHERE i.variant = ''::bytea AND r.table_version_id = t.table_version_id AND r.row_id = i.row_id
+             UNION ALL
+             SELECT row_revision, state_id, evidence_id, context, targets FROM record_version_copies p
+             WHERE i.variant <> ''::bytea AND p.schema_id = $5 AND p.table_id = i.table_id
+               AND p.row_id = i.row_id AND p.variant = i.variant
+         ) m ON TRUE
+         LEFT JOIN record_version_contexts c ON c.snapshot_id = t.snapshot_id AND c.table_id = t.table_id
+             AND c.row_id = i.row_id AND i.variant = ''::bytea
+         JOIN record_states s ON s.id = m.state_id AND s.row_id = i.row_id
          JOIN record_version_evidence e ON e.id = m.evidence_id
-         LEFT JOIN record_version_contexts c ON c.snapshot_id = $4 AND c.table_version_id = m.table_version_id
-             AND c.row_id = m.row_id AND m.variant = ''::bytea
          ORDER BY i.ordinal",
-    ).bind(pending.iter().map(|a| a.version).collect::<Vec<_>>())
+    ).bind(pending.iter().map(|a| a.table).collect::<Vec<_>>())
         .bind(pending.iter().map(|a| a.row).collect::<Vec<_>>())
         .bind(pending.iter().map(|a| a.variant.as_slice()).collect::<Vec<_>>())
-        .bind(view.header.id)
+        .bind(view.header.id).bind(view.scope)
         .fetch_all(&mut *conn).await.map_err(database)?;
     if rows.len() != pending.len() { return Err(missing()) }
     Ok(rows)
@@ -357,18 +376,18 @@ async fn expand(
         if !include_reverse { break }
         if !address.variant.is_empty() { continue }
         let incoming = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT m.table_version_id, m.row_id FROM record_version_members m
+            "SELECT t.table_id, m.row_id FROM record_version_members m
              JOIN record_version_tables_map t ON t.table_version_id = m.table_version_id
-             WHERE t.snapshot_id = $1 AND m.variant = ''::bytea AND m.targets @> $2
+             WHERE t.snapshot_id = $1 AND m.targets @> $2
              UNION
-             SELECT c.table_version_id, c.row_id FROM record_version_contexts c
+             SELECT c.table_id, c.row_id FROM record_version_contexts c
              WHERE c.snapshot_id = $1 AND c.targets @> $2
              ORDER BY 1, 2 LIMIT 101",
-        ).bind(view.header.id).bind(serde_json::json!([{"version": address.version, "row": address.row}]))
+        ).bind(view.header.id).bind(serde_json::json!([{"table": address.table, "row": address.row}]))
             .fetch_all(&mut *conn).await.map_err(database)?;
         result.more_incoming |= incoming.len() > 100;
-        for (version, row) in incoming.into_iter().take(100) {
-            queue.visit(Address::active(version, row));
+        for (table, row) in incoming.into_iter().take(100) {
+            queue.visit(Address::active(table, row));
         }
     }
     let mut bytes = 0;
@@ -380,7 +399,7 @@ async fn expand(
             let (mut member, targets) = row.decode(view)?;
             let target = |index: u32| targets.get(index as usize).ok_or_else(|| data_loss("Missing version binding"));
             for edge in &mut member.relations {
-                let address = binding(edge, &targets)?;
+                let (address, _) = binding(edge, &targets, &view.tables)?;
                 if address.variant.is_empty() && edge.key.is_some() {
                     edge.captured_at = member.captured_at.clone();
                 }
@@ -407,7 +426,7 @@ async fn expand(
             // Ownership is still visible from the active parent even if
             // the child displays an independently accepted parent copy.
             if !source.baseline && !edge.baseline && result.members[edge.member_index as usize].baseline
-                && let Some(&active) = queue.indices.get(&Address::active(edge.table_version_id, edge.row_id))
+                && let Some(&active) = queue.indices.get(&Address::active(view.table(edge.table_version_id)?, edge.row_id))
             {
                 reverse.push((active, incoming));
             }
@@ -440,6 +459,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn binding_requires_the_selected_table_version_and_exact_row() {
+        let tables = [wire::VersionTable { table_id: 8, table_version_id: 31, ..Default::default() }];
+        let targets = [Address::active(8, 2)];
+        let mut edge = wire::VersionRelation { table_version_id: 31, row_id: 2, ..Default::default() };
+        assert_eq!(binding(&edge, &targets, &tables).unwrap(), (&targets[0], &tables[0]));
+        assert!(binding(&edge, &targets, &[]).is_err());
+        edge.table_version_id = 32;
+        assert!(binding(&edge, &targets, &tables).is_err());
+        edge.table_version_id = 31;
+        edge.row_id = 3;
+        assert!(binding(&edge, &targets, &tables).is_err());
+    }
+
+    #[test]
     fn oversized_graph_preserves_heads_and_distinct_paths_to_accepted_copies() {
         let table = wire::VersionTable { table_id: 8, table_version_id: 31, ..Default::default() };
         let row = wire::VersionMember {
@@ -451,7 +484,7 @@ mod tests {
             }).collect(),
             ..Default::default()
         };
-        let targets = [1, 2].map(|key| Address { version: 31, row: 2, variant: vec![key; 32] });
+        let targets = [1, 2].map(|key| Address { table: 8, row: 2, variant: vec![key; 32] });
         let result = direct(vec![table], row, &targets, &[5, 3]).unwrap();
         assert!(result.overview_too_large);
         assert_eq!(result.members[0].fields[0].key, 12);
