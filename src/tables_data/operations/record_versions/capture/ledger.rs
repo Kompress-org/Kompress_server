@@ -1,15 +1,66 @@
 use std::collections::BTreeMap;
 
+use common::field_type::FieldType;
 use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
     EXCLUDED_TABLE_IDS, MAX_MEMBERS, Table, Traversal, oversized, row_history::Field, wire,
 };
-use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
+use crate::column_types::{money::money_from_decimal, stored_decimal::StoredDecimal};
 use crate::error::{data_loss, database};
 use crate::ledgers::numeric::{column_ledger_name, ledger};
 use crate::tables_data::ledger_position::movement;
+
+// These are the assignments still in effect. Boolean and enum ledgers
+// replace or remove assignments and do not have a historical stream.
+#[derive(sqlx::FromRow)]
+struct Posting {
+    source_table: i64,
+    source_row: i64,
+    target_table: i64,
+    target_row: i64,
+    table_name: String,
+    display_name: String,
+    field_type: String,
+    signed_amount: Option<StoredDecimal>,
+    unit: Option<String>,
+    flag: Option<bool>,
+    option_value: Option<String>,
+    effective_on: Option<jiff_sqlx::Date>,
+}
+
+impl Posting {
+    fn movement(self) -> Result<wire::DuplicateMovement, Status> {
+        let value = match (
+            self.signed_amount,
+            self.unit,
+            self.flag,
+            self.option_value,
+            self.effective_on.as_ref(),
+        ) {
+            (Some(amount), Some(unit), None, None, None) => {
+                let field_type = FieldType::parse(&self.field_type).map_err(data_loss)?;
+                if field_type.is_money() {
+                    Cell::Money(money_from_decimal(amount.0, &unit).map_err(data_loss)?)
+                } else {
+                    Cell::Decimal(amount.0)
+                }
+            }
+            (None, None, Some(value), None, None) => Cell::Boolean(value),
+            (None, None, None, Some(value), Some(_)) => Cell::Text(value),
+            _ => return Err(data_loss("Incomplete ledger assignment")),
+        };
+        Ok(wire::DuplicateMovement {
+            table_name: self.table_name,
+            column: self.display_name,
+            target_id: Some(self.target_row),
+            value: Some(value.to_proto()),
+            effective_on: self.effective_on.map(|day| day.to_jiff().into()),
+        })
+    }
+}
 
 impl Table {
     pub async fn heads(
@@ -45,30 +96,39 @@ impl Table {
         traversal: &mut Traversal,
         index: u32,
         row: i64,
-    ) -> Result<(), Status> {
-        // Ledger relationships also exist without a visible FK column.
-        // Discover the actual posting rows, including declarative postings.
-        let postings = sqlx::query_as::<_, (i64, i64, i64, i64, String)>(
+    ) -> Result<Vec<wire::DuplicateMovement>, Status> {
+        // Keep individual effects even when multiple postings share a
+        // destination. The traversal separately deduplicates their edges.
+        let postings = sqlx::query_as::<_, Posting>(
             "WITH postings AS (
-                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id, target_physical_column
+                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id,
+                        target_physical_column, script_id, posting_column_id, effect_index,
+                        signed_amount, unit, NULL::boolean AS flag, NULL::text AS option_value, NULL::date AS effective_on
                  FROM quantity_ledger_contributions
                  UNION ALL
-                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id, target_physical_column
+                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id,
+                        target_physical_column, script_id, posting_column_id, effect_index,
+                        NULL, NULL, value, NULL, NULL
                  FROM boolean_ledger_contributions
                  UNION ALL
-                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id, target_physical_column
+                 SELECT source_table_definition_id, source_row_id, target_table_definition_id, target_row_id,
+                        target_physical_column, script_id, posting_column_id, effect_index,
+                        NULL, NULL, NULL, value, effective_on
                  FROM enum_ledger_contributions
              )
-             SELECT DISTINCT src.id, p.source_row_id, dst.id, p.target_row_id, c.display_name
+             SELECT src.id AS source_table, p.source_row_id AS source_row, dst.id AS target_table,
+                    p.target_row_id AS target_row, dst.table_name, c.display_name, c.field_type,
+                    p.signed_amount, p.unit, p.flag, p.option_value, p.effective_on
              FROM postings p
-             JOIN table_definitions src ON src.id = p.source_table_definition_id
-             JOIN table_definitions dst ON dst.id = p.target_table_definition_id
+             JOIN active_table_definitions src ON src.id = p.source_table_definition_id
+             JOIN active_table_definitions dst ON dst.id = p.target_table_definition_id
              JOIN table_definition_columns c ON c.table_definition_id = dst.id AND c.physical_name = p.target_physical_column
              WHERE ((p.source_table_definition_id = $1 AND p.source_row_id = $2)
                  OR (p.target_table_definition_id = $1 AND p.target_row_id = $2))
-               AND NOT src.deleted AND (src.schema_id = $3 OR src.is_global)
-               AND NOT dst.deleted AND (dst.schema_id = $3 OR dst.is_global)
-             ORDER BY 1, 2, 3, 4, 5 LIMIT $4",
+               AND (src.schema_id = $3 OR src.is_global)
+               AND (dst.schema_id = $3 OR dst.is_global)
+             ORDER BY src.id, p.source_row_id, dst.id, p.target_row_id, c.id, p.script_id, p.posting_column_id, p.effect_index
+             LIMIT $4",
         )
         .bind(self.target.table_definition_id)
         .bind(row)
@@ -80,18 +140,21 @@ impl Table {
         if postings.len() > MAX_MEMBERS {
             return Err(oversized());
         }
-        for (src, source_row, dst, target_row, column) in postings {
-            if EXCLUDED_TABLE_IDS.contains(&src) || EXCLUDED_TABLE_IDS.contains(&dst) {
+        let mut assignments = Vec::new();
+        for posting in postings {
+            if EXCLUDED_TABLE_IDS.contains(&posting.source_table)
+                || EXCLUDED_TABLE_IDS.contains(&posting.target_table)
+            {
                 continue;
             }
-            let (from, to) = if (src, source_row) == (self.target.table_definition_id, row) {
-                (index, traversal.live(dst, target_row)?)
-            } else {
-                (traversal.live(src, source_row)?, index)
-            };
-            traversal.connect(from, to, &column, false);
+            let from = traversal.live(posting.source_table, posting.source_row)?;
+            let to = traversal.live(posting.target_table, posting.target_row)?;
+            traversal.connect(from, to, &posting.display_name, false);
+            if from == index {
+                assignments.push(posting.movement()?);
+            }
         }
-        Ok(())
+        Ok(assignments)
     }
 }
 

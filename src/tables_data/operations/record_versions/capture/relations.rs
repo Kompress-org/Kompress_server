@@ -25,9 +25,9 @@ impl Incoming {
         let links = sqlx::query_as::<_, (i64, String, String)>(
             "SELECT l.source_table_id, c.physical_name, c.display_name
              FROM table_definition_links l
-             JOIN table_definitions d ON d.id = l.source_table_id
+             JOIN active_table_definitions d ON d.id = l.source_table_id
              JOIN table_definition_columns c ON c.id = l.column_id
-             WHERE l.linked_table_id = $1 AND NOT d.deleted AND (d.schema_id = $2 OR d.is_global)
+             WHERE l.linked_table_id = $1 AND (d.schema_id = $2 OR d.is_global)
              ORDER BY l.source_table_id, c.id",
         )
         .bind(id)
@@ -91,6 +91,7 @@ impl Table {
         index: u32,
         row: i64,
         fields: &[Field],
+        modules: &super::module_links::ModuleLinks,
     ) -> Result<HashMap<i64, u32>, Status> {
         let mut inputs = HashMap::new();
         if self.outgoing.is_empty() {
@@ -117,6 +118,19 @@ impl Table {
             let Some(field) = fields.iter().find(|field| field.physical == edge.column) else {
                 continue;
             };
+            // The producer of a conversion writes the applied id directly.
+            // Both the conversion and its metadata are immutable catalog rows.
+            if edge.mode == LinkMode::Copied
+                && modules.immutable_evidence(edge.target)
+                && let Some(id) = field.value.link_id()
+                && accepted.get(&edge.key).is_none_or(|pin| pin.id != id)
+            {
+                let target = traversal.live(edge.target, id)?;
+                traversal.connect(index, target, &field.name, true);
+                traversal.connect(index, target, &field.name, false);
+                inputs.insert(field.id, target);
+                continue;
+            }
             let baseline = if let Some(pin) = accepted.remove(&edge.key) {
                 if pin.table != edge.target {
                     return Err(data_loss("Incorrect source table on accepted position"));

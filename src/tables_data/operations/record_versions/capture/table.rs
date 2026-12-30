@@ -47,8 +47,8 @@ impl Table {
         let (schema_id, schema_name, table_name, is_global) =
             sqlx::query_as::<_, (i64, String, String, bool)>(
                 "SELECT d.schema_id, s.name, d.table_name, d.is_global
-                 FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
-                 WHERE d.id = $1 AND NOT d.deleted AND (d.schema_id = $2 OR d.is_global)",
+                 FROM active_table_definitions d JOIN schemas s ON s.id = d.schema_id
+                 WHERE d.id = $1 AND (d.schema_id = $2 OR d.is_global)",
             )
             .bind(id)
             .bind(scope)

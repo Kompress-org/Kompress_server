@@ -325,3 +325,233 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
             .any(|m| m.table_name == "product" && m.row_id == other)
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn version_keeps_boolean_assignments_and_dated_enum_postings(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::BooleanLedgerOperator;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    define(
+        &db,
+        "goods",
+        vec![
+            column("name", "text"),
+            ColumnDefinition {
+                boolean_ledger: BooleanLedgerOperator::Any.into(),
+                ..column("flagged", "boolean")
+            },
+            column("state", "enum_ledger(expected, received, shipped)"),
+        ],
+    )
+    .await;
+    let posting =
+        |column_name: &str, field_type: &str, target: &str, date: &str| ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".into(),
+                target_column: target.into(),
+                date_column: date.into(),
+                direction: LedgerPostingDirection::Add.into(),
+            }],
+            ..column(column_name, field_type)
+        };
+    let moves = define(
+        &db,
+        "moves",
+        vec![
+            column("goods", "link(goods)"),
+            posting("flag", "boolean", "flagged", ""),
+            ColumnDefinition {
+                required: true,
+                ..column("moved_on", "date")
+            },
+            posting("stage", "text", "state", "moved_on"),
+        ],
+    )
+    .await;
+    let goods = write(&db, "goods", None, &[("name", Kind::Text("pencil".into()))]).await;
+    let id = write(
+        &db,
+        "moves",
+        None,
+        &[
+            ("goods", link(goods)),
+            ("flag", Kind::Boolean(true)),
+            ("moved_on", Kind::Temporal("2026-03-04".into())),
+            ("stage", Kind::Text("received".into())),
+        ],
+    )
+    .await;
+    let saved = capture(&db, &moves, id).await;
+    let postings = &saved.members[0].postings;
+    assert_eq!(postings.len(), 2);
+    let flag = postings.iter().find(|p| p.column == "flagged").unwrap();
+    assert_eq!(flag.target_id, Some(goods));
+    assert_eq!(flag.value.as_ref().unwrap().kind, Some(Kind::Boolean(true)));
+    assert!(flag.effective_on.is_none());
+    let state = postings.iter().find(|p| p.column == "state").unwrap();
+    assert_eq!(
+        state.value.as_ref().unwrap().kind,
+        Some(Kind::Text("received".into()))
+    );
+    assert_eq!(
+        state.effective_on,
+        Some(jiff::civil::date(2026, 3, 4).into())
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::{
+        ModuleScope, SetModuleConfigurationRequest, module_scope,
+    };
+    use jiff_sqlx::ToSqlx;
+    crate::app::install_exchange_rate_sources().unwrap();
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::new(pool.clone());
+    let mut schemas = Vec::new();
+    for profile in [PROFILE, "another_year"] {
+        let schema = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO schemas (name, accounting_currency) VALUES ($1,'EUR') RETURNING id",
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        crate::capabilities::runtime::configuration::set_configuration(
+            &db,
+            SetModuleConfigurationRequest {
+                scope: Some(ModuleScope {
+                    target: Some(module_scope::Target::ProfileName(profile.into())),
+                }),
+                enabled_modules: vec!["accounting".into(), "exchange_rates".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        schemas.push(schema);
+    }
+    let source = define(&db, "sale", vec![column("note", "text")]).await;
+    let row = write(
+        &db,
+        "sale",
+        None,
+        &[("note", Kind::Text("confirmed".into()))],
+    )
+    .await;
+    let conversion = resolve_visible_table(&pool, PROFILE, "conversions")
+        .await
+        .unwrap();
+    let user = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO users (id, username, phone_country) VALUES ($1, 'conversion-test', 'SK')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let day = jiff::civil::date(2026, 1, 1);
+    let mut quotes = Vec::new();
+    for reason in ["applied", "later"] {
+        let metadata = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO rate_evidence (schema_id, module_id, basis_date, context, method, rounding, reason,
+                 usage, requested_selection, provider_evidence)
+             VALUES ($1, 'exchange_rates', $2, 'journal', 'official', 'half_up', $3, '{}', '{}', '{}') RETURNING id",
+        )
+        .bind(source.schema_id)
+        .bind(day.to_sqlx())
+        .bind(reason)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO conversions (schema_id, original_amount, original_currency, converted_amount,
+                 converted_currency, selected_by_user_id, rate_source, metadata_id)
+             VALUES ($1, 12.00, 'USD', 10.00, 'EUR', $2, 'bank', $3) RETURNING id",
+        )
+        .bind(source.schema_id)
+        .bind(user)
+        .bind(metadata)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        quotes.push((id, metadata));
+    }
+    for schema in schemas {
+        let period = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO periods (schema_id, period_start, period_end, period_type)
+             VALUES ($1, $2, $3, 'month') RETURNING id",
+        )
+        .bind(schema)
+        .bind(day.to_sqlx())
+        .bind(jiff::civil::date(2026, 1, 31).to_sqlx())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let book = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO journal_books (schema_id, journal_name, currency, accounting_period_id)
+             VALUES ($1, 'sales', 'EUR', $2) RETURNING id",
+        )
+        .bind(schema)
+        .bind(period)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let account = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO ledger_accounts (schema_id, number, denomination_currency) VALUES ($1, '311', 'EUR') RETURNING id",
+        )
+        .bind(schema)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Intentional same source coordinates in a different profile.
+        let local = schema == source.schema_id;
+        sqlx::query(
+            "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref,
+                 side, amount, source_table_definition_id, source_record_id, source_row_revision,
+                 original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
+             VALUES ($1, $2, 1, $3, $4, 'debit', 10.00, $5, $6, 1, 12.00, 'USD', $7, $8)",
+        )
+        .bind(schema)
+        .bind(book)
+        .bind(day.to_sqlx())
+        .bind(account)
+        .bind(source.table_definition_id)
+        .bind(row)
+        .bind(local.then_some(quotes[0].0))
+        .bind(local.then_some(conversion.table_definition_id))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let saved = capture(&db, &source, row).await;
+    let members = |table: &str| {
+        saved
+            .members
+            .iter()
+            .filter(|member| member.table_name == table)
+            .map(|member| member.row_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(members("journal_lines").len(), 1);
+    assert_eq!(members("journal_books").len(), 1);
+    assert_eq!(members("ledger_accounts").len(), 1);
+    assert_eq!(members("conversions"), [quotes[0].0]);
+    assert_eq!(members("rate_evidence"), [quotes[0].1]);
+    let evidence = saved.members.iter().find(|m| m.table_name == "rate_evidence").unwrap();
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &pool, evidence.table_id, &[],
+    ).await.unwrap();
+    let reason = mappings.iter().find(|c| c.physical_name == "reason").unwrap();
+    assert_eq!(value(evidence, &reason.display_name), Kind::Text("applied".into()));
+    let journal = resolve_visible_table(&pool, PROFILE, "journal_lines")
+        .await
+        .unwrap();
+    let reverse = capture(&db, &journal, members("journal_lines")[0]).await;
+    assert!(
+        reverse
+            .members
+            .iter()
+            .any(|m| m.table_id == source.table_definition_id && m.row_id == row)
+    );
+}

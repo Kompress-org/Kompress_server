@@ -61,7 +61,7 @@ impl Calculation {
             }
             let dependencies = sqlx::query_as::<_, (DependencyKind, serde_json::Value, Option<i64>, i64, String)>(
                 "SELECT d.dependency_type, d.context_info, d.link_column_id, d.target_table_id, t.table_name
-                 FROM script_dependencies d JOIN table_definitions t ON t.id = d.target_table_id
+                 FROM script_dependencies d JOIN active_table_definitions t ON t.id = d.target_table_id
                  WHERE d.script_id = $1 ORDER BY d.id",
             )
             .bind(script)

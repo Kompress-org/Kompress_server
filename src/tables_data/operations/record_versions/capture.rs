@@ -2,6 +2,7 @@
 //! inside the caller's transaction. No record is edited to keep history alive.
 mod calculations;
 mod ledger;
+mod module_links;
 mod relations;
 mod table;
 #[cfg(test)]
@@ -121,6 +122,7 @@ pub(super) async fn graph(
     row: i64,
     role: Option<&str>,
 ) -> Result<(wire::RecordVersionGraph, i64), Status> {
+    let modules = module_links::ModuleLinks::load(tx, scope).await?;
     let mut traversal = Traversal::default();
     let mut tables = HashMap::<i64, Arc<Table>>::new();
     let mut graph = wire::RecordVersionGraph::default();
@@ -205,10 +207,11 @@ pub(super) async fn graph(
             let heads = table.heads(tx, key.id, &live.fields).await?;
             ledger.append(tx, &table, &mut member, heads).await?;
             let inputs = table
-                .outgoing(tx, &mut traversal, index, key.id, &live.fields)
+                .outgoing(tx, &mut traversal, index, key.id, &live.fields, &modules)
                 .await?;
             table.incoming(tx, &mut traversal, index, &member).await?;
-            table
+            modules.follow(tx, &mut traversal, key).await?;
+            member.postings = table
                 .postings(tx, scope, &mut traversal, index, key.id)
                 .await?;
             member.calculations = table
