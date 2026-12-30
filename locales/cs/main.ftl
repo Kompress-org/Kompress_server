@@ -3744,3 +3744,6 @@ server-version-stale = Záznam nebo nastavení verzí se změnily. Obnovte data 
 server-version-limit = Související záznamy přesahují limit velikosti verze. Verze nebyla uložena.
 server-version-column-used = Před odstraněním sloupce jej odeberte z události verze.
 server-version-disabled = Tlačítko verze je vypnuté. Zapněte je v interakcích.
+
+server-protection-stale = Tento kód už neodpovídá záznamu. Zkontrolujte ho znovu.
+server-protection-refused = Záznam je chráněný. Tuto změnu nelze provést.

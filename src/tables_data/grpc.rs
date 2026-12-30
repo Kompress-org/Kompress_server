@@ -674,6 +674,15 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn review_record_protection(
+        &self, request: Request<wire::RecordProtectionRequest>,
+    ) -> Result<Response<wire::RecordProtection>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        super::protection::review(&self.db_pool, &role, actor, request.into_inner()).await.map(Response::new)
+    }
+
     async fn get_record_status(
         &self,
         request: Request<common::proto::kompress::tables_data::GetTableDataRequest>,

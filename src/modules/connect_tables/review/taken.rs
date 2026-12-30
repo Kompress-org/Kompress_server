@@ -456,7 +456,7 @@ pub(super) fn change_source(table: &api::Table) -> Status {
     )
 }
 
-pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+pub(crate) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }

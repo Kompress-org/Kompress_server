@@ -10,6 +10,7 @@
 //! profiles.
 
 mod lookup;
+use super::protection::{self, Pass};
 pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
@@ -803,7 +804,35 @@ pub async fn guard_row_mutation(
     changed_physical_columns: &[String],
     mutation_kind: RowMutationKind,
 ) -> Result<(), Status> {
-    let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    guard_change(tx, schema_id, table_definition_id, row_id, changed_physical_columns, mutation_kind, None).await
+}
+
+pub(crate) async fn guard_change(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    table: i64,
+    row: i64,
+    columns: &[String],
+    kind: RowMutationKind,
+    pass: Option<&Pass>,
+) -> Result<(), Status> {
+    match guard_locks(tx, schema, table, row, columns, kind, pass).await {
+        Err(status) => Err(protection::at_row(tx, table, row, status).await),
+        Ok(()) => Ok(()),
+    }
+}
+
+async fn guard_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    changed_physical_columns: &[String],
+    mutation_kind: RowMutationKind,
+    pass: Option<&Pass>,
+) -> Result<(), Status> {
+    let mut locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    locks.retain(|lock| !pass.is_some_and(|pass| pass.covers(lock)));
     reject_frozen(&locks)?;
     for lock in &locks {
         if lock.lock_level != RowLockLevel::Columns {
@@ -847,7 +876,9 @@ pub async fn guard_row_mutation(
             Code::FailedPrecondition, "server-row-lock-columns-delete", &[("owner", lock.owner())],
         ));
     }
-    if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty() {
+    if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty()
+        && !pass.is_some_and(|p| p.includes(table_definition_id, row_id))
+    {
         lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, changed_physical_columns).await?;
     }
     Ok(())
@@ -1252,7 +1283,7 @@ async fn lock_owners(
                 } else {
                     "server-owner-locked"
                 };
-                return Err(crate::i18n::status_args(Code::FailedPrecondition, key, &args));
+                return Err(protection::refusal(crate::i18n::status_args(Code::FailedPrecondition, key, &args), &source, id));
             }
             if parent.is_some() {
                 let parent_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;

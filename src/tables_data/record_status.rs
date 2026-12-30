@@ -173,6 +173,7 @@ pub(super) async fn get_record_status(
         id = row.3.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
         table_id = next;
     }
+    result.protections = super::protection::status(&mut tx, role, target.table_definition_id, args.id).await?;
     tx.commit().await.map_err(internal)?;
     if let Some(delivery) = attempt {
         result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;
