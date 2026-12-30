@@ -186,6 +186,26 @@ fn text(value: &str) -> common::proto::kompress::common::CellValue {
     }
 }
 
+async fn enable_versions(rows: &TablesDataService, admin: Uuid, profile: &str, table: &str) {
+    rows.set_version_hook(request(admin, data::VersionHook {
+        profile_name: profile.into(),
+        table_name: table.into(),
+        manual: true,
+        ..Default::default()
+    })).await.unwrap();
+}
+
+fn version_request(profile: &str, table: &str, id: i64, revision: i64) -> data::CreateRecordVersionRequest {
+    data::CreateRecordVersionRequest {
+        profile_name: profile.into(),
+        table_name: table.into(),
+        id,
+        expected_revision: revision,
+        name: "Reviewed".into(),
+        operation_id: Uuid::new_v4().to_string(),
+    }
+}
+
 async fn lifecycle_writer(pool: &PgPool) -> Uuid {
     sqlx::query(
         "INSERT INTO roles (name, kind, built_in) VALUES ('lifecycle_writer', 'data', FALSE)",
@@ -307,7 +327,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
     assert!(!own.data.contains_key("hidden_output"));
     assert!(!own.data.contains_key("schema_id"));
     assert_eq!(
-        rows.get_table_data_version(request(
+        rows.get_record_version(request(
             reader,
             data::GetTableDataVersionRequest {
                 profile_name: "first".into(),
@@ -1020,7 +1040,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
             calculated INTEGER GENERATED ALWAYS AS (year + 1) STORED,
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             deleted BOOLEAN NOT NULL DEFAULT FALSE,
-            version BIGINT NOT NULL DEFAULT 9, row_revision BIGINT NOT NULL DEFAULT 4
+            row_revision BIGINT NOT NULL DEFAULT 4
         )",
     )
     .execute(&pool)
@@ -1073,7 +1093,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert_eq!(storage.deletion, DeletionPolicy::SoftDelete);
     assert_eq!(storage.history, HistoryPolicy::CurrentOnly);
     let row = sqlx::query_as::<_, (String, i32, i64, String)>(sqlx::AssertSqlSafe(format!(
-        "SELECT title, calculated, version, details FROM {} visible_rows WHERE id = 1",
+        "SELECT title, calculated, row_revision, details FROM {} visible_rows WHERE id = 1",
         source.read_sql(),
     )))
     .fetch_one(&pool)
@@ -1486,7 +1506,7 @@ async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycl
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_delete_apis(
+async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits_and_deletion(
     pool: PgPool,
 ) {
     let (db, admin) = setup(&pool).await;
@@ -1507,20 +1527,15 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
     let table_id = attach_exposed(&db, "first", &exposure).await;
     attach_exposed(&db, "second", &exposure).await;
     assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
-    let lifecycle: (bool, i64, i64, bool) = sqlx::query_as("SELECT deleted, row_revision, version, created_at IS NOT NULL FROM public.lifecycle_records WHERE id = 1")
+    let lifecycle: (bool, i64, bool) = sqlx::query_as("SELECT deleted, row_revision, created_at IS NOT NULL FROM public.lifecycle_records WHERE id = 1")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(lifecycle, (false, 1, 1, true));
+    assert_eq!(lifecycle, (false, 1, true));
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     let rows = TablesDataService {
         db_pool: db.clone(),
         indexer_tx: indexer,
     };
-    let save_version_request = |profile: &str, id, revision| data::SaveRowVersionRequest {
-        profile_name: profile.into(),
-        table_name: "reports".into(),
-        id,
-        expected_revision: revision,
-    };
+    enable_versions(&rows, admin, "first", "reports").await;
     let delete = |profile: &str, id, revision| data::DeleteTableDataRequest {
         profile_name: profile.into(),
         table_name: "reports".into(),
@@ -1528,7 +1543,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         expected_revision: revision,
     };
     assert_eq!(
-        rows.save_row_version(request(writer, save_version_request("first", 2, 1)))
+        rows.create_record_version(request(writer, version_request("first", "reports", 2, 1)))
             .await
             .unwrap_err()
             .code(),
@@ -1568,41 +1583,17 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
     )
     .await
     .unwrap();
-    assert_eq!(
-        rows.delete_table_data(request(writer, delete("first", 1, 1)))
-            .await
-            .unwrap_err()
-            .code(),
-        Code::FailedPrecondition
-    );
-    let result = rows
-        .save_row_version(request(writer, save_version_request("first", 1, 1)))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        (
-            result.saved_version,
-            result.current_version,
-            result.row_revision
-        ),
-        (1, 2, 2)
-    );
-    assert_eq!(
-        rows.save_row_version(request(writer, save_version_request("first", 1, 1)))
-            .await
-            .unwrap_err()
-            .code(),
-        Code::FailedPrecondition
-    );
-    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, saved_by FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = 1")
-        .bind(table_id).fetch_one(&pool).await.unwrap();
+    let create = version_request("first", "reports", 1, 1);
+    let result = rows.create_record_version(request(writer, create.clone())).await.unwrap().into_inner();
+    assert_eq!(result.number, 1);
+    assert_eq!(result.name, "Reviewed");
+    let retry = rows.create_record_version(request(writer, create)).await.unwrap().into_inner();
+    assert_eq!(retry, result);
+    let (source_revision, actor): (i64, Uuid) = sqlx::query_as(
+        "SELECT source_revision, actor FROM record_versions WHERE table_id = $1 AND row_id = 1",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
     assert_eq!(actor, writer);
-    assert_eq!(snapshot["title"], "Original");
-    assert_eq!(snapshot["number"], 7);
-    assert_eq!(snapshot["details"]["status"], "original");
-    assert!(snapshot.get("private_data").is_none());
-    assert!(snapshot.get("Report number").is_none());
+    assert_eq!(source_revision, 1);
 
     sqlx::query("UPDATE public.lifecycle_records SET title = 'Updated', details = '{\"status\":\"updated\"}' WHERE id = 1")
         .execute(&pool).await.unwrap();
@@ -1619,10 +1610,10 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         .unwrap()
         .into_inner();
     assert_eq!(current.data["number"], "Updated");
-    assert_eq!(current.data["row_revision"], "3");
+    assert_eq!(current.data["row_revision"], "2");
     assert_eq!(current.row_version, 2);
     let saved = rows
-        .get_table_data_version(request(
+        .get_record_version(request(
             admin,
             data::GetTableDataVersionRequest {
                 profile_name: "first".into(),
@@ -1634,20 +1625,29 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(saved.data["number"], "Original");
-    assert_eq!(saved.data["Report number"], "7");
+    let root = &saved.members[0];
+    assert_eq!((root.table_id, root.row_id, root.row_revision), (table_id, 1, 1));
+    let field = |name: &str| root.fields.iter().find(|f| f.name == name).unwrap().value.as_ref().unwrap();
+    assert_eq!(field("number"), &text("Original"));
+    assert_eq!(field("Report number").kind, Some(common::proto::kompress::common::cell_value::Kind::Integer(7)));
+    let Some(common::proto::kompress::common::cell_value::Kind::Text(details)) = &field("details").kind else {
+        panic!("Missing report details");
+    };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(details).unwrap()["status"], "original");
+    assert!(root.fields.iter().all(|f| !matches!(f.name.as_str(), "private_data" | "owner_id")));
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&saved.data["details"]).unwrap()["status"],
-        "original"
+        rows.create_record_version(request(writer, version_request("first", "reports", 1, 1)))
+            .await.unwrap_err().code(),
+        Code::FailedPrecondition
     );
     assert_eq!(
-        rows.delete_table_data(request(writer, delete("first", 1, 2)))
+        rows.delete_table_data(request(writer, delete("first", 1, 1)))
             .await
             .unwrap_err()
             .code(),
         Code::FailedPrecondition
     );
-    rows.delete_table_data(request(writer, delete("first", 1, 3)))
+    rows.delete_table_data(request(writer, delete("first", 1, 2)))
         .await
         .unwrap();
     assert_eq!(
@@ -1665,7 +1665,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         Code::NotFound
     );
     let saved = rows
-        .get_table_data_version(request(
+        .get_record_version(request(
             admin,
             data::GetTableDataVersionRequest {
                 profile_name: "first".into(),
@@ -1677,14 +1677,14 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(saved.data["number"], "Original");
-    let lifecycle: (bool, i64, i64) = sqlx::query_as(
-        "SELECT deleted, row_revision, version FROM public.lifecycle_records WHERE id = 1",
+    assert_eq!(&saved.members[0], root);
+    let lifecycle: (bool, i64) = sqlx::query_as(
+        "SELECT deleted, row_revision FROM public.lifecycle_records WHERE id = 1",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(lifecycle, (true, 4, 2));
+    assert_eq!(lifecycle, (true, 3));
     let operation: String = sqlx::query_scalar("SELECT operation FROM search_index_outbox WHERE profile_name = 'first' AND table_name = 'reports' AND row_id = 1")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(operation, "upsert");
@@ -1728,7 +1728,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         .versioned();
     assert_eq!(attach_exposed(&db, "first", &renamed).await, table_id);
     let saved = rows
-        .get_table_data_version(request(
+        .get_record_version(request(
             admin,
             data::GetTableDataVersionRequest {
                 profile_name: "first".into(),
@@ -1740,7 +1740,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(saved.data["number"], "Original");
+    assert_eq!(&saved.members[0], root);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1781,12 +1781,8 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         record_id: 1,
         expected_revision: 1,
     };
-    let save_version_request = |name: &str| data::SaveRowVersionRequest {
-        profile_name: "first".into(),
-        table_name: name.into(),
-        id: 1,
-        expected_revision: 1,
-    };
+    enable_versions(&rows, admin, "first", "history").await;
+    let save_version_request = |name: &str| version_request("first", name, 1, 1);
     assert_eq!(
         rows.delete_table_data(request(admin, delete("soft")))
             .await
@@ -1795,7 +1791,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::PermissionDenied
     );
     assert_eq!(
-        rows.save_row_version(request(admin, save_version_request("history")))
+        rows.create_record_version(request(admin, save_version_request("history")))
             .await
             .unwrap_err()
             .code(),
@@ -1809,14 +1805,14 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::FailedPrecondition
     );
     assert_eq!(
-        rows.save_row_version(request(writer, save_version_request("plain")))
+        rows.create_record_version(request(writer, save_version_request("plain")))
             .await
             .unwrap_err()
             .code(),
         Code::FailedPrecondition
     );
     assert_eq!(
-        rows.save_row_version(request(writer, save_version_request("soft")))
+        rows.create_record_version(request(writer, save_version_request("soft")))
             .await
             .unwrap_err()
             .code(),
@@ -1837,7 +1833,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::PermissionDenied
     );
     assert_eq!(
-        rows.save_row_version(request(reader, save_version_request("history")))
+        rows.create_record_version(request(reader, save_version_request("history")))
             .await
             .unwrap_err()
             .code(),
@@ -1855,11 +1851,11 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
             .await
             .unwrap();
     assert_eq!(deleted, (true, 2));
-    rows.save_row_version(request(reader, save_version_request("history")))
+    rows.create_record_version(request(reader, save_version_request("history")))
         .await
         .unwrap();
     let stored_actor: Uuid =
-        sqlx::query_scalar("SELECT saved_by FROM table_row_versions LIMIT 1")
+        sqlx::query_scalar("SELECT actor FROM record_versions LIMIT 1")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1892,7 +1888,7 @@ async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisi
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("row_revision"));
     tx.rollback().await.unwrap();
-    let added: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'first' AND table_name = 'invalid_lifecycle' AND column_name IN ('deleted', 'version', 'created_at'))")
+    let added: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'first' AND table_name = 'invalid_lifecycle' AND column_name IN ('deleted', 'created_at'))")
         .fetch_one(&pool).await.unwrap();
     assert!(!added);
     sqlx::query("ALTER TABLE first.invalid_lifecycle DROP COLUMN row_revision")
@@ -4190,45 +4186,32 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         .code(),
         Code::NotFound
     );
+    enable_versions(&rows, admin, "first", "entries").await;
+    let foreign = version_request("first", "entries", inserted[1].inserted_id, inserted[1].row_revision);
     assert_eq!(
-        rows.save_row_version(request(
-            writer,
-            data::SaveRowVersionRequest {
-                profile_name: "first".into(),
-                table_name: "entries".into(),
-                id: inserted[1].inserted_id,
-                expected_revision: inserted[1].row_revision,
-            }
-        ))
-        .await
-        .unwrap_err()
-        .code(),
+        rows.create_record_version(request(writer, foreign)).await.unwrap_err().code(),
         Code::NotFound
     );
-    let saved_version = rows
-        .save_row_version(request(
-            writer,
-            data::SaveRowVersionRequest {
-                profile_name: "first".into(),
-                table_name: "entries".into(),
-                id: inserted[0].inserted_id,
-                expected_revision: updated.row_revision,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2")
-        .bind(first_table).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(snapshot["target_version"], 1);
-    assert!(snapshot.get("profile_id").is_none());
+    let local = version_request("first", "entries", inserted[0].inserted_id, updated.row_revision);
+    let saved = rows.create_record_version(request(writer, local)).await.unwrap().into_inner();
+    let snapshot = rows.get_record_version(request(writer, data::GetTableDataVersionRequest {
+        profile_name: "first".into(),
+        table_name: "entries".into(),
+        id: inserted[0].inserted_id,
+        version: saved.number,
+    })).await.unwrap().into_inner();
+    let root = &snapshot.members[0];
+    assert_eq!(root.table_id, first_table);
+    assert_eq!(root.row_revision, updated.row_revision);
+    assert!(root.fields.iter().all(|f| !matches!(f.name.as_str(), "profile_id" | "target_version")));
+    assert!(snapshot.members.iter().any(|member| member.table_name == "targets" && member.row_id == targets[0]));
     rows.delete_table_data(request(
         writer,
         data::DeleteTableDataRequest {
             profile_name: "first".into(),
             table_name: "entries".into(),
             record_id: inserted[0].inserted_id,
-            expected_revision: saved_version.row_revision,
+            expected_revision: updated.row_revision,
         },
     ))
     .await
@@ -4428,42 +4411,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     assert_eq!(stored.3, "first");
     assert_eq!(stored.4, "first");
     assert_eq!(stored.5, 1);
-    let editor: Uuid = sqlx::query_scalar(
-        "INSERT INTO users (username, role, phone_country) VALUES ('import_impact_editor', 'accountant', 'SK') RETURNING id",
-    ).fetch_one(&pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO role_permissions (role, object, action)
-         VALUES ('accountant', 'data:first/targets', 'update'), ('accountant', 'data:second/targets', 'update')",
-    ).execute(&pool).await.unwrap();
-    rbac::reload(&pool).await.unwrap();
-    let impact = rows
-        .get_table_update_impact(request(
-            editor,
-            data::TableUpdateImpactRequest {
-                profile_name: "first".into(),
-                table_name: "targets".into(),
-                id: targets[0].inserted_id,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(impact.affected_profiles.is_empty());
-    assert!(
-        rows.get_table_update_impact(request(
-            editor,
-            data::TableUpdateImpactRequest {
-                profile_name: "second".into(),
-                table_name: "targets".into(),
-                id: targets[1].inserted_id,
-            }
-        ))
-        .await
-        .unwrap()
-        .into_inner()
-        .affected_profiles
-        .is_empty()
-    );
     server::tables_data::put_table_data(
         &pool,
         data::PutTableDataRequest {
@@ -4484,6 +4431,8 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         },
     )).await.unwrap().into_inner();
     assert_eq!(imported.data["Linked label"], "first");
+    let accepted = imported.resolved_links["Reference"].baseline.as_ref().unwrap();
+    assert_eq!(accepted.data["Target label"], "first");
     assert!(
         rows.get_table_data(request(
             admin,

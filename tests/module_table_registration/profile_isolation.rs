@@ -314,12 +314,13 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_for_impact(
+async fn foreign_ids_cannot_be_updated_versioned_or_deleted(
     pool: PgPool,
 ) {
     let fixture = Fixture::new(&pool).await;
     let mut entries = Vec::new();
     for profile in ["first", "second"] {
+        enable_versions(&fixture.rows, fixture.admin, profile, "entries").await;
         let target = fixture.target(profile, profile).await;
         entries.push(fixture.entry(profile, target.inserted_id, profile).await);
     }
@@ -343,23 +344,7 @@ async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_
             assert_eq!(
                 fixture
                     .rows
-                    .put_table_data(request(fixture.writer, update.clone()))
-                    .await
-                    .unwrap_err()
-                    .code(),
-                Code::NotFound
-            );
-            assert_eq!(
-                fixture
-                    .rows
-                    .put_table_data_confirmed(request(
-                        fixture.writer,
-                        data::PutTableDataConfirmedRequest {
-                            owner_move: None,
-                            update: Some(update),
-                            expected_affected_profiles: vec![profile.into()],
-                        }
-                    ))
+                    .put_table_data(request(fixture.writer, update))
                     .await
                     .unwrap_err()
                     .code(),
@@ -369,14 +354,9 @@ async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_
         assert_eq!(
             fixture
                 .rows
-                .save_row_version(request(
+                .create_record_version(request(
                     fixture.writer,
-                    data::SaveRowVersionRequest {
-                        profile_name: profile.into(),
-                        table_name: "entries".into(),
-                        id: foreign.inserted_id,
-                        expected_revision: foreign.row_revision,
-                    }
+                    version_request(profile, "entries", foreign.inserted_id, foreign.row_revision),
                 ))
                 .await
                 .unwrap_err()
@@ -393,22 +373,6 @@ async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_
                         table_name: "entries".into(),
                         record_id: foreign.inserted_id,
                         expected_revision: foreign.row_revision,
-                    }
-                ))
-                .await
-                .unwrap_err()
-                .code(),
-            Code::NotFound
-        );
-        assert_eq!(
-            fixture
-                .rows
-                .get_table_update_impact(request(
-                    fixture.writer,
-                    data::TableUpdateImpactRequest {
-                        profile_name: profile.into(),
-                        table_name: "entries".into(),
-                        id: foreign.inserted_id,
                     }
                 ))
                 .await
@@ -515,28 +479,15 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
 ) {
     let fixture = Fixture::new(&pool).await;
     let mut entries = Vec::new();
-    let mut saved_versions = Vec::new();
     for profile in ["first", "second"] {
         let target = fixture.target(profile, profile).await;
         let entry = fixture
             .entry(profile, target.inserted_id, &format!("{profile} original"))
             .await;
-        saved_versions.push(
-            fixture
-                .rows
-                .save_row_version(request(
-                    fixture.writer,
-                    data::SaveRowVersionRequest {
-                        profile_name: profile.into(),
-                        table_name: "entries".into(),
-                        id: entry.inserted_id,
-                        expected_revision: entry.row_revision,
-                    },
-                ))
-                .await
-                .unwrap()
-                .into_inner(),
-        );
+        enable_versions(&fixture.rows, fixture.admin, profile, "entries").await;
+        let create = version_request(profile, "entries", entry.inserted_id, entry.row_revision);
+        let saved = fixture.rows.create_record_version(request(fixture.writer, create)).await.unwrap().into_inner();
+        assert_eq!(saved.number, 1);
         entries.push(entry);
     }
     let second_before = fixture.snapshot("second").await;
@@ -559,28 +510,16 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
-                expected_revision: saved_versions[0].row_revision,
+                expected_revision: entries[0].row_revision,
                 data: value_writes([("Memo🙂".into(), text("first changed"))]),
             },
         ))
         .await
         .unwrap()
         .into_inner();
-    let saved_version = fixture
-        .rows
-        .save_row_version(request(
-            fixture.writer,
-            data::SaveRowVersionRequest {
-                profile_name: "first".into(),
-                table_name: "entries".into(),
-                id: entries[0].inserted_id,
-                expected_revision: updated.row_revision,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(saved_version.saved_version, 2);
+    let create = version_request("first", "entries", entries[0].inserted_id, updated.row_revision);
+    let saved = fixture.rows.create_record_version(request(fixture.writer, create)).await.unwrap().into_inner();
+    assert_eq!(saved.number, 2);
     fixture
         .rows
         .delete_table_data(request(
@@ -589,7 +528,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 record_id: entries[0].inserted_id,
-                expected_revision: saved_version.row_revision,
+                expected_revision: updated.row_revision,
             },
         ))
         .await
@@ -605,7 +544,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
     for (version, value) in [(1, "first original"), (2, "first changed")] {
         let historical = fixture
             .rows
-            .get_table_data_version(request(
+            .get_record_version(request(
                 fixture.admin,
                 data::GetTableDataVersionRequest {
                     profile_name: "first".into(),
@@ -617,16 +556,18 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
             .await
             .unwrap()
             .into_inner();
-        assert_eq!(historical.data["Memo🙂"], value);
-        assert!(!historical.data.contains_key("profile_id"));
-        assert!(!historical.data.contains_key("computed"));
+        let root = &historical.members[0];
+        let name = if version == 1 { "computed" } else { "Memo🙂" };
+        let field = root.fields.iter().find(|field| field.name == name).unwrap();
+        assert_eq!(field.value, Some(text(value)));
+        assert!(root.fields.iter().all(|f| !matches!(f.name.as_str(), "profile_id" | "target_version")));
     }
     for (index, profile) in ["first", "second"].into_iter().enumerate() {
         for version in [0, 1, 2, 3, 99] {
             assert_eq!(
                 fixture
                     .rows
-                    .get_table_data_version(request(
+                    .get_record_version(request(
                         fixture.admin,
                         data::GetTableDataVersionRequest {
                             profile_name: profile.into(),
@@ -1020,7 +961,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
     assert_eq!(
         fixture
             .rows
-            .get_table_data_version(request(
+            .get_record_version(request(
                 writer,
                 data::GetTableDataVersionRequest {
                     profile_name: "second".into(),
@@ -1087,14 +1028,9 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
     assert_eq!(
         fixture
             .rows
-            .save_row_version(request(
+            .create_record_version(request(
                 writer,
-                data::SaveRowVersionRequest {
-                    profile_name: "second".into(),
-                    table_name: "entries".into(),
-                    id: foreign.inserted_id,
-                    expected_revision: foreign.row_revision,
-                }
+                version_request("second", "entries", foreign.inserted_id, foreign.row_revision),
             ))
             .await
             .unwrap_err()
@@ -1167,20 +1103,6 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
         );
     }
     let before = fixture.snapshot("second").await;
-    let impact = fixture
-        .rows
-        .get_table_update_impact(request(
-            fixture.writer,
-            data::TableUpdateImpactRequest {
-                profile_name: "first".into(),
-                table_name: "targets".into(),
-                id: first.inserted_id,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(impact.affected_profiles.is_empty());
     let updated = fixture
         .rows
         .put_table_data(request(
@@ -1767,26 +1689,16 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
         db_pool: db.clone(),
         indexer_tx: indexer,
     };
-    let saved_version = rows
-        .save_row_version(request(
-            writer,
-            data::SaveRowVersionRequest {
-                profile_name: profiles[0].clone(),
-                table_name: "records".into(),
-                id: entries[0].inserted_id,
-                expected_revision: entries[0].row_revision,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
+    enable_versions(&rows, admin, &profiles[0], "records").await;
+    let create = version_request(&profiles[0], "records", entries[0].inserted_id, entries[0].row_revision);
+    rows.create_record_version(request(writer, create)).await.unwrap();
     rows.delete_table_data(request(
         writer,
         data::DeleteTableDataRequest {
             profile_name: profiles[0].clone(),
             table_name: "records".into(),
             record_id: entries[0].inserted_id,
-            expected_revision: saved_version.row_revision,
+            expected_revision: entries[0].row_revision,
         },
     ))
     .await
@@ -1813,30 +1725,4 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
             .count,
         1
     );
-    for index in 0..2 {
-        let historical = search_api::SearchRequest {
-            version_scope: search_api::SearchVersionScope::SavedVersions as i32,
-            ..query(index)
-        };
-        let hits = service
-            .search(request(admin, historical.clone()))
-            .await
-            .unwrap()
-            .into_inner()
-            .hits;
-        assert_eq!(hits.len(), if index == 0 { 1 } else { 0 });
-        assert!(
-            hits.iter()
-                .all(|hit| hit.id == entries[index].inserted_id && hit.is_saved_version)
-        );
-        assert_eq!(
-            service
-                .count(request(admin, historical))
-                .await
-                .unwrap()
-                .into_inner()
-                .count,
-            hits.len() as u64
-        );
-    }
 }
