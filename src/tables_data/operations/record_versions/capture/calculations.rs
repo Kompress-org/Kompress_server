@@ -30,6 +30,7 @@ enum Input {
 }
 
 pub(super) struct Calculation {
+    key: i64,
     column: String,
     formula: String,
     inputs: Vec<Input>,
@@ -147,6 +148,7 @@ impl Calculation {
                 }
             }
             result.push(Self {
+                key: column.id,
                 column: column.display_name.clone(),
                 formula: naming.to_alias(&formula)?,
                 inputs,
@@ -208,6 +210,7 @@ impl Table {
                 }
             }
             results.push(wire::VersionCalculation {
+                key: Some(script.key),
                 column: script.column.clone(),
                 formula: script.formula.clone(),
                 contributor_indices: contributors.into_iter().collect(),

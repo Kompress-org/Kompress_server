@@ -13,6 +13,7 @@ use crate::error::{data_loss, database};
 use crate::tables_data::operations::link_positions::{self, Positions};
 
 struct Incoming {
+    key: i64,
     owner: bool,
     table: i64,
     column: String,
@@ -23,8 +24,8 @@ impl Incoming {
     pub async fn load(conn: &mut PgConnection, scope: i64, id: i64, excluded: &BTreeSet<i64>) -> Result<Vec<Self>, Status> {
         // A shared global product can have dependents in several profiles.
         // Discover only the edges belonging to the initiating profile.
-        let links = sqlx::query_as::<_, (i64, String, String, bool)>(
-            "SELECT l.source_table_id, c.physical_name, c.display_name,
+        let links = sqlx::query_as::<_, (i64, i64, String, String, bool)>(
+            "SELECT l.source_table_id, c.id, c.physical_name, c.display_name,
                     (d.lifecycle_policy ->> 'owner_link_column') IS NOT DISTINCT FROM c.physical_name
              FROM table_definition_links l
              JOIN active_table_definitions d ON d.id = l.source_table_id
@@ -38,7 +39,7 @@ impl Incoming {
         .await
         .map_err(database)?;
         let mut incoming = Vec::new();
-        for (table, physical, column, owner) in links {
+        for (table, key, physical, column, owner) in links {
             if excluded.contains(&table) {
                 continue;
             }
@@ -49,6 +50,7 @@ impl Incoming {
                 quote(&physical)
             );
             incoming.push(Self {
+                key,
                 owner,
                 table,
                 column,
@@ -103,7 +105,7 @@ impl Traversal {
                     };
                     let from = self.live(child.table, child.id)?;
                     self.incoming
-                        .insert((index, from, link.column.clone(), false));
+                        .insert((index, from, link.column.clone(), false, Some(link.key)));
                     if link.owner {
                         if self.main.insert(child) {
                             main.push_back(child);
@@ -208,8 +210,8 @@ impl Table {
                 && accepted.get(&edge.key).is_none_or(|pin| pin.id != id)
             {
                 let target = traversal.live(edge.target, id)?;
-                traversal.connect(index, target, &field.name, true);
-                traversal.connect(index, target, &field.name, false);
+                traversal.field_link(index, target, field.id, &field.name, true);
+                traversal.field_link(index, target, field.id, &field.name, false);
                 inputs.insert(field.id, target);
                 continue;
             }
@@ -223,7 +225,7 @@ impl Table {
                     return Err(data_loss("Incorrect source table on accepted position"));
                 }
                 let id = pin.id;
-                let saved = traversal.link_copy(index, &field.name, pin, true)?;
+                let saved = traversal.link_copy(index, field.id, &field.name, pin, true)?;
                 Some((id, saved))
             } else {
                 None
@@ -246,7 +248,7 @@ impl Table {
                         if pin.table != edge.target || pin.id != id {
                             return Err(data_loss("Incorrect held LOOKUP position"));
                         }
-                        Some(traversal.link_copy(index, &field.name, pin, false)?)
+                        Some(traversal.link_copy(index, field.id, &field.name, pin, false)?)
                     } else {
                         None
                     }
@@ -261,7 +263,7 @@ impl Table {
                 traversal.live(edge.target, id)?
             };
             inputs.insert(field.id, effective);
-            traversal.connect(index, effective, &field.name, false);
+            traversal.field_link(index, effective, field.id, &field.name, false);
         }
         self.selective(traversal, index, accepted)?;
         Ok(inputs)
@@ -286,7 +288,7 @@ impl Table {
                     if edge.target != pin.table {
                         return Err(data_loss("Incorrect selective source table"));
                     }
-                    traversal.link_copy(index, &column.display_name, pin, true)?;
+                    traversal.link_copy(index, column.id, &column.display_name, pin, true)?;
                     break;
                 }
             }
@@ -311,7 +313,7 @@ impl Table {
                 if pin.table != edge.target {
                     return Err(data_loss("Incorrect nested position table"));
                 }
-                traversal.link_copy(index, &column.display_name, pin, false)?;
+                traversal.link_copy(index, column.id, &column.display_name, pin, false)?;
             }
         }
         self.selective(traversal, index, pins)

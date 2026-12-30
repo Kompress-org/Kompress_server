@@ -65,6 +65,8 @@ CREATE TABLE table_definitions (
     table_name TEXT NOT NULL,
     canonical_table_name TEXT GENERATED ALWAYS AS (lower(table_name)) STORED,
     columns JSONB NOT NULL,
+    -- Accepted references retain physical keys, including virtual link projections.
+    last_removed_column BIGINT NOT NULL DEFAULT 0,
     -- What the superadmin declared, kept as they change the table; NULL for
     -- tables no superadmin declared (module and system tables).
     recipe JSONB,

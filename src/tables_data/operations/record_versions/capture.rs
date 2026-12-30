@@ -88,8 +88,8 @@ struct Traversal {
     // A row can have several different copies even at the same revision.
     indices: HashMap<(Row, Option<[u8; 32]>), u32>,
     pending: VecDeque<(Row, Option<LinkPosition>)>,
-    relations: BTreeSet<(u32, u32, String, bool)>,
-    incoming: BTreeSet<(u32, u32, String, bool)>,
+    relations: BTreeSet<(u32, u32, String, bool, Option<i64>)>,
+    incoming: BTreeSet<(u32, u32, String, bool, Option<i64>)>,
 }
 
 impl Traversal {
@@ -134,19 +134,24 @@ impl Traversal {
 
     fn connect(&mut self, from: u32, to: u32, column: &str, baseline: bool) {
         self.relations
-            .insert((from, to, column.to_owned(), baseline));
+            .insert((from, to, column.to_owned(), baseline, None));
+    }
+
+    fn field_link(&mut self, from: u32, to: u32, key: i64, column: &str, baseline: bool) {
+        self.relations.insert((from, to, column.to_owned(), baseline, Some(key)));
     }
 
     fn link_copy(
         &mut self,
         from: u32,
+        key: i64,
         column: &str,
         pin: LinkPosition,
         baseline: bool,
     ) -> Result<u32, Status> {
         let captured = pin.captured_at;
         let to = self.pinned(pin)?;
-        self.connect(from, to, column, baseline);
+        self.field_link(from, to, key, column, baseline);
         if let Some(time) = captured {
             self.accepted.insert((from, to, column.to_owned(), baseline), time);
         }
@@ -154,21 +159,23 @@ impl Traversal {
     }
 
     fn finish(mut self, members: &mut [wire::VersionMember]) {
-        for (from, to, column, baseline) in self.relations {
+        for (from, to, column, baseline, key) in self.relations {
             members[from as usize]
                 .relations
                 .push(wire::VersionRelation {
+                    key,
                     column: column.clone(),
                     member_index: to,
                     incoming: false,
                     captured_at: self.accepted.get(&(from, to, column.clone(), baseline)).copied().map(wire::record_timestamp),
                     baseline,
                 });
-            self.incoming.insert((to, from, column, baseline));
+            self.incoming.insert((to, from, column, baseline, key));
         }
-        for (to, from, column, baseline) in self.incoming {
+        for (to, from, column, baseline, key) in self.incoming {
             members[to as usize].relations.push(wire::VersionRelation {
                 captured_at: self.accepted.remove(&(from, to, column.clone(), baseline)).map(wire::record_timestamp),
+                key,
                 column,
                 member_index: from,
                 incoming: true,

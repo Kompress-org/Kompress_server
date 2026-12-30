@@ -56,12 +56,12 @@ fn copies_share_content_without_losing_their_acceptance_times() {
     };
     let mut traversal = Traversal::default();
     let root = traversal.live(1, 3).unwrap();
-    let one = traversal.link_copy(root, "first", pin(first), true).unwrap();
-    let two = traversal.link_copy(root, "second", pin(later), true).unwrap();
+    let one = traversal.link_copy(root, 1, "first", pin(first), true).unwrap();
+    let two = traversal.link_copy(root, 2, "second", pin(later), true).unwrap();
     assert_eq!(one, two);
     let mut changed = pin(later);
     changed.ledger_entry_ids.insert("stock".into(), Some(10));
-    assert_ne!(one, traversal.link_copy(root, "third", changed, true).unwrap());
+    assert_ne!(one, traversal.link_copy(root, 3, "third", changed, true).unwrap());
     let mut members = vec![wire::VersionMember::default(); 3];
     traversal.finish(&mut members);
     let times = members[0].relations.iter()
@@ -240,6 +240,7 @@ async fn version_keeps_accepted_and_effective_links_after_the_product_changes(po
             .iter()
             .find(|link| !link.incoming && link.column == column && link.baseline == baseline)
             .unwrap();
+        assert_eq!(relation.key, saved.members[0].fields.iter().find(|f| f.name == column).map(|f| f.key));
         value(&saved.members[relation.member_index as usize], "price")
     };
     assert_eq!(price("accepted", true), Kind::Integer(10));
@@ -258,6 +259,58 @@ async fn version_keeps_accepted_and_effective_links_after_the_product_changes(po
         ),
         Kind::Integer(20)
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(pool: sqlx::PgPool) {
+    use crate::table_definition::{add_table_columns, put_table_definition};
+    use common::proto::kompress::table_definition::{
+        AddTableColumnsRequest, LinkedValueDefinition, PutTableDefinitionRequest,
+    };
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    define(&db, "customer", vec![column("name", "text")]).await;
+    define(&db, "orders", vec![column("customer", "link(customer)"), column("note", "text")]).await;
+    let projected = |source: &str| ColumnDefinition {
+        name: "detail".into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "order".into(), source_column: source.into(), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let goods = define(&db, "goods", vec![column("order", "link(orders)"), projected("customer")]).await;
+    let vat = define(&db, "vat", vec![column("goods", "link(goods)")]).await;
+    let customer = write(&db, "customer", None, &[("name", Kind::Text("Buyer".into()))]).await;
+    let order = write(&db, "orders", None, &[("customer", link(customer)), ("note", Kind::Text("New".into()))]).await;
+    let item = point(&db, "goods", "order", order).await;
+    let line = point(&db, "vat", "goods", item).await;
+    let before = capture(&db, &vat, line).await;
+    let (old_id, revision) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT c.id, d.row_revision FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
+         WHERE d.id = $1 AND c.display_name = 'detail'",
+    ).bind(goods.table_definition_id).fetch_one(db.pool()).await.unwrap();
+    put_table_definition(&db, PutTableDefinitionRequest {
+        profile_name: PROFILE.into(), table_name: "goods".into(), new_table_name: "goods".into(),
+        remove_column_ids: vec![old_id], expected_row_version: revision, ..Default::default()
+    }).await.unwrap();
+    add_table_columns(&db, AddTableColumnsRequest {
+        profile_name: PROFILE.into(), table_name: "goods".into(), columns: vec![projected("note")], ..Default::default()
+    }).await.unwrap();
+    let current = crate::tables_data::get_table_data(&db, wire::GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "vat".into(), id: line,
+    }).await.unwrap();
+    let link = &current.resolved_links["goods"];
+    assert_eq!(link.saved.as_ref().unwrap().data["detail"], "New");
+    assert_eq!(link.baseline.as_ref().unwrap().data["detail"], "");
+    let after = capture(&db, &vat, line).await;
+    let original = before.members.iter().find(|m| m.table_name == "goods" && m.baseline).unwrap();
+    assert!(original.relations.iter().any(|r| r.key == Some(old_id)));
+    let accepted = after.members.iter().find(|m| m.table_name == "goods" && m.baseline).unwrap();
+    assert!(!accepted.fields.iter().any(|f| f.name == "detail"));
+    assert!(!accepted.relations.iter().any(|r| r.column == "detail"));
+    let live = after.members.iter().find(|m| m.table_name == "goods" && !m.baseline).unwrap();
+    assert_eq!(value(live, "detail"), Kind::Text("New".into()));
+    assert!(live.fields.iter().all(|f| f.key != old_id));
 }
 
 #[sqlx::test(migrations = false)]
@@ -339,6 +392,7 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
     assert!(root.movements.iter().all(|entry| entry.entry_id.is_some()));
     let computation = &root.calculations[0];
     assert_eq!(computation.formula, script);
+    assert_eq!(computation.key, root.fields.iter().find(|f| f.name == "total").map(|f| f.key));
     let quantities = computation
         .contributor_indices
         .iter()
