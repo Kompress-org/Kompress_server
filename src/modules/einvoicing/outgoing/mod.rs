@@ -194,7 +194,18 @@ async fn review(
     let mut definition = Value::Null;
     let mut name = channel.mapping.clone();
     match mapping {
-        Err(error) if unavailable(&error) => preview.xml_unavailable = error.message().into(),
+        Err(error) if unavailable(&error) => {
+            preview.xml_unavailable = error.message().into();
+            // The chosen date can still be known when the type or layout
+            // cannot be resolved. Read the mapped value from this review.
+            if let Some(id) = storage::issue_date_column(tx, table).await?
+                && let Some(field) = crate::catalog::repo::columns::by_id(&mut **tx, id).await?
+                && let Some(row) = data.tables.get(&table).and_then(|rows| rows.get(&record))
+                && let Some(date) = row.get(&field.physical_name)
+            {
+                invoice.issue_date.clone_from(date);
+            }
+        }
         Err(error) => return Err(error),
         Ok(plan) => {
             definition = json!({"definition": plan.definition.to_proto(profile), "format": plan.format.to_proto()});
@@ -204,7 +215,6 @@ async fn review(
                 .cloned().unwrap_or_default();
             invoice.number = header("ID");
             invoice.issue_date = header("IssueDate");
-            preview.issue_date = invoice.issue_date.clone();
             // A linked correction still depends on an issued original even
             // when a malformed XML value leaves only the PDF or the data.
             let rendered = match snapshot::tree(&mut data, table, record, &plan.template) {
@@ -242,6 +252,7 @@ async fn review(
         }
     }
 
+    preview.issue_date = invoice.issue_date.clone();
     invoice.source_profile = offer.source_profile;
     let mut bindings = Value::Null;
     let text = print.and_then(|plan| {
