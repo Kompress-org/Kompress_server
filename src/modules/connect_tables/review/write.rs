@@ -186,6 +186,13 @@ impl Plan {
                     relations,
                 )
                 .await?;
+        } else if !self.version_rows.is_empty() {
+            let connection = sqlx::query_scalar(
+                "SELECT id FROM table_connections WHERE schema_id = $1 AND revision = $2 FOR SHARE",
+            )
+            .bind(schema).bind(definition.revision)
+            .fetch_optional(batch.connection()).await.map_err(crate::error::database)?.ok_or_else(missing)?;
+            made::VersionRow::save(batch.connection(), connection, self.version_rows, &allowed).await?;
         }
         for (table, row) in self.left_out {
             sqlx::query("INSERT INTO connect_tables_left_out (source_table_id, source_row_id, schema_id) VALUES ($1, $2, $3)")

@@ -213,18 +213,15 @@ pub(super) async fn before_unlock(
     tx: &mut Transaction<'_, Postgres>,
     columns: &BTreeMap<TouchedTarget, BTreeSet<String>>,
     mut renamed: BTreeMap<TouchedTarget, Vec<(String, i64, String, String)>>,
-    actor: Option<uuid::Uuid>,
     mut effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
     use crate::auth::rbac::{self, action};
     use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-    use crate::tables_data::row_locks::{self, OwnerChain};
+    use crate::tables_data::row_locks;
     let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
     for &(table, id) in columns.keys() {
         groups.entry(table).or_default().insert(id);
     }
-    let mut levels = Vec::new();
-    let mut seen = BTreeSet::new();
     for (table, ids) in groups {
         let source = table_source::load(&mut **tx, table).await?;
         if let Some(effects) = effects.as_deref_mut() {
@@ -248,30 +245,13 @@ pub(super) async fn before_unlock(
                 }
             }
         }
-        if source.storage.is_some() {
-            let target = crate::catalog::shared::table_resolution::resolve_visible_table(
-                &mut **tx, &source.schema, &source.relation,
-            ).await?;
-            for &id in &ids {
-                super::put_table_data::before_server_edit(
-                    tx, &target, &source, id, columns[&(table, id)].clone(), actor.unwrap_or_default(),
-                ).await?;
-            }
-        } else {
-            let chain = row_locks::guard_owner_chain(tx, table, ids.clone()).await?;
-            for (depth, mut level) in chain.levels.into_iter().rev().enumerate() {
-                level.rows.retain(|row| seen.insert((level.table_id, row.id)));
-                if !level.rows.is_empty() {
-                    levels.push((std::cmp::Reverse(depth), level));
-                }
-            }
+        if source.storage.is_none() {
+            row_locks::guard_owner_chain(tx, table, ids.clone()).await?;
         }
         for id in ids {
             enqueue_search_index_job(tx, &source.schema, &source.relation, id, SearchIndexOperation::Upsert)
                 .await.map_err(internal)?;
         }
     }
-    levels.sort_by_key(|(depth, level)| (*depth, level.table_id));
-    let chain = OwnerChain { levels: levels.into_iter().map(|(_, level)| level).collect() };
-    super::owned_history::before_changes(tx, &chain, actor.unwrap_or_default(), columns).await
+    Ok(())
 }

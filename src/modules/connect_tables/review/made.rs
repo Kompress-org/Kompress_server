@@ -113,3 +113,112 @@ pub(in crate::modules::connect_tables) async fn made_rows(
     }
     Ok(found)
 }
+
+#[derive(serde::Serialize)]
+pub(super) struct VersionRow {
+    root_id: i64,
+    source_table: i64,
+    source_id: i64,
+    target_table: i64,
+    target_id: i64,
+    main: bool,
+    back_column: Option<i64>,
+}
+
+impl VersionRow {
+    pub(super) fn new(
+        definition: &api::Connection,
+        root_id: i64,
+        group: &api::Group,
+        source: i64,
+        target: &api::Target,
+        target_id: i64,
+        created: bool,
+    ) -> Result<Self> {
+        // An each_of list belongs to a shared lookup, not to the document.
+        let (source_table, source_id) = match &group.each {
+            Some(each) if group.each_of.is_none() => (need(&each.table)?.id, source),
+            _ => (need(&definition.source)?.id, root_id),
+        };
+        // A newly created match (e.g. the first invoice's supplier) is
+        // reusable even when it happens to be the main row of its group.
+        let reusable = !target.find.is_empty() || target.remember.is_some()
+            || target.reached_by.is_some() || target.suggest_last;
+        let back_column = group.link_back.as_ref().filter(|_| target.key == group.main).map(|c| c.id);
+        let main = !reusable && (created || back_column.is_some());
+        Ok(Self {
+            root_id, source_table, source_id, target_table: need(&target.table)?.id, target_id,
+            main, back_column,
+        })
+    }
+
+    pub(super) async fn save(
+        db: &mut PgConnection,
+        connection: i64,
+        mut rows: Vec<Self>,
+        allowed: &api::Allowed,
+    ) -> Result<()> {
+        for edge in &mut rows {
+            if edge.target_id < 0 {
+                let output = allowed.rows.get((-1 - edge.target_id) as usize).ok_or_else(invalid)?;
+                if !output.created || need(&output.table)?.id != edge.target_table {
+                    return Err(invalid());
+                }
+                edge.target_id = output.row;
+            }
+        }
+        sqlx::query(
+            "INSERT INTO table_connection_version_links
+                 (connection_id, schema_id, connection_name, root_table, root_id, source_table, source_id,
+                  target_table, target_id, main, back_column)
+             SELECT c.id, c.schema_id, c.name, c.source_id, e.root_id, e.source_table, e.source_id,
+                    e.target_table, e.target_id, bool_or(e.main), max(e.back_column)
+             FROM table_connections c
+             CROSS JOIN jsonb_to_recordset($2) AS e(root_id bigint, source_table bigint, source_id bigint,
+                 target_table bigint, target_id bigint, main boolean, back_column bigint)
+             WHERE c.id = $1
+             GROUP BY c.id, e.root_id, e.source_table, e.source_id, e.target_table, e.target_id
+             ON CONFLICT (connection_id, root_table, root_id, source_table, source_id, target_table, target_id)
+             DO UPDATE SET main = excluded.main, back_column = excluded.back_column",
+        )
+        .bind(connection).bind(Json(rows)).execute(db).await.map_err(database)?;
+        Ok(())
+    }
+
+    pub(super) async fn clear(db: &mut PgConnection, connection: i64, root: i64) -> Result<()> {
+        sqlx::query("DELETE FROM table_connection_version_links WHERE connection_id = $1 AND root_id = $2
+                     AND root_table = (SELECT source_id FROM table_connections WHERE id = $1)")
+            .bind(connection).bind(root).execute(db).await.map_err(database)?;
+        Ok(())
+    }
+}
+
+pub(super) async fn remove_links(db: &mut PgConnection, table: i64, row: i64) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM table_connection_version_links
+         WHERE (source_table = $1 AND source_id = $2) OR (target_table = $1 AND target_id = $2)
+            OR (root_table = $1 AND root_id = $2)",
+    )
+    .bind(table).bind(row).execute(db).await.map_err(database)?;
+    Ok(())
+}
+
+// Manually clearing or moving a link back to a source ends the relationship.
+// Only inspect rows that actually carry a persisted backlink.
+pub(super) async fn drop_detached_links(db: &mut PgConnection, table: i64, row: i64) -> Result<()> {
+    let columns = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT back_column FROM table_connection_version_links
+         WHERE target_table = $1 AND target_id = $2 AND back_column IS NOT NULL",
+    )
+    .bind(table).bind(row).fetch_all(&mut *db).await.map_err(database)?;
+    for column in columns {
+        let links = super::super::linked_sources(db, column).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM table_connection_version_links e
+             WHERE target_table = $1 AND target_id = $2 AND back_column = $3
+               AND NOT EXISTS (SELECT 1 FROM ({links}) live WHERE live.id = e.target_id AND live.source_id = e.source_id)"
+        )))
+        .bind(table).bind(row).bind(column).execute(&mut *db).await.map_err(database)?;
+    }
+    Ok(())
+}

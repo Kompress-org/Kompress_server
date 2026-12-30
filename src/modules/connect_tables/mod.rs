@@ -70,3 +70,42 @@ async fn linked_sources(db: &mut sqlx::PgConnection, column_id: i64) -> Result<S
         table.read_sql()
     ))
 }
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct VersionLink {
+    pub table: i64,
+    pub row: i64,
+    pub incoming: bool,
+    pub main: bool,
+    pub label: String,
+}
+
+/// A connection may run for each source line. The line and its document
+/// both lead to the result. Shared matches never lead back to other users.
+pub(crate) async fn version_links(
+    conn: &mut sqlx::PgConnection,
+    scope: i64,
+    table: i64,
+    row: i64,
+    include_main: bool,
+) -> Result<Vec<VersionLink>, tonic::Status> {
+    sqlx::query_as(
+        r#"WITH adjacent AS (
+               SELECT e.target_table, e.target_id, false AS incoming, e.main, e.connection_name AS name
+               FROM table_connection_version_links e
+               WHERE e.schema_id = $1 AND ($4 OR NOT e.main)
+                 AND ((e.source_table = $2 AND e.source_id = $3) OR (e.root_table = $2 AND e.root_id = $3))
+               UNION
+               SELECT s.table_id, s.row_id, true, true, e.connection_name
+               FROM table_connection_version_links e
+               CROSS JOIN LATERAL (VALUES (e.root_table, e.root_id), (e.source_table, e.source_id)) s(table_id, row_id)
+               WHERE $4 AND e.main AND e.schema_id = $1 AND e.target_table = $2 AND e.target_id = $3
+           )
+           SELECT a.target_table AS "table", a.target_id AS "row", a.incoming, a.main, a.name AS label
+           FROM adjacent a JOIN active_table_definitions d ON d.id = a.target_table
+           WHERE d.schema_id = $1 OR d.is_global
+           ORDER BY a.target_table, a.target_id, a.incoming, a.main, a.name"#,
+    )
+    .bind(scope).bind(table).bind(row).bind(include_main)
+    .fetch_all(conn).await.map_err(crate::error::database)
+}

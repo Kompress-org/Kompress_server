@@ -17,7 +17,6 @@ CREATE TABLE stock_settings (
     refreshed_at TIMESTAMPTZ,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -55,7 +54,6 @@ CREATE TABLE stock_inputs (
     preflight_fingerprint TEXT,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

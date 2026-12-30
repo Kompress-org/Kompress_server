@@ -37,7 +37,6 @@ pub(crate) fn blank(value: &Cell) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckSite<'a> {
     Current,
-    New,
     Dependent(i64),
     Mapped { record: Option<i64>, sources: &'a [InputSource] },
 }
@@ -460,7 +459,7 @@ pub(crate) async fn reject<T>(
     let key = match site {
         CheckSite::Current => "server-calculated-check",
         CheckSite::Mapped { .. } if source_open => "server-calculated-check",
-        CheckSite::New | CheckSite::Mapped { record: None, .. } => "server-calculated-new",
+        CheckSite::Mapped { record: None, .. } => "server-calculated-new",
         CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => {
             record_key(tx, role.as_deref(), table, id, &mut args).await?
         }
@@ -515,7 +514,7 @@ pub(crate) async fn related(
 ) -> Status {
     let id = match site {
         CheckSite::Current => return original,
-        CheckSite::New | CheckSite::Mapped { record: None, .. } => None,
+        CheckSite::Mapped { record: None, .. } => None,
         CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => Some(id),
     };
     // A calculated failure already names its record. The other reasons ask the

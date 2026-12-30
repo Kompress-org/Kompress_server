@@ -352,7 +352,7 @@ pub(super) async fn issue(
         crate::capabilities::registry().record_event(
             &mut TransactionScope::Borrowed(&mut tx), current.table, request.record_id, event,
         ).await?;
-        write_transaction::commit(tx, Some(actor)).await?;
+        write_transaction::commit_rows(tx, Some(actor), &request.profile_name).await?;
         Ok(issued)
     }).await
 }

@@ -24,18 +24,27 @@ CREATE TABLE table_row_locks (
 
 CREATE INDEX table_row_locks_target ON table_row_locks (schema_id, table_definition_id, row_id);
 
--- Two receipts can copy the same stock card version at different ledger positions.
--- This belongs to the referencing row. Its saved versions embed their own positions.
+-- Expand frozen paths only for readers that actually navigate them. SQL
+-- projections and labels read their one state directly by its id.
+CREATE FUNCTION public.read_link_positions(pins JSONB)
+RETURNS JSONB LANGUAGE sql STABLE STRICT SET search_path = public, pg_temp AS $$
+    SELECT COALESCE(jsonb_object_agg(pin.key, state.content || pin.value || jsonb_build_object(
+        'table', state.table_definition_id, 'id', state.row_id,
+        'links', COALESCE(public.read_link_positions(path.links), '{}'::jsonb)
+    )), '{}'::jsonb)
+    FROM jsonb_each(pins) pin
+    JOIN record_states state ON state.id = (pin.value ->> 'state')::bigint
+    LEFT JOIN record_paths path ON path.id = (pin.value ->> 'path')::bigint
+$$;
+
+-- An edge records its acceptance separately from the immutable state.
+-- Two receipts can accept one stock card at different ledger positions.
 CREATE TABLE table_row_link_positions (
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     row_id BIGINT NOT NULL,
     positions JSONB NOT NULL,
-    nested_pins JSONB NOT NULL,
     PRIMARY KEY (table_definition_id, row_id)
 );
-
-CREATE INDEX table_row_link_position_targets
-    ON table_row_link_positions USING GIN (nested_pins jsonb_path_ops);
 
 -- The last unlock reconnects the row to live LOOKUPs in the same transaction.
 -- The snapshot contains physical output names, including captured SQL NULLs.
@@ -46,9 +55,6 @@ CREATE TABLE table_row_lookup_suspensions (
     lookup_values JSONB NOT NULL,
     PRIMARY KEY (schema_id, table_definition_id, row_id)
 );
-
-CREATE INDEX table_row_lookup_targets
-    ON table_row_lookup_suspensions USING GIN ((lookup_values -> '$pins') jsonb_path_ops);
 
 -- A sealed lock is permanent: no writer may change or remove it.
 CREATE FUNCTION public.protect_table_row_locks()
@@ -140,10 +146,10 @@ BEGIN
             SELECT col.physical_name AS name, OLD.positions -> link.version_column_name -> 'id' AS previous_id
             FROM table_definition_links link
             JOIN table_definition_columns col ON col.id = link.column_id
-            WHERE link.source_table_id = definition_id
+            WHERE link.source_table_id = definition_id AND link.mode = 1
               AND OLD.positions -> link.version_column_name IS DISTINCT FROM NEW.positions -> link.version_column_name
             UNION ALL
-            SELECT output.physical_name, pin.before_pin -> 'links' -> source.version_column_name -> 'id'
+            SELECT output.physical_name, path.links -> source.version_column_name -> 'id'
             FROM table_definition_links link
             JOIN table_definition_link_projections projection ON projection.link_column_id = link.column_id
             JOIN table_definition_columns output ON output.id = projection.output_column_id
@@ -153,6 +159,7 @@ BEGIN
                 SELECT COALESCE(OLD.positions -> field.key, OLD.positions -> link.version_column_name) AS before_pin,
                        COALESCE(NEW.positions -> field.key, NEW.positions -> link.version_column_name) AS after_pin
             ) pin
+            LEFT JOIN record_paths path ON path.id = (pin.before_pin ->> 'path')::bigint
             WHERE link.source_table_id = definition_id AND projection.mode = 1
               AND pin.before_pin IS DISTINCT FROM pin.after_pin
         ) pins;

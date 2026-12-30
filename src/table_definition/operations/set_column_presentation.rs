@@ -313,6 +313,7 @@ pub(crate) async fn execute_set_column_presentation(
             (old != &column.alias).then(|| (column.column_id, old.clone(), column.alias.clone()))
         })
         .collect::<Vec<_>>();
+    crate::tables_data::operations::record_versions::hook::rename_columns(tx, table.id, &renames).await?;
     renames.sort_by_key(|(_, old, _)| {
         !recipe.as_ref().is_some_and(|recipe| {
             recipe.columns.iter().any(|column| canonical_alias(&column.name) == canonical_alias(old))

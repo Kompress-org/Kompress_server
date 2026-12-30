@@ -13,6 +13,7 @@ RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 BEGIN
     RETURN EXISTS (SELECT 1 FROM table_definitions WHERE id = definition_id AND lifecycle_policy ? 'closed_period_date_column')
         OR EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition_id)
+        OR EXISTS (SELECT 1 FROM record_version_hooks WHERE table_id = definition_id AND bindings <> '{}'::jsonb)
         OR EXISTS (
             SELECT 1 FROM script_dependencies dependency
             JOIN table_definition_links link ON link.column_id = dependency.link_column_id
@@ -131,6 +132,20 @@ BEGIN
             END IF;
             changed := ARRAY[]::TEXT[];
         END IF;
+    END IF;
+    -- A posting or deferred formula can update a record more than once.
+    -- Keep its first and final states across drains of the live result queue.
+    IF current_setting('kompress.bulk_import', TRUE) IS DISTINCT FROM 'on'
+       AND EXISTS (SELECT 1 FROM record_version_hooks WHERE table_id = definition_id AND bindings <> '{}'::jsonb) THEN
+        IF to_regclass('pg_temp.record_version_events') IS NULL THEN
+            CREATE TEMP TABLE record_version_events (
+                table_id BIGINT, row_id BIGINT, initial JSONB, final_row JSONB,
+                PRIMARY KEY (table_id, row_id)
+            ) ON COMMIT DELETE ROWS;
+        END IF;
+        INSERT INTO pg_temp.record_version_events VALUES (definition_id, record_id, previous_row, current_row)
+        ON CONFLICT (table_id, row_id) DO UPDATE SET final_row = EXCLUDED.final_row;
+        PERFORM set_config('kompress.version_events', 'on', TRUE);
     END IF;
     -- Keep both sides of each write, even if a later write changes the date again.
     -- A missing row contributes no date. An undated row contributes a NULL.

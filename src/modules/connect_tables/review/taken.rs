@@ -428,6 +428,22 @@ impl Taken {
             RETURNING connection_id")
             .bind(definition.revision).bind(self.source).bind(table).bind(target).bind(Json(&self))
             .fetch_one(&mut *db).await.map_err(database)?;
+        // Replace the complete set, including unchanged lines and manually
+        // selected matches, so a change of keys leaves no stale references.
+        let mut rows = Vec::new();
+        for line in &self.rows {
+            let group = definition.groups.iter().find(|g| g.key == line.group).ok_or_else(invalid)?;
+            for target in &group.targets {
+                if let Some(&id) = line.targets.get(&target.key) {
+                    rows.push(made::VersionRow::new(
+                        definition, self.source, group, line.source, target, id,
+                        self.created.contains(&(target.key.clone(), id)),
+                    )?);
+                }
+            }
+        }
+        made::VersionRow::clear(db, connection, self.source).await?;
+        made::VersionRow::save(db, connection, rows, allowed).await?;
         self.lock(db, connection, definition, None, relations).await
     }
 }
@@ -702,6 +718,13 @@ pub(in crate::modules::connect_tables) fn record_event(
         return futures::future::Either::Right(Box::pin(seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
+        match *mutation {
+            RowMutation::Delete => made::remove_links(&mut **transaction.as_mut(), table, row).await?,
+            RowMutation::Update if previous.is_some_and(|old| old.values().any(|v| v.link_id().is_some())) => {
+                made::drop_detached_links(&mut **transaction.as_mut(), table, row).await?;
+            }
+            _ => {}
+        }
         let (posted_by, changed) = match *origin {
             SaveOrigin::Direct | SaveOrigin::Import { .. } => (None, None),
             SaveOrigin::Indirect { writer, ledger_columns } => (
@@ -1129,6 +1152,7 @@ async fn sync(
         plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
     }
     if plan.taken.is_none() {
+        made::VersionRow::clear(&mut **tx, connection, source).await?;
         sqlx::query(
             "DELETE FROM table_connection_reviews WHERE connection_id = $1 AND source_id = $2",
         )

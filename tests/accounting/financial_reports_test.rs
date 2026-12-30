@@ -1356,7 +1356,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
             profile_name: profile.clone(),
             table_name: "pl_rules".into(),
             record_id: id,
-            expected_revision: row.row_version,
+            expected_revision: row.data["row_revision"].parse().unwrap(),
         },
         &indexer,
         None,

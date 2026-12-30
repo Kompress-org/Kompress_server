@@ -187,13 +187,6 @@ pub(crate) enum IncomingRow<'a> {
         original: Option<(i64, super::record_duplicate::OriginalTerms)>,
         review: super::record_duplicate::LedgerReview<'a>,
     },
-    /// Recreate an explicitly selected missing item. All inputs and copied
-    /// terms are read from the verified historical row by the restore planner.
-    Restore {
-        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
-        modes: HashMap<String, OverrideWrite>,
-        terms: &'a super::copied_fields::Plan,
-    },
     /// Module mappings explicitly supply their inputs. Any mapped overridable
     /// value is manual, and unmapped outputs are computed by the server.
     MappedInputs(PhysicalRow<Cell>),
@@ -204,7 +197,6 @@ pub(crate) enum IncomingRow<'a> {
 impl<'a> IncomingRow<'a> {
     fn site(&self) -> CheckSite<'a> {
         match self {
-            Self::Restore { .. } => CheckSite::New,
             Self::Connected(mapped) => CheckSite::Mapped { record: None, sources: mapped.sources },
             _ => CheckSite::Current,
         }
@@ -358,7 +350,6 @@ async fn prepare_post(
         WriteSchema::load(tx, &resolved).await?
     };
     let mut duplicate_terms = None;
-    let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
@@ -380,10 +371,6 @@ async fn prepare_post(
             inherited_instants = stored_instants;
             duplicate_terms = original;
             duplicate_review = Some(review);
-            table_def.parse((data, modes))?
-        }
-        IncomingRow::Restore { data, modes, terms } => {
-            restore_terms = Some(terms);
             table_def.parse((data, modes))?
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
@@ -487,7 +474,7 @@ async fn prepare_post(
     } else {
         WriteTarget::Insert
     };
-    let resolved_row = parsed.resolve(tx, target, &accepted, restore_terms, site).await?;
+    let resolved_row = parsed.resolve(tx, target, &accepted, None, site).await?;
     if let Some(idempotency) = idempotency {
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
@@ -568,14 +555,9 @@ async fn prepare_post(
         sqlx::query("SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    let (validated, owners) = evaluated.validate(
+    let (validated, _) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
     ).await?;
-    if let Some(owners) = owners {
-        super::owned_history::before_change(
-            tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-    }
 
     let bound = validated.bind(tx, user_timezone, Some(&inherited_instants)).await?;
     let phase_start = Instant::now();
@@ -585,12 +567,8 @@ async fn prepare_post(
     if stored.writes_links() {
         super::link_positions::after_write(tx, table_def.id, &table_def.source, inserted_id, None).await?;
         if let Some((original_id, _)) = &duplicate_terms {
-            super::link_positions::copy_unchanged(tx, table_def.id, *original_id, 0, inserted_id).await?;
+            super::link_positions::copy_unchanged(tx, table_def.id, *original_id, inserted_id).await?;
         }
-    }
-
-    if let Some(plan) = restore_terms {
-        plan.save(tx, table_def.id, inserted_id).await?;
     }
 
     #[cfg(feature = "custom_eshop")]
@@ -639,9 +617,6 @@ async fn prepare_post(
     )
     .await?;
 
-    if restore_terms.is_some() && !touched_ledger_targets.rows.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
-    }
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut **tx, &touched_ledger_targets.rows).await?;
@@ -764,7 +739,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        write_transaction::commit(tx, selected_by_user_id).await?;
+        write_transaction::commit_rows(tx, selected_by_user_id, &profile_name).await?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

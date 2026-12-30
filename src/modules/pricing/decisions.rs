@@ -164,7 +164,7 @@ pub(super) async fn row(
             }
             continue;
         }
-        let input = match evaluation::input(&mut **tx, &binding, &saved).await? {
+        let input = match evaluation::input(&mut **tx, &binding, &saved, &[]).await? {
             InputState::Ready(input) => input,
             InputState::Incomplete { .. } => {
                 return Err(crate::i18n::status(
@@ -344,10 +344,15 @@ async fn set_conversion_link(
         quoted_link,
         quoted_version,
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).bind(evidence_id).bind(evidence_id.map(|_| 1_i64))
+    let updated = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).bind(evidence_id).bind(evidence_id.map(|_| 1_i64))
         .execute(&mut **tx).await.map_err(|error| {
             crate::tables_data::row_locks::immutability_status(&error)
                 .unwrap_or_else(|| crate::error::internal(error))
         })?;
+    if updated.rows_affected() != 0 {
+        crate::tables_data::operations::link_positions::after_write(
+            tx, table, &source, record_id, Some(&[link.physical().to_owned()]),
+        ).await?;
+    }
     Ok(())
 }

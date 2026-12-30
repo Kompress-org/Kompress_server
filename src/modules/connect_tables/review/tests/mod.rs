@@ -471,3 +471,62 @@ async fn receive(pool: PgPool) {
             .contains(owner)
     );
 }
+
+async fn version_edges(
+    f: &Fixture,
+    profile: &str,
+    name: &str,
+    row: i64,
+    include_main: bool,
+) -> Vec<crate::modules::connect_tables::VersionLink> {
+    use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
+    let mut conn = f.api.db.acquire().await.unwrap();
+    let scope = require_data_scope(&mut *conn, profile).await.unwrap();
+    let table = resolve_visible_table(&mut *conn, profile, name).await.unwrap().table_definition_id;
+    crate::modules::connect_tables::version_links(&mut conn, scope, table, row, include_main).await.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn one_shot_versions_follow_deliveries_but_never_other_invoices_of_a_supplier(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let item = f.insert(YEAR, "review_items", &[("Label", text("Widget"))]).await;
+    let mut first = f.invoice("380", "A").await;
+    first.answers[0].rows.insert("item".into(), item);
+    first.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(10)).to_proto());
+    let shown = f.preview(&first).await.unwrap();
+    assert!(version_edges(&f, YEAR, "review_documents", first.source, true).await.is_empty());
+    let applied = f.allow(&first, &shown).await.unwrap();
+    let output = |name| {
+        let written = applied.rows.iter().find(|r| r.table.as_ref().unwrap().name == name).unwrap();
+        (written.table.as_ref().unwrap().id, written.row)
+    };
+    let firm = output("review_firms");
+    let card = output("review_cards");
+    let delivery = output("review_receipts");
+    let rows = version_edges(&f, YEAR, "review_documents", first.source, true).await;
+    assert!(rows.iter().any(|e| (e.table, e.row) == delivery && e.main && !e.incoming));
+    for reference in [firm, card] {
+        assert!(rows.iter().any(|e| (e.table, e.row) == reference && !e.main && !e.incoming));
+    }
+    assert!(version_edges(&f, OTHER, "review_documents", first.source, true).await.is_empty());
+    assert!(version_edges(&f, YEAR, "review_documents", first.source, false).await.iter().all(|e| !e.main));
+    assert!(version_edges(&f, YEAR, "review_receipts", delivery.1, false).await.is_empty());
+    let sources = version_edges(&f, YEAR, "review_receipts", delivery.1, true).await;
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|e| e.incoming && e.main && e.label == "receive"));
+
+    let second = f.invoice("380", "A").await;
+    let shown = f.preview(&second).await.unwrap();
+    assert_eq!(target(&shown, "firm").row, firm.1);
+    f.allow(&second, &shown).await.unwrap();
+    let rows = version_edges(&f, YEAR, "review_documents", second.source, true).await;
+    assert!(rows.iter().any(|e| (e.table, e.row) == firm && !e.main));
+    assert!(!rows.iter().any(|e| (e.table, e.row) == delivery));
+    for (table, id) in [("review_firms", firm.1), ("review_cards", card.1), ("review_items", item)] {
+        assert!(version_edges(&f, YEAR, table, id, true).await.is_empty());
+    }
+    outgoing::delete(&f, "review_receipts", delivery.1).await.unwrap();
+    let rows = version_edges(&f, YEAR, "review_documents", first.source, true).await;
+    assert!(!rows.iter().any(|e| (e.table, e.row) == delivery));
+}

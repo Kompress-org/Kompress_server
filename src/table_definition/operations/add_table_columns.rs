@@ -498,9 +498,10 @@ pub(crate) async fn execute_add_columns(
 
     let maxima = sqlx::query!(
         r#"SELECT COALESCE(MAX(ordinal), 0)::INTEGER AS "max_ordinal!",
-                  COALESCE(MAX(
-                    CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END
-                  ), 0)::BIGINT AS "max_physical_number!"
+                  GREATEST(
+                    MAX(CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END),
+                    (SELECT last_removed_column FROM table_definitions WHERE id = $1)
+                  )::BIGINT AS "max_physical_number!"
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND scope_schema_id IS NULL"#,
         table_def.id,

@@ -10,18 +10,6 @@ use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
 use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell};
 
-fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompress::tables_data::LedgerPositionRequest {
-    use common::proto::kompress::tables_data::{CopiedFieldOrigin, GetTableDataVersionRequest, LedgerPositionRequest};
-    LedgerPositionRequest {
-        origin: Some(GetTableDataVersionRequest {
-            profile_name: request.profile_name.clone(), table_name: request.table_name.clone(), id: request.id, version: 0,
-        }),
-        copied: Some(CopiedFieldOrigin { column: column.into(), expected_revision: request.expected_revision }),
-        path: vec![],
-        source_path_ids: vec![],
-    }
-}
-
 fn choose(column: &str, action: CopiedFieldAction) -> CopiedFieldSelection {
     CopiedFieldSelection { column: column.into(), action: action as i32 }
 }
@@ -217,14 +205,48 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
     assert_eq!(f.read("Tovar", line, "Tovar").await, "Steel bolt");
     assert_eq!(f.read("Tovar", line, "Sarza").await, "B1");
     assert_eq!(f.read("Tovar", line, "Ks v Kart").await, "12");
+    use super::super::lifecycle_policy_test::{field as captured, linked, save_named};
+    let revision = f.revision("Tovar", line).await;
+    let version = save_named(&f.pool, &f.profile, "Tovar", line, revision).await.unwrap();
+    let snapshot = f.graph("Tovar", line, version).await;
+    let root = &snapshot.members[0];
+    assert_eq!(captured(root, "JPC"), money_cell("9.00", "EUR"));
+    assert_eq!(captured(root, "Sarza"), text("B1"));
+    assert_eq!(captured(linked(&snapshot, root, "C.Karty", true), "PC"), money_cell("11.00", "EUR"));
+    assert_eq!(captured(linked(&snapshot, root, "JPC", true), "PC"), money_cell("10.00", "EUR"));
+    assert_eq!(f.revision("Tovar", line).await, revision);
+    assert_eq!(f.read("Tovar", line, "Sarza").await, "B1");
+    assert_eq!(f.read("Tovar", line, "Ks v Kart").await, "12");
     let price = refresh_copy(&f, "Tovar", line, "JPC").await;
+    assert_eq!(price.copied, Some(money_cell("10.00", "EUR")));
+    assert_eq!(price.latest, Some(money_cell("11.00", "EUR")));
     assert_eq!(price.after, Some(money_cell("9.00", "EUR")));
+    // Refreshing one copied field points to the exact state that supplied
+    // the snapshot's live card. The manual price hides that new copy.
+    let live_card = root.relations.iter().find(|r| {
+        !r.incoming && !r.baseline && r.column == "C.Karty"
+    }).unwrap().member_index;
+    let (reviewed, accepted): (i64, i64) = sqlx::query_as(
+        "SELECT member.state_id, (COALESCE(
+                    p.positions -> ('$field:' || link.version_column_name || ':' || output.physical_name),
+                    p.positions -> link.version_column_name) ->> 'state')::bigint
+         FROM record_versions v JOIN record_version_members member ON member.snapshot_id = v.id
+         JOIN table_row_link_positions p ON p.table_definition_id = v.table_id AND p.row_id = v.row_id
+         JOIN table_definition_columns output ON output.table_definition_id = v.table_id AND output.display_name = 'JPC'
+         JOIN table_definition_link_projections term ON term.output_column_id = output.id
+         JOIN table_definition_links link ON link.column_id = term.link_column_id
+         WHERE v.table_id = $1 AND v.row_id = $2 AND v.number = $3 AND member.ordinal = $4",
+    ).bind(root.table_id).bind(line).bind(version).bind(live_card as i32)
+        .fetch_one(&*f.pool).await.unwrap();
+    assert_eq!(accepted, reviewed);
+    assert_eq!(f.read("Tovar", line, "JPC").await, "9.00");
     let tax = refresh_copy(&f, "Tovar", line, "DPH %").await;
     assert_eq!(tax.copied, Some(decimal_cell("20")));
     assert_eq!(tax.after, Some(decimal_cell("15")));
     refresh_copy(&f, "Tovar", line, "Sarza").await;
     assert_eq!(f.read("Tovar", line, "Sarza").await, "B2");
     assert_eq!(f.read("Tovar", line, "Ks v Kart").await, "12");
+    assert_eq!(f.graph("Tovar", line, version).await, snapshot);
 }
 
 #[tokio::test]
@@ -387,10 +409,8 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn cleared_copy_survives_refresh_and_restore_even_when_the_original_was_null() {
-    use common::proto::kompress::tables_data::{
-        GetTableDataRequest, GetTableDataVersionRequest, PutTableDataRequest, RowRestoreRequest,
-    };
+async fn cleared_copy_survives_refresh_even_when_the_original_was_null() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     let f = Fixture::new().await;
     f.define("products", vec![column("name", "text"), column("batch", "text")]).await;
     let mut batch = projected("batch", "product", "batch", LinkMode::Copied);
@@ -399,7 +419,6 @@ async fn cleared_copy_survives_refresh_and_restore_even_when_the_original_was_nu
     let product = f.post("products", vec![("name", text("Lamp"))]).await.unwrap();
     let id = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
-    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let revision = f.revision("lines", id).await;
     let empty = server::catalog::shared::cell::Cell::Empty.to_proto();
     let cleared = server::tables_data::put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
@@ -428,30 +447,6 @@ async fn cleared_copy_survives_refresh_and_restore_even_when_the_original_was_nu
     assert_eq!(retained.overridden_by, entry.overridden_by);
     assert_eq!(retained.expected_value, "B2");
 
-    f.snapshot("lines", id).await.unwrap();
-    f.put("lines", id, vec![("batch", automatic_cell())]).await.unwrap();
-    assert_eq!(f.read("lines", id, "batch").await, "B2");
-    let version = GetTableDataVersionRequest {
-        profile_name: f.profile.clone(), table_name: "lines".into(), id, version: 1,
-    };
-    let history = server::tables_data::get_table_data_version_for_timezone(
-        &f.pool, version.clone(), "UTC",
-    ).await.unwrap();
-    assert_eq!(history.data["batch"], "");
-    assert_eq!(history.value_overrides, current.value_overrides);
-    let restricted = server::tables_data::get_table_data_version_for_timezone_with_link_access(
-        &f.pool, version, "UTC", Some(&std::collections::HashSet::new()),
-    ).await.unwrap();
-    let mut redacted = retained.clone();
-    redacted.expected_value.clear();
-    assert_eq!(restricted.value_overrides, [redacted]);
-    let restore = |preview_token| authenticated(writer, RowRestoreRequest {
-        profile_name: f.profile.clone(), table_name: "lines".into(), id, version: 1,
-        preview_token, ..Default::default()
-    });
-    let changes = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
-    service.restore_row_version(restore(changes.preview_token)).await.unwrap();
-    assert_eq!(f.read("lines", id, "batch").await, "");
     f.put("lines", id, vec![("batch", automatic_cell())]).await.unwrap();
     assert_eq!(f.read("lines", id, "batch").await, "B2");
 }
@@ -548,7 +543,7 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
+async fn refresh_one_copy_keeps_its_source_revision_and_manual_price() {
     let f = Fixture::new().await;
     f.define("products", vec![column("buy", "int"), column("sell", "int")]).await;
     let mut buy = projected("purchase", "product", "buy", LinkMode::Copied);
@@ -586,20 +581,14 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     assert_eq!(f.read("lines", line, "sale").await, "300");
     // Saving ordinary inputs with the original product leaves field pins alone.
     f.put("lines", line, vec![("product", link_cell(product)), ("note", text("retained"))]).await.unwrap();
-    // Root still names v1. The refreshed purchase price must pin v2 itself.
+    // A refreshed field has its own acceptance revision. Ordinary saves
+    // of the line leave that revision and the other fields alone.
+    let accepted = f.revision("products", product).await;
     f.put("products", product, prices(260, 460)).await.unwrap();
     let mut reset = review(&f, line, "purchase", CopiedFieldAction::ResetOverride).await;
     let result = service.preview_copied_fields(authenticated(writer, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
-    assert_eq!((term.source_version, term.latest_version), (2, 3));
-    for (column, version) in [("PURCHASE", 2), ("sale", 1)] {
-        let selection = source(&reset, column);
-        let point = service.get_ledger_position(authenticated(writer, selection)).await.unwrap().into_inner();
-        assert_eq!((point.row_id, point.row_version), (product, version));
-        assert!(point.movements.is_empty());
-    }
-    assert!(service.get_ledger_position(authenticated(writer, source(&reset, "unknown"))).await.is_err());
-    assert!(service.get_ledger_position(authenticated(writer, source(&reset, "note"))).await.is_err());
+    assert_eq!((term.source_version, term.latest_version), (accepted, f.revision("products", product).await));
     assert_eq!(term.after, Some(integer(250)));
     assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_version, 1);
     reset.preview_token = result.preview_token;
@@ -623,7 +612,54 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation() {
+async fn accepting_one_reference_at_the_same_revision_keeps_other_baselines() {
+    use common::proto::kompress::tables_data::GetTableDataRequest;
+
+    let f = Fixture::new().await;
+    f.define("rates", vec![column("price", "int")]).await;
+    f.define("products", vec![
+        column("rate", "link(rates)"),
+        projected("amount", "rate", "price", LinkMode::Lookup),
+    ]).await;
+    f.define("lines", vec![
+        column("live", "link(products)"), copied("frozen", "products"), copied("sibling", "products"),
+    ]).await;
+    let rate = f.post("rates", vec![("price", integer(10))]).await.unwrap();
+    let product = f.post("products", vec![("rate", link_cell(rate))]).await.unwrap();
+    let line = f.post("lines", vec![
+        ("live", link_cell(product)), ("frozen", link_cell(product)), ("sibling", link_cell(product)),
+    ]).await.unwrap();
+    let read = || server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+    });
+    let original = read().await.unwrap();
+    let version = original.resolved_links["live"].baseline.as_ref().unwrap().revision;
+    assert!(original.resolved_links["live"].saved.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["live"].baseline.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["frozen"].saved.as_ref().unwrap().links["rate"].live);
+    // Only the rate changes. The product's amount is a virtual LOOKUP.
+    f.put("rates", rate, vec![("price", integer(15))]).await.unwrap();
+    let offered = read().await.unwrap();
+    for name in ["live", "frozen", "sibling"] {
+        let proposal = offered.resolved_links[name].newer.as_ref().unwrap();
+        assert_eq!(proposal.revision, version);
+        assert_eq!(proposal.data["amount"], "15");
+    }
+    f.refresh_link("lines", line, "live", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["live"].baseline.as_ref().unwrap().data["amount"], "15");
+    for name in ["frozen", "sibling"] {
+        assert_eq!(accepted.resolved_links[name].baseline, original.resolved_links[name].baseline);
+    }
+    f.refresh_link("lines", line, "frozen", product, version).await;
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.resolved_links["frozen"].saved.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(accepted.resolved_links["sibling"].baseline, original.resolved_links["sibling"].baseline);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn refreshed_stock_keeps_the_selected_movement_after_later_postings() {
     let f = Fixture::new().await;
     let (goods, moves, product) = ledger_goods(&f).await;
     let post = |n| vec![("goods", link_cell(product)), ("count", integer(n))];
@@ -640,12 +676,11 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     let mut request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
     let result = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let stock = result.fields.iter().find(|field| field.column == "quantity").unwrap();
-    assert_eq!(stock.source_version, stock.latest_version);
+    assert_eq!(stock.latest_version, f.revision(&goods.table_name, product).await);
     assert_ne!(stock.source_entry_id, stock.latest_entry_id);
     assert_eq!(stock.copied, Some(integer(100)));
     assert_eq!(stock.after, Some(integer(90)));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
-    let previous = source(&request, "quantity");
     request.preview_token = result.preview_token;
     service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
     f.post(&moves, post(-5)).await.unwrap();
@@ -656,18 +691,25 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     assert_eq!(new.source_entry_id, stock.latest_entry_id);
     assert_ne!(new.latest_entry_id, new.source_entry_id);
     assert_eq!(new.after, Some(integer(85)));
-    assert_code(service.get_ledger_position(authenticated(writer, previous)).await, Code::FailedPrecondition);
-    let request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
-    let position = service.get_ledger_position(authenticated(writer, source(&request, "quantity"))).await.unwrap().into_inner();
-    assert_eq!((position.row_id, position.row_version), (product, new.source_version));
-    assert_eq!(position.movements.len(), 1);
-    assert_eq!(position.movements[0].entry_id, new.source_entry_id);
-    assert_eq!(position.movements[0].balance, Some(crate::common::decimal_cell(90)));
-    let name = service.get_ledger_position(authenticated(writer, source(&request, "name"))).await.unwrap().into_inner();
-    assert!(name.movements.is_empty());
-    let mut ambiguous = source(&request, "quantity");
-    ambiguous.path.push("product".into());
-    assert_code(service.get_ledger_position(authenticated(writer, ambiguous)).await, Code::InvalidArgument);
+    assert_eq!(new.source_version, stock.latest_version);
+    assert_eq!(new.copied, Some(integer(90)));
+
+    use super::super::lifecycle_policy_test::{field, linked};
+    f.define("document", vec![copied("line", "lines")]).await;
+    let document = f.post("document", vec![("line", link_cell(line))]).await.unwrap();
+    for (table, old, new) in [("lines", "quantity", "reserved"), (goods.table_name.as_str(), "stock", "balance")] {
+        crate::common::set_single_column_alias(&f.pool, crate::common::SingleColumnAliasChange {
+            profile_name: f.profile.clone(), table_name: table.into(),
+            old_column_name: old.into(), new_column_name: new.into(),
+        }).await.unwrap();
+    }
+    f.snapshot("document", document).await.unwrap();
+    let graph = f.graph("document", document, 1).await;
+    let saved = linked(&graph, &graph.members[0], "line", false);
+    let refreshed = linked(&graph, saved, "quantity", true);
+    assert_eq!(field(refreshed, "stock"), integer(90));
+    let movement = refreshed.movements.iter().find(|pos| pos.column == "stock").unwrap();
+    assert_eq!(movement.entry_id, stock.latest_entry_id);
 }
 
 #[tokio::test]
@@ -696,8 +738,7 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
     assert!(view.preview_token.is_empty());
     assert_eq!(view.fields[0].copied, Some(integer(100)));
     assert_eq!(view.fields[0].latest, Some(integer(150)));
-    let pin = service.get_ledger_position(authenticated(reader, source(&inspect, "amount"))).await.unwrap().into_inner();
-    assert_eq!((pin.row_id, pin.row_version), (product, view.fields[0].source_version));
+    assert_eq!(view.fields[0].source_id, product);
     assert_code(service.preview_copied_fields(authenticated(reader, refresh.clone())).await, Code::PermissionDenied);
     assert_code(service.preview_copied_fields(authenticated(writer, refresh)).await, Code::FailedPrecondition);
     let illegal = CopiedFieldsRequest { preview_token: "unused".into(), ..inspect.clone() };
@@ -729,9 +770,9 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     let revision = f.revision("lines", line).await;
     let original = service.preview_copied_fields(authenticated(writer, inspect(revision))).await.unwrap().into_inner();
     let stock = &original.fields[0];
-    let version = stock.source_version;
-    let selected = CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(version) })) };
     f.post(&moves, post(-10)).await.unwrap();
+    let select = |revision| CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(revision) })) };
+    let selected = select(f.revision(&goods.table_name, product).await);
     assert_code(f.put("lines", line, vec![("product", selected.clone())]).await, Code::FailedPrecondition);
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
@@ -744,12 +785,14 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     assert!(first.changes.iter().any(|change| change.column == "quantity" && change.after == Some(integer(90))));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     f.post(&moves, post(10)).await.unwrap();
+    let revision = f.revision(&goods.table_name, product).await;
+    request.update.as_mut().unwrap().data = common::cell_input::value_writes([("product".into(), select(revision))]);
     request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
     assert_code(service.put_table_data_confirmed(authenticated(writer, request.clone())).await, Code::Aborted);
     request.owner_move.as_mut().unwrap().preview_token.clear();
     let fresh = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
-    assert_eq!((source.before_version, source.after_version), (version, version));
+    assert_eq!((source.before_version, source.after_version), (stock.source_version, revision));
     assert_eq!(source.before_entry_id, stock.source_entry_id);
     assert_ne!(source.before_entry_id, source.after_entry_id);
     request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;
@@ -758,4 +801,87 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
         .await.unwrap().into_inner();
     assert_eq!(saved.fields[0].source_entry_id, source.after_entry_id);
     assert_eq!(saved.fields[0].copied, Some(integer(100)));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn lookup_and_copied_share_acceptance_timing_without_automatic_history() {
+    use common::proto::kompress::tables_data::GetTableDataRequest;
+    let f = Fixture::new().await;
+    f.define("products", vec![column("price", "int")]).await;
+    f.define("lines", vec![
+        column("live", "link(products)"), copied("frozen", "products"), column("note", "text"),
+    ]).await;
+    let product = f.post("products", vec![("price", integer(10))]).await.unwrap();
+    let line = f.post("lines", vec![("live", link_cell(product)), ("frozen", link_cell(product))]).await.unwrap();
+    let request = GetTableDataRequest { profile_name: f.profile.clone(), table_name: "lines".into(), id: line };
+    let expect = async |copied: &str, lookup: &str, accepted: &str| {
+        let row = server::tables_data::get_table_data(&f.pool, request.clone()).await.unwrap();
+        for (name, value) in [("live", lookup), ("frozen", copied)] {
+            let link = &row.resolved_links[name];
+            assert_eq!(link.saved.as_ref().unwrap().data["price"], value);
+            let pin = link.baseline.as_ref().unwrap();
+            assert_eq!(pin.data["price"], accepted);
+            assert!(!pin.live);
+        }
+    };
+    expect("10", "10", "10").await;
+    f.put("products", product, vec![("price", integer(15))]).await.unwrap();
+    expect("10", "15", "10").await;
+    f.put("lines", line, vec![("note", text("Ordinary save"))]).await.unwrap();
+    expect("10", "15", "10").await;
+    let revision = f.revision("products", product).await;
+    for name in ["live", "frozen"] {
+        f.refresh_link("lines", line, name, product, revision).await;
+    }
+    expect("15", "15", "15").await;
+    f.put("products", product, vec![("price", integer(20))]).await.unwrap();
+    expect("15", "20", "15").await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let history = service.list_record_versions(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert!(history.versions.is_empty());
+    assert!(f.delete("products", product).await.is_err());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn owned_lookup_shares_its_initial_header_and_keeps_copied_terms() {
+    use super::super::lifecycle_policy_test::owned_by;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("name", "text"), column("price", "int")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"),
+        projected("buyer", "order", "name", LinkMode::Lookup),
+        projected("price", "order", "price", LinkMode::Copied),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("name", text("Original buyer")), ("price", integer(10))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
+    let sibling = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
+    let positions: serde_json::Value = sqlx::query_scalar(
+        "SELECT p.positions FROM table_row_link_positions p
+         JOIN table_definitions t ON t.id = p.table_definition_id JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'lines' AND p.row_id = $2",
+    ).bind(&f.profile).bind(line).fetch_one(&*f.pool).await.unwrap();
+    let pin = positions.as_object().unwrap().values().next().unwrap();
+    let sibling_state: i64 = sqlx::query_scalar(
+        "SELECT (pin.value ->> 'state')::bigint FROM table_row_link_positions p
+         JOIN table_definitions t ON t.id = p.table_definition_id JOIN schemas s ON s.id = t.schema_id
+         CROSS JOIN LATERAL jsonb_each(p.positions) pin
+         WHERE s.name = $1 AND t.table_name = 'lines' AND p.row_id = $2",
+    ).bind(&f.profile).bind(sibling).fetch_one(&*f.pool).await.unwrap();
+    assert_eq!(pin["state"].as_i64(), Some(sibling_state));
+    assert!(pin.get("cells").is_none());
+    assert!(pin.get("links").is_none());
+    let saved: serde_json::Value = sqlx::query_scalar(
+        "SELECT content FROM record_states WHERE id = $1",
+    ).bind(pin["state"].as_i64().unwrap()).fetch_one(&*f.pool).await.unwrap();
+    assert!(saved["cells"].as_object().unwrap().values().any(|cell| cell["value"]["kind"]["Text"] == "Original buyer"));
+    f.put("orders", order, vec![("name", text("New buyer")), ("price", integer(20))]).await.unwrap();
+    assert_eq!(f.read("lines", line, "buyer").await, "New buyer");
+    assert_eq!(f.read("lines", line, "price").await, "10");
+    let change = refresh_copy(&f, "lines", line, "price").await;
+    assert_eq!(change.after, Some(integer(20)));
+    assert_eq!(f.read("lines", line, "price").await, "20");
 }

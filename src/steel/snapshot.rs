@@ -368,7 +368,6 @@ pub(crate) struct LinkedInputs {
     values: HashMap<(i64, Option<i64>, i64, String), Cell>,
     pub(crate) refreshed: HashSet<String>,
     pub(crate) original: Option<i64>,
-    pub(crate) restored: std::collections::BTreeMap<String, Option<crate::tables_data::operations::link_positions::LinkPosition>>,
     /// A preview runs in a read only transaction, which cannot lock rows.
     preview: bool,
 }
@@ -445,22 +444,20 @@ impl LinkedInputs {
         } else {
             None
         };
-        let position = if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
-            restored.clone()
-        } else if inherited.is_some() {
+        let position = if inherited.is_some() {
             inherited
         } else if copied && self.refreshed.contains(&link.link_name) {
             // Explicit acceptance also refreshes a copy within the same version.
             None
         } else if let Some(id) = current_row_id.or(self.original.filter(|_| copied)) {
             crate::tables_data::operations::link_positions::referenced_position(
-                tx, link.source_table_id, id, 0, &link.version_column_name,
+                tx, link.source_table_id, id, &link.version_column_name,
             ).await?
         } else {
             None
         };
         if let Some(pin) = position.filter(|pin| pin.table == table_id && pin.id == row_id
-            && (!copied || version.is_none_or(|v| v == pin.version)))
+            && (!copied || version.is_none_or(|v| v == pin.revision)))
         {
             if let Some(captured) = pin.cells.get(column) {
                 let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
@@ -470,15 +467,27 @@ impl LinkedInputs {
                     .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
                 return captured.read(mapping);
             }
-            if pin.versioned.as_ref().is_some_and(|names| !names.contains(column)) {
-                return Ok(Cell::Empty);
+            // The column did not exist when the link was accepted.
+            return Ok(Cell::Empty);
+        }
+        if copied && !self.refreshed.contains(&link.link_name)
+            && let Some(id) = current_row_id.or(self.original)
+        {
+            // A new selection can legitimately have no saved position. If
+            // this is still the persisted target, never evaluate a formula
+            // using a live replacement for a missing or mismatched copy.
+            let source = crate::catalog::shared::table_source::load(&mut **tx, link.source_table_id).await?;
+            let unchanged = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM {} src WHERE src.id = $1 AND src.{} = $2)",
+                source.read_sql(), crate::catalog::shared::table_source::quote(&link.link_name),
+            ))).bind(id).bind(row_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if unchanged {
+                return Err(crate::error::data_loss("Missing accepted COPIED script input"));
             }
-            return load_linked_input_at(tx, table_id, column, row_id, pin.version, !self.preview).await;
         }
-        if copied && let Some(version) = version {
-            return load_linked_input_at(tx, table_id, column, row_id, version, !self.preview).await;
-        }
-        load_linked_input(tx, table_id, column, row_id, !self.preview).await
+        // New selections and explicit acceptance read the locked source.
+        let selected = if copied { version } else { None };
+        load_linked_input(tx, table_id, column, row_id, selected, !self.preview).await
     }
 }
 
@@ -487,6 +496,7 @@ async fn load_linked_input(
     table_id: i64,
     column: &str,
     row_id: i64,
+    selected: Option<i64>,
     lock: bool,
 ) -> Result<Cell, Status> {
     let metadata = sqlx::query!(
@@ -519,79 +529,10 @@ async fn load_linked_input(
     } else {
         String::new()
     };
-    let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type), &extra)?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
+    let mut sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type), &extra)?;
+    sql.push_str(" AND ($2::bigint IS NULL OR dependency.row_revision = $2)");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(selected).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
-    let row = row.ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-8222f13d0e36",
-            &[("v0", metadata.table_name), ("v1", row_id.to_string())],
-        )
-    })?;
-    let currency = if extra.is_empty() { metadata.currency } else {
-        row.try_get("currency").map_err(crate::error::internal)?
-    };
-    Cell::read(&row, "value", &field_type, currency.as_deref())
-}
-
-/// Reads `column` of the target row at `version`: the live row while it is
-/// that version and not deleted, else its saved version, like a COPIED
-/// projection reads it.
-async fn load_linked_input_at(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    column: &str,
-    row_id: i64,
-    version: i64,
-    lock: bool,
-) -> Result<Cell, Status> {
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        && version == 1
-    {
-        // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id, lock).await;
-    }
-    let metadata = sqlx::query!(
-        r#"SELECT c.field_type, c.currency, t.table_name
-           FROM table_definition_columns c
-           JOIN table_definitions t ON t.id = c.table_definition_id AND t.deleted = FALSE
-           WHERE c.table_definition_id = $1 AND c.physical_name = $2"#,
-        table_id,
-        column,
-    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
-    ensure_identifier(column, "physical column")?;
-    let extra = if field_type.is_money() && metadata.currency.is_none() {
-        let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "frozen_row.").await?;
-        format!(", {sql} AS currency")
-    } else {
-        String::new()
-    };
-    let row = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-        let at_version = crate::catalog::shared::link_paths::join_at_version(
-            &source, table_id, "current_row", "$2::BIGINT", "frozen_row",
-        );
-        // Lock the row like a live read: the result rests on this version.
-        let sql = format!(
-            "SELECT frozen_row.\"{column}\"{cast} AS value{extra} FROM {physical} current_row {at_version} \
-             WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
-               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL){lock}",
-            lock = if lock { " FOR SHARE OF current_row" } else { "" },
-            cast = read_cast(&field_type),
-            physical = source.physical_relation(),
-            scope = source.owner_column().map(|owner| format!(
-                " AND current_row.{} = {}",
-                crate::catalog::shared::schema_qualifier::quote_identifier(owner),
-                source.schema_id,
-            )).unwrap_or_default(),
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(version).fetch_optional(&mut **tx)
-            .await.map_err(crate::error::internal)?
-    } else {
-        None
-    };
     let row = row.ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -883,7 +824,7 @@ fn money_zero(currency_code: &str) -> Result<ScriptValue, Status> {
         .map_err(Status::failed_precondition)
 }
 
-fn reachable_rows_sql(
+pub(crate) fn reachable_rows_sql(
     schema_name: &str,
     start_table: &str,
     target_table: &str,

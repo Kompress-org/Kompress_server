@@ -308,6 +308,11 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;
+        if matches!(&projection.column.field_type, FieldType::Link(_)) {
+            crate::tables_data::operations::link_positions::backfill_projected_link(
+                tx, source.table_definition_id, &projection.definition.name,
+            ).await?;
+        }
     }
     crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;

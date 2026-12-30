@@ -340,6 +340,32 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(output))
     }
 
+    async fn get_document_sources(
+        &self,
+        request: Request<DocumentRevisionRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RecordVersionGraph>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        let document = self.require_document(
+            &role, &request.profile_name, request.document_id, request.expected_version_number,
+        ).await?;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
+        let data = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT issued_graph FROM doc_draft_cycles
+             WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
+               AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+        )
+        .bind(document.schema_id)
+        .bind(document.document_run_id)
+        .bind(document.version_number)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"))?;
+        let graph = crate::tables_data::operations::record_versions::capture::open(&mut tx, &role, &data).await?;
+        Ok(Response::new(graph))
+    }
+
     async fn finalize_document(
         &self,
         request: Request<FinalizeDocumentRequest>,

@@ -5,7 +5,7 @@ use common::proto::kompress::table_definition::{
     ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::{
-    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
+    DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
     PutTableDataRequest,
 };
 use server::db::DatabaseContext;
@@ -14,7 +14,7 @@ use server::tables_data::row_locks::{
     RowLockLevel, RowLockRecord, RowLockSpec, acquire_row_lock, list_row_locks, release_row_lock,
 };
 use server::tables_data::{
-    delete_table_data, get_table_data, post_table_data, put_table_data, save_row_version,
+    delete_table_data, get_table_data, post_table_data, put_table_data,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -131,22 +131,6 @@ impl Fixture {
             },
             &self.indexer,
             None,
-        )
-        .await
-        .map(|_| ())
-    }
-
-    async fn snapshot(&self, table: &str, id: i64) -> Result<(), Status> {
-        let expected_revision = self.revision(table, id).await;
-        save_row_version(
-            &self.pool,
-            SaveRowVersionRequest {
-                profile_name: self.profile.clone(),
-                table_name: table.to_string(),
-                id,
-                expected_revision,
-            },
-            Uuid::nil(),
         )
         .await
         .map(|_| ())
@@ -349,7 +333,6 @@ async fn frozen_lock_blocks_api_writes() {
             .await,
     );
     assert_refused(fixture.delete(&notes, id).await);
-    assert_refused(fixture.snapshot(&notes, id).await);
     assert_eq!(fixture.read(&notes, id, "memo").await, "first");
 }
 
@@ -595,7 +578,6 @@ async fn a_sealed_row_and_its_lock_are_permanent() {
             .await,
     );
     assert_refused(fixture.delete(&goods, id).await);
-    assert_refused(fixture.snapshot(&goods, id).await);
     assert_refused(
         fixture
             .post(

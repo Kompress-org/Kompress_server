@@ -810,7 +810,7 @@ async fn update(
     .await
     .unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
-    crate::tables_data::operations::put_table_data::put_table_data_confirmed_for_actor_timezone(
+    crate::tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         pool,
         data::PutTableDataRequest {
             profile_name: "inventory_first".into(),
@@ -823,7 +823,6 @@ async fn update(
         &sender,
         "UTC",
         None,
-        vec!["inventory_first".into()],
     )
     .await
 }
@@ -1287,7 +1286,7 @@ async fn rename_binding(
             .await
             .unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
-    crate::tables_data::operations::put_table_data::put_table_data_confirmed_for_actor_timezone(
+    crate::tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         pool,
         data::PutTableDataRequest {
             profile_name: "inventory_first".into(),
@@ -1300,7 +1299,6 @@ async fn rename_binding(
         &sender,
         "UTC",
         None,
-        vec!["inventory_first".into()],
     )
     .await
 }

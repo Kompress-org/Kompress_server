@@ -464,11 +464,11 @@ async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_v
 }
 
 #[tokio::test]
-#[parallel(db)]
+#[serial_test::serial(db)]
 async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     use common::proto::kompress::tables_data::{
         GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
-        GetTableDataCountRequest, GetTableDataVersionRequest, RowIdDirection, RowNavigationMode,
+        GetTableDataCountRequest, GetRecordVersionRequest, RowIdDirection, RowNavigationMode,
     };
 
     let context = tables_displayed_by_name().await;
@@ -502,9 +502,14 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         table_name: CHILD_TABLE.to_uppercase(),
         id: inserted.inserted_id,
     };
+    crate::tables_data::lifecycle_policy_test::save_named(
+        &context.pool, &context.profile_name, CHILD_TABLE, read.id, inserted.row_revision,
+    ).await.unwrap();
+
     let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
     assert_eq!(expected.resolved_links[LINK_ALIAS].id, parent_id);
-
+    let snapshot_id = service.list_record_versions(import_request(actor_id, read.clone()))
+        .await.unwrap().into_inner().versions[0].snapshot_id;
     for allowed in [true, false] {
         macro_rules! request {
             ($message:expr) => {{
@@ -544,14 +549,17 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         );
         check!(
             service
-                .get_table_data_version(request!(GetTableDataVersionRequest {
+                .get_record_version(request!(GetRecordVersionRequest {
                     profile_name: read.profile_name.clone(),
                     table_name: read.table_name.clone(),
                     id: read.id,
-                    version: expected.row_version,
+                    snapshot_id,
                 }))
                 .await,
-            check_row
+            |graph: common::proto::kompress::tables_data::RecordVersionGraph| {
+                assert_eq!(graph.members[0].row_id, read.id);
+                assert_eq!(crate::tables_data::lifecycle_policy_test::field(&graph.members[0], "label"), text("product name"));
+            }
         );
         check!(
             service
@@ -605,18 +613,6 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         );
     }
 
-    let archived = server::tables_data::save_row_version(
-        &context.pool,
-        common::proto::kompress::tables_data::SaveRowVersionRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            id: read.id,
-            expected_revision: inserted.row_revision,
-        },
-        actor_id,
-    )
-    .await
-    .unwrap();
     server::tables_data::put_table_data(
         &context.pool,
         common::proto::kompress::tables_data::PutTableDataRequest {
@@ -624,33 +620,37 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             table_name: read.table_name.clone(),
             id: read.id,
             data: value_writes([("label".to_string(), text("updated product"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: inserted.row_revision,
         },
         &service.indexer_tx,
     )
     .await
     .unwrap();
     let old = service
-        .get_table_data_version(import_request(
+        .get_record_version(import_request(
             actor_id,
-            GetTableDataVersionRequest {
+            GetRecordVersionRequest {
                 profile_name: read.profile_name.clone(),
                 table_name: read.table_name.clone(),
                 id: read.id,
-                version: expected.row_version,
+                snapshot_id,
             },
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(old, expected);
+    let saved = &old.members[0];
+    assert_eq!(crate::tables_data::lifecycle_policy_test::field(saved, "label"), text("product name"));
+    let target = crate::tables_data::lifecycle_policy_test::linked(&old, saved, LINK_ALIAS, false);
+    assert_eq!(target.row_id, parent_id);
+    assert_eq!(crate::tables_data::lifecycle_policy_test::field(target, "name"), text("category name"));
     let current = service
         .get_table_data(import_request(actor_id, read))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(current.data["label"], "updated product");
-    assert!(current.row_version > old.row_version);
+    assert!(current.data["row_revision"].parse::<i64>().unwrap() > saved.row_revision);
 }
 
 #[tokio::test]
@@ -1410,7 +1410,9 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
 #[parallel(db)]
 async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching() {
     use common::proto::kompress::table_definition::LinkMode;
-    use common::proto::kompress::tables_data::{SaveRowVersionRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
+    use common::proto::kompress::tables_data::{
+        GetTableDataByPositionRequest, PutTableDataConfirmedRequest, PutTableDataRequest, RowNavigationMode,
+    };
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name();
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1445,33 +1447,48 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
             ("saved".into(), crate::common::link_cell(middle.inserted_id)),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: leaf.row_revision,
-    }, actor).await.unwrap();
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: archived.row_revision, data: value_writes([("name".into(), text("New"))]),
+        expected_revision: leaf.row_revision, data: value_writes([("name".into(), text("New"))]),
     }, &indexer_tx).await.unwrap();
     let current_middle = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
     }).await.unwrap();
     assert_eq!(current_middle.row_display_values, ["New", "Old"]);
-    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-        expected_revision: middle.row_revision,
-    }, actor).await.unwrap();
+    let saved = &current_middle.resolved_links["saved"];
+    let live = &current_middle.resolved_links["live"];
+    assert_eq!(saved.saved.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    assert_eq!(live.saved.as_ref().unwrap().links["leaf"].data["name"], "New");
+    assert_eq!(live.baseline.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    let middle_table: i64 = sqlx::query_scalar(
+        "SELECT t.id FROM table_definitions t JOIN schemas s ON t.schema_id = s.id
+         WHERE s.name = $1 AND t.table_name = 'middle'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    let restricted = server::tables_data::get_table_data_for_timezone_with_link_access(
+        &pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
+        }, "UTC", Some(&std::collections::HashSet::from([middle_table])),
+    ).await.unwrap();
+    for link in restricted.resolved_links.values() {
+        assert!(link.saved.as_ref().unwrap().links.is_empty());
+        assert!(link.baseline.as_ref().unwrap().links.is_empty());
+    }
     let current_leaf = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
     }).await.unwrap();
-    server::tables_data::put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-        expected_revision: archived.row_revision,
-        data: value_writes([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id: leaf.inserted_id, version: Some(current_leaf.row_version),
-        })) })]),
-    }, &indexer_tx).await.unwrap();
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let mut refresh = PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
+            expected_revision: middle.row_revision, data: value_writes([(
+                "leaf".into(), common::cell_input::accepted_link_value(leaf.inserted_id, current_leaf.data["row_revision"].parse().unwrap()).unwrap(),
+            )]),
+        }),
+        owner_move: Some(Default::default()), ..Default::default()
+    };
+    let preview = service.preview_owner_move(import_request(actor, refresh.clone())).await.unwrap().into_inner();
+    refresh.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    service.put_table_data_confirmed(import_request(actor, refresh)).await.unwrap();
     let record = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
     }).await.unwrap();
@@ -1502,6 +1519,9 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     })).await.unwrap().into_inner();
     assert_eq!(imported.data["chain"], chain.inserted_id.to_string());
     assert_eq!(imported.row_display_values, [label]);
+    let accepted = imported.resolved_links["chain"].baseline.as_ref().unwrap();
+    assert_eq!(accepted.links["live"].links["leaf"].data["name"], "New");
+    assert_eq!(accepted.links["saved"].links["leaf"].data["name"], "Old");
 }
 
 #[tokio::test]

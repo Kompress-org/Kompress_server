@@ -262,6 +262,7 @@ fn differs(known: Option<&Cell>, told: Option<&Cell>) -> bool {
 /// The plan before a row, to go back to.
 struct Mark {
     edits: usize,
+    version_rows: usize,
     memories: usize,
     claimed: BTreeSet<(i64, i64)>,
     left_out: BTreeSet<(i64, i64)>,
@@ -272,6 +273,7 @@ impl Mark {
     fn of(plan: &Plan, numbers: &Numbers) -> Self {
         Self {
             edits: plan.edits.len(),
+            version_rows: plan.version_rows.len(),
             memories: plan.memories.len(),
             claimed: plan.claimed.clone(),
             left_out: plan.left_out.clone(),
@@ -281,6 +283,7 @@ impl Mark {
 
     fn undo(&self, plan: &mut Plan, numbers: &mut Numbers) {
         plan.edits.truncate(self.edits);
+        plan.version_rows.truncate(self.version_rows);
         plan.memories.truncate(self.memories);
         plan.claimed.clone_from(&self.claimed);
         plan.left_out.clone_from(&self.left_out);

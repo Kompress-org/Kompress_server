@@ -6,7 +6,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Row};
 
 use super::row_batch::TransactionScope;
 use tokio::sync::mpsc;
@@ -61,22 +61,6 @@ pub(crate) enum DeletePurpose {
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
     IfUnused,
-    Restore,
-}
-
-/// An individually approved extra item still goes through every ordinary
-/// delete guard, including the refusal to cascade to owned descendants.
-pub(super) async fn remove_extra(
-    pool: &PgPool, tx: &mut Transaction<'_, Postgres>, request: DeleteTableDataRequest,
-    indexer: &mpsc::Sender<IndexCommand>, actor: uuid::Uuid,
-) -> Result<(), Status> {
-    let result = Box::pin(delete_table_data_attempt_with_transaction(
-        pool, request, indexer, Some(actor), Some(TransactionScope::Borrowed(tx)), None, DeletePurpose::Restore,
-    )).await?;
-    if !result.success {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-stale"));
-    }
-    Ok(())
 }
 
 async fn delete_table_data_attempt_with_transaction(
@@ -127,15 +111,8 @@ async fn delete_table_data_attempt_with_transaction(
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
-    let version = if source.history()
-        == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly
-    {
-        "1::BIGINT AS version"
-    } else {
-        "version"
-    };
     let context_query = format!(
-        "SELECT id, deleted, row_revision, {version} FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
+        "SELECT id, deleted, row_revision FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
@@ -167,10 +144,6 @@ async fn delete_table_data_attempt_with_transaction(
     let deleted: bool = previous_row.try_get("deleted").map_err(|error| {
         crate::error::internal(format!("Failed to decode deletion state: {}", error))
     })?;
-    let current_version: i64 = previous_row.try_get("version").map_err(|error| {
-        crate::error::internal(format!("Failed to decode row version: {}", error))
-    })?;
-
     if deleted {
         return Err(row_stale_status(
             "server-detail-eebc3813efa8",
@@ -202,30 +175,14 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    // As with an edit, the owner is saved before a connection changes anything of it.
-    // That can save this row too and move it to its next version. Whether others still
-    // use the row is decided below by the version found above.
-    let mut live = (current_revision, current_version);
-    if let Some(owners) = crate::tables_data::row_locks::guard_stored_owners(
+    crate::tables_data::row_locks::guard_stored_owners(
         &mut tx,
         &source,
         resolved.table_definition_id,
         &lifecycle,
         request.record_id,
     )
-    .await?
-    {
-        super::owned_history::before_change(
-            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-        live = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT row_revision, {version} FROM {qualified_table} WHERE id = $1 AND {scope}"
-        )))
-        .bind(request.record_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    }
+    .await?;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
@@ -245,41 +202,15 @@ async fn delete_table_data_attempt_with_transaction(
         request.record_id,
     )
     .await?;
-    if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
+    if super::lookup_guard::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {
         if matches!(purpose, DeletePurpose::IfUnused) {
             return Ok(DeleteTableDataResponse { success: false });
         }
-        return Err(super::row_versioning::lookup_refusal(
+        return Err(super::lookup_guard::lookup_refusal(
             &mut tx, &resolved, request.record_id, actor_id,
         ).await?);
-    }
-    let kept = super::row_versioning::row_version_is_kept(&mut tx, &resolved, request.record_id, live.1).await?;
-    let managed = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
-    if (kept && !managed) || super::row_versioning::row_version_has_references(
-        &mut tx,
-        &resolved,
-        request.record_id,
-        current_version,
-    )
-    .await?
-    {
-        if matches!(purpose, DeletePurpose::IfUnused) {
-            return Ok(DeleteTableDataResponse { success: false });
-        }
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-4b2d8d0941a7",
-        ));
-    }
-    if kept {
-        // No record uses the row any more, only saved versions still show it.
-        // They read it as it is now, so that is saved before the row goes.
-        let saved = Box::pin(super::row_versioning::save_row_version_in_tx(
-            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        )).await?;
-        live = (saved.row_revision, saved.current_version);
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
@@ -292,7 +223,7 @@ async fn delete_table_data_attempt_with_transaction(
         mutation: crate::capabilities::RowMutation::Delete,
         result_refresh: false,
         record_id: Some(request.record_id),
-        revision: live.0,
+        revision: current_revision,
         actor_id,
         previous: None,
         changes: None,
@@ -305,17 +236,6 @@ async fn delete_table_data_attempt_with_transaction(
             &capability_context,
         )
         .await?;
-
-    #[cfg(feature = "custom_eshop")]
-    if managed
-        && crate::modules::eshop::shared_revision(
-            &mut tx, resolved.table_definition_id, request.record_id, live.0, live.1,
-        ).await?
-    {
-        super::row_versioning::save_row_version_in_tx(
-            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-    }
 
     sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
         .bind(resolved.table_definition_id)
@@ -442,18 +362,14 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
         super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut follow_review).await?;
-        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.rows.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
-        }
         results.events(
             &mut transaction, touched_ledger_targets, (resolved.table_definition_id, request.record_id),
             db_pool, actor_id, indexer_tx,
         ).await?;
     }
     let mut tx = transaction.as_mut();
-    // Retain suspended values in any snapshot taken above, and until the sums
-    // that counted the row under them have dropped it. Then release this live
-    // consumer's temporary pins as part of the same transaction.
+    // Release suspended values only after the sums that counted this row
+    // have dropped it.
     sqlx::query(
         "DELETE FROM table_row_lookup_suspensions
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",

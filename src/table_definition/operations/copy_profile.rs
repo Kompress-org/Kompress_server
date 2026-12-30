@@ -427,6 +427,27 @@ async fn execute_copy_profile(
         crate::catalog::shared::link_paths::validate_definition(tx, *target_table_id).await?;
     }
 
+    // A whole profile also owns its settings for shared tables. Rebind
+    // against the destination after its module tables and aliases exist.
+    let actions = sqlx::query_as::<_, (String, bool, Vec<String>, String)>(
+        "SELECT d.table_name, h.manual, h.buttons, h.script
+         FROM record_version_hooks h JOIN active_table_definitions d ON d.id = h.table_id
+         WHERE h.schema_id = $1 AND (h.manual OR cardinality(h.buttons) > 0 OR h.script <> '')
+           AND (d.id = ANY($2) OR ($3 AND (d.is_global
+               OR EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id))))",
+    ).bind(source_schema_id).bind(&source_table_ids).bind(selected_table_names.is_empty())
+        .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    for (name, manual, buttons, script) in actions {
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, target_profile_name, &name,
+        ).await?;
+        let mut config = common::proto::kompress::tables_data::VersionHook {
+            manual, buttons, script, ..Default::default()
+        };
+        crate::tables_data::operations::record_versions::store_hook(
+            tx, target_schema_id, table.table_definition_id, &mut config,
+        ).await?;
+    }
     script_changes.follow(tx, None).await?;
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,

@@ -2,9 +2,9 @@
 //! typed, before any catalog lookup.
 
 use common::proto::kompress::search::{
-    MatchMode, SearchOrderDirection, SearchRequest, SearchVersionScope,
+    MatchMode, SearchOrderDirection, SearchRequest,
 };
-use search::{ConstraintMode, VersionScope};
+use search::ConstraintMode;
 use tonic::Status;
 
 use crate::table_definition::operations::post_table_definition::{
@@ -23,7 +23,6 @@ pub(super) struct NormalizedSearchRequest {
     pub(super) limit: Option<usize>,
     pub(super) offset: usize,
     pub(super) order: Option<NormalizedSearchOrder>,
-    pub(super) version_scope: VersionScope,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -207,25 +206,11 @@ pub(super) fn normalize_request(req: SearchRequest) -> Result<NormalizedSearchRe
         })
         .transpose()?;
 
-    let version_scope = match SearchVersionScope::try_from(req.version_scope)
-        .map_err(|_| Status::invalid_argument("version_scope is invalid"))?
-    {
-        SearchVersionScope::Current => VersionScope::Current,
-        SearchVersionScope::SavedVersions => VersionScope::SavedVersions,
-        SearchVersionScope::All => VersionScope::All,
-    };
-
     if order.is_some() && table_name.is_none() {
         return Err(Status::invalid_argument(
             "table_name is required when order is specified",
         ));
     }
-    if order.is_some() && version_scope != VersionScope::Current {
-        return Err(Status::invalid_argument(
-            "ordering saved-version search results is not supported",
-        ));
-    }
-
     Ok(NormalizedSearchRequest {
         profile_name: profile_name.to_string(),
         table_name,
@@ -235,7 +220,6 @@ pub(super) fn normalize_request(req: SearchRequest) -> Result<NormalizedSearchRe
         limit,
         offset,
         order,
-        version_scope,
     })
 }
 
@@ -363,16 +347,4 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn version_scope_is_read_from_the_request() {
-        let mut saved = request(None, Some("invoice"));
-        saved.version_scope = SearchVersionScope::SavedVersions as i32;
-        assert_eq!(
-            normalize_request(saved).unwrap().version_scope,
-            VersionScope::SavedVersions
-        );
-        let mut invalid = request(None, Some("invoice"));
-        invalid.version_scope = 99;
-        assert!(normalize_request(invalid).is_err());
-    }
 }

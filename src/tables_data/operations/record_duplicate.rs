@@ -280,6 +280,7 @@ impl GeneratedIds {
 
     fn normalize(&self, positions: &mut super::link_positions::Positions) {
         for position in positions.values_mut() {
+            position.captured_at = None;
             if let Some(local) = self.rows.get(&(position.table, position.id)) {
                 position.id = *local;
                 // Generated labels may include the newly allocated ID.

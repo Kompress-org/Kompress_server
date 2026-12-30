@@ -1,35 +1,36 @@
-//! Two copies of the same version can see different balances and script
-//! results. Keep those values on the edge that copied them. Row history embeds the
-//! edge data, including any LOOKUPs suspended when that history was captured.
+//! COPIED reads its accepted position. A live LOOKUP remembers its displayed
+//! position on selection and version creation, independently of copied terms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::table_definition::LinkMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings,
     table_source::{self, TableSource, quote},
 };
 use crate::error::internal;
-use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
 
-pub(super) type Positions = BTreeMap<String, LinkPosition>;
+pub(crate) type Positions = BTreeMap<String, LinkPosition>;
 
 // Both recursion depth and breadth matter for graphs with shared targets.
 // Refuse an oversized capture atomically instead of saving a partial result.
 struct Traversal {
     ancestors: BTreeSet<(i64, i64)>,
     remaining: usize,
+    live_lookup: bool,
+    display_only: bool,
+    frozen_outputs: Vec<String>,
 }
 
 impl Traversal {
     fn new(table: i64, row: i64) -> Self {
-        Self { ancestors: BTreeSet::from([(table, row)]), remaining: 4096 }
+        Self { ancestors: BTreeSet::from([(table, row)]), remaining: 4096, live_lookup: false, display_only: false, frozen_outputs: Vec::new() }
     }
 
     fn visit(&mut self) -> Result<(), Status> {
@@ -46,6 +47,15 @@ impl Traversal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CapturedCell {
     pub id: i64,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<common::money::MoneyRounding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<common::proto::kompress::tables_data::ValueOverride>,
     pub field_type: common::field_type::FieldType,
     pub value: common::proto::kompress::common::CellValue,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,8 +66,9 @@ impl CapturedCell {
     pub(crate) fn read(
         &self, column: &crate::catalog::shared::column_mapping::TableColumnMapping,
     ) -> Result<crate::catalog::shared::cell::Cell, Status> {
-        if column.id != self.id || super::row_history::public_type(&column.field_type)
-            != super::row_history::public_type(&self.field_type)
+        if column.id != self.id { return Ok(crate::catalog::shared::cell::Cell::Empty) }
+        if super::record_fields::public_type(&column.field_type)
+            != super::record_fields::public_type(&self.field_type)
         {
             return Err(crate::error::data_loss("Captured field identity or kind has changed"));
         }
@@ -80,14 +91,13 @@ impl CapturedCell {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LinkPosition {
     pub table: i64,
+    pub table_name: String,
     pub id: i64,
-    pub version: i64,
+    pub revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<jiff::Timestamp>,
     pub ledger_entry_ids: BTreeMap<String, Option<i64>>,
     pub cells: BTreeMap<String, CapturedCell>,
-    // Only populated facts can fall back to the version. An empty field
-    // may acquire its first formula later, and a new field had no value.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub versioned: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<Vec<String>>,
     pub links: Positions,
@@ -109,23 +119,6 @@ impl LinkPosition {
         path.ancestors.remove(&key);
         Ok(())
     }
-
-    fn pins(&self, out: &mut BTreeSet<(i64, i64, i64)>) {
-        out.insert((self.table, self.id, self.version));
-        for position in self.links.values() {
-            position.pins(out);
-        }
-    }
-}
-
-fn pins<'a>(positions: impl IntoIterator<Item = &'a LinkPosition>) -> Value {
-    let mut keys = BTreeSet::new();
-    for position in positions {
-        position.pins(&mut keys);
-    }
-    Value::Array(keys.into_iter().map(|(table, id, version)| json!({
-        "table": table, "id": id, "version": version,
-    })).collect())
 }
 
 pub(super) struct Edge {
@@ -133,19 +126,25 @@ pub(super) struct Edge {
     pub(super) key: String,
     pub(super) target: i64,
     pub(super) mode: LinkMode,
-    pub(super) copied_values: bool,
+    copied_values: bool,
     projected_from: Option<String>,
     source_key: Option<String>,
+    displayed: bool,
+    frozen_outputs: Vec<String>,
 }
 
 pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status> {
-    let rows: Vec<(String, String, i64, i16, bool, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i16, bool, Option<String>, Option<String>, bool, Vec<String>)> = sqlx::query_as(
         "SELECT col.physical_name, link.version_column_name, link.linked_table_id, link.mode,
                 EXISTS (SELECT 1 FROM table_definition_link_projections p
                         WHERE p.link_column_id = link.column_id AND p.mode = $2),
-                parent.physical_name, origin.version_column_name
+                parent.physical_name, origin.version_column_name, col.display_name = ANY(src.row_display_columns),
+                ARRAY(SELECT nested.version_column_name FROM table_definition_link_projections p
+                      JOIN table_definition_links nested ON nested.column_id = p.source_column_id
+                      WHERE p.link_column_id = link.column_id AND p.mode = $2)
          FROM table_definition_links link
          JOIN table_definition_columns col ON col.id = link.column_id
+         JOIN table_definitions src ON src.id = link.source_table_id
          LEFT JOIN table_definition_link_projections projected ON projected.output_column_id = link.column_id
          LEFT JOIN table_definition_columns parent ON parent.id = projected.link_column_id
          LEFT JOIN table_definition_links origin ON origin.column_id = projected.source_column_id
@@ -156,8 +155,8 @@ pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edg
     .fetch_all(conn)
     .await
     .map_err(internal)?;
-    rows.into_iter().map(|(column, key, target, mode, copied_values, projected_from, source_key)| Ok(Edge {
-        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values, projected_from, source_key,
+    rows.into_iter().map(|(column, key, target, mode, copied_values, projected_from, source_key, displayed, frozen_outputs)| Ok(Edge {
+        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values, projected_from, source_key, displayed, frozen_outputs,
     })).collect()
 }
 
@@ -194,10 +193,90 @@ pub(crate) async fn projected_position(
             {
                 return Ok(None);
             }
-            position = referenced_position(conn, parent.target, id, 0, key).await?;
+            position = referenced_position(conn, parent.target, id, key).await?;
         }
     }
     Ok(position)
+}
+
+/// The same record state backs ordinary references, holds and named versions.
+/// Only typed content determines equality. Revisions and navigation may differ.
+pub(crate) async fn intern(conn: &mut PgConnection, pin: &LinkPosition) -> Result<i64, Status> {
+    let mut content = json!({ "cells": pin.cells, "ledger_entry_ids": pin.ledger_entry_ids });
+    if let Some(label) = &pin.label {
+        content["label"] = json!(label);
+    }
+    let digest = Sha256::digest(serde_json::to_vec(&content).map_err(internal)?);
+    let read = "SELECT id, content = $4 AS same FROM record_states
+                WHERE table_definition_id = $1 AND row_id = $2 AND fingerprint = $3";
+    let existing = || sqlx::query_as::<_, (i64, bool)>(read)
+        .bind(pin.table).bind(pin.id).bind(&digest[..]).bind(&content);
+    let found = existing().fetch_optional(&mut *conn).await.map_err(internal)?;
+    let (id, same) = if let Some(found) = found {
+        found
+    } else {
+        if let Some(id) = sqlx::query_scalar(
+            "INSERT INTO record_states (table_definition_id, row_id, fingerprint, content)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
+        ).bind(pin.table).bind(pin.id).bind(&digest[..]).bind(&content)
+            .fetch_optional(&mut *conn).await.map_err(internal)?
+        {
+            return Ok(id);
+        }
+        existing().fetch_optional(conn).await.map_err(internal)?
+            .ok_or_else(|| Status::aborted("Concurrent record capture"))?
+    };
+    if !same { return Err(crate::error::data_loss("Record state fingerprint collision")) }
+    Ok(id)
+}
+
+pub(crate) fn decode_state(table: i64, row: i64, mut content: Value) -> Result<LinkPosition, Status> {
+    content["table"] = json!(table);
+    content["id"] = json!(row);
+    content["table_name"] = json!("");
+    content["revision"] = json!(0);
+    content["links"] = json!({});
+    serde_json::from_value(content).map_err(crate::error::data_loss)
+}
+
+async fn intern_path(conn: &mut PgConnection, links: &Value) -> Result<i64, Status> {
+    let digest = Sha256::digest(serde_json::to_vec(links).map_err(internal)?);
+    let existing = || sqlx::query_as::<_, (i64, bool)>(
+        "SELECT id, links = $2 FROM record_paths WHERE fingerprint = $1",
+    ).bind(&digest[..]).bind(links);
+    let found = existing().fetch_optional(&mut *conn).await.map_err(internal)?;
+    let (id, same) = if let Some(found) = found {
+        found
+    } else {
+        if let Some(id) = sqlx::query_scalar(
+            "INSERT INTO record_paths (fingerprint, links) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING RETURNING id",
+        ).bind(&digest[..]).bind(links).fetch_optional(&mut *conn).await.map_err(internal)? {
+            return Ok(id);
+        }
+        existing().fetch_optional(conn).await.map_err(internal)?
+            .ok_or_else(|| Status::aborted("Concurrent reference capture"))?
+    };
+    if !same { return Err(crate::error::data_loss("Record path fingerprint collision")) }
+    Ok(id)
+}
+
+/// Only a direct edge is written into the working row. Nested maps are
+/// immutable and shared, including when a later acceptance reuses a path.
+pub(crate) async fn anchor(conn: &mut PgConnection, pin: &LinkPosition) -> Result<Value, Status> {
+    let mut value = json!({
+        "state": intern(conn, pin).await?,
+        "id": pin.id, "table_name": pin.table_name, "revision": pin.revision,
+        "captured_at": pin.captured_at,
+    });
+    if !pin.links.is_empty() {
+        let mut children = json!({});
+        for (key, child) in &pin.links {
+            children[key] = Box::pin(anchor(conn, child)).await?;
+        }
+        value["path"] = json!(intern_path(conn, &children).await?);
+    }
+    Ok(value)
 }
 
 /// Only actual COPIED links participate in frozen row navigation. A live
@@ -206,54 +285,104 @@ pub(crate) async fn referenced_position(
     conn: &mut PgConnection,
     source_table: i64,
     source_row: i64,
-    source_version: i64,
     version_column: &str,
 ) -> Result<Option<LinkPosition>, Status> {
     let position: Option<Value> = sqlx::query_scalar(
-        "SELECT CASE WHEN $3::bigint > 0 THEN (
-             SELECT snapshot -> '$link_positions' -> $4::text FROM table_row_versions
-             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3
-         ) ELSE COALESCE((
-             SELECT lookup_values -> '$link_positions' -> $4::text FROM table_row_lookup_suspensions
+        "SELECT public.read_link_positions(jsonb_build_object($3::text, COALESCE((
+             SELECT lookup_values -> '$link_positions' -> $3::text FROM table_row_lookup_suspensions
              WHERE table_definition_id = $1 AND row_id = $2
          ), (
-             SELECT positions -> $4::text FROM table_row_link_positions p
+             SELECT positions -> $3::text FROM table_row_link_positions p
              JOIN table_definition_links l ON l.source_table_id = p.table_definition_id
              WHERE p.table_definition_id = $1 AND p.row_id = $2
-               AND l.version_column_name = $4 AND l.mode = $5
-         )) END",
+               AND l.version_column_name = $3 AND l.mode = $4
+         )))) -> $3::text",
     )
-    .bind(source_table).bind(source_row).bind(source_version).bind(version_column)
+    .bind(source_table).bind(source_row).bind(version_column)
     .bind(LinkMode::Copied as i16)
     .fetch_one(conn).await.map_err(internal)?;
     position.map(serde_json::from_value).transpose().map_err(internal)
 }
 
-pub(super) async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
+pub(crate) async fn held(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
+    let positions = sqlx::query_scalar::<_, Option<sqlx::types::Json<Positions>>>(
+        "SELECT public.read_link_positions(lookup_values -> '$link_positions') FROM table_row_lookup_suspensions
+         WHERE table_definition_id = $1 AND row_id = $2",
+    )
+    .bind(table).bind(row).fetch_optional(conn).await.map_err(internal)?;
+    Ok(positions.flatten().map(|v| v.0).unwrap_or_default())
+}
+
+pub(crate) async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
     let positions = sqlx::query_scalar::<_, sqlx::types::Json<Positions>>(
-        "SELECT positions FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2",
+        "SELECT public.read_link_positions(positions) FROM table_row_link_positions
+         WHERE table_definition_id = $1 AND row_id = $2",
     )
     .bind(table).bind(row).fetch_optional(conn).await.map_err(internal)?;
     Ok(positions.map(|v| v.0).unwrap_or_default())
 }
 
-pub(super) async fn store(conn: &mut PgConnection, table: i64, row: i64, positions: Positions) -> Result<(), Status> {
-    if positions.is_empty() {
+/// Live LOOKUPs will be traversed from their actual targets. Avoid
+/// materializing their previous frozen paths just to discard them.
+pub(super) async fn frozen(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
+    let pins = sqlx::query_scalar::<_, Option<sqlx::types::Json<Positions>>>(
+        "SELECT public.read_link_positions(jsonb_object_agg(pin.key,
+                 CASE WHEN link.mode = $3 THEN pin.value - 'path' ELSE pin.value END))
+         FROM table_row_link_positions p
+         CROSS JOIN LATERAL jsonb_each(p.positions) pin
+         LEFT JOIN table_definition_links link
+           ON link.source_table_id = p.table_definition_id AND link.version_column_name = pin.key
+         WHERE p.table_definition_id = $1 AND p.row_id = $2",
+    ).bind(table).bind(row).bind(LinkMode::Lookup as i16)
+        .fetch_one(conn).await.map_err(internal)?;
+    Ok(pins.map(|v| v.0).unwrap_or_default())
+}
+
+async fn save_anchors(conn: &mut PgConnection, table: i64, row: i64, pins: Value) -> Result<(), Status> {
+    if pins.as_object().is_some_and(|map| map.is_empty()) {
         sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
             .bind(table).bind(row).execute(conn).await.map_err(internal)?;
         return Ok(());
     }
-    // Ordinary direct references are already indexed by their link column.
-    let nested = pins(positions.values().flat_map(|p| p.links.values()));
     sqlx::query(
-        "INSERT INTO table_row_link_positions (table_definition_id, row_id, positions, nested_pins)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (table_definition_id, row_id) DO UPDATE
-         SET positions = EXCLUDED.positions, nested_pins = EXCLUDED.nested_pins",
+        "INSERT INTO table_row_link_positions (table_definition_id, row_id, positions)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (table_definition_id, row_id) DO UPDATE SET positions = EXCLUDED.positions
+         WHERE table_row_link_positions.positions IS DISTINCT FROM EXCLUDED.positions",
     )
-    .bind(table).bind(row).bind(sqlx::types::Json(positions)).bind(nested)
+    .bind(table).bind(row).bind(pins)
     .execute(conn).await.map_err(internal)?;
     Ok(())
+}
+
+pub(super) async fn set_fields(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    changes: &BTreeMap<String, Option<LinkPosition>>,
+) -> Result<(), Status> {
+    let mut pins = anchors(conn, table, row).await?;
+    let now = jiff::Timestamp::now();
+    for (key, selected) in changes {
+        if let Some(position) = selected {
+            let mut value = anchor(conn, position).await?;
+            value["captured_at"] = json!(now);
+            pins.insert(key.clone(), value);
+        } else {
+            pins.remove(key);
+        }
+    }
+    save_anchors(conn, table, row, Value::Object(pins)).await
+}
+
+pub(super) async fn store(conn: &mut PgConnection, table: i64, row: i64, positions: Positions) -> Result<(), Status> {
+    let now = jiff::Timestamp::now();
+    let mut pins = json!({});
+    for (key, mut pin) in positions {
+        pin.captured_at.get_or_insert(now);
+        pins[&key] = anchor(conn, &pin).await?;
+    }
+    save_anchors(conn, table, row, pins).await
 }
 
 async fn targets(
@@ -288,28 +417,47 @@ pub(super) async fn include_refreshed_links(
     accepted_link_ids: &std::collections::HashMap<&str, i64>,
     changed: &mut Vec<String>,
 ) -> Result<(), Status> {
+    if accepted_link_ids.is_empty() { return Ok(()) }
     let positions = stored(conn, table, row).await?;
     for edge in edges(conn, table).await? {
         let Some(&id) = accepted_link_ids.get(edge.column.as_str()) else { continue };
-        if changed.contains(&edge.column) || changed.contains(&edge.key)
-            || !(edge.mode == LinkMode::Copied || edge.copied_values)
-        {
+        if changed.contains(&edge.column) || changed.contains(&edge.key) {
             continue;
         }
         if before.get(&edge.column).and_then(|cell| cell.link_id()) != Some(id) { continue }
         let prefix = crate::catalog::shared::link_paths::field_position_key(&edge.key, "");
-        if positions.keys().any(|key| key.starts_with(&prefix))
-            || positions.get(&edge.key) != latest(conn, table, row, edge.target, id).await?.as_ref()
-        {
+        let previous = positions.get(&edge.key);
+        let mut path = Traversal::new(table, row);
+        path.display_only = edge.mode == LinkMode::Lookup;
+        path.frozen_outputs = edge.frozen_outputs;
+        let mut current = capture(conn, edge.target, id, None, &mut path).await?;
+        if let Some(position) = &mut current {
+            position.captured_at = previous.and_then(|old| old.captured_at);
+        }
+        if positions.keys().any(|key| key.starts_with(&prefix)) || previous != current.as_ref() {
             changed.push(edge.column);
         }
     }
     Ok(())
 }
 
+/// Module setup and blueprint imports can write the physical row directly.
+/// Give these rows the same accepted links as ordinary inserts.
+pub(crate) async fn after_module_insert(
+    conn: &mut PgConnection,
+    schema: i64,
+    name: &str,
+    row: i64,
+) -> Result<(), Status> {
+    let table = crate::catalog::repo::tables::id_in_schema(&mut *conn, schema, name)
+        .await.and_then(crate::catalog::repo::required).map_err(internal)?;
+    let source = table_source::load(&mut *conn, table).await?;
+    after_write(conn, table, &source, row, None).await
+}
+
 /// Run while the new/edited row is locked, before its ledger effects are
 /// posted. A full save of the same link must not silently refresh its price.
-pub(super) async fn after_write(
+pub(crate) async fn after_write(
     conn: &mut PgConnection,
     table: i64,
     source: &TableSource,
@@ -336,17 +484,16 @@ pub(super) async fn after_write(
     }
     let parent_keys = edges.iter().map(|edge| (edge.column.clone(), edge.key.clone()))
         .collect::<BTreeMap<_, _>>();
-    edges.retain(|edge| edge.mode == LinkMode::Copied || edge.copied_values);
     if edges.is_empty() { return Ok(()) }
-    let mut positions = stored(conn, table, row).await?;
+    let mut saved = anchors(conn, table, row).await?;
+    let mut positions = Positions::new();
     for edge in &edges {
         let prefix = crate::catalog::shared::link_paths::field_position_key(&edge.key, "");
-        positions.retain(|name, _| !name.starts_with(&prefix));
-        positions.remove(&edge.key);
+        saved.retain(|name, _| !name.starts_with(&prefix) && *name != edge.key);
     }
     if changed.is_some() && edges.iter().any(|edge| edge.projected_from.is_some()) {
         // Re-evaluate virtual target ids without the old source's pins.
-        store(conn, table, row, positions.clone()).await?;
+        save_anchors(conn, table, row, Value::Object(saved.clone())).await?;
     }
     let mut ids = targets(conn, source, row, &edges).await?;
     let mut path = Traversal::new(table, row);
@@ -361,14 +508,127 @@ pub(super) async fn after_write(
             .and_then(|parent| parent.links.get(edge.source_key.as_ref()?));
         if let Some(mut pin) = inherited.cloned() {
             pin.trim_cycles(&mut path)?;
+            pin.captured_at = None;
             positions.insert(edge.key, pin);
-        } else if let Some(id) = id
-            && let Some(position) = capture(conn, edge.target, id, version, &mut path).await?
-        {
-            positions.insert(edge.key, position);
+        } else if let Some(id) = id {
+            path.live_lookup = edge.mode == LinkMode::Lookup && !edge.copied_values;
+            path.display_only = edge.mode == LinkMode::Lookup;
+            path.frozen_outputs = edge.frozen_outputs;
+            let requested = (edge.mode == LinkMode::Copied).then_some(version).flatten();
+            if let Some(position) = capture(conn, edge.target, id, requested, &mut path).await? {
+                positions.insert(edge.key, position);
+            }
         }
     }
-    store(conn, table, row, positions).await
+    let now = jiff::Timestamp::now();
+    for (key, mut pin) in positions {
+        pin.captured_at = Some(now);
+        saved.insert(key, anchor(conn, &pin).await?);
+    }
+    save_anchors(conn, table, row, Value::Object(saved)).await
+}
+
+async fn anchors(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+) -> Result<serde_json::Map<String, Value>, Status> {
+    let saved = sqlx::query_scalar::<_, sqlx::types::Json<serde_json::Map<String, Value>>>(
+        "SELECT positions FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2 FOR UPDATE",
+    ).bind(table).bind(row).fetch_optional(conn).await.map_err(internal)?;
+    Ok(saved.map(|v| v.0).unwrap_or_default())
+}
+
+/// Scoped to a single settled capture. The path starts at the displayed
+/// target itself, so all rows pointing to it can reuse the same result.
+#[derive(Default)]
+pub(super) struct LookupCache(BTreeMap<(i64, i64), Value>);
+
+/// Called only in the transaction creating a named version, after a retry
+/// has been ruled out. A live link can have COPIED terms. Preserve their
+/// exact old pointers before replacing the default, even under an override.
+pub(super) async fn remember_lookup(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    edge: &Edge,
+    target: &LinkPosition,
+    now: jiff::Timestamp,
+    cache: &mut LookupCache,
+) -> Result<(), Status> {
+    if edge.mode != LinkMode::Lookup || target.table != edge.target {
+        return Err(crate::error::data_loss("Invalid live reference"));
+    }
+    let mut pins = anchors(conn, table, row).await?;
+    let key = (target.table, target.id);
+    let next = if let Some(value) = cache.0.get(&key) {
+        value.clone()
+    } else {
+        let mut live = target.clone();
+        live.captured_at = Some(now);
+        let mut path = Traversal::new(live.table, live.id);
+        path.live_lookup = true;
+        let outgoing = edges(conn, live.table).await?;
+        if !outgoing.is_empty() {
+            let source = table_source::load(&mut *conn, live.table).await?;
+            live.links = capture_links(conn, live.table, &source, live.id, &mut path, outgoing, &live.cells).await?;
+        }
+        let value = anchor(conn, &live).await?;
+        cache.0.insert(key, value.clone());
+        value
+    };
+    if let Some(old) = pins.get(&edge.key)
+        && old["state"] == next["state"] && old["path"] == next["path"] && old["revision"] == next["revision"]
+    {
+        return Ok(());
+    }
+    if edge.copied_values {
+        let outputs = sqlx::query_scalar::<_, String>(
+            "SELECT output.physical_name FROM table_definition_links link
+             JOIN table_definition_link_projections p ON p.link_column_id = link.column_id
+             JOIN table_definition_columns output ON output.id = p.output_column_id
+             WHERE link.source_table_id = $1 AND link.version_column_name = $2 AND p.mode = $3",
+        ).bind(table).bind(&edge.key).bind(LinkMode::Copied as i16)
+            .fetch_all(&mut *conn).await.map_err(internal)?;
+        for output in outputs {
+            let key = crate::catalog::shared::link_paths::field_position_key(&edge.key, &output);
+            if !pins.contains_key(&key) {
+                let old = pins.get(&edge.key)
+                    .ok_or_else(|| crate::error::data_loss("Missing accepted COPIED term"))?;
+                pins.insert(key, old.clone());
+            }
+        }
+    }
+    pins.insert(edge.key.clone(), next);
+    save_anchors(conn, table, row, Value::Object(pins)).await
+}
+
+/// A newly exposed link through an existing copy inherits the nested
+/// acceptance, even when the target has since changed or disappeared.
+/// Projections are registered in dependency order, so this also handles
+/// a chain of links added in one definition change.
+pub(crate) async fn backfill_projected_link(
+    conn: &mut PgConnection,
+    table: i64,
+    output: &str,
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE table_row_link_positions AS saved
+         SET positions = jsonb_set(saved.positions, ARRAY[child.version_column_name],
+             path.links -> origin.version_column_name)
+         FROM table_definition_columns col
+         JOIN table_definition_link_projections p ON p.output_column_id = col.id
+         JOIN table_definition_links child ON child.column_id = col.id
+         JOIN table_definition_links parent ON parent.column_id = p.link_column_id
+         JOIN table_definition_links origin ON origin.column_id = p.source_column_id
+         CROSS JOIN record_paths path
+         WHERE saved.table_definition_id = $1 AND col.table_definition_id = $1 AND col.display_name = $2
+           AND NOT (saved.positions ? child.version_column_name)
+           AND path.id = (saved.positions -> parent.version_column_name ->> 'path')::bigint
+           AND path.links ? origin.version_column_name",
+    )
+    .bind(table).bind(output).execute(conn).await.map_err(internal)?;
+    Ok(())
 }
 
 /// A duplicate may retain a previous price and position. Never attach a
@@ -377,38 +637,53 @@ pub(crate) async fn copy_unchanged(
     tx: &mut Transaction<'_, Postgres>,
     source_table: i64,
     old_id: i64,
-    old_version: i64,
     new_id: i64,
 ) -> Result<(), Status> {
-    let old = if old_version == 0 {
-        stored(tx, source_table, old_id).await?
-    } else {
-        sqlx::query_scalar::<_, Option<sqlx::types::Json<Positions>>>(
-            "SELECT COALESCE(snapshot -> '$link_positions', '{}'::jsonb)
-                 || COALESCE(snapshot -> '$copied_positions', '{}'::jsonb) FROM table_row_versions
-             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
-        )
-        .bind(source_table).bind(old_id).bind(old_version)
-        .fetch_one(&mut **tx).await.map_err(internal)?.map(|v| v.0).unwrap_or_default()
-    };
+    let old = stored(tx, source_table, old_id).await?;
     if old.is_empty() {
         return Ok(());
     }
     let mut new = stored(tx, source_table, new_id).await?;
-    for (key, previous) in &old {
-        if let Some(current) = new.get_mut(key)
-            && (previous.table, previous.id, previous.version) == (current.table, current.id, current.version)
-        {
-            *current = previous.clone();
-            let prefix = crate::catalog::shared::link_paths::field_position_key(key, "");
-            new.extend(old.iter().filter(|(k, _)| k.starts_with(&prefix))
-                .map(|(k, p)| (k.clone(), p.clone())));
+    let source = table_source::load(&mut **tx, source_table).await?;
+    let edges = edges(tx, source_table).await?;
+    // The duplicate keeps the original saved positions for unchanged links.
+    // Re-evaluate projected ids only after their parent has been restored.
+    for projected in [false, true] {
+        if !edges.iter().any(|edge| edge.projected_from.is_some() == projected) { continue }
+        if projected {
+            store(tx, source_table, new_id, new.clone()).await?;
+        }
+        let selected = targets(tx, &source, new_id, &edges).await?;
+        for (edge, (id, version)) in edges.iter().zip(selected) {
+            if edge.projected_from.is_some() != projected { continue }
+            let key = &edge.key;
+            let Some(previous) = old.get(key) else { continue };
+            if (previous.table, Some(previous.id), Some(previous.revision)) == (edge.target, id, version) {
+                new.insert(key.clone(), previous.clone());
+                let prefix = crate::catalog::shared::link_paths::field_position_key(key, "");
+                new.extend(old.iter().filter(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, p)| (k.clone(), p.clone())));
+            }
         }
     }
     store(tx, source_table, new_id, new).await
 }
 
-pub(super) async fn latest(
+pub(super) async fn latest_terms(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    target: i64,
+    id: i64,
+    frozen_outputs: Vec<String>,
+) -> Result<Option<LinkPosition>, Status> {
+    let mut path = Traversal::new(table, row);
+    path.display_only = true;
+    path.frozen_outputs = frozen_outputs;
+    capture(conn, target, id, None, &mut path).await
+}
+
+pub(crate) async fn latest(
     conn: &mut PgConnection,
     table: i64,
     row: i64,
@@ -429,90 +704,91 @@ async fn capture(
 ) -> Result<Option<LinkPosition>, Status> {
     path.visit()?;
     let source = table_source::load(&mut *conn, table).await?;
-    let managed = source.history() == HistoryPolicy::ManagedVersions;
-    // Current-only module tables expose a synthetic version and deletion
-    // flag through their scoped read source.
-    let version_sql = if managed {
-        format!("SELECT version FROM {} WHERE id = $1 AND NOT deleted AND {} FOR SHARE",
-            source.physical_relation(), source.scope_predicate())
-    } else {
-        format!("SELECT version FROM {} src WHERE id = $1 AND NOT deleted FOR SHARE OF src",
-            source.read_sql())
-    };
-    let version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(version_sql))
-    .bind(id).fetch_optional(&mut *conn).await.map_err(internal)?;
-    if let Some(requested) = requested.filter(|v| Some(*v) != version) {
-        if !managed { return Ok(None) }
-        // A duplicate or an inherited projection can name a saved version.
-        // Never capture the live balance of a different generation.
-        let saved = sqlx::query_scalar::<_, Value>(
-            "SELECT snapshot FROM table_row_versions
-             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
-        )
-        .bind(table).bind(id).bind(requested).fetch_optional(conn).await.map_err(internal)?;
-        let Some(saved) = saved else { return Ok(None) };
-        let ledger_entry_ids = saved.get("$ledger_entry_ids").cloned()
-            .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
-        let links = saved.get("$link_positions").cloned()
-            .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
-        return Ok(Some(LinkPosition {
-            table, id, version: requested, ledger_entry_ids, links, label: None,
-            cells: BTreeMap::new(), versioned: None,
-        }));
+    // Lock the physical record independently of its public read view. A
+    // module can expose a synthetic revision or combine multiple relations.
+    // A live LOOKUP reads the transaction snapshot without blocking postings.
+    let lock = if path.live_lookup { "FOR KEY SHARE" } else { "FOR SHARE" };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {} WHERE id = $1 AND {} {lock}",
+        source.physical_relation(), source.scope_predicate(),
+    )))
+    .bind(id).execute(&mut *conn).await.map_err(internal)?;
+    let edges = edges(conn, table).await?;
+    let Some(mut position) = read_record(conn, table, id, &source, &edges).await? else { return Ok(None) };
+    // Duplication restores the original accepted position in copy_unchanged.
+    if requested.is_some_and(|expected| expected != position.revision) { return Ok(None) }
+    if path.ancestors.insert((table, id)) {
+        position.links = Box::pin(capture_links(conn, table, &source, id, path, edges, &position.cells)).await?;
+        path.ancestors.remove(&(table, id));
     }
-    let Some(version) = version else { return Ok(None) };
+    Ok(Some(position))
+}
+
+pub(crate) async fn record(conn: &mut PgConnection, table: i64, row: i64) -> Result<LinkPosition, Status> {
+    let source = table_source::load(&mut *conn, table).await?;
+    let edges = edges(conn, table).await?;
+    read_record(conn, table, row, &source, &edges).await?.ok_or_else(super::record_fields::missing)
+}
+
+async fn read_record(
+    conn: &mut PgConnection,
+    table: i64,
+    id: i64,
+    source: &TableSource,
+    edges: &[Edge],
+) -> Result<Option<LinkPosition>, Status> {
     let mut position = LinkPosition {
-        table, id, version, ledger_entry_ids: BTreeMap::new(), label: None,
-        cells: BTreeMap::new(), versioned: None, links: BTreeMap::new(),
+        table, table_name: source.relation.clone(), id, revision: 0, captured_at: None, ledger_entry_ids: BTreeMap::new(), label: None,
+        cells: BTreeMap::new(), links: BTreeMap::new(),
     };
-    let recurse = path.ancestors.insert((table, id));
+    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *conn, table).await?;
+    let mut overrides = super::value_overrides::records(conn, table, &[id]).await?
+        .remove(&id).unwrap_or_default().into_iter()
+        .map(|entry| (entry.column_id, entry.warning)).collect::<BTreeMap<_, _>>();
     let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
-    let fields = if managed {
-        captured_fields(conn, table, &mappings).await?
-    } else {
-        mappings.iter().map(|column| column.physical_name.clone()).collect()
-    };
     {
         use crate::catalog::shared::{
             cell::Cell, row_data::{read_stored_row, stored_row_select},
         };
-        let types = mappings.iter().filter(|column| fields.contains(&column.physical_name))
+        let types = mappings.iter()
+            .filter(|column| !common::system_column::is_internal_column(&column.physical_name))
             .map(|column| (column.physical_name.clone(), column.field_type.clone()))
             .collect::<std::collections::HashMap<_, _>>();
         let required = types.keys().cloned().collect();
-        let facts = mappings.iter().filter(|column| !fields.contains(&column.physical_name))
-            .map(|column| &column.physical_name).collect::<Vec<_>>();
-        let present = facts.iter().map(|name| format!("src.{} IS NOT NULL", quote(name)))
-            .collect::<Vec<_>>().join(", ");
         let selection = if types.is_empty() {
-            String::new()
+            "src.id".to_owned()
         } else {
-            let columns = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
-            format!(", {columns}")
+            stored_row_select(conn, table, &required, &types, &mappings, "src.").await?
         };
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT ARRAY[{present}]::boolean[]{selection} FROM {} src WHERE src.id = $1", source.read_sql(),
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT src.row_revision, {selection} FROM {} src WHERE src.id = $1 AND NOT src.deleted", source.read_sql(),
         )))
-        .bind(id).fetch_one(&mut *conn).await.map_err(internal)?;
-        let present: Vec<bool> = row.try_get(0).map_err(internal)?;
-        position.versioned = Some(facts.into_iter().zip(present)
-            .filter_map(|(name, present)| present.then(|| name.clone())).collect());
+        .bind(id).fetch_optional(&mut *conn).await.map_err(internal)? else { return Ok(None) };
+        position.revision = row.try_get("row_revision").map_err(internal)?;
         let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
         for column in &mappings {
             let name = &column.physical_name;
             let Some(cell) = balances.get(name) else { continue };
-            let empty_currency = if matches!(cell, Cell::Empty) && column.row_currency.is_row_money() {
+            let empty_currency = if matches!(cell, Cell::Empty) && column.field_type.is_money() {
                 crate::column_types::row_currency::currency_on_row(
                     &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
                 )?
             } else {
                 None
             };
+            let label = match cell {
+                Cell::Text(text) => aliases.get(&column.display_name).and_then(|options| options.get(text)).cloned(),
+                _ => None,
+            };
             position.cells.insert(name.clone(), CapturedCell {
-                id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
+                id: column.id, name: column.display_name.clone(), label,
+                rounding: column.field_type.is_money().then_some(column.rounding),
+                link_key: edges.iter().find(|edge| &edge.column == name).map(|edge| edge.key.clone()),
+                manual: overrides.remove(&column.id),
+                field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
             });
         }
-        let ledger_columns = super::row_versioning::ledger_column_names(conn, table, &mappings).await?;
+        let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
         balances.retain(|name, _| ledger_columns.contains(name));
         if !balances.is_empty() {
             position.ledger_entry_ids = crate::ledgers::numeric::ledger::column_entry_ids(
@@ -520,47 +796,12 @@ async fn capture(
             ).await?;
         }
     }
-    if !recurse {
-        return Ok(Some(position));
-    }
-    position.links = Box::pin(capture_links(conn, table, &source, id, path)).await?;
-    if !position.links.is_empty() || !position.cells.is_empty() {
-        use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
-        position.label = label_rows(
-            conn, table, &[(id, 0)], None, MAX_DEPTH - 1, crate::column_types::temporal::InstantText::Canonical,
-        ).await?.remove(&(id, 0));
-    }
-    path.ancestors.remove(&(table, id));
+    use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
+    let label_key = (id, 0);
+    position.label = label_rows(
+        conn, table, &[label_key], None, MAX_DEPTH - 1, crate::column_types::temporal::InstantText::Canonical,
+    ).await?.remove(&label_key);
     Ok(Some(position))
-}
-
-async fn captured_fields(
-    conn: &mut PgConnection,
-    table: i64,
-    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
-) -> Result<BTreeSet<String>, Status> {
-    let ledger = declared_ledger_projection_columns_in_tx(conn, table).await?;
-    let mut fields = crate::table_script::derived::followed_script_outputs(conn, table, &ledger).await?;
-    fields.extend(ledger);
-    // A formula can become live after a change to its inputs or link mode.
-    // Keep its original result even when it only reads facts today.
-    let derived: Vec<String> = sqlx::query_scalar(
-        "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1
-         UNION ALL
-         SELECT col.physical_name FROM table_definition_link_projections p
-         JOIN table_definition_columns col ON col.id = p.output_column_id
-         WHERE col.table_definition_id = $1",
-    )
-    .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
-    fields.extend(derived);
-    fields.extend(mappings.iter().filter(|c| crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
-        .map(|c| c.physical_name.clone()));
-    // Even an empty amount carries a currency. A missing fact would suppress
-    // both the amount and its currency when a copied value is read.
-    fields.extend(mappings.iter().filter(|c| c.row_currency.is_row_money())
-        .map(|c| c.physical_name.clone()));
-    crate::catalog::shared::link_reads::with_generated(conn, table, fields)
-        .await.map_err(internal)
 }
 
 async fn capture_links(
@@ -569,226 +810,58 @@ async fn capture_links(
     source: &TableSource,
     row: i64,
     path: &mut Traversal,
+    edges: Vec<Edge>,
+    cells: &BTreeMap<String, CapturedCell>,
 ) -> Result<Positions, Status> {
-    let edges = edges(conn, table).await?;
-    if edges.is_empty() {
-        return Ok(Positions::new());
+    // A live selection remembers the displayed source, without walking
+    // through every order, customer and product reachable by its links.
+    // Only its displayed labels and any copied link-valued terms need
+    // frozen paths. A COPIED selection and holds retain complete paths.
+    let mut edges = edges;
+    let frozen_outputs = std::mem::take(&mut path.frozen_outputs);
+    if path.display_only {
+        edges.retain(|edge| edge.displayed || frozen_outputs.contains(&edge.key));
     }
-    let mut copied = stored(conn, table, row).await?;
-    let mut suspended = sqlx::query_scalar::<_, Option<sqlx::types::Json<Positions>>>(
-        "SELECT lookup_values -> '$link_positions' FROM table_row_lookup_suspensions
-         WHERE table_definition_id = $1 AND row_id = $2",
-    )
-    .bind(table).bind(row).fetch_optional(&mut *conn).await.map_err(internal)?
-    .flatten().map(|v| v.0).unwrap_or_default();
+    if edges.is_empty() { return Ok(Positions::new()) }
+    let mut copied = frozen(conn, table, row).await?;
+    let mut suspended = held(conn, table, row).await?;
     let ids = targets(conn, source, row, &edges).await?;
     let mut result = Positions::new();
-    for (edge, (id, version)) in edges.into_iter().zip(ids) {
+    for (edge, (id, version)) in edges.iter().zip(ids) {
+        let accepted = copied.remove(&edge.key);
         let Some(id) = id else { continue };
         let held = match edge.mode {
-            LinkMode::Copied => copied.remove(&edge.key),
+            LinkMode::Copied => accepted,
             LinkMode::Lookup => suspended.remove(&edge.key),
         };
-        let position = if let Some(mut p) = held.filter(|p| p.table == edge.target && p.id == id) {
+        let position = if let Some(mut p) = held {
+            if p.table != edge.target || p.id != id || (edge.mode == LinkMode::Copied && version != Some(p.revision)) {
+                return Err(crate::error::data_loss("Mismatched frozen link"));
+            }
             p.trim_cycles(path)?;
-            Some(p)
+            p
+        } else if edge.mode == LinkMode::Copied {
+            return Err(crate::error::data_loss("Missing accepted COPIED source"));
         } else {
-            let at = if edge.mode == LinkMode::Copied { version } else { None };
-            capture(conn, edge.target, id, at, path).await?
+            let display_only = path.display_only;
+            path.display_only &= !frozen_outputs.contains(&edge.key);
+            let captured = capture(conn, edge.target, id, None, path).await?
+                .ok_or_else(|| crate::error::data_loss("Missing live LOOKUP target"))?;
+            path.display_only = display_only;
+            captured
         };
-        if let Some(position) = position {
-            result.insert(edge.key, position);
+        result.insert(edge.key.clone(), position);
+    }
+    // A refreshed output may have a different position from its parent.
+    // Carry it with the copied row, using only outputs present at acceptance.
+    for (key, mut pin) in copied {
+        if edges.iter().any(|edge| {
+            key.strip_prefix(&crate::catalog::shared::link_paths::field_position_key(&edge.key, ""))
+                .is_some_and(|output| cells.contains_key(output))
+        }) {
+            pin.trim_cycles(path)?;
+            result.insert(key, pin);
         }
     }
     Ok(result)
-}
-
-/// Resolve each LOOKUP at snapshot time. Its physical version column may
-/// still name the generation at insertion for a separate COPIED projection.
-pub(super) async fn snapshot(
-    conn: &mut PgConnection,
-    table: i64,
-    source: &TableSource,
-    row: i64,
-    snapshot: &mut Value,
-) -> Result<(), Status> {
-    let mut path = Traversal::new(table, row);
-    let links = capture_links(conn, table, source, row, &mut path).await?;
-    if !links.is_empty() {
-        for (key, position) in &links {
-            snapshot[key] = json!(position.version);
-        }
-        // Store a second coordinate only for a mixed LOOKUP with an
-        // earlier COPIED term. Ordinary COPIED links already match links.
-        let mut copied = stored(conn, table, row).await?;
-        copied.retain(|key, position| links.get(key) != Some(&*position));
-        if !copied.is_empty() {
-            snapshot["$copied_positions"] = serde_json::to_value(&copied).map_err(internal)?;
-        }
-        snapshot["$link_positions"] = serde_json::to_value(&links).map_err(internal)?;
-        snapshot["$link_pins"] = pins(links.values().chain(copied.values()));
-    }
-    Ok(())
-}
-
-pub(crate) async fn suspend(
-    conn: &mut PgConnection,
-    owner_table: i64,
-    owner_row: i64,
-    version_column: &str,
-    target: i64,
-    id: i64,
-    version: i64,
-    fields: &mut Value,
-) -> Result<(), Status> {
-    let mut path = Traversal::new(owner_table, owner_row);
-    if let Some(position) = capture(conn, target, id, Some(version), &mut path).await? {
-        fields["$link_positions"][version_column] = serde_json::to_value(&position).map_err(internal)?;
-        let nested = pins(position.links.values());
-        if let Value::Array(values) = nested {
-            fields["$pins"].as_array_mut().expect("lookup pins").extend(values);
-        }
-    }
-    Ok(())
-}
-
-/// Saving an owner advances its generation even when only a sibling was
-/// edited. In that case the same child can still be reused. Compare the
-/// whole child (including recursively captured pins), then verify the owner
-/// has exactly the same data. Never rewrite a saved edge.
-pub(super) async fn unchanged_owned_child(
-    conn: &mut PgConnection,
-    table: i64,
-    row: i64,
-    version: i64,
-    snapshot: &Value,
-) -> Result<bool, Status> {
-    if version <= 1 || snapshot.get("$link_positions").is_none() {
-        return Ok(false);
-    }
-    let previous: Option<(String, Value)> = sqlx::query_as(
-        "SELECT link.version_column_name, saved.snapshot
-         FROM table_row_versions saved
-         JOIN table_definitions child ON child.id = saved.table_definition_id
-         JOIN table_definition_columns col ON col.table_definition_id = child.id
-             AND col.physical_name = child.lifecycle_policy ->> 'owner_link_column'
-         JOIN table_definition_links link ON link.column_id = col.id
-         WHERE saved.table_definition_id = $1 AND saved.source_row_id = $2
-           AND saved.version_number = $3 AND link.mode = $4",
-    )
-    .bind(table).bind(row).bind(version - 1).bind(LinkMode::Lookup as i16)
-    .fetch_optional(&mut *conn).await.map_err(internal)?;
-    let Some((key, prior)) = previous else { return Ok(false) };
-    let mut comparable = snapshot.clone();
-    comparable["version"] = prior["version"].clone();
-    comparable["row_revision"] = prior["row_revision"].clone();
-    comparable[&key] = prior[&key].clone();
-    // Pins are an index derived from the two position maps, both of which
-    // are compared in their entirety.
-    comparable["$link_pins"] = prior["$link_pins"].clone();
-    let mut current = &mut comparable["$link_positions"][&key];
-    let mut saved = &prior["$link_positions"][&key];
-    loop {
-        let (Some(owner), Some(id), Some(previous), Some(now)) = (
-            saved["table"].as_i64(), saved["id"].as_i64(), saved["version"].as_i64(), current["version"].as_i64(),
-        ) else { return Ok(false) };
-        if previous != now {
-            let source = table_source::load(&mut *conn, owner).await?;
-            let relation = source.physical_relation();
-            // Compare actual catalog fields only. System fields, such as a
-            // row's lock state, are intentionally absent in saved records.
-            let equal: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (
-                    SELECT 1 FROM table_row_versions saved
-                    JOIN {relation} live ON live.id = saved.source_row_id
-                    WHERE saved.table_definition_id = $1 AND saved.source_row_id = $2
-                      AND saved.version_number = $3 AND live.version = $4
-                      AND NOT EXISTS (
-                          SELECT 1 FROM table_definition_columns col
-                          WHERE col.table_definition_id = $1 AND col.child_link_column_id IS NULL
-                            AND (to_jsonb(live) -> col.physical_name IS DISTINCT FROM
-                                 to_jsonb(jsonb_populate_record(NULL::{relation}, saved.snapshot)) -> col.physical_name
-                              OR COALESCE((saved.snapshot -> '$manual' ->> col.physical_name)::boolean, FALSE)
-                                 IS DISTINCT FROM EXISTS (
-                                     SELECT 1 FROM table_row_value_overrides entry
-                                     WHERE entry.table_definition_id = $1 AND entry.row_id = $2
-                                       AND entry.target_column = col.physical_name
-                                 ))
-                      )
-                 )",
-            )))
-            .bind(owner).bind(id).bind(previous).bind(now)
-            .fetch_one(&mut *conn).await.map_err(internal)?;
-            if !equal {
-                return Ok(false);
-            }
-            current["version"] = json!(previous);
-        }
-        let parent: Option<String> = sqlx::query_scalar(
-            "SELECT link.version_column_name FROM table_definitions child
-             JOIN table_definition_columns col ON col.table_definition_id = child.id
-                 AND col.physical_name = child.lifecycle_policy ->> 'owner_link_column'
-             JOIN table_definition_links link ON link.column_id = col.id
-             WHERE child.id = $1 AND link.mode = $2",
-        )
-        .bind(owner).bind(LinkMode::Lookup as i16)
-        .fetch_optional(&mut *conn).await.map_err(internal)?;
-        let Some(parent) = parent else { break };
-        let Some(next) = current["links"].get_mut(&parent) else { break };
-        current = next;
-        saved = &saved["links"][&parent];
-    }
-    Ok(comparable == prior)
-}
-
-/// Pre-change preservation may advance the destination owner after the
-/// original field values have been validated. Resolve the generation in the
-/// INSERT/UPDATE itself, using the owner already locked by guard_write_owners.
-pub(super) struct OwnerVersion {
-    key: String,
-    generation: i64,
-    current: String,
-}
-
-pub(super) async fn owner_version(
-    conn: &mut PgConnection,
-    table: i64,
-    owner: Option<&str>,
-    owners: Option<&crate::tables_data::row_locks::OwnerChain>,
-    values: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
-    previous: Option<&crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>>,
-) -> Result<Option<OwnerVersion>, Status> {
-    let (Some(column), Some(level)) = (owner, owners.and_then(|chain| chain.levels.first())) else {
-        return Ok(None);
-    };
-    let Some(id) = values.get(column).and_then(crate::tables_data::row_locks::linked_row_id) else { return Ok(None) };
-    if previous.and_then(|row| row.get(column)).and_then(crate::tables_data::row_locks::linked_row_id) == Some(id) {
-        return Ok(None);
-    }
-    let target = level.rows.iter().find(|row| row.id == id)
-        .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
-    let key: String = sqlx::query_scalar(
-        "SELECT l.version_column_name FROM table_definition_links l
-         JOIN table_definition_columns col ON col.id = l.column_id
-         WHERE l.source_table_id = $1 AND col.physical_name = $2",
-    )
-    .bind(table).bind(column).fetch_one(conn).await.map_err(internal)?;
-    Ok(Some(OwnerVersion {
-        key,
-        generation: target.version,
-        current: format!("(SELECT version FROM {} WHERE id = {id} AND {})",
-            level.source.physical_relation(), level.source.scope_predicate()),
-    }))
-}
-
-pub(super) fn version_parameter(
-    owner: Option<&OwnerVersion>,
-    key: &str,
-    version: Option<i64>,
-    parameter: usize,
-) -> String {
-    if let Some(owner) = owner.filter(|v| v.key == key && Some(v.generation) == version) {
-        return format!("COALESCE({}, ${parameter}::bigint)", owner.current);
-    }
-    format!("${parameter}")
 }

@@ -111,7 +111,10 @@ pub(super) async fn press(
     if let Some(stock) = &run.wiring.stock {
         match balance(&mut store, stock, &plan, source.id).await? {
             Balance::Covered => {}
-            Balance::Taken => plan.edits.clear(),
+            Balance::Taken => {
+                plan.edits.clear();
+                plan.version_rows.clear();
+            }
             Balance::Refused(result) => return Ok(result),
         }
     }
@@ -196,6 +199,7 @@ impl Run {
                 for target in &group.targets {
                     new_row(&mut plan, &mut eval, target).await?;
                 }
+                plan.track_versions(&eval, &self.scope, group)?;
                 if group.each.is_none() {
                     earlier = eval.rows;
                 }

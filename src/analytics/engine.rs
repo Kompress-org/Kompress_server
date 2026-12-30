@@ -967,7 +967,7 @@ mod tests {
                     links: Vec::new(),
                     projections: Vec::new(),
                     deletion: DeletionPolicy::None,
-                    history: HistoryPolicy::CurrentOnly,
+                    revision_policy: RevisionPolicy::Constant,
                     navigation: NavigationPolicy::Direct,
                     created_at: None,
                 }),

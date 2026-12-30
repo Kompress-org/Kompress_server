@@ -49,8 +49,17 @@ pub(crate) struct ReviewLink {
     linked_table_id: i64,
 }
 
-/// Plain links with no dependent values need no extra confirmation.
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
+    review_selections(conn, table, &[]).await
+}
+
+/// A plain LOOKUP needs no review on a normal edit. An explicit acceptance
+/// must bind the revision and values being made its new baseline.
+async fn review_selections(
+    conn: &mut PgConnection,
+    table: i64,
+    accepted: &[String],
+) -> Result<Vec<ReviewLink>, Status> {
     let priced = crate::modules::pricing::review_inputs(conn, table).await?;
     sqlx::query_as(
         "SELECT c.physical_name, l.linked_table_id
@@ -66,10 +75,12 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
                OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
                OR c.id = ANY($3)
+               OR (l.mode = $6 AND c.physical_name = ANY($5))
            )
          ORDER BY c.id",
     ).bind(table).bind(LinkMode::Copied as i16).bind(priced)
-        .bind(common::company_registry::DIRECTORY_TABLE).fetch_all(conn).await.map_err(internal)
+        .bind(common::company_registry::DIRECTORY_TABLE).bind(accepted).bind(LinkMode::Lookup as i16)
+        .fetch_all(conn).await.map_err(internal)
 }
 
 /// Use resolved physical input, excluding links that were only recalculated.
@@ -93,7 +104,8 @@ pub(super) async fn guard_replacements(
         }
     };
     if data.iter().any(|(name, value)| changed(name, value)) {
-        for link in review_links(conn, table).await? {
+        let selections = accepted.keys().cloned().collect::<Vec<_>>();
+        for link in review_selections(conn, table, &selections).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
             if !changed(&link.physical_name, value) { continue }
             let effects = effects.as_deref_mut().ok_or_else(required)?;
@@ -125,8 +137,6 @@ pub(crate) async fn run(
     actor: Uuid,
     timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    affected: &[String],
     options: Option<RowOptions>,
     review: OwnerMoveReview,
     apply: bool,
@@ -134,7 +144,7 @@ pub(crate) async fn run(
     write_transaction::retry(|| async {
         run_locked(
             begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
-            confirmed, affected, options.clone(), review.clone(), apply,
+            options.clone(), review.clone(), apply,
         ).await
     }).await
 }
@@ -149,8 +159,6 @@ pub(crate) async fn run_locked(
     actor: Uuid,
     timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    affected: &[String],
     options: Option<RowOptions>,
     mut review: OwnerMoveReview,
     apply: bool,
@@ -171,17 +179,17 @@ pub(crate) async fn run_locked(
         actor, &profile, table.id, table.revision, id, request.expected_revision,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
-        options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
+        options.as_ref().map(RowOptions::fingerprint),
     )).map_err(internal)?;
     let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
-        pool, request, indexer, timezone, phone_country, confirmed, affected,
+        pool, request, indexer, timezone, phone_country,
         options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
     if !effects.required { return Err(stale()) }
     let after = table.read(&mut tx, id).await?;
-    let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
+    let mut positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     proof.extend_from_slice(&effects.conversion_proof);
     let mut changes = table.changes(&mut tx, id, &before, &after, false, &mut proof).await?.changes;
     changes.extend(effects.labels.remove(&(table.id, id)).unwrap_or_default());
@@ -196,13 +204,17 @@ pub(crate) async fn run_locked(
         hidden_records: effects.hidden_records,
         preview_token: String::new(),
     };
-    // Equal balances can come from different ledger movements.
+    // The preview rolls back. Its acceptance timestamp necessarily differs
+    // from the real save, but values, revisions and ledger movements must match.
+    for position in positions.values_mut() {
+        position.captured_at = None;
+    }
     serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
     sign(&mut tx, &mut preview, proof, apply, &confirmation).await?;
     if !apply {
         tx.rollback().await.map_err(internal)?;
     } else {
-        write_transaction::commit(tx, Some(actor)).await?;
+        write_transaction::commit_rows(tx, Some(actor), &profile).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

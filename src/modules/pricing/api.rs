@@ -325,9 +325,9 @@ pub(super) async fn preview(
     for (physical, value) in data.iter() {
         row.insert(physical.clone(), value.to_string());
     }
-    for (physical, version) in links.versions {
+    for (physical, version) in &links.versions {
         row.insert(
-            physical,
+            physical.clone(),
             version
                 .map(|version| version.to_string())
                 .unwrap_or_default(),
@@ -361,7 +361,7 @@ pub(super) async fn preview(
     configuration::lock(&mut tx, schema_id).await?;
     let mut prices = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let input = evaluation::input(&mut tx, &binding, &row).await?;
+        let input = evaluation::input(&mut tx, &binding, &row, &links.versions).await?;
         let mut result = api::PricePreview {
             binding_id: binding.id,
             ..Default::default()

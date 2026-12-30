@@ -787,6 +787,27 @@ struct ScriptColumnTypes {
     by_table: HashMap<(String, String), ScriptValueType>,
 }
 
+pub(crate) fn validate_event_condition<'a>(
+    condition: &ExprKind,
+    fields: impl Iterator<Item = (&'a str, &'a crate::catalog::shared::column_mapping::TableColumnMapping)>,
+) -> Result<(), Status> {
+    let mut columns = ScriptColumnTypes::default();
+    for (name, field) in fields {
+        let kind = if field.field_type.is_money() {
+            ScriptValueType::Money(field.currency.clone())
+        } else if field.field_type.is_numeric() {
+            ScriptValueType::Decimal
+        } else if field.field_type == FieldType::Boolean {
+            ScriptValueType::Boolean
+        } else {
+            ScriptValueType::Other
+        };
+        columns.own.insert(name.to_owned(), kind);
+    }
+    let kind = operand_type(condition, &columns).map_err(Status::invalid_argument)?;
+    check_result_type(&FieldType::Boolean, None, kind)
+}
+
 fn operand_type(
     expression: &ExprKind,
     columns: &ScriptColumnTypes,
@@ -908,6 +929,21 @@ fn infer_call_type(
     }
 
     match function.as_str() {
+        "changed?" | "changed-to?" => {
+            let field = column_types.own.get(&literal(1)?)
+                .ok_or_else(|| "Referenced column metadata is unavailable".to_string())?;
+            if function == "changed-to?" {
+                let expected = list.args.get(2).ok_or_else(|| "Expected a new value".to_string())?;
+                let value = operand_type(expected, column_types)?;
+                use ScriptValueType::{Money, Unknown};
+                if &value != field && !matches!((field, value),
+                    (Money(None), Money(_)) | (Money(_), Money(None)) | (_, Unknown))
+                {
+                    return Err("The new value must match the column type and currency".to_string());
+                }
+            }
+            return Ok(ScriptValueType::Boolean);
+        }
         "steel_get_column" if list.args.len() == 2 => {
             return column_types
                 .own

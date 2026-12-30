@@ -3,7 +3,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::table_spec::{
-    ColumnDefaults, ColumnSpec, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy,
+    ColumnDefaults, ColumnSpec, ColumnType, DeletionPolicy, RevisionPolicy, NavigationPolicy,
     RowScope, StorageSpec, TableDefaults, TableSpec,
 };
 
@@ -53,7 +53,7 @@ pub struct ExposedTable {
     links: Vec<super::table_spec::LinkSpec>,
     projections: Vec<(super::table_spec::ProjectionSpec, ColumnType)>,
     deletion: Option<DeletionPolicy>,
-    history: HistoryPolicy,
+    revision_policy: RevisionPolicy,
     navigation: NavigationPolicy,
     created_at: CreatedAt,
     lifecycle_policy: Option<crate::table_definition::lifecycle_policy::TableLifecyclePolicy>,
@@ -81,7 +81,7 @@ impl ExposedTable {
             links: Vec::new(),
             projections: Vec::new(),
             deletion: None,
-            history: HistoryPolicy::CurrentOnly,
+            revision_policy: RevisionPolicy::Constant,
             navigation: NavigationPolicy::Direct,
             created_at: CreatedAt::Auto,
             lifecycle_policy: None,
@@ -216,9 +216,9 @@ impl ExposedTable {
         self
     }
 
-    /// Enables managed versions and the shared row version API.
-    pub fn versioned(mut self) -> Self {
-        self.history = HistoryPolicy::ManagedVersions;
+    /// Provisions revision tracking and a creation timestamp for each row.
+    pub fn managed_revisions(mut self) -> Self {
+        self.revision_policy = RevisionPolicy::Managed;
         self.created_at = CreatedAt::Column("created_at".into());
         self
     }
@@ -226,7 +226,7 @@ impl ExposedTable {
     /// Enables catalog row writes and profile-specific processing on migrated storage.
     pub fn catalog_managed(mut self) -> Self {
         self.row_writes = super::table_spec::RowWritePolicy::Catalog;
-        self.soft_delete().versioned()
+        self.soft_delete().managed_revisions()
     }
 
     /// Declares a link using physical source and version columns already in storage.
@@ -269,8 +269,8 @@ impl ExposedTable {
         self
     }
 
-    pub fn history(mut self, policy: HistoryPolicy) -> Self {
-        self.history = policy;
+    pub fn revision_policy(mut self, policy: RevisionPolicy) -> Self {
+        self.revision_policy = policy;
         self
     }
 
@@ -455,14 +455,14 @@ impl ExposedTable {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let created_at = match &self.created_at {
-            CreatedAt::Auto => (self.history == HistoryPolicy::ManagedVersions
+            CreatedAt::Auto => (self.revision_policy == RevisionPolicy::Managed
                 || stored.iter().any(|column| column.name == "created_at"))
             .then(|| "created_at".into()),
             CreatedAt::Column(column) => Some(column.clone()),
             CreatedAt::None => None,
         };
         let deletion = self.deletion.unwrap_or_else(|| {
-            if self.history == HistoryPolicy::ManagedVersions
+            if self.revision_policy == RevisionPolicy::Managed
                 || stored.iter().any(|column| column.name == "deleted")
             {
                 DeletionPolicy::SoftDelete
@@ -481,7 +481,7 @@ impl ExposedTable {
                 links: self.links.clone(),
                 projections: self.projections.iter().map(|(projection, _)| projection.clone()).collect(),
                 deletion,
-                history: self.history,
+                revision_policy: self.revision_policy,
                 navigation: self.navigation,
                 created_at,
             },
@@ -568,7 +568,6 @@ mod tests {
             ("updated_at", "timestamptz", true),
             ("deleted", "bool", true),
             ("created_at", "timestamptz", true),
-            ("version", "int8", true),
             ("row_revision", "int8", true),
             ("closed_by_user_id", "uuid", false),
         ]);
@@ -600,7 +599,7 @@ mod tests {
         );
         assert_eq!(spec.storage.created_at.as_deref(), Some("created_at"));
         assert_eq!(spec.storage.deletion, DeletionPolicy::SoftDelete);
-        assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
+        assert_eq!(spec.storage.revision_policy, RevisionPolicy::Constant);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
         assert!(spec.defaults.row_display_columns.is_empty());
     }
@@ -797,26 +796,26 @@ mod tests {
             .resolve_columns("billing", &columns)
             .unwrap();
         assert_eq!(plain.storage.deletion, DeletionPolicy::None);
-        assert_eq!(plain.storage.history, HistoryPolicy::CurrentOnly);
+        assert_eq!(plain.storage.revision_policy, RevisionPolicy::Constant);
         let deleted = ExposedTable::profile("reports")
             .soft_delete()
             .resolve_columns("billing", &columns)
             .unwrap();
         assert_eq!(deleted.storage.deletion, DeletionPolicy::ManagedSoftDelete);
-        assert_eq!(deleted.storage.history, HistoryPolicy::CurrentOnly);
-        let versioned = ExposedTable::profile("reports")
-            .versioned()
+        assert_eq!(deleted.storage.revision_policy, RevisionPolicy::Constant);
+        let managed = ExposedTable::profile("reports")
+            .managed_revisions()
             .resolve_columns("billing", &columns)
             .unwrap();
-        assert_eq!(versioned.storage.history, HistoryPolicy::ManagedVersions);
-        assert_eq!(versioned.storage.deletion, DeletionPolicy::SoftDelete);
-        assert_eq!(versioned.storage.created_at.as_deref(), Some("created_at"));
+        assert_eq!(managed.storage.revision_policy, RevisionPolicy::Managed);
+        assert_eq!(managed.storage.deletion, DeletionPolicy::SoftDelete);
+        assert_eq!(managed.storage.created_at.as_deref(), Some("created_at"));
         for table in [
-            ExposedTable::profile("reports").soft_delete().versioned(),
-            ExposedTable::profile("reports").versioned().soft_delete(),
+            ExposedTable::profile("reports").soft_delete().managed_revisions(),
+            ExposedTable::profile("reports").managed_revisions().soft_delete(),
         ] {
             let spec = table.resolve_columns("billing", &columns).unwrap();
-            assert_eq!(spec.storage.history, HistoryPolicy::ManagedVersions);
+            assert_eq!(spec.storage.revision_policy, RevisionPolicy::Managed);
             assert_eq!(spec.storage.deletion, DeletionPolicy::ManagedSoftDelete);
             assert_eq!(spec.storage.columns.len(), 1);
         }
@@ -1069,7 +1068,7 @@ mod tests {
         );
         let spec = table.resolve_columns("public", &columns).unwrap();
         assert!(!spec.storage.catalog_managed());
-        assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
+        assert_eq!(spec.storage.revision_policy, RevisionPolicy::Constant);
         assert_eq!(
             spec.storage
                 .columns
@@ -1105,7 +1104,7 @@ mod tests {
             .projection("copied", "reference_id", "title", ColumnType::Text);
         let spec = table.resolve_columns("public", &columns).unwrap();
         assert!(spec.storage.catalog_managed());
-        assert_eq!(spec.storage.history, HistoryPolicy::ManagedVersions);
+        assert_eq!(spec.storage.revision_policy, RevisionPolicy::Managed);
         assert_eq!(spec.storage.deletion, DeletionPolicy::ManagedSoftDelete);
         assert_eq!(
             spec.storage
@@ -1122,7 +1121,7 @@ mod tests {
             table
                 .clone()
                 .columns(["title", "reference_id", "reference_version", "copied"]),
-            table.clone().history(HistoryPolicy::CurrentOnly),
+            table.clone().revision_policy(RevisionPolicy::Constant),
             table.clone().deletion(DeletionPolicy::None),
             table
                 .clone()

@@ -56,23 +56,3 @@ pub(crate) fn account_not_found(
     }
     status
 }
-
-pub(crate) fn versioned_update_confirmation(
-    key: &'static str,
-    args: &[(&str, String)],
-    affected_profiles: &[String],
-) -> tonic::Status {
-    let mut status = crate::i18n::status_args(tonic::Code::FailedPrecondition, key, args);
-    status.metadata_mut().insert(
-        common::grpc_error::ERROR_REASON_METADATA_KEY,
-        tonic::metadata::MetadataValue::from_static(
-            common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
-        ),
-    );
-    if let Ok(value) = affected_profiles.join(",").parse() {
-        status
-            .metadata_mut()
-            .insert(common::grpc_error::AFFECTED_PROFILES_METADATA_KEY, value);
-    }
-    status
-}

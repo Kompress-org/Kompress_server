@@ -11,8 +11,8 @@
 //! are and the client joins them the way it shows any row; only a label nested
 //! inside another row's display values is joined here.
 //!
-//! LOOKUP labels follow the current row. COPIED labels follow the saved
-//! version and freeze every link behind it at its stored version. Past
+//! LOOKUP labels follow the current row. A COPIED label includes any
+//! nested names as they appeared when the link was accepted. Past
 //! `MAX_DEPTH` links the id stays, ending cycles too.
 
 use std::collections::{BTreeSet, HashMap};
@@ -87,22 +87,17 @@ impl LinkLabels<'_> {
         self.links(plan, rows, &versions, labelled, MAX_DEPTH, false).await
     }
 
-    /// Names for rows read at a version. A saved version (nonzero) is
-    /// named as it was saved: its links at their saved versions, all frozen.
     pub(crate) async fn of_versions(
         &self,
         plan: &TableReadPlan,
         rows: &HashMap<(i64, i64), BatchedLinkRow>,
         labelled: Labelled,
     ) -> Result<HashMap<(i64, i64), Names>, Status> {
-        let mut names = HashMap::new();
-        for frozen in [true, false] {
-            let keys = rows.keys().filter(|(_, version)| frozen == (*version != 0)).copied().collect::<Vec<_>>();
-            let data = keys.iter().map(|key| &rows[key].saved.data).collect::<Vec<_>>();
-            let versions = keys.iter().map(|key| rows[key].saved_link_versions.clone()).collect::<Vec<_>>();
-            names.extend(keys.into_iter().zip(self.links(plan, &data, &versions, labelled, MAX_DEPTH, frozen).await?));
-        }
-        Ok(names)
+        let keys = rows.keys().copied().collect::<Vec<_>>();
+        let data = keys.iter().map(|key| &rows[key].saved.data).collect::<Vec<_>>();
+        let versions = keys.iter().map(|key| rows[key].saved_link_versions.clone()).collect::<Vec<_>>();
+        let names = self.links(plan, &data, &versions, labelled, MAX_DEPTH, false).await?;
+        Ok(keys.into_iter().zip(names).collect())
     }
 
     pub(crate) async fn name_batched(
@@ -110,26 +105,9 @@ impl LinkLabels<'_> {
         plan: &TableReadPlan,
         rows: &mut HashMap<(i64, i64), BatchedLinkRow>,
     ) -> Result<(), Status> {
-        for frozen in [true, false] {
-            let mut responses = Vec::new();
-            let mut versions = Vec::new();
-            for (&(_, version), row) in rows.iter_mut() {
-                if frozen == (version != 0) {
-                    versions.push(row.saved_link_versions.clone());
-                    responses.push(&mut row.saved);
-                }
-                if !frozen {
-                    if let Some(current) = row.current.as_mut() {
-                        versions.push(row.current_link_versions.clone());
-                        responses.push(current);
-                    }
-                }
-            }
-            let data = responses.iter().map(|response| &response.data).collect::<Vec<_>>();
-            let names = self.links(plan, &data, &versions, Labelled::Display, MAX_DEPTH, frozen).await?;
-            for (response, names) in responses.into_iter().zip(names) {
-                response.row_display_values = display_values(response, &names);
-            }
+        let names = self.of_versions(plan, rows, Labelled::Display).await?;
+        for (key, row) in rows {
+            row.saved.row_display_values = display_values(&row.saved, &names[key]);
         }
         Ok(())
     }
@@ -154,9 +132,10 @@ impl LinkLabels<'_> {
                 if read.is_some_and(|link| link.label.is_some()) {
                     return None;
                 }
-                let version = if !super::frozen_link(link.mode, frozen) && !read.is_some_and(|link| link.held) { 0 }
-                    else { read?.version };
-                Some((id, version))
+                if super::frozen_link(link.mode, frozen) || read.is_some_and(|link| link.held) {
+                    return None;
+                }
+                Some((id, 0))
             };
             let mut wanted = HashMap::<i64, (&ResolvedTable, BTreeSet<(i64, i64)>)>::new();
             if depth > 0 {
@@ -231,7 +210,7 @@ pub(crate) fn joined(parts: &[String]) -> String {
 }
 
 /// Read a table's labels in batches, with the same column spelling as record
-/// reads. A nonzero requested version freezes every link below that row.
+/// reads. An optional revision restricts a lookup to that live revision.
 pub(crate) fn label_rows<'a>(
     connection: &'a mut sqlx::PgConnection,
     table_id: i64,
@@ -244,7 +223,6 @@ pub(crate) fn label_rows<'a>(
         use sqlx::Row;
         use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
         use crate::column_types::column_text::{column_text, reads_natively};
-        use crate::catalog::module_tables::table_spec::HistoryPolicy;
         if requested.is_empty() { return Ok(HashMap::new()); }
         let names = match selected {
             Some(names) => names.to_vec(),
@@ -273,39 +251,17 @@ pub(crate) fn label_rows<'a>(
             if let Some(currency) = crate::column_types::row_currency::currency_sql(&column.row_currency, "candidate.", &currencies)? {
                 selections.push(format!("{currency} AS {}", quote(&format!("__currency_{index}"))));
             }
-            if let Some(link) = links.get(&column.id) {
-                selections.push(format!("candidate.{} AS {}", quote(&link.version_column), quote(&format!("__link_{index}"))));
-            }
         }
         let current = source.read_sql();
         let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
-        let copied = super::copied_positions_sql(table_id, "candidate.id");
+        let copied = super::position_labels_sql(&super::copied_positions_sql(table_id, "candidate.id"));
         let labels = format!("({held} -> '$labels') AS __held_labels, {copied} AS __positions");
-        let candidate = format!("SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
-                     AND (requested.saved_version = 0 OR requested.saved_version = 1)");
-        // Select columns outside the branch: module read sources normalize
-        // UUID/JSON/system fields, whereas physical snapshots retain SQL types.
-        let sql = if source.history() == HistoryPolicy::ManagedVersions {
-            // Do not UNION whole records: module storages can have ownership
-            // fields in physical snapshots that their public read source omits.
-            let at_version = super::join_at_version(&source, table_id, "current_source", "requested.saved_version", "candidate");
-            format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {}, {labels} FROM requested JOIN {current} candidate ON candidate.id = requested.id
-                     WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
-                     UNION ALL
-                     SELECT {}, CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
-                                     ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END,
-                                CASE WHEN candidate_saved_version.id IS NULL THEN {copied}
-                                     ELSE candidate_saved_version.snapshot -> '$link_positions' END
-                     FROM requested JOIN {current} current_source ON current_source.id = requested.id
-                     {at_version}
-                     WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
-                       AND (current_source.deleted = FALSE OR candidate_saved_version.id IS NOT NULL)",
-                selections.join(", "), selections.join(", "))
-        } else {
-            format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {}, {labels} FROM requested CROSS JOIN LATERAL ({candidate}) candidate", selections.join(", "))
-        };
+        let sql = format!(
+            "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+             SELECT {}, {labels} FROM requested JOIN {current} candidate ON candidate.id = requested.id
+             WHERE NOT candidate.deleted AND (requested.saved_version = 0 OR requested.saved_version = candidate.row_revision)",
+            selections.join(", "),
+        );
         let ids = requested.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let versions = requested.iter().map(|(_, version)| *version).collect::<Vec<_>>();
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(ids).bind(versions)
@@ -330,8 +286,8 @@ pub(crate) fn label_rows<'a>(
                     if let Some(link) = links.get(&column.id) {
                         let fixed_label = held.as_ref().and_then(|values| values.get(&link.version_column))
                             .or_else(|| {
-                                if super::frozen_link(link.mode, key.1 != 0) {
-                                    positions.as_ref()?.get(&link.version_column)?.get("label")
+                                if super::frozen_link(link.mode, false) {
+                                    positions.as_ref()?.get(&link.version_column)
                                 } else {
                                     None
                                 }
@@ -341,13 +297,9 @@ pub(crate) fn label_rows<'a>(
                             if label.iter().any(|value| !value.is_empty()) {
                                 part = joined(&label);
                             }
-                        } else if let Ok(id) = part.parse::<i64>() {
-                            let version = if !super::frozen_link(link.mode, key.1 != 0) { Some(0) }
-                                else { row.try_get::<Option<i64>, _>(format!("__link_{index}").as_str()).map_err(crate::error::internal)? };
-                            if let Some(version) = version {
-                                wanted.entry(link.target).or_default().insert((id, version));
-                                pending.push((key, index, link.target, (id, version)));
-                            }
+                        } else if !super::frozen_link(link.mode, false) && let Ok(id) = part.parse::<i64>() {
+                            wanted.entry(link.target).or_default().insert((id, 0));
+                            pending.push((key, index, link.target, (id, 0)));
                         }
                     }
                 }
