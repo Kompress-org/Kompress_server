@@ -460,7 +460,11 @@ async fn finalize_attempt(
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
     let finalized = finalize_on(&mut tx, db, input, actor, pdf, expected_closure, IssuedBy::Person).await?;
-    write_transaction::commit(tx, Some(actor)).await?;
+    if finalized.is_some() && expected_closure.is_some() {
+        write_transaction::commit_rows(tx, Some(actor), &input.profile_name).await?;
+    } else {
+        write_transaction::commit(tx, Some(actor)).await?;
+    }
     Ok(finalized)
 }
 

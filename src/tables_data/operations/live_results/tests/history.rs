@@ -300,7 +300,13 @@ async fn copied_total_stays_on_its_edge_until_review(pool: sqlx::PgPool) {
     );
     let actor = editor(&f).await;
     let saved = f.save(actor, "receipt", id).await;
+    record_versions::configure(&f.pool, common::proto::kompress::tables_data::VersionHook {
+        profile_name: PROFILE.into(), table_name: "receipt".into(), revision: 1, manual: true,
+        script: r#"(when (changed? "due") (create-version "Due changed"))"#.into(),
+        ..Default::default()
+    }, true).await.unwrap();
     review(&f, actor, id, order).await;
+    assert_eq!(f.history("receipt", id).await, 1);
     assert_eq!(f.read("receipt", id, "copied").await, "24");
     assert_eq!(f.read("receipt", id, "due").await, "26");
     f.update("product", product, vec![("price", int(15))]).await;
@@ -309,7 +315,9 @@ async fn copied_total_stays_on_its_edge_until_review(pool: sqlx::PgPool) {
     assert_eq!(f.read("receipt", id, "due").await, "27");
     assert_eq!(f.saved_int("receipt", id, saved, "copied").await, 20);
     assert_eq!(f.saved_int("receipt", id, saved, "due").await, 22);
+    assert_eq!(f.history("receipt", id).await, 2);
     review(&f, actor, id, order).await;
+    assert_eq!(f.history("receipt", id).await, 2);
     assert_eq!(f.read("receipt", id, "copied").await, "30");
     assert_eq!(f.read("receipt", id, "due").await, "33");
 }

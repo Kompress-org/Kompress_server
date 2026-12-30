@@ -302,7 +302,11 @@ pub(in crate::modules::einvoicing) async fn issue(
         let printed = attached::issued_runs(&mut tx, &[input.document_run_id])
             .await?
             .remove(&input.document_run_id);
-        write_transaction::commit(tx, Some(actor)).await?;
+        if at.is_some() && matches!(subject, Subject::Record(_)) {
+            write_transaction::commit_rows(tx, Some(actor), &request.profile_name).await?;
+        } else {
+            write_transaction::commit(tx, Some(actor)).await?;
+        }
         Ok(at.and(printed))
     })
     .await?;

@@ -1181,6 +1181,16 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
     let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
+    crate::tables_data::operations::record_versions::configure(db, rows::VersionHook {
+        profile_name: YEAR.into(), table_name: "orders".into(),
+        script: r#"(when (changed-to? "State" "fs") (create-version "Complete"))"#.into(),
+        ..Default::default()
+    }, true).await.unwrap();
+    let versions = async |id: i64| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM record_versions WHERE name = 'Complete' AND row_id = $1",
+        ).bind(id).fetch_one(db).await.unwrap()
+    };
     for (number, state, after) in [("A", "f", "fs"), ("B", "k", "k")] {
         let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
         let posting = f.insert(YEAR, "decisions", &[
@@ -1193,11 +1203,13 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_version_id: updated, record_id: id,
         })).await.unwrap().into_inner().document.unwrap();
         assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
+        assert_eq!(versions(id).await, 0);
         documents::finalize_document(db, FinalizeDocumentInput {
             profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
         }, actor, None, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
         if state == "k" {
+            assert_eq!(versions(id).await, 0);
             // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
             edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
             let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
@@ -1212,6 +1224,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             }, actor, None, closing.issue_closure).await.unwrap();
             assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
         }
+        assert_eq!(versions(id).await, 1);
     }
 }
 
