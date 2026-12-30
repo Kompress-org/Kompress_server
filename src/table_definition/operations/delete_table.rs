@@ -138,22 +138,16 @@ pub async fn delete_table(
         .execute(&mut *transaction).await.map_err(crate::error::internal)?;
 
 
-    // Refuse unplanned physical dependencies outside the reviewed table.
+    // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
     let drop_table_sql = format!(
-        r#"DROP TABLE IF EXISTS "{}"."{}" RESTRICT"#,
+        r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#,
         schema_name, table_name
     );
     sqlx::query(sqlx::AssertSqlSafe(drop_table_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|error| {
-            if error.as_database_error().is_some_and(|db| db.code().as_deref() == Some("2BP01")) {
-                crate::i18n::status(tonic::Code::FailedPrecondition, "server-table-deletion-physical-dependency")
-            } else {
-                crate::error::database(error)
-            }
-        })?;
+        .map_err(|e| crate::error::internal(format!("Table drop failed: {}", e)))?;
 
     // Delete from table_definitions
     sqlx::query!("DELETE FROM table_definitions WHERE id = $1", table_def_id)
