@@ -5,7 +5,7 @@ use common::proto::kompress::table_definition::{
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
 };
 use common::proto::kompress::tables_data::{
-    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     ResolvedTableLinkStatus,
 };
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
@@ -16,7 +16,7 @@ use server::table_definition::{
     add_table_columns, get_profile_details, post_table_definition, set_column_required,
 };
 use server::tables_data::{
-    save_row_version, get_table_data, post_table_data, put_table_data,
+    get_table_data, post_table_data, put_table_data,
 };
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -266,7 +266,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() {
+async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     let pool = crate::common::setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile = test_profile_name(&pool).await;
@@ -491,25 +491,13 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         "Old address"
     );
 
-    let archived_again = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: "warehouses".into(),
-            id: source.inserted_id,
-            expected_revision: updated_source.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
-            expected_revision: archived_again.row_revision,
+            expected_revision: updated_source.row_revision,
             data: value_writes([
                 ("address.v2".into(), text("Newest address")),
                 ("name".into(), text("Renamed warehouse")),
@@ -785,26 +773,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert!(!remaining.data.contains_key("address"));
 
     let current = get_table_data(&pool, load.clone()).await.unwrap();
-    save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
-            expected_revision: current.data["row_revision"].parse().unwrap(),
-        },
-        uuid::Uuid::nil(),
-    ).await.unwrap();
-    let archived_owner = server::tables_data::get_table_data_version_for_timezone(
-        &pool,
-        common::proto::kompress::tables_data::GetTableDataVersionRequest {
-            profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id, version: 1,
-        },
-        "UTC",
-    ).await.unwrap();
-    assert_eq!(archived_owner.data["lookup_address"], "Other address");
-    let archived_lookup: bool = sqlx::query_scalar(
-        "SELECT snapshot ? $2 FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $3 AND version_number = 1",
-    ).bind(orders.id).bind(&lookup_physical).bind(owner.inserted_id).fetch_one(&*pool).await.unwrap();
-    assert!(!archived_lookup);
+    assert_eq!(current.data["lookup_address"], "Other address");
     server::table_definition::put_table_definition(
         &pool,
         common::proto::kompress::table_definition::PutTableDefinitionRequest {
@@ -830,7 +799,7 @@ fn text(value: &str) -> Value {
 #[rstest]
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn linked_sources_support_scripts_companions_and_fk_versions(
+async fn linked_sources_support_scripts_companions_and_saved_references(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -899,25 +868,13 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"{profile}\".projection_sources SET \"{stock_physical}\" = 12, \"{flag_physical}\" = TRUE WHERE id = $1",
     ))).bind(source.inserted_id).execute(&pool).await.unwrap();
-    let archived_partner = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: "partners".into(),
-            id: partner.inserted_id,
-            expected_revision: partner.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
             table_name: "partners".into(),
             id: partner.inserted_id,
-            expected_revision: archived_partner.row_revision,
+            expected_revision: partner.row_revision,
             data: value_writes([("name".into(), text("New partner"))]),
         },
         &indexer,
@@ -1162,25 +1119,13 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     )
     .await
     .unwrap();
-    let archived_source = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: "projection_sources".into(),
-            id: source.inserted_id,
-            expected_revision: current_source.data["row_revision"].parse().unwrap(),
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
             table_name: "projection_sources".into(),
             id: source.inserted_id,
-            expected_revision: archived_source.row_revision,
+            expected_revision: current_source.data["row_revision"].parse().unwrap(),
             data: value_writes([
                 ("phone".into(), text("+421905654321")),
                 ("phone_ext".into(), text("999")),
@@ -1367,7 +1312,7 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
 #[rstest]
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: DatabaseContext) {
+async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
@@ -1408,25 +1353,17 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
     }
 
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
-        expected_revision: directory.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: directory.row_revision,
         data: value_writes([("street".into(), text("New street"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
 
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
-        expected_revision: adresar.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: adresar.row_revision,
         data: value_writes([("firma".into(), selection(directory.inserted_id, 2))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
@@ -1434,13 +1371,9 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     assert_eq!(saved.data["ulica"], "Old street");
     assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["ulica"], "Old street");
 
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
-        expected_revision: tovar.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: tovar.row_revision,
         data: value_writes([("odberatel".into(), selection(adresar.inserted_id, 2))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
@@ -1488,7 +1421,7 @@ async fn cross_table_lookup_cycle_rolls_back_definition(#[future] pool: Database
 }
 
 #[rstest]
-#[case(LinkMode::Lookup, "New name", ResolvedTableLinkStatus::Current)]
+#[case(LinkMode::Lookup, "New name", ResolvedTableLinkStatus::Superseded)]
 #[case(LinkMode::Copied, "Old name", ResolvedTableLinkStatus::Superseded)]
 #[tokio::test]
 async fn link_mode_controls_values_resolution_and_labels(
@@ -1535,17 +1468,12 @@ async fn link_mode_controls_values_resolution_and_labels(
     let saved = resolved.saved.as_ref().unwrap();
     assert_eq!(saved.data["name"], expected);
     assert_eq!(saved.row_display_values, vec![expected]);
-    match mode {
-        LinkMode::Lookup => {
-            assert_eq!(saved.version, 1);
-            assert!(resolved.newer.is_none());
-        }
-        LinkMode::Copied => {
-            assert_eq!(saved.version, 1);
-            assert_eq!(resolved.newer.as_ref().unwrap().version, 2);
-            assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
-        }
-    }
+    assert_eq!(saved.version, if mode == LinkMode::Lookup { 2 } else { 1 });
+    let baseline = resolved.baseline.as_ref().unwrap();
+    assert_eq!(baseline.version, 1);
+    assert_eq!(baseline.data["name"], "Old name");
+    assert_eq!(resolved.newer.as_ref().unwrap().version, 2);
+    assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
     let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
         profile_name: profile,
     })).await.unwrap().into_inner();
@@ -1584,13 +1512,9 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     let invoice = post_table_data(&pool, insert("faktura", HashMap::from([
         ("odberatel".into(), row_id(address.inserted_id)),
     ])), &indexer).await.unwrap();
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
-        expected_revision: country.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: country.row_revision,
         data: value_writes([("nazov".into(), text("New country"))]),
     }, &indexer).await.unwrap();
     let load = |name: &str, id: i64| GetTableDataRequest {
@@ -1605,14 +1529,9 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["nazov_krajiny"], "Old country");
     assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
 
-    // Exercise the archived-address branch as well as the current physical row.
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
-        expected_revision: address.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: address.row_revision,
         data: value_writes([("poznamka".into(), text("Changed"))]),
     }, &indexer).await.unwrap();
     let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
@@ -1680,7 +1599,7 @@ async fn invalid_link_modes_are_rejected(
 #[case(LinkMode::Lookup)]
 #[case(LinkMode::Copied)]
 #[tokio::test]
-async fn deletion_checks_lookup_references_at_any_version(
+async fn deletion_checks_live_lookup_references_only(
     #[future] pool: DatabaseContext,
     #[case] mode: LinkMode,
 ) {
@@ -1709,21 +1628,8 @@ async fn deletion_checks_lookup_references_at_any_version(
         profile_name: profile.clone(), table_name: "targets".into(),
         record_id: target.inserted_id, expected_revision: revision,
     };
-    assert_eq!(server::tables_data::delete_table_data(
-        &pool, delete(target.row_revision), &indexer, None,
-    ).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        expected_revision: target.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
-    let impact = server::tables_data::table_update_impact(&pool,
-        common::proto::kompress::tables_data::TableUpdateImpactRequest {
-            profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        },
-    ).await.unwrap();
-    assert!(!impact.affected_profiles.contains(&profile));
     let deleted = server::tables_data::delete_table_data(
-        &pool, delete(archived.row_revision), &indexer, None,
+        &pool, delete(target.row_revision), &indexer, None,
     ).await;
     match mode {
         LinkMode::Lookup => {
@@ -1897,7 +1803,7 @@ async fn assert_no_link_objects(pool: &DatabaseContext, profile: &str) {
 #[case(LinkMode::Lookup, true)]
 #[case(LinkMode::Copied, true)]
 #[tokio::test]
-async fn linked_row_money_keeps_its_currency_at_the_selected_version(
+async fn linked_row_money_keeps_its_currency_at_acceptance(
     #[future] pool: DatabaseContext,
     #[case] mode: LinkMode,
     #[case] source_currency: bool,
@@ -1968,13 +1874,9 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     }, &indexer).await.unwrap();
     for changed in [false, true] {
         if changed {
-            let archived = save_row_version(&pool, SaveRowVersionRequest {
-                profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
-                expected_revision: product.row_revision,
-            }, uuid::Uuid::nil()).await.unwrap();
             put_table_data(&pool, PutTableDataRequest {
                 profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
-                expected_revision: archived.row_revision,
+                expected_revision: product.row_revision,
                 data: value_writes([
                     ("price".into(), crate::common::money_cell("20.5", "EUR")),
                     if source_currency { ("account".into(), row_id(accounts[1])) }
@@ -2073,7 +1975,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
             profile_name: profile.clone(), table_name: "balances".into(), id: balance.inserted_id,
         }).await.unwrap();
         assert_eq!(linked.data["balance"], target.data["stock"]);
-        assert_eq!(target.row_version, 1);
+        assert_eq!(target.row_version, target.data["row_revision"].parse::<i64>().unwrap());
         assert_eq!(linked.data["balance"].parse::<f64>().unwrap(), if amount == "3" { 3.0 } else { 10.0 });
         for (table, id, field) in [
             ("direct_copy", product.inserted_id, "stock"),
@@ -2092,7 +1994,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
         }).await.unwrap();
         assert_eq!(copy.data["value"], amount);
         let saved = copy.resolved_links["target"].saved.as_ref().unwrap();
-        assert_eq!(saved.version, 1);
+        assert_eq!(saved.version, saved.revision);
         assert_eq!(saved.data[field], amount);
     }
     let table = details.tables.iter().find(|table| table.name == "direct_copy").unwrap();
@@ -2210,18 +2112,13 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
         ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main")),
     ])), &indexer).await.unwrap();
-    // Advance the country while the address still carries version 1 in
-    // its physical link. The invoice must capture the live version 2.
-    let saved_country = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
-        expected_revision: country.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
+    // The copy must capture the live country even though the address was saved earlier.
     let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
         data: value_writes([(column.into(), text(value))]),
     };
 
-    let updated = put_table_data(&pool, put("countries", country.inserted_id, saved_country.row_revision, "name", "Midland"), &indexer)
+    let updated = put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Midland"), &indexer)
         .await.unwrap();
     let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
     put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
@@ -2233,12 +2130,7 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     }).await.unwrap();
     assert_eq!(saved.row_display_values, ["Midland"]);
     assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().data["country_name"], "Midland");
-    let historical_country = server::tables_data::get_table_data_version_for_timezone(
-        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
-            profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id, version: 2,
-        }, "UTC",
-    ).await.unwrap();
-    assert_eq!(historical_country.data["name"], "Midland");
+    assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().links["country"].data["name"], "Midland");
     if invoice_value == "country_name" {
         assert_eq!(saved.data["shown_value"], "Midland");
     }
@@ -2247,7 +2139,7 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
 #[rstest]
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn a_historical_order_keeps_its_price_after_the_live_order_switches_product(
+async fn switching_product_replaces_the_order_price_and_accepted_source(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -2270,39 +2162,27 @@ async fn a_historical_order_keeps_its_price_after_the_live_order_switches_produc
     let chair = post_table_data(&pool, insert("products", "price", text("150")), &indexer).await.unwrap();
     let desk = post_table_data(&pool, insert("products", "price", text("200")), &indexer).await.unwrap();
     let order = post_table_data(&pool, insert("orders", "product", row_id(chair.inserted_id)), &indexer).await.unwrap();
-    let saved = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "orders".into(),
-        id: order.inserted_id, expected_revision: order.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
-        id: order.inserted_id, expected_revision: saved.row_revision,
+        id: order.inserted_id, expected_revision: order.row_revision,
         data: value_writes([("product".into(), row_id(desk.inserted_id))]),
     }).await.unwrap();
 
-    // Only the saved order still names the chair.
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "products".into(),
         id: chair.inserted_id, expected_revision: chair.row_revision,
         data: value_writes([("price".into(), text("300"))]),
     }, &indexer).await.unwrap();
-    let old = server::tables_data::get_table_data_version_for_timezone(
-        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
-            profile_name: profile.clone(), table_name: "orders".into(),
-            id: order.inserted_id, version: saved.saved_version,
-        }, "UTC",
-    ).await.unwrap();
     let current = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(), id: order.inserted_id,
     }).await.unwrap();
-    assert_eq!(old.data["price"], "150");
-    assert_eq!(old.resolved_links["product"].newer.as_ref().unwrap().data["price"], "300");
+    assert_eq!(current.resolved_links["product"].baseline.as_ref().unwrap().data["price"], "200");
     assert_eq!(current.data["price"], "200");
 }
 
 #[rstest]
 #[tokio::test]
-async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[future] pool: DatabaseContext) {
+async fn copied_linked_value_reads_the_saved_baseline_through_a_lookup_link(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     post_table_definition(&pool, PostTableDefinitionRequest {
@@ -2503,13 +2383,9 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_override(&loaded.value_overrides, "10");
 
     // Editing the source leaves both the copies and the override alone.
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
-        expected_revision: card.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: card.row_revision,
         data: value_writes([("price".into(), crate::common::decimal_cell("12"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load(copied.inserted_id)).await.unwrap().data["price"], "10");
@@ -2542,7 +2418,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert!(loaded.value_overrides.is_empty());
     assert_eq!(stored_override(&pool, &profile, &price_physical, copied.inserted_id).await, None);
 
-    // Each override is kept in the row's saved versions.
+    // The accepted price survives ordinary edits of the override.
     let mut revision = accepted.row_revision;
     for (price, total) in [("5", "10"), ("0", "0")] {
         let updated = put_table_data(&pool, PutTableDataRequest {
@@ -2553,10 +2429,11 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
                 ("total".into(), crate::common::decimal_cell(total).into()),
             ]),
         }, &indexer).await.unwrap();
-        revision = save_row_version(&pool, SaveRowVersionRequest {
-            profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
-            expected_revision: updated.row_revision,
-        }, uuid::Uuid::nil()).await.unwrap().row_revision;
+        revision = updated.row_revision;
+        let current = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+        assert_eq!(current.data["price"], price);
+        assert_eq!(current.data["total"], total);
+        assert_override(&current.value_overrides, "12");
     }
     let updated = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
@@ -2567,20 +2444,6 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         ]),
     }, &indexer).await.unwrap();
     assert_override(&updated.value_overrides, "12");
-    let history = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT snapshot->>$2 FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $3 ORDER BY version_number",
-    ).bind(lines.id).bind(&price_physical).bind(overridden.inserted_id).fetch_all(&*pool).await.unwrap();
-    assert_eq!(history, vec![Some("5".to_string()), Some("0".to_string())]);
-    for (version, price) in [(1, "5"), (2, "0")] {
-        let saved = server::tables_data::get_table_data_version_for_timezone(
-            &pool,
-            common::proto::kompress::tables_data::GetTableDataVersionRequest {
-                profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id, version,
-            },
-            "UTC",
-        ).await.unwrap();
-        assert_eq!(saved.data["price"], price);
-    }
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");

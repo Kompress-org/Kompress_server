@@ -368,6 +368,32 @@ pub(crate) async fn after_write(
     store(conn, table, row, positions).await
 }
 
+/// A newly exposed link through an existing copy inherits the nested
+/// acceptance, even when the target has since changed or disappeared.
+/// Projections are registered in dependency order, so this also handles
+/// a chain of links added in one definition change.
+pub(crate) async fn backfill_projected_link(
+    conn: &mut PgConnection,
+    table: i64,
+    output: &str,
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE table_row_link_positions AS saved
+         SET positions = jsonb_set(saved.positions, ARRAY[child.version_column_name],
+             saved.positions #> ARRAY[parent.version_column_name, 'links', origin.version_column_name])
+         FROM table_definition_columns col
+         JOIN table_definition_link_projections p ON p.output_column_id = col.id
+         JOIN table_definition_links child ON child.column_id = col.id
+         JOIN table_definition_links parent ON parent.column_id = p.link_column_id
+         JOIN table_definition_links origin ON origin.column_id = p.source_column_id
+         WHERE saved.table_definition_id = $1 AND col.table_definition_id = $1 AND col.display_name = $2
+           AND NOT (saved.positions ? child.version_column_name)
+           AND saved.positions #> ARRAY[parent.version_column_name, 'links', origin.version_column_name] IS NOT NULL",
+    )
+    .bind(table).bind(output).execute(conn).await.map_err(internal)?;
+    Ok(())
+}
+
 // A live owner is already reached by its id. Only materialize the terms
 // the line actually copies, so adding lines never replicates the header.
 async fn owner_fields(

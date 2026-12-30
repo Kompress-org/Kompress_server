@@ -151,6 +151,12 @@ pub(crate) async fn load_table_data_with_resolved(
         labels.name_batched(&target_plan, &mut batched_rows).await?;
 
         for (link, id) in pending_links {
+            if link.mode == LinkMode::Copied && link.read.position.is_none() {
+                // A missing or mismatched acceptance must never expose the
+                // newly referenced live record as if it were the saved copy.
+                loaded.response.resolved_links.insert(link.display_name, unavailable_link(id));
+                continue;
+            }
             let Some(saved) = batched_rows.get(&(id, 0)) else {
                 // A module may physically remove its row. The copy still
                 // belongs to the reader of the source and target tables.
@@ -987,7 +993,7 @@ async fn load_table_data_payload_with_plan(
         "__positions",
     ).map_err(plan_row_error)?;
     for link in &plan.link_columns {
-        if let Some(read) = reads.remove(&link.display_name) {
+        if let Some(mut read) = reads.remove(&link.display_name) {
             let id = data
                 .get(&link.display_name)
                 .and_then(|value| value.parse::<i64>().ok())
@@ -998,7 +1004,8 @@ async fn load_table_data_payload_with_plan(
                     ))
                 })?;
             if read.position.as_ref().is_some_and(|pin| pin.id != id || pin.table != link.target.table_definition_id) {
-                return Err(crate::error::data_loss("Captured link target does not match the stored reference"));
+                read.position = None;
+                read.label = None;
             }
             let baseline = if link.mode == LinkMode::Copied {
                 read.position.clone()
