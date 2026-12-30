@@ -92,6 +92,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             Some(ReviewDocumentTemplateDeletionResponse {
                 deletion_tables: Vec::new(),
                 retained_tables: request.expected_retained_tables,
+                preview_snapshot_ids: request.expected_preview_snapshot_ids,
             }),
         ).await?;
         Ok(Response::new(Empty {}))
@@ -124,6 +125,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             Some(ReviewDocumentTemplateDeletionResponse {
                 deletion_tables: request.expected_deletion_tables,
                 retained_tables: request.expected_retained_tables,
+                preview_snapshot_ids: Vec::new(),
             }),
         ).await?;
         Ok(Response::new(Empty {}))
@@ -675,6 +677,7 @@ pub(crate) fn template_version_to_proto(
         template_id: version.template_id,
         profile_local: version.profile_id.is_some(),
         owned_by_me: version.profile_id.is_some() && actor.is_some() && version.owner == actor,
+        has_issued_documents: version.has_issued_documents,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

@@ -274,17 +274,29 @@ pub(super) async fn remove(
     tx: &mut Transaction<'_, Postgres>,
     template: i64,
     role: &str,
+    profile_local: bool,
 ) -> Result<Review, Status> {
     use super::templates::deletion_error;
     sqlx::query("SELECT id FROM doc_versions WHERE template_id = $1 ORDER BY id FOR UPDATE")
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("SELECT id FROM active_templates WHERE template_id = $1 ORDER BY id FOR UPDATE")
         .bind(template).execute(&mut **tx).await.map_err(crate::error::database)?;
+    // The local template row is already locked against first issue and its
+    // revisions against new snapshots. Only generated previews can leave.
     if let Some((profile, document)) = sqlx::query_as::<_, (String, i64)>(
         "SELECT s.name, d.document_run_id FROM doc_snapshots d
          JOIN schemas s ON s.id = d.schema_id JOIN doc_versions v ON v.id = d.template_version_id
-         WHERE v.template_id = $1 LIMIT 1",
-    ).bind(template).fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
+         WHERE v.template_id = $1 AND (
+             NOT $2 OR d.schema_id <> v.schema_id OR d.change_kind <> $3
+             OR EXISTS (SELECT 1 FROM doc_runs WHERE id = d.document_run_id AND finalized_at IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM doc_draft_cycles WHERE schema_id = d.schema_id AND document_run_id = d.document_run_id AND finalized_at IS NOT NULL)
+             OR EXISTS (
+                 SELECT 1 FROM doc_snapshots other JOIN doc_versions ov ON ov.id = other.template_version_id
+                 WHERE other.schema_id = d.schema_id AND other.document_run_id = d.document_run_id AND ov.template_id <> $1
+             )
+         ) LIMIT 1",
+    ).bind(template).bind(profile_local).bind(super::DocumentDataChangeKind::Generated)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
         return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-document-delete-history",
             &[("profile", profile), ("document", document.to_string())]));
     }
@@ -377,6 +389,9 @@ pub(super) async fn remove(
     ).bind(template).execute(&mut **tx).await.map_err(deletion_error)?;
     sqlx::query("SELECT set_config('kompress.removing_template', $1, true)")
         .bind(template.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
+    if profile_local {
+        review.preview_snapshot_ids = remove_previews(tx, template).await?;
+    }
     sqlx::query("DELETE FROM active_templates WHERE template_id = $1")
         .bind(template).execute(&mut **tx).await.map_err(deletion_error)?;
     sqlx::query("DELETE FROM doc_templates WHERE id = $1")
@@ -385,6 +400,30 @@ pub(super) async fn remove(
         remove_generated(tx, &review.deletion_tables).await?;
     }
     Ok(review)
+}
+
+// A refreshed preview appends a snapshot. Returning the latest immutable ID
+// per document makes a refresh invalidate confirmation even at the same count.
+async fn remove_previews(tx: &mut Transaction<'_, Postgres>, template: i64) -> Result<Vec<i64>, Status> {
+    use super::templates::deletion_error;
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        "WITH removed AS (
+             DELETE FROM doc_snapshots d USING doc_versions v
+             WHERE d.template_version_id = v.id AND d.schema_id = v.schema_id AND v.template_id = $1
+             RETURNING d.document_run_id, d.id, d.version_number
+         )
+         SELECT DISTINCT ON (document_run_id) document_run_id, id
+         FROM removed ORDER BY document_run_id, version_number DESC",
+    ).bind(template).fetch_all(&mut **tx).await.map_err(deletion_error)?;
+    let (runs, mut snapshots): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    if !runs.is_empty() {
+        sqlx::query("DELETE FROM doc_draft_cycles WHERE document_run_id = ANY($1) AND finalized_at IS NULL")
+            .bind(&runs).execute(&mut **tx).await.map_err(deletion_error)?;
+        sqlx::query("DELETE FROM doc_runs WHERE id = ANY($1) AND finalized_at IS NULL")
+            .bind(&runs).execute(&mut **tx).await.map_err(deletion_error)?;
+    }
+    snapshots.sort_unstable();
+    Ok(snapshots)
 }
 
 fn blocked(key: &'static str, table: String) -> Status {

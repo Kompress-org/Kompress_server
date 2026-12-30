@@ -26,6 +26,7 @@ pub struct DocumentTemplateVersionRow {
     pub template_id: i64,
     pub(super) profile_id: Option<i64>,
     pub(super) owner: Option<Uuid>,
+    pub(super) has_issued_documents: bool,
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
@@ -188,6 +189,7 @@ pub(super) async fn remove(
         return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
     if let Some(review) = &mut reviewed {
+        review.preview_snapshot_ids.sort_unstable();
         review.deletion_tables.sort_by_key(|t| t.table_definition_id);
         review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
     }
@@ -211,7 +213,7 @@ pub(super) async fn remove(
             } else {
                 lock_library_revision(&mut tx, expected).await?
             };
-            let actual = super::lifecycle::remove(&mut tx, id, role).await?;
+            let actual = super::lifecycle::remove(&mut tx, id, role, profile.is_some()).await?;
             if reviewed.as_ref().is_some_and(|approved| approved != &actual) {
                 return Err(changed());
             }
@@ -492,6 +494,9 @@ pub async fn list_enabled_document_templates(
                   version_row.pdf_layout,
                   version_row.created_by, version_row.created_at,
                   NULLIF(template.schema_id, doc_library_schema_id()) AS profile_id, template.created_by AS owner,
+                  template.schema_id = $2 AND EXISTS (
+                      SELECT 1 FROM doc_template_releases WHERE template_id = template.id
+                  ) AS has_issued_documents,
                   template.template_name, template.input_table_name, template.format
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
@@ -561,6 +566,8 @@ struct TemplateVersionRecord {
     id: i64,
     profile_id: Option<i64>,
     owner: Option<Uuid>,
+    #[sqlx(default)]
+    has_issued_documents: bool,
     template_id: i64,
     template_name: String,
     input_table_name: String,
@@ -580,6 +587,7 @@ fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
         template_id: row.template_id,
         profile_id: row.profile_id,
         owner: row.owner,
+        has_issued_documents: row.has_issued_documents,
         template_name: row.template_name,
         input_table_name: row.input_table_name,
         format: row.format,

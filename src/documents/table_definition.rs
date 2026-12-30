@@ -73,8 +73,10 @@ async fn apply_invoice_template_table_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock document template: {error}"))
         })?;
-    let template =
-        load_global_template(&mut tx, selected_template_name, request.template_version_id).await?;
+    let template = load_applicable_template(
+        &mut tx, selected_template_name, request.template_version_id,
+        request.detach.then_some(profile_name.as_str()),
+    ).await?;
     let root_table_name = template.input_table_name.clone();
     if template.format != format {
         return Err(crate::i18n::status(
@@ -87,7 +89,7 @@ async fn apply_invoice_template_table_attempt(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-document-rule-invalid"));
     }
     if request.existing_tables.is_some() || request.detach {
-        if format != super::DocumentFormat::PlainText || !request.tables.is_empty()
+        if (format != super::DocumentFormat::PlainText && !template.profile_local) || !request.tables.is_empty()
             || !request.field_bindings.is_empty() || (request.detach && request.existing_tables.is_some())
         {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
@@ -370,6 +372,7 @@ pub(super) async fn attach_profile_template(
 ) -> Result<(), Status> {
     let template = TemplateVersion {
         template_id: version.template_id,
+        profile_local: true,
         version_id: version.id,
         template_name: version.template_name.clone(),
         input_table_name: version.input_table_name.clone(),
@@ -1017,6 +1020,7 @@ async fn persist_approved_bindings(
 #[derive(sqlx::FromRow)]
 struct TemplateVersion {
     template_id: i64,
+    profile_local: bool,
     version_id: i64,
     template_name: String,
     input_table_name: String,
@@ -1024,22 +1028,31 @@ struct TemplateVersion {
     format: super::DocumentFormat,
 }
 
-async fn load_global_template(
+// Local designs enter this administrative path only to detach a used design.
+// An unused design must go through reviewed removal so it never becomes orphaned.
+async fn load_applicable_template(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_name: &str,
     template_version_id: i64,
+    detach_profile: Option<&str>,
 ) -> Result<TemplateVersion, Status> {
     sqlx::query_as::<_, TemplateVersion>(
         r#"SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,
-                  template.input_table_name, version_row.source_code, template.format
+                  template.input_table_name, version_row.source_code, template.format,
+                  template.schema_id <> doc_library_schema_id() AS profile_local
            FROM doc_templates template
            JOIN doc_versions version_row
              ON version_row.template_id = template.id
            WHERE template.canonical_template_name = lower(btrim($1))
-             AND template.schema_id = doc_library_schema_id() AND version_row.id = $2"#,
+             AND version_row.id = $2
+             AND (template.schema_id = doc_library_schema_id() OR (
+                 template.schema_id = (SELECT id FROM schemas WHERE name = $3)
+                 AND EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = template.id)
+             ))"#,
     )
     .bind(template_name)
     .bind(template_version_id)
+    .bind(detach_profile)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load document template: {error}")))?

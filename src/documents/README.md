@@ -102,11 +102,21 @@ supplies the active revision ID for an edit. Every source requires read access,
 including linked fields in shared tables. The grant cannot change tables,
 publish to the library or configure a closing rule.
 
-`ListEnabledDocumentTemplates` returns `profile_local` and `owned_by_me`.
-Ordinary document access still depends on the sources. Review and confirmation
-use the same removal transaction as library templates. Local removal keeps all
-source tables. Local designs stay out of automatic invoice delivery, profile
-copies and blueprints.
+`ListEnabledDocumentTemplates` returns `profile_local`, `owned_by_me` and,
+for local designs, `has_issued_documents`. Issuing any document on any revision
+protects the entire design, even after an edit or a new draft. An administrator
+can detach an issued local design with `ApplyInvoiceTemplateTable`. This keeps
+the revisions, issued outputs and later drafts.
+
+Opening a record can save an automatic preview. For a never-issued local design
+the deletion review returns the latest snapshot ID of each affected preview in
+`preview_snapshot_ids`. Confirm the loss of those previews and echo the IDs in
+`expected_preview_snapshot_ids`. A new or refreshed preview requires a fresh
+review. A saved user adjustment blocks removal. Deletion keeps all source tables,
+columns, links and records. Library deletion continues to protect every draft.
+
+Ordinary document access still depends on the sources. Local designs stay out
+of automatic invoice delivery, profile copies and blueprints.
 
 ## Catalog access
 

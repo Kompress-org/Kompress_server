@@ -183,6 +183,18 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- Only a reviewed removal of the local template may discard its previews.
+    IF TG_OP = 'DELETE' AND OLD.change_kind = 'generated' AND EXISTS (
+        SELECT 1 FROM doc_versions v
+        JOIN active_templates a ON a.template_id = v.template_id AND a.schema_id = v.schema_id
+        JOIN doc_runs r ON r.schema_id = v.schema_id AND r.id = OLD.document_run_id
+        WHERE v.id = OLD.template_version_id AND v.schema_id = OLD.schema_id AND v.schema_id <> doc_library_schema_id()
+          AND a.existing_tables IS NOT NULL AND r.finalized_at IS NULL
+          AND current_setting('kompress.removing_template', TRUE) = v.template_id::TEXT
+          AND NOT EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = v.template_id)
+    ) THEN
+        RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'Document snapshots are immutable';
 END;
 $$;
