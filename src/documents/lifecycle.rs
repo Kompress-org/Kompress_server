@@ -409,6 +409,7 @@ pub(super) async fn remove_generated_tables(
     let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
     let navigations = tables.iter().flat_map(|t| t.removed_navigations.iter().cloned()).collect::<Vec<_>>();
     crate::table_definition::operations::table_deletion_plan::remove_navigations(tx, &navigations).await?;
+    crate::table_definition::operations::table_deletion_plan::remove_internal_postings(tx, &ids).await?;
     for table in tables {
         crate::table_definition::operations::delete_table::prepare_removal(tx, &resolved(table), &ids).await?;
     }
