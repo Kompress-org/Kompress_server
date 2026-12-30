@@ -132,7 +132,23 @@ impl Type {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RecordIds<'a> {
+    Local,
+    File(&'a str),
+}
+
+impl RecordIds<'_> {
+    fn require_local(self) -> Result<(), Status> {
+        match self {
+            Self::Local => Ok(()),
+            Self::File(name) => Err(problem("server-connect-file-record", name)),
+        }
+    }
+}
+
 pub(super) struct Scope<'a> {
+    pub record_ids: RecordIds<'a>,
     pub catalog: &'a Catalog,
     pub source: &'a api::Table,
     pub current: &'a api::Table,
@@ -171,12 +187,15 @@ impl Scope<'_> {
                 {
                     return Err(problem("server-connect-type", &column.display_name));
                 }
-                Cell::parse(
+                let cell = Cell::parse(
                     value,
                     &column.field_type,
                     column.currency.as_deref(),
                     &column.display_name,
                 )?;
+                if matches!(cell, Cell::Link { .. }) {
+                    self.record_ids.require_local()?;
+                }
             }
         }
         Ok(())
@@ -267,7 +286,12 @@ impl Scope<'_> {
                 self.matches(&reduced.find, table)?;
                 ty
             }
-            Kind::Fixed(value) => Type::literal(value, expected, name)?,
+            Kind::Fixed(value) => {
+                if matches!(value.kind, Some(common::proto::kompress::common::cell_value::Kind::Link(_))) {
+                    self.record_ids.require_local()?;
+                }
+                Type::literal(value, expected, name)?
+            }
             Kind::Ask(ask) => {
                 let ask = ask.as_ref();
                 if self.in_initial || ask.key.trim().is_empty() {

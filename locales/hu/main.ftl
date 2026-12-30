@@ -3603,6 +3603,7 @@ server-connect-local = A táblák összekapcsolásához válasszon a global prof
 server-connect-in-use = Törlés előtt távolítsa el a táblát vagy az oszlopot a táblakapcsolatokból.
 server-connect-invalid = Ellenőrizze a táblakapcsolatot. Egy kötelező beállítás hiányzik vagy érvénytelen.
 server-connect-file = Válasszon legalább egy kapcsolatot tartalmazó, 1. verziójú táblakapcsolati JSON-fájlt.
+server-connect-file-record = A(z) „{ $name }” kapcsolat rögzített rekordazonosítót használ. Átvitel előtt használjon keresést, vagy távolítsa el az azonosítót.
 server-connect-file-size = A kapcsolatok fájlja nagyobb mint 3 MiB. Válasszon kevesebb kapcsolatot, vagy ossza több részre a fájlt.
 server-connect-file-name = Ellenőrizze a(z) „{ $name }” nevet. Minden kapcsolat neve legyen egyedi, szóköz nélkül az elején és a végén.
 server-connect-field = A(z) „{ $name }” kapcsolati beállítás ismeretlen. Ellenőrizze a nevet és a fájl verzióját.

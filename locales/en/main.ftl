@@ -3603,6 +3603,7 @@ server-connect-local = Select a profile other than global to connect tables.
 server-connect-in-use = Remove this table or column from its table connections before deleting it.
 server-connect-invalid = Check the table connection. A required setting is missing or invalid.
 server-connect-file = Choose a version 1 Connected tables JSON file with at least one connection.
+server-connect-file-record = “{ $name }” uses a fixed record ID. Use a lookup or remove the ID before transferring the connection.
 server-connect-file-size = The connections file exceeds 3 MiB. Select fewer connections or split the file.
 server-connect-file-name = Check the name “{ $name }”. Each connection needs a unique name without leading or trailing spaces.
 server-connect-field = Unknown connection setting “{ $name }”. Check the spelling and file version.

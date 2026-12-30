@@ -3603,6 +3603,7 @@ server-connect-local = Pro propojení tabulek vyberte jiný profil než global.
 server-connect-in-use = Před odstraněním tabulky nebo sloupce je odeberte z propojení tabulek.
 server-connect-invalid = Zkontrolujte propojení tabulek. Povinné nastavení chybí nebo je neplatné.
 server-connect-file = Vyberte soubor JSON propojení tabulek ve verzi 1 s alespoň jedním propojením.
+server-connect-file-record = Propojení „{ $name }“ používá pevné ID záznamu. Před přenosem propojení použijte vyhledávání nebo odstraňte ID.
 server-connect-file-size = Soubor propojení je větší než 3 MiB. Vyberte méně propojení nebo rozdělte soubor.
 server-connect-file-name = Zkontrolujte název „{ $name }“. Každé propojení potřebuje jedinečný název bez mezer na začátku a na konci.
 server-connect-field = Neznámé nastavení propojení „{ $name }“. Zkontrolujte název a verzi souboru.

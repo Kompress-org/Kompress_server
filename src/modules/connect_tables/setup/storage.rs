@@ -128,19 +128,48 @@ pub(super) async fn delete(
     Ok(())
 }
 
+enum Selection<'a> {
+    All,
+    Named(&'a str),
+    Export(&'a [String]),
+}
+
 pub(super) async fn read(
     conn: &mut PgConnection,
     schema: i64,
     name: Option<&str>,
 ) -> Result<Vec<api::Connection>, Status> {
+    read_selected(conn, schema, name.map_or(Selection::All, Selection::Named)).await
+}
+
+pub(super) async fn read_for_export(
+    conn: &mut PgConnection,
+    schema: i64,
+    names: &[String],
+) -> Result<Vec<api::Connection>, Status> {
+    read_selected(conn, schema, Selection::Export(names)).await
+}
+
+async fn read_selected(
+    conn: &mut PgConnection,
+    schema: i64,
+    selection: Selection<'_>,
+) -> Result<Vec<api::Connection>, Status> {
+    let (name, export) = match selection {
+        Selection::All => (None, None),
+        Selection::Named(name) => (Some(name), None),
+        Selection::Export(names) => (None, Some(names)),
+    };
     let rows: Vec<(String, String, i64, Json<api::Connection>)> = sqlx::query_as(
         "SELECT s.name, c.name, c.revision, c.definition
          FROM table_connections c JOIN schemas s ON s.id = c.schema_id
          WHERE c.schema_id = $1 AND ($2::text IS NULL OR lower(c.name) = lower($2))
+           AND ($3::text[] IS NULL OR c.name = ANY($3))
          ORDER BY lower(c.name)",
     )
     .bind(schema)
     .bind(name)
+    .bind(export)
     .fetch_all(&mut *conn)
     .await
     .map_err(database)?;
@@ -152,8 +181,10 @@ pub(super) async fn read(
         let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;
         // A structural edit can add a required column. Keep the definition
         // editable, but do not let it run until the new requirement is met.
-        if name.is_some() {
-            validate::check(&def, &catalog)?;
+        match selection {
+            Selection::All => {}
+            Selection::Named(_) => { validate::check(&def, &catalog)?; }
+            Selection::Export(_) => validate::check_file(&def, &catalog)?,
         }
         connections.push(def);
     }

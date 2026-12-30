@@ -111,6 +111,75 @@ async fn connection_files_require_management_and_explicit_replacement(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
+async fn file_transfer_rejects_fixed_record_ids_but_keeps_dynamic_links(pool: PgPool) {
+    let (db, _) = database::setup(&pool, &[ID]).await;
+    database::create_table(&db, "firms", &[("Name", "text")]).await;
+    database::create_table(&db, "documents", &[("Number", "text"), ("Firm", "link(firms)")]).await;
+    database::create_table(&db, "entries", &[("Reference", "text"), ("Firm", "link(firms)")]).await;
+    let id = database::insert(&db, "firms", &[("Name", "Local supplier")]).await;
+    let mut fixed = rule("Local supplier");
+    fixed["groups"][0]["targets"][0]["pairs"][0] = json!({
+        "column": {"name": "Firm"},
+        "value": {"kind": {"First": {"values": [
+            {"kind": {"Fixed": {"kind": {"Link": {"id": id}}}}}
+        ]}}}
+    });
+    let mut filtered = rule("Only this supplier");
+    filtered["conditions"] = json!([{"column": {"name": "Firm"}, "values": [id.to_string()]}]);
+    let mut dynamic = rule("Use supplier on document");
+    dynamic["conditions"] = json!([{"column": {"name": "Firm"}, "filled": true}]);
+    dynamic["groups"][0]["targets"][0]["pairs"][0] = json!({
+        "column": {"name": "Firm"},
+        "value": {"kind": {"Source": {"table": {"name": "documents"}, "name": "Firm"}}}
+    });
+    let mut tx = db.begin().await.unwrap();
+    let rules = vec![fixed, filtered, dynamic];
+    let preview = plan(&mut tx, &source(rules.clone())).await.unwrap();
+    assert_eq!(preview.items[0].action(), Action::Invalid);
+    assert_eq!(preview.items[1].action(), Action::Invalid);
+    assert_eq!(preview.items[2].action(), Action::Create);
+    for rule in rules {
+        let mut def: api::Connection = serde_json::from_value(rule).unwrap();
+        def.profile = PROFILE.into();
+        let name = def.name.clone();
+        crate::modules::connect_tables::setup::put(&mut tx, def, "").await.unwrap();
+        let result = export(&mut tx, &api::ExportConnectionsRequest {
+            profile: PROFILE.into(), names: vec![name.clone()],
+        }).await;
+        if name == "Use supplier on document" {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err().message(), problem("server-connect-file-record", &name).message());
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn renamed_copy_invalidates_an_earlier_create_preview(pool: PgPool) {
+    let (db, _) = database::setup(&pool, &[ID]).await;
+    database::create_table(&db, "documents", &[("Number", "text")]).await;
+    database::create_table(&db, "entries", &[("Reference", "text")]).await;
+    let incoming = source(vec![rule("Original")]);
+    let mut tx = db.begin().await.unwrap();
+    let preview = plan(&mut tx, &incoming).await.unwrap();
+    assert!(preview.items[0].duplicate_of.is_empty());
+    tx.commit().await.unwrap();
+
+    let saved = source(vec![rule("Renamed")]);
+    crate::modules::connect_tables::setup::tests::import_connections(&db, PROFILE, saved.json, 1).await;
+    let mut tx = db.begin().await.unwrap();
+    let updated = plan(&mut tx, &incoming).await.unwrap();
+    assert_eq!(updated.items[0].duplicate_of, "Renamed");
+    assert_eq!(updated.items[0].action(), Action::Create);
+    let mut request = api::ApplyConnectionsImportRequest {
+        source: Some(incoming), digest: preview.digest, create: vec!["Original".into()], replace: vec![],
+    };
+    assert_eq!(apply(&mut tx, &request).await.unwrap_err().code(), Code::FailedPrecondition);
+    request.digest = updated.digest;
+    apply(&mut tx, &request).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
 async fn connection_files_preserve_links_added_after_review(pool: PgPool) {
     let (db, _) = database::setup(&pool, &[ID]).await;
     database::create_table(&db, "documents", &[("Number", "text")]).await;

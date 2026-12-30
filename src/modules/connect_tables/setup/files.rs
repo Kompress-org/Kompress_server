@@ -47,8 +47,11 @@ pub(in crate::modules::connect_tables) async fn export(
     request: &api::ExportConnectionsRequest,
 ) -> Result<api::ConnectionsFile, Status> {
     let schema = enabled(conn, &request.profile).await?;
-    let mut names: HashSet<_> = request.names.iter().map(String::as_str).collect();
-    if names.is_empty() || names.len() != request.names.len() {
+    if request.names.is_empty() {
+        return Err(selection_error());
+    }
+    let selected = storage::read_for_export(conn, schema, &request.names).await?;
+    if selected.len() != request.names.len() {
         return Err(selection_error());
     }
     let mut file = File {
@@ -56,15 +59,10 @@ pub(in crate::modules::connect_tables) async fn export(
         version: VERSION,
         table_connections: Vec::new(),
     };
-    for def in storage::read(conn, schema, None).await? {
-        if names.remove(def.name.as_str()) {
-            let mut value = serde_json::to_value(portable(def)?).map_err(internal)?;
-            omit_defaults(&mut value);
-            file.table_connections.push(value);
-        }
-    }
-    if !names.is_empty() {
-        return Err(selection_error());
+    for def in selected {
+        let mut value = serde_json::to_value(portable(def)?).map_err(internal)?;
+        omit_defaults(&mut value);
+        file.table_connections.push(value);
     }
     let json = serde_json::to_string_pretty(&file).map_err(internal)?;
     check_size(&json)?;
@@ -103,7 +101,7 @@ async fn resolve(
     let mut def = portable(def)?;
     def.profile = profile.into();
     let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;
-    validate::check(&def, &catalog)?;
+    validate::check_file(&def, &catalog)?;
     if let Some(saved) = saved {
         def.revision = saved.revision;
         if !saved.follow {
@@ -119,6 +117,13 @@ struct Plan {
     writes: Vec<(Action, api::Connection)>,
 }
 
+fn rule_key(def: &api::Connection) -> Vec<u8> {
+    let mut rule = def.clone();
+    rule.name.clear();
+    rule.revision = 0;
+    rule.encode_to_vec()
+}
+
 async fn prepare(
     conn: &mut PgConnection,
     request: &api::ConnectionsImportRequest,
@@ -129,11 +134,13 @@ async fn prepare(
     if file.format != FORMAT || file.version != VERSION || file.table_connections.is_empty() {
         return Err(file_error());
     }
-    let existing: HashMap<_, _> = storage::read(conn, schema, None)
-        .await?
-        .into_iter()
-        .map(|def| (def.name.to_lowercase(), def))
-        .collect();
+    let saved_rules = storage::read(conn, schema, None).await?;
+    let mut existing = HashMap::new();
+    let mut by_rule = HashMap::new();
+    for def in &saved_rules {
+        existing.insert(def.name.to_lowercase(), def);
+        by_rule.entry(rule_key(def)).or_insert(def.name.as_str());
+    }
     let mut names = HashSet::new();
     let mut items = Vec::new();
     let mut writes = Vec::new();
@@ -146,7 +153,8 @@ async fn prepare(
         if name.is_empty() || name.trim() != name || !names.insert(key.clone()) {
             return Err(problem("server-connect-file-name", name));
         }
-        let saved = existing.get(&key);
+        let saved = existing.get(&key).copied();
+        let mut duplicate_of = String::new();
         let (action, detail) = match resolve(conn, schema, &request.profile, &value, saved).await {
             Ok(def) => {
                 // Include resolved identities and the revision being replaced.
@@ -163,6 +171,9 @@ async fn prepare(
                         (Action::Replace, warning)
                     }
                     None => {
+                        if let Some(other) = by_rule.get(&rule_key(&def)) {
+                            duplicate_of.push_str(other);
+                        }
                         writes.push((Action::Create, def));
                         (Action::Create, String::new())
                     }
@@ -174,7 +185,9 @@ async fn prepare(
             Err(error) => return Err(error),
         };
         hash.update((action as i32).to_be_bytes());
-        items.push(api::ConnectionImportItem { name: name.into(), action: action.into(), detail });
+        hash.update((duplicate_of.len() as u64).to_be_bytes());
+        hash.update(duplicate_of.as_bytes());
+        items.push(api::ConnectionImportItem { name: name.into(), action: action.into(), detail, duplicate_of });
     }
     Ok(Plan {
         schema,

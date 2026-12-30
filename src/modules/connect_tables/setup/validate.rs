@@ -11,10 +11,18 @@ use super::{
     invalid, key_error, problem,
     provision::Changes,
     require,
-    values::{Scope, Type},
+    values::{RecordIds, Scope, Type},
 };
 
 pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes, Status> {
+    check_with(def, catalog, RecordIds::Local)
+}
+
+pub(super) fn check_file(def: &api::Connection, catalog: &Catalog) -> Result<(), Status> {
+    check_with(def, catalog, RecordIds::File(&def.name)).map(|_| ())
+}
+
+fn check_with(def: &api::Connection, catalog: &Catalog, record_ids: RecordIds<'_>) -> Result<Changes, Status> {
     let source = require(&def.source)?;
     if def.name.trim().is_empty() || def.groups.is_empty() {
         return Err(invalid());
@@ -27,6 +35,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
     }
     let mut changes = Changes::default();
     let mut scope = Scope {
+        record_ids,
         catalog,
         source,
         current: source,
