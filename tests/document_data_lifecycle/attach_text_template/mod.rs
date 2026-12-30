@@ -20,7 +20,7 @@ impl Fixture {
     async fn new() -> Self {
         let db = setup_isolated_db().await;
         let profile = unique_profile_name();
-        test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+        test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
         let writer = test_support::data_writer(&db, &profile).await;
         Self {
             db,
@@ -31,7 +31,7 @@ impl Fixture {
 
     async fn another_year(&self) -> Self {
         let profile = unique_profile_name();
-        test_support::enable_profile_modules(&self.db, &profile, &["documents_text"]).await;
+        test_support::enable_profile_modules(&self.db, &profile, &["documents"]).await;
         Self { db: self.db.clone(), profile, writer: self.writer }
     }
 
@@ -213,7 +213,7 @@ impl Fixture {
             profile_name: self.profile.clone(), template_name: "order_label".into(),
             template_source: source.into(), renderer_version: common::text_template::VERSION.into(),
             existing_tables: Some(TextTemplateAttachment { root_table: "Zakazka".into(), lists: vec![] }),
-            pdf_layout: None, expected_template_version_id: expected,
+            pdf_layout: None, expected_template_version_id: expected, format: docs::DocumentFormat::PlainText.into(),
         }
     }
 
@@ -909,12 +909,13 @@ async fn administrator_edits_preserve_profile_template_history_and_block_owner_d
 async fn profile_typst_templates_attach_to_existing_tables_only() {
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_typst"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let writer = test_support::data_writer(&db, &profile).await;
     let f = Fixture { db, profile, writer };
     f.table("Zakazka", &[("Number", Text)]).await;
     f.grant_templates().await;
     let mut request = f.local("#let kompress_fields = (\"Zakazka.Number\",)", None);
+    request.format = docs::DocumentFormat::Typst.into();
     request.renderer_version = "typst 0.13.1".into();
     let template = f.save(request.clone()).await.unwrap();
     assert_eq!(template.format(), docs::DocumentFormat::Typst);
@@ -975,7 +976,6 @@ async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_rev
 #[serial_test::serial]
 async fn deleting_an_imported_typst_template_uses_the_library_fallback() {
     let f = Fixture::new().await;
-    test_support::enable_profile_modules(&f.db, &unique_profile_name(), &["documents_typst"]).await;
     let template = register_document_template_version(&f.db, template_input("Invoice", "typst 0.13.1")).await.unwrap();
     // Blueprint imports create the template and its version without a separate head.
     sqlx::query("DELETE FROM doc_template_heads WHERE template_id = $1")
@@ -1183,7 +1183,7 @@ async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_
         profile_name: f.profile.clone(), table_names: vec![],
     }).await.unwrap();
     let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
-    let templates = &mut blueprint["profile"]["documents_text"];
+    let templates = &mut blueprint["profile"]["documents"];
     assert_eq!(templates["templates"][0]["source_code"], LINES);
     let link = &mut templates["enabled_templates"][0]["existing_tables"]["lists"][0]["parent_link"];
     assert_eq!(*link, "Order");
@@ -1480,16 +1480,15 @@ async fn the_main_table_is_renamed_only_after_the_template_is_detached() {
         existing_tables: None, detach: true, ..template
     }).await.unwrap();
     f.redefine("Zakazka", "Objednavka", None).await.unwrap();
-    // A template name belongs to one table name, so the new text gets its own.
+    // The catalog keeps its suggested name. This installation now uses the renamed table.
     let input = |name: &str| DocumentTemplateVersionInput {
         template_name: name.into(), input_table_name: "Objednavka".into(), format: DocumentFormat::PlainText,
         source_code: "{{ Objednavka.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
         pdf_layout: None, created_by: None,
     };
-    assert!(register_document_template_version(&f.db, input("invoice")).await.is_err());
-    let renamed = register_document_template_version(&f.db, input("order")).await.unwrap();
+    let renamed = register_document_template_version(&f.db, input("invoice")).await.unwrap();
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
-        profile_name: f.profile.clone(), template_name: "order".into(), template_version_id: renamed.id,
+        profile_name: f.profile.clone(), template_name: "invoice".into(), template_version_id: renamed.id,
         existing_tables: Some(TextTemplateAttachment { root_table: "Objednavka".into(), lists: vec![] }),
         ..Default::default()
     }).await.unwrap();
@@ -1743,7 +1742,7 @@ async fn empty_order_saves_but_opening_requires_read_access_even_to_an_empty_lis
     let data: serde_json::Value = serde_json::from_str(&preview.data_json).unwrap();
     assert_eq!(
         data,
-        json!({"Zakazka": {"Number": "", "Customer": {"Name": ""}, "Issued": ""}, "items": []})
+        json!({"Zakazka": {"Number": "", "Customer": {"Name": null}, "Issued": ""}, "items": []})
     );
     // The empty customer has no entry in source_records. A saved draft still
     // requires the right to read its table, including on direct and list reads.

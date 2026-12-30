@@ -69,10 +69,11 @@ pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<
         "SELECT a.schema_id, s.name, a.template_name, a.applied_template_version_id
          FROM active_templates a JOIN schemas s ON s.id = a.schema_id
          JOIN doc_templates t ON t.id = a.template_id AND t.schema_id = doc_library_schema_id()
-         WHERE a.root_table_definition_id = $1 AND a.existing_tables IS NOT NULL
+         WHERE a.root_table_definition_id = $1 AND a.existing_tables IS NOT NULL AND t.format = $2
          ORDER BY lower(s.name), lower(a.template_name)",
     )
     .bind(root)
+    .bind(DocumentFormat::PlainText)
     .fetch_all(db)
     .await
     .map_err(database)?;
@@ -193,12 +194,11 @@ pub(crate) async fn issued_with(
 /// Whether a document closed a row by itself, as a condition for a larger query.
 /// Approved books can seal a record as well, that alone does not count.
 pub(crate) fn closed_by_document_sql(schema: &str, table: &str, row: &str) -> String {
-    let [text, typst] =
-        [DocumentFormat::PlainText, DocumentFormat::Typst].map(DocumentFormat::module_id);
+    let owner = super::ID;
     format!(
         "EXISTS (SELECT 1 FROM table_row_locks closing
                  WHERE closing.schema_id = {schema} AND closing.table_definition_id = {table} AND closing.row_id = {row}
-                   AND closing.lock_level = 'sealed' AND closing.owner_module IN ('{text}', '{typst}'))"
+                   AND closing.lock_level = 'sealed' AND closing.owner_module = '{owner}')"
     )
 }
 
@@ -214,13 +214,13 @@ pub(crate) async fn closed_records(
 ) -> Result<Vec<(i64, i64)>, Status> {
     sqlx::query_as(
         "SELECT row_id, split_part(owner_ref, ':', 2)::bigint FROM table_row_locks
-         WHERE schema_id = $1 AND table_definition_id = $2 AND lock_level = 'sealed' AND owner_module = ANY($3)
+         WHERE schema_id = $1 AND table_definition_id = $2 AND lock_level = 'sealed' AND owner_module = $3
            AND ($4::bigint IS NULL OR row_id = $4) AND ($5 = 0 OR row_id < $5)
          ORDER BY row_id DESC LIMIT $6",
     )
     .bind(schema)
     .bind(table)
-    .bind([DocumentFormat::PlainText, DocumentFormat::Typst].map(DocumentFormat::module_id))
+    .bind(super::ID)
     .bind(only)
     .bind(before)
     .bind(limit)

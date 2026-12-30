@@ -15,7 +15,7 @@ use super::refused;
 use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::db::DatabaseContext;
 use crate::documents::{
-    self, DocumentFormat, DocumentState, FinalizeDocumentInput, IssuedBy, attached,
+    self, DocumentState, FinalizeDocumentInput, IssuedBy, attached,
 };
 use crate::error::database;
 use crate::modules::einvoicing::{format::Issue, prepared, service, storage};
@@ -322,7 +322,7 @@ async fn close(
     at: jiff::Timestamp,
     actor: Uuid,
 ) -> Result<(), Status> {
-    let owner = DocumentFormat::PlainText.module_id();
+    let owner = documents::ID;
     row_lifecycle::seal_after_posting(
         tx,
         invoice.table,

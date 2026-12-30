@@ -317,7 +317,7 @@ mod single_entry_scenarios {
                         }),
                         enabled_modules: vec![
                             "single_entry_accounting".into(),
-                            "documents_text".into(),
+                            "documents".into(),
                         ],
                         accounting_currency: currency.into(),
                         data_access_updates: vec![],
@@ -1348,7 +1348,7 @@ mod single_entry_scenarios {
                 pdf_layout: None,
                 template_name: template_name.clone(), input_table_name: "statement_evidence".into(), format: DocumentFormat::PlainText,
                 source_code: "Income EUR {{statement.income}}; inventory EUR {{statement.inventory}}; assets EUR {{statement.assets}}".into(),
-                renderer_version: server::modules::documents_text::template::VERSION.into(), created_by: Some(fixture.actor),
+                renderer_version: common::text_template::VERSION.into(), created_by: Some(fixture.actor),
             }).await.unwrap();
             apply_invoice_template_table(&fixture.db, ApplyInvoiceTemplateTableRequest {
                 issue_closure: None,
@@ -1623,7 +1623,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     test_support::enable_profile_modules(
         &pool,
         &profile_name,
-        &["documents_text", "legal_archive"],
+        &["documents", "legal_archive"],
     )
     .await;
     let template_name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
@@ -1633,7 +1633,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         input_table_name: "sales_invoice".into(),
         format: DocumentFormat::PlainText,
         source_code: "Invoice {{invoice.number}}".into(),
-        renderer_version: server::modules::documents_text::template::VERSION.into(),
+        renderer_version: common::text_template::VERSION.into(),
         created_by: None,
     };
     let template = register_document_template_version(&pool, input.clone())
@@ -1813,7 +1813,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     test_support::enable_profile_modules(
         &pool,
         &other_profile,
-        &["documents_typst", "legal_archive"],
+        &["documents", "legal_archive"],
     )
     .await;
     post_table_definition(
@@ -2009,7 +2009,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
 
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &profile_name, &["documents"]).await;
     let template = register_document_template_version(
         &pool,
         DocumentTemplateVersionInput {
@@ -2018,7 +2018,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
             input_table_name: "sales_invoice".into(),
             format: DocumentFormat::PlainText,
             source_code: "Invoice {{invoice.number}}".into(),
-            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            renderer_version: common::text_template::VERSION.into(),
             created_by: None,
         },
     )
@@ -2184,7 +2184,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
     let template_name = format!("doc_template_{}", uuid::Uuid::new_v4().simple());
     for format in [DocumentFormat::Typst, DocumentFormat::PlainText] {
         let profile = unique_profile_name();
-        test_support::enable_profile_modules(&pool, &profile, &[format.module_id()]).await;
+        test_support::enable_profile_modules(&pool, &profile, &["documents"]).await;
         let template = register_document_template_version(
             &pool,
             DocumentTemplateVersionInput {
@@ -2201,7 +2201,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 renderer_version: match format {
                     DocumentFormat::Typst => "typst 0.13.1".into(),
                     DocumentFormat::PlainText => {
-                        server::modules::documents_text::template::VERSION.into()
+                        common::text_template::VERSION.into()
                     }
                 },
                 created_by: None,
@@ -2361,7 +2361,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         .unwrap();
         assert_eq!(exported.templates, 1);
         let contract: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
-        assert_eq!(contract["modules"], json!([format.module_id()]));
+        assert_eq!(contract["modules"], json!(["documents"]));
         let imported = unique_profile_name();
         let plan = plan_profile_blueprint_import(
             &pool,
@@ -2488,7 +2488,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     .unwrap();
     let profiles = [unique_profile_name(), unique_profile_name()];
     for profile in &profiles {
-        test_support::enable_profile_modules(&pool, profile, &["documents_text"]).await;
+        test_support::enable_profile_modules(&pool, profile, &["documents"]).await;
     }
     let template = register_document_template_version(
         &pool,
@@ -2498,7 +2498,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
             source_code: "Invoice {{invoice.number}}".into(),
-            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            renderer_version: common::text_template::VERSION.into(),
             created_by: None,
         },
     )
@@ -2717,7 +2717,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         .execute(&pool)
         .await
         .unwrap();
-    test_support::enable_profile_modules(&pool, &empty, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &empty, &["documents"]).await;
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
     service
         .set_module_configuration(test_support::superadmin_request(
@@ -2732,7 +2732,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         ))
         .await
         .unwrap();
-    test_support::enable_profile_modules(&pool, &empty, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &empty, &["documents"]).await;
     server::table_definition::delete_profile(
         &pool,
         DeleteProfileRequest {
@@ -2775,7 +2775,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     let pool = setup_isolated_db().await;
     server::db::migrate(pool.pool()).await.unwrap();
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&pool, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &profile, &["documents"]).await;
     let template = register_document_template_version(
         &pool,
         DocumentTemplateVersionInput {
@@ -2784,7 +2784,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
             source_code: "Invoice {{invoice.number}}".into(),
-            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            renderer_version: common::text_template::VERSION.into(),
             created_by: None,
         },
     )
@@ -3065,7 +3065,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         test_support::enable_profile_modules(
             &pool,
             &profile,
-            &[format.module_id(), "legal_archive"],
+            &["documents", "legal_archive"],
         )
         .await;
         let template = register_document_template_version(
@@ -3082,7 +3082,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 renderer_version: match format {
                     DocumentFormat::Typst => "typst 0.13.1".into(),
                     DocumentFormat::PlainText => {
-                        server::modules::documents_text::template::VERSION.into()
+                        common::text_template::VERSION.into()
                     }
                 },
                 created_by: None,
@@ -3261,7 +3261,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
 async fn finalized_runs_and_snapshots_are_immutable_in_database() {
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&pool, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &profile, &["documents"]).await;
     let template = register_document_template_version(
         &pool,
         DocumentTemplateVersionInput {
@@ -3270,7 +3270,7 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
             source_code: "Invoice {{invoice.number}}".into(),
-            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            renderer_version: common::text_template::VERSION.into(),
             created_by: None,
         },
     )
@@ -3427,7 +3427,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let column = |name: &str, kind: &str| ColumnDefinition {
         name: name.into(), field_type: kind.into(), required: true, ..Default::default()
     };
@@ -3530,7 +3530,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let table = |name: &str, column: ColumnDefinition| PostTableDefinitionRequest {
         profile_name: profile.clone(),
         table_name: name.into(),
@@ -3673,7 +3673,7 @@ async fn template_design_changes_keep_the_bound_data() {
     };
     for format in [DocumentFormat::PlainText, DocumentFormat::Typst] {
         let profile = unique_profile_name();
-        test_support::enable_profile_modules(&db, &profile, &[format.module_id()]).await;
+        test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
         let writer = test_support::data_writer(&db, &profile).await;
         let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: name.into(),
@@ -3846,7 +3846,7 @@ async fn template_design_changes_keep_the_bound_data() {
         }
         let documents_of = |json: &str| {
             let value: serde_json::Value = serde_json::from_str(json).unwrap();
-            value["profile"][format.module_id()].clone()
+            value["profile"]["documents"].clone()
         };
         let contract = documents_of(&blueprint);
         assert_eq!(contract["invoice_bindings"].as_array().unwrap().len(), 4);
@@ -3870,7 +3870,7 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let column = |name: &str, kind: &str| ColumnDefinition {
         name: name.into(), field_type: kind.into(), ..Default::default()
     };
@@ -3981,7 +3981,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let template = register_document_template_version(
         &db,
         DocumentTemplateVersionInput {
@@ -4064,7 +4064,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
         .await.unwrap().into_inner();
     let data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
     assert_eq!(data, json!({"invoice": {"number": "1508", "lines": [
-        {"details": {"taxes": [{"label": "VAT", "price": "10.50"}]}}
+        {"details": {"taxes": [{"label": "VAT", "price": {"amount": "10.50", "currency": "EUR"}}]}}
     ]}}));
     assert_eq!(prepared.collection_rows, 2);
     assert_eq!(prepared.source_records, vec![invoice, line, tax.clone()]);
@@ -4110,7 +4110,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     crate::test_support::enable_profile_modules(
         &pool,
         &profile_name,
-        &["accounting", "exchange_rates", "documents_typst"],
+        &["accounting", "exchange_rates", "documents"],
     )
     .await;
     let template_name = format!("xaa_{}", uuid::Uuid::new_v4().simple());
@@ -4506,7 +4506,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
 
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
     let template = register_document_template_version(&db, DocumentTemplateVersionInput {
         template_name: format!("owned_{}", uuid::Uuid::new_v4().simple()),
         input_table_name: "invoices".into(),
@@ -4574,7 +4574,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
              JOIN table_definition_columns col ON col.table_definition_id = child.id
                 AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
              WHERE profile.name = $1 AND child.table_name = 'items' AND root.table_name = 'invoices'
-               AND child.table_kind = 'system_editable' AND root.table_kind = 'system_editable'",
+               AND child.table_kind = 'dynamic' AND root.table_kind = 'dynamic'",
         ).bind(target).fetch_one(&db).await.unwrap();
         assert_eq!(owner, "Owner");
         let rewired = common::lifecycle_policy::TableLifecyclePolicy {

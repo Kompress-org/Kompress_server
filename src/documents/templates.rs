@@ -55,12 +55,11 @@ pub struct DocumentTemplateFieldBindingRow {
 
 pub(crate) async fn require_available(
     connection: &mut PgConnection,
-    format: DocumentFormat,
 ) -> Result<()> {
     // Hold the selection lock until the operation's transaction completes.
     crate::capabilities::for_profile_on(connection, "global").await?;
     let enabled: bool =
-        crate::catalog::repo::profile_modules::any_profile_selects(connection, format.module_id())
+        crate::catalog::repo::profile_modules::any_profile_selects(connection, super::ID)
             .await?;
     if !enabled {
         return Err(
@@ -76,16 +75,16 @@ pub async fn register_document_template_version(
 ) -> Result<DocumentTemplateVersionRow> {
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        require_available(&mut tx, input.format).await.map_err(super::repo::status)?;
+        require_available(&mut tx).await.map_err(super::repo::status)?;
         let version = register_on(&mut tx, &input, Registration::Library).await.map_err(super::repo::status)?;
         write_transaction::commit(tx, input.created_by).await?;
         Ok(version)
     }).await.map_err(Into::into)
 }
 
-async fn lock_template(connection: &mut PgConnection, format: DocumentFormat, name: &str) -> Result<(), Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("{}:{}", format.module_id(), common::alias::canonical_table_name(name)))
+async fn lock_template(connection: &mut PgConnection, name: &str) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
+        .bind(name)
         .execute(connection).await.map_err(crate::error::database)?;
     Ok(())
 }
@@ -120,7 +119,7 @@ async fn register_on(
         &input.input_table_name,
         crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Template input table" },
     )?;
-    lock_template(connection, input.format, name).await?;
+    lock_template(connection, name).await?;
     let schema = match registration {
         Registration::Library => None,
         Registration::Profile { schema, .. } => Some(schema),
@@ -137,7 +136,7 @@ async fn register_on(
     }
     let template_id = match existing {
         Some((id, root)) => {
-            if root != table { return Err(crate::i18n::status(Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
+            if schema.is_some() && root != table { return Err(crate::i18n::status(Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
             id
         }
         None => sqlx::query_scalar::<_, i64>(
@@ -237,13 +236,13 @@ pub(super) async fn remove(
 }
 
 async fn lock_library_revision(tx: &mut PgConnection, expected: i64) -> Result<i64, Status> {
-    let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
-        "SELECT t.id, t.template_name, t.format FROM doc_templates t
+    let (id, name) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT t.id, t.template_name FROM doc_templates t
          JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1 AND t.schema_id = doc_library_schema_id()",
     ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
         .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
-    require_available(tx, format).await.map_err(super::repo::status)?;
-    lock_template(tx, format, &name).await?;
+    require_available(tx).await.map_err(super::repo::status)?;
+    lock_template(tx, &name).await?;
     // Imports can have no explicit selection. Use the same fallback as the library.
     let current = sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(head.revision_id, (
@@ -368,7 +367,7 @@ pub(super) async fn save_profile(
             template_name: request.template_name.clone(),
             input_table_name: tables.root_table.clone(),
             source_code: request.template_source.clone(),
-            format: profile.format,
+            format: DocumentFormat::try_from(request.format)?,
             renderer_version: request.renderer_version.clone(),
             pdf_layout: layout.clone(),
             created_by: Some(actor),
@@ -432,14 +431,6 @@ pub async fn get_document_template_version(
     let context = super::repo::profile_context(&mut tx, profile).await?;
     let version = get_on(&mut tx, id).await?
         .filter(|version| version.profile_id.is_none_or(|schema| schema == context.schema_id));
-    if version
-        .as_ref()
-        .is_some_and(|version| version.format != context.format)
-    {
-        return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
-        );
-    }
     tx.commit().await?;
     Ok(version)
 }
@@ -451,7 +442,7 @@ pub async fn list_document_templates(
     limit: i64,
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
-    require_available(&mut tx, format).await?;
+    require_available(&mut tx).await?;
     let rows = sqlx::query_as::<_, TemplateVersionRecord>(
         r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
                   version_row.source_code,
@@ -494,18 +485,17 @@ pub async fn list_enabled_document_templates(
                   version_row.pdf_layout,
                   version_row.created_by, version_row.created_at,
                   NULLIF(template.schema_id, doc_library_schema_id()) AS profile_id, template.created_by AS owner,
-                  template.schema_id = $2 AND EXISTS (
+                  template.schema_id = $1 AND EXISTS (
                       SELECT 1 FROM doc_template_releases WHERE template_id = template.id
                   ) AS has_issued_documents,
-                  template.template_name, template.input_table_name, template.format
+                  template.template_name, enabled.input_table_name, template.format
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version_row ON version_row.id = enabled.applied_template_version_id
            LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
-           WHERE enabled.schema_id = $2 AND template.schema_id IN (doc_library_schema_id(), $2)
-             AND template.format = $1 ORDER BY template.template_name"#,
+           WHERE enabled.schema_id = $1 AND template.schema_id IN (doc_library_schema_id(), $1)
+             ORDER BY template.template_name"#,
     )
-    .bind(context.format)
     .bind(context.schema_id)
     .fetch_all(&mut *tx)
     .await?;

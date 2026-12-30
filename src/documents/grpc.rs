@@ -28,7 +28,7 @@ pub(crate) async fn may_read_sources(
         return Ok(false);
     }
     for source in sources {
-        if !rbac::may_read_table(pool, role, &source.profile_name, &source.table_name).await? {
+        if !rbac::may_read_table_definition(pool, role, source.table_def_id).await? {
             return Ok(false);
         }
     }
@@ -196,21 +196,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
             let mut sources: std::collections::HashSet<_> = bindings.iter()
                 .flat_map(|binding| binding.source_tables.iter().copied())
                 .collect();
-            if attachment.is_some() {
-                sources.extend(repo::bound_tables(&self.db_pool, schema_id, version.id).await?);
-            }
+            sources.extend(repo::bound_tables(&self.db_pool, schema_id, version.id).await?);
             for id in sources {
                 if !rbac::may_read_table_definition(&self.db_pool, &role, id).await? {
                     readable = false;
                     break;
-                }
-            }
-            if let Some(saved) = &attachment {
-                for list in &saved.tables.lists {
-                    if !rbac::may_read_table(&self.db_pool, &role, &request.profile_name, &list.table_name).await? {
-                        readable = false;
-                        break;
-                    }
                 }
             }
             if !readable {
@@ -218,7 +208,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                     // Keep the record button so opening it can explain the denial.
                     visible.push(DocumentTemplateVersion {
                         id: version.id, template_name: version.template_name,
-                        input_table_name: version.input_table_name, format: DocumentFormat::PlainText.into(),
+                        input_table_name: version.input_table_name, format: DocumentFormat::from(version.format).into(),
                         ..Default::default()
                     });
                 }
@@ -527,7 +517,10 @@ impl DocumentDataServiceImpl {
         }
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await?;
+        rbac::authorize_catalogue_on(
+            &mut *self.db_pool.acquire().await.map_err(crate::error::database)?,
+            role, root.table_def_id, rbac::action::UPDATE,
+        ).await?;
         Ok(snapshot)
     }
 

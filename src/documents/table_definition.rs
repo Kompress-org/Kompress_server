@@ -63,9 +63,9 @@ async fn apply_invoice_template_table_attempt(
         &profile_name,
     )
     .await?;
-    let format = modules.document_format()?.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb")
-    })?;
+    if !modules.contains(super::ID) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb"));
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
         .bind(selected_template_name)
         .execute(&mut *tx)
@@ -77,26 +77,19 @@ async fn apply_invoice_template_table_attempt(
         &mut tx, selected_template_name, request.template_version_id,
         request.detach.then_some(profile_name.as_str()),
     ).await?;
-    let root_table_name = template.input_table_name.clone();
-    if template.format != format {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-009b753047c5",
-        ));
-    }
     let change_rule = request.issue_closure.is_some() || request.clear_issue_closure;
     if (request.clear_issue_closure && request.issue_closure.is_some()) || (request.detach && change_rule) {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-document-rule-invalid"));
     }
     if request.existing_tables.is_some() || request.detach {
-        if (format != super::DocumentFormat::PlainText && !template.profile_local) || !request.tables.is_empty()
-            || !request.field_bindings.is_empty() || (request.detach && request.existing_tables.is_some())
+        if !request.tables.is_empty()
+            || (request.detach && (request.existing_tables.is_some() || !request.field_bindings.is_empty()))
         {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
         }
         let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, &profile_name).await?;
         if let Some(tables) = &request.existing_tables {
-            attach_existing(&mut tx, schema, &template, tables).await?;
+            attach_existing(&mut tx, schema, &template, tables, request.field_bindings).await?;
             if change_rule {
                 super::issue::set(&mut tx, schema, template.template_id, request.issue_closure.as_ref()).await?;
             }
@@ -109,7 +102,7 @@ async fn apply_invoice_template_table_attempt(
             success: true, tables: Vec::new(), template_version_id: template.version_id,
         });
     }
-    let contract = format.fields(&template.source_code)?;
+    let contract = template.format.fields(&template.source_code)?;
     if request.tables.is_empty() && request.field_bindings.is_empty() {
         if change_rule {
             // Changing the rule must never switch the layout back to a stale selection.
@@ -130,9 +123,14 @@ async fn apply_invoice_template_table_attempt(
             template_version_id: template.version_id,
         });
     }
+    let root_table_name = request.tables.iter()
+        .find(|table| table.collection_path.trim().is_empty())
+        .and_then(|table| table.definition.as_ref())
+        .map(|definition| definition.table_name.trim().to_owned())
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"))?;
     let approved = validate_admin_bundle(
         &profile_name,
-        &template.input_table_name,
+        &root_table_name,
         &contract,
         request.tables,
         request.field_bindings,
@@ -141,7 +139,7 @@ async fn apply_invoice_template_table_attempt(
         .tables
         .into_iter()
         .map(|table| {
-            let definition = prepare_table_definition(table.definition, &modules)?.system_editable();
+            let definition = prepare_table_definition(table.definition, &modules)?;
             Ok((
                 table.collection_path,
                 table.parent_collection_path,
@@ -178,52 +176,21 @@ async fn apply_invoice_template_table_attempt(
         register_collections(&mut tx, &profile_name, &root_table_name, &approved.owners).await?;
     }
 
-    let root_table_definition_id = sqlx::query_scalar!(
-        r#"SELECT definition.id
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE definition.deleted = FALSE
-             AND profile.name = $1 AND definition.table_name = $2"#,
-        &profile_name,
-        &root_table_name,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to resolve enabled template root table: {error}"
-        ))
-    })?;
     let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, &profile_name)
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
 
-    persist_approved_bindings(
-        &mut tx,
-        schema_id,
-        template.version_id,
-        &profile_name,
-        &table_names_by_scope,
-        &approved.bindings,
-    )
-    .await?;
-    let created = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND NOT deleted",
-    ).bind(schema_id).bind(tables.iter().map(|t| t.table_name.as_str()).collect::<Vec<_>>())
-        .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
-    super::repo::ensure_enabled_template(
-        &mut tx,
-        schema_id,
-        template.template_id,
-        template.version_id,
-        &template.template_name,
-        &template.input_table_name,
-        root_table_definition_id,
-        None,
-        &created,
-    )
-    .await?;
+    let attachment = TextTemplateAttachment {
+        root_table: root_table_name,
+        lists: tables.iter().filter(|table| !table.collection_path.is_empty()).map(|table| TextTemplateList {
+            collection_path: table.collection_path.clone(),
+            table_name: table.table_name.clone(),
+            parent_link: approved.owners[&table.table_name].clone(),
+        }).collect(),
+    };
+    let scopes = group_fields_by_scope(approved.bindings.iter().map(|b| b.field_path.clone()).collect())?;
+    bind_tables(&mut tx, schema_id, &template, &attachment, scopes, &approved.bindings, true).await?;
     if let Some(rule) = &request.issue_closure {
         super::issue::set(&mut tx, schema_id, template.template_id, Some(rule)).await?;
     }
@@ -255,14 +222,7 @@ async fn apply_layout_revision(
     if previous == template.version_id {
         return Ok(());
     }
-    if let Some(tables) = super::repo::attachment(tx, schema, previous).await? {
-        if !keep_bindings(tx, schema, template).await? {
-            let scopes = attachment_scopes(&template.source_code)?;
-            bind_existing_tables(tx, schema, template.version_id, &template.input_table_name, scopes, &tables).await?;
-        }
-    } else {
-        copy_layout_bindings(tx, schema, previous, template, fields).await?;
-    }
+    copy_layout_bindings(tx, schema, previous, template, fields).await?;
     sqlx::query(
         "UPDATE active_templates SET applied_template_version_id = $3
          WHERE schema_id = $1 AND template_id = $2",
@@ -323,8 +283,8 @@ async fn attach_existing(
     schema: i64,
     template: &TemplateVersion,
     tables: &TextTemplateAttachment,
+    bindings: Vec<InvoiceTemplateFieldBinding>,
 ) -> Result<(), Status> {
-    let root_table_name = &template.input_table_name;
     let scopes = match template.format {
         super::DocumentFormat::PlainText => attachment_scopes(&template.source_code)?,
         super::DocumentFormat::Typst => group_fields_by_scope(template.format.fields(&template.source_code)?)?,
@@ -332,12 +292,34 @@ async fn attach_existing(
     if tables.lists.len() + 1 != scopes.len() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
     }
-    let root = if keep_bindings(tx, schema, template).await? { None } else {
-        Some(bind_existing_tables(
-            tx, schema, template.version_id, root_table_name, scopes, tables,
-        ).await?)
+    let approved = if bindings.is_empty() {
+        Vec::new()
+    } else {
+        let fields = scopes.iter().flat_map(|scope| scope.fields.iter().cloned()).collect::<Vec<_>>();
+        validate_bindings(&fields, bindings, None)?
     };
-    if let Some(mut saved) = super::repo::attachment(tx, schema, template.version_id).await? {
+    bind_tables(tx, schema, template, tables, scopes, &approved, false).await
+}
+
+async fn bind_tables(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    template: &TemplateVersion,
+    tables: &TextTemplateAttachment,
+    scopes: Vec<TableScope>,
+    bindings: &[ApprovedBinding],
+    created: bool,
+) -> Result<(), Status> {
+    let existing = super::repo::attachment(tx, schema, template.version_id).await?;
+    if existing.as_ref().is_some_and(|saved| saved.root_table != tables.root_table || created) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
+    }
+    let ids = if bindings.is_empty() && keep_bindings(tx, schema, template).await? {
+        None
+    } else {
+        Some(bind_existing_tables(tx, schema, template.version_id, scopes, tables, bindings, created).await?)
+    };
+    if let Some(mut saved) = existing {
         // Keep choices used by drafts on earlier versions, even for
         // lists no longer shown. A new list can add its own link.
         for list in &tables.lists {
@@ -355,10 +337,11 @@ async fn attach_existing(
              WHERE schema_id = $1 AND template_id = $2",
         ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
             .execute(&mut **tx).await.map_err(crate::error::database)?;
-    } else if let Some(root) = root {
+    } else if let Some(ids) = ids {
+        let generated = if created { ids.values().copied().collect() } else { Vec::new() };
         super::repo::ensure_enabled_template(
             tx, schema, template.template_id, template.version_id, &template.template_name,
-            root_table_name, root, Some(tables), &[],
+            &tables.root_table, ids[&None], (!created).then_some(tables), &generated,
         ).await?;
     }
     Ok(())
@@ -372,14 +355,12 @@ pub(super) async fn attach_profile_template(
 ) -> Result<(), Status> {
     let template = TemplateVersion {
         template_id: version.template_id,
-        profile_local: true,
         version_id: version.id,
         template_name: version.template_name.clone(),
-        input_table_name: version.input_table_name.clone(),
         source_code: version.source_code.clone(),
         format: version.format,
     };
-    attach_existing(tx, schema, &template, tables).await
+    attach_existing(tx, schema, &template, tables, Vec::new()).await
 }
 
 async fn detach(
@@ -387,9 +368,10 @@ async fn detach(
     schema: i64,
     template: &TemplateVersion,
 ) -> Result<(), Status> {
+    sqlx::query("SELECT set_config('kompress.removing_template', $1, true)")
+        .bind(template.template_id.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
     let removed = sqlx::query(
-        "DELETE FROM active_templates WHERE schema_id = $1 AND template_id = $2
-         AND applied_template_version_id = $3 AND existing_tables IS NOT NULL",
+        "DELETE FROM active_templates WHERE schema_id = $1 AND template_id = $2 AND applied_template_version_id = $3",
     ).bind(schema).bind(template.template_id).bind(template.version_id)
         .execute(&mut **tx).await.map_err(crate::error::database)?;
     if removed.rows_affected() != 1 {
@@ -440,24 +422,20 @@ fn attachment_scopes(source: &str) -> Result<Vec<TableScope>, Status> {
     Ok(scopes)
 }
 
-// The file is the mapping. A client chooses tables and parent links only.
+// Resolve both newly created and existing tables through the same catalog and parent links.
 async fn bind_existing_tables(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
     version: i64,
-    input: &str,
     scopes: Vec<TableScope>,
     tables: &TextTemplateAttachment,
-) -> Result<i64, Status> {
+    bindings: &[ApprovedBinding],
+    created: bool,
+) -> Result<HashMap<Option<String>, i64>, Status> {
     use super::attached::Place;
     use super::repo::{PathStart, ResolvedTemplateBinding, SourceColumn, follow_shown, linked_path, persist_binding, shown_columns};
     use crate::catalog::shared::column_mapping::load_table_column_mappings;
 
-    if tables.root_table != input {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument, "server-template-672e57049d75", &[("v0", input.to_owned())],
-        ));
-    }
     let mut ids = HashMap::new();
     let mut ordinal = 0;
     for scope in scopes {
@@ -467,7 +445,7 @@ async fn bind_existing_tables(
                     tonic::Code::InvalidArgument, "server-template-f975d462d6c3", &[("v0", path.clone())],
                 ))
         }).transpose()?;
-        let name = list.map_or(input, |list| &list.table_name);
+        let name = list.map_or(&tables.root_table, |list| &list.table_name);
         let place = if list.is_some() { Place::List } else { Place::Main };
         let table = super::attached::table_id(tx, schema, name, place).await?
             .ok_or_else(|| crate::i18n::status_args(
@@ -477,8 +455,8 @@ async fn bind_existing_tables(
             existing_parent_link(tx, table, ids[&scope.parent_collection_path], list).await?;
         }
         ids.insert(scope.collection_path, table);
-        if scope.fields.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
+        if !bindings.is_empty() {
+            continue;
         }
         let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::database)?;
         // A live projected value is shorthand for its link and source column.
@@ -521,7 +499,8 @@ async fn bind_existing_tables(
             ordinal += 1;
         }
     }
-    Ok(ids[&None])
+    persist_approved_bindings(tx, schema, version, &ids, bindings, created).await?;
+    Ok(ids)
 }
 
 #[derive(Debug)]
@@ -696,6 +675,15 @@ fn validate_admin_bundle(
         }
     }
 
+    let bindings = validate_bindings(contract, bindings, Some(&definitions_by_scope))?;
+    Ok(ApprovedBundle { tables: approved_tables, bindings, owners })
+}
+
+fn validate_bindings(
+    contract: &[String],
+    bindings: Vec<InvoiceTemplateFieldBinding>,
+    definitions: Option<&HashMap<Option<String>, TableDefinitionRequest>>,
+) -> Result<Vec<ApprovedBinding>, Status> {
     let contract_set = contract.iter().cloned().collect::<HashSet<_>>();
     let mut submitted_paths = HashSet::new();
     let mut approved_bindings = Vec::with_capacity(bindings.len());
@@ -723,9 +711,10 @@ fn validate_admin_bundle(
                 ],
             ));
         }
-        let definition = definitions_by_scope
-            .get(&collection_path)
-            .expect("validated scope");
+        if definitions.is_none() && !contract_set.contains(&binding.field_path) {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
+        }
+        let definition = definitions.and_then(|tables| tables.get(&collection_path));
         let module_role = ModuleColumnRole::from_proto(binding.module_role)?;
         let column_name = binding.column_name.trim();
         let source_table_name = binding.source_table_name.trim();
@@ -754,7 +743,8 @@ fn validate_admin_bundle(
                     ));
                 }
                 let role_definition = crate::capabilities::registry().column_role(role)?;
-                if !definition.columns.iter().any(|column| {
+                if let Some(definition) = definition
+                    && !definition.columns.iter().any(|column| {
                     column.field_type == role_definition.field_type
                 }) {
                     return Err(crate::i18n::status_args(
@@ -778,7 +768,8 @@ fn validate_admin_bundle(
                         &[("v0", format!("{}", binding.field_path))],
                     ));
                 }
-                if !definition.columns.iter().any(|column| {
+                if let Some(definition) = definition
+                    && !definition.columns.iter().any(|column| {
                     !crate::column_types::registry::column_type_catalog()
                         .iter()
                         .any(|spec| spec.compound && spec.describes(&column.field_type))
@@ -794,7 +785,7 @@ fn validate_admin_bundle(
                     ));
                 }
                 // A linked value reads with its own mode: a COPIED link carries only COPIED values.
-                if let Some(linked) = definition.columns.iter()
+                if let Some(linked) = definition.into_iter().flat_map(|d| d.columns.iter())
                     .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
                     .and_then(|column| column.linked_value.as_ref())
                     .filter(|linked| linked.mode != common::proto::kompress::table_definition::LinkMode::Copied as i32)
@@ -805,7 +796,7 @@ fn validate_admin_bundle(
                         &[("input", column_name.to_string()), ("link", linked.link_column.clone())],
                     ));
                 }
-                if !source_table_name.is_empty() {
+                if let Some(definition) = definition && !source_table_name.is_empty() {
                     let expected_link = FieldType::Link(source_table_name.to_string());
                     let source_link = definition.columns.iter().find(|column| {
                         canonical_alias(&column.name) == canonical_alias(column_name)
@@ -851,11 +842,7 @@ fn validate_admin_bundle(
             &[("v0", format!("{}", missing.join(", ")))],
         ));
     }
-    Ok(ApprovedBundle {
-        tables: approved_tables,
-        bindings: approved_bindings,
-        owners,
-    })
+    Ok(approved_bindings)
 }
 
 fn normalize_collection_path(path: &str) -> Result<Option<String>, Status> {
@@ -883,119 +870,64 @@ async fn persist_approved_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema_id: i64,
     template_version_id: i64,
-    profile_name: &str,
-    table_names_by_scope: &HashMap<Option<String>, String>,
+    tables: &HashMap<Option<String>, i64>,
     bindings: &[ApprovedBinding],
+    created: bool,
 ) -> Result<(), Status> {
+    use super::repo::{PathStart, SourceColumn, follow_shown, linked_path, shown_columns};
+    let mut projections = HashMap::new();
     for binding in bindings {
-        let table_name = table_names_by_scope
-            .get(&binding.collection_path)
-            .ok_or_else(|| crate::error::internal("Validated template table scope is missing"))?;
-        let table_definition_id = sqlx::query_scalar!(
-            r#"SELECT definition.id
-               FROM table_definitions definition
-               JOIN schemas profile ON profile.id = definition.schema_id
-               WHERE definition.deleted = FALSE
-                 AND profile.name = $1
-                 AND definition.canonical_table_name = lower($2)"#,
-            profile_name,
-            canonical_table_name(table_name),
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to resolve template table '{table_name}': {error}"
-            ))
-        })?;
-        let (column_definition_id, module_role) = if let Some(role) = binding.module_role {
-            let physical_name = crate::capabilities::registry()
-                .resolve_column_role(tx, table_definition_id, role)
-                .await?;
-            let column_id = sqlx::query_scalar!(
-                r#"SELECT id FROM table_definition_columns
-                   WHERE table_definition_id = $1 AND physical_name = $2"#,
-                table_definition_id,
-                physical_name,
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to resolve module role '{role:?}' for '{table_name}': {error}"
-                ))
-            })?;
-            (column_id, Some(role))
+        let table = *tables.get(&binding.collection_path)
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"))?;
+        let missing = || crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-document-mapping-changed",
+            &[("fields", binding.field_path.clone())],
+        );
+        let column = if let Some(role) = binding.module_role {
+            let physical = crate::capabilities::registry().resolve_column_role(tx, table, role).await?;
+            sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+            ).bind(table).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
         } else {
-            let column_name = binding
-                .column_name
-                .as_deref()
-                .ok_or_else(|| crate::error::internal("Validated column binding is missing"))?;
-            let column_id = sqlx::query_scalar!(
-                r#"SELECT id FROM table_definition_columns
-                   WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2"#,
-                table_definition_id,
-                canonical_alias(column_name),
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to resolve column '{column_name}' for '{table_name}': {error}"
-                ))
-            })?;
-            (column_id, None)
-        };
-        let source = match (&binding.source_table_name, &binding.source_column_name) {
-            (Some(source_table_name), Some(source_column_name)) => {
-                let source = sqlx::query!(
-                    r#"SELECT source_table.id AS table_id, source_column.id AS column_id
-                       FROM table_definitions source_table
-                       JOIN schemas profile ON profile.id = source_table.schema_id
-                       JOIN table_definition_columns source_column
-                         ON source_column.table_definition_id = source_table.id
-                       WHERE source_table.deleted = FALSE
-                         AND (profile.name = $1 OR source_table.is_global = TRUE)
-                         AND source_table.canonical_table_name = lower($2)
-                         AND source_column.canonical_display_name = $3"#,
-                    profile_name,
-                    canonical_table_name(source_table_name),
-                    canonical_alias(source_column_name),
-                )
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!(
-                        "Failed to resolve source field '{}.{}': {error}",
-                        source_table_name, source_column_name
-                    ))
-                })?
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-88cb172e1f43",
-                        &[
-                            ("v0", format!("{}", source_table_name)),
-                            ("v1", format!("{}", source_column_name)),
-                        ],
-                    )
-                })?;
-                (Some(source.table_id), Some(source.column_id))
-            }
-            (None, None) => (None, None),
-            _ => {
-                return Err(crate::error::internal(
-                    "Validated source mapping is incomplete",
-                ));
-            }
-        };
-        let later_column_ids = match source {
-            (Some(table), Some(column)) => super::repo::linked_path(
+            let name = binding.column_name.as_deref().ok_or_else(missing)?;
+            sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM table_definition_columns
+                 WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
+            ).bind(table).bind(canonical_alias(name)).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        }.ok_or_else(missing)?;
+        let mut route = vec![SourceColumn { table, column }];
+        if let (Some(target), Some(name)) = (&binding.source_table_name, &binding.source_column_name) {
+            let (target_table, target_column) = sqlx::query_as::<_, (i64, i64)>(
+                "SELECT t.id, c.id FROM table_definition_links l
+                 JOIN table_definitions t ON t.id = l.linked_table_id
+                 JOIN table_definition_columns c ON c.table_definition_id = t.id
+                 WHERE l.column_id = $1 AND l.source_table_id = $2 AND NOT t.deleted
+                   AND (t.schema_id = $3 OR t.is_global) AND t.canonical_table_name = $4
+                   AND c.canonical_display_name = $5 AND c.child_link_column_id IS NULL",
+            ).bind(column).bind(table).bind(schema_id).bind(canonical_table_name(target)).bind(canonical_alias(name))
+                .fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+                .ok_or_else(|| crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-template-88cb172e1f43",
+                    &[("v0", target.clone()), ("v1", name.clone())],
+                ))?;
+            route.extend(linked_path(
                 tx, schema_id, &binding.field_path,
-                super::repo::SourceColumn { table, column }, super::repo::PathStart::ExplicitMapping,
-            ).await?.iter().skip(1).map(|step| step.column).collect(),
-            _ => Vec::new(),
-        };
+                SourceColumn { table: target_table, column: target_column }, PathStart::ExplicitMapping,
+            ).await?);
+        }
+        let last = route.last().ok_or_else(missing)?;
+        let kind = sqlx::query_scalar::<_, String>("SELECT field_type FROM table_definition_columns WHERE id = $1")
+            .bind(last.column).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+        if matches!(FieldType::parse(&kind).map_err(crate::error::internal)?, FieldType::Link(_)) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-document-input-link", &[("field", binding.field_path.clone())],
+            ));
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = projections.entry(table) {
+            slot.insert(shown_columns(tx, table).await?);
+        }
+        follow_shown(&mut route, &projections[&table]);
+        let source = route.get(1);
         super::repo::store_template_binding(
             tx,
             super::repo::ResolvedTemplateBinding {
@@ -1003,16 +935,15 @@ async fn persist_approved_bindings(
                 version_id: template_version_id,
                 field_path: &binding.field_path,
                 ordinal: binding.ordinal,
-                table_id: table_definition_id,
-                column_id: column_definition_id,
-                source_table_id: source.0,
-                source_column_id: source.1,
-                later_column_ids,
-                module_role,
+                table_id: table,
+                column_id: route[0].column,
+                source_table_id: source.map(|step| step.table),
+                source_column_id: source.map(|step| step.column),
+                later_column_ids: route.iter().skip(2).map(|step| step.column).collect(),
+                module_role: binding.module_role,
             },
-            false,
-        )
-        .await?;
+            !created,
+        ).await?;
     }
     Ok(())
 }
@@ -1020,10 +951,8 @@ async fn persist_approved_bindings(
 #[derive(sqlx::FromRow)]
 struct TemplateVersion {
     template_id: i64,
-    profile_local: bool,
     version_id: i64,
     template_name: String,
-    input_table_name: String,
     source_code: String,
     format: super::DocumentFormat,
 }
@@ -1038,8 +967,7 @@ async fn load_applicable_template(
 ) -> Result<TemplateVersion, Status> {
     sqlx::query_as::<_, TemplateVersion>(
         r#"SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,
-                  template.input_table_name, version_row.source_code, template.format,
-                  template.schema_id <> doc_library_schema_id() AS profile_local
+                  version_row.source_code, template.format
            FROM doc_templates template
            JOIN doc_versions version_row
              ON version_row.template_id = template.id

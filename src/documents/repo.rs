@@ -83,7 +83,6 @@ pub(crate) struct IssuedDocument {
 pub(crate) struct ProfileContext {
     pub schema_id: i64,
     pub profile_name: String,
-    pub format: DocumentFormat,
 }
 
 pub(crate) async fn profile_context(
@@ -92,17 +91,13 @@ pub(crate) async fn profile_context(
 ) -> Result<ProfileContext> {
     let name =
         crate::table_definition::operations::post_table_definition::validate_user_profile(name)?;
-    let selected = crate::capabilities::for_profile_on(&mut **tx, &name).await?;
-    let format = selected.document_format()?.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb")
-    })?;
+    super::format::require_on(&mut **tx, &name).await?;
     let id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &name)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5fc2b18cb67e"))?;
     Ok(ProfileContext {
         schema_id: id,
         profile_name: name,
-        format,
     })
 }
 
@@ -228,7 +223,7 @@ pub(crate) async fn record_document_on(
         }
         None => None,
     };
-    if attached && !snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Finalized) {
+    if snapshot.is_none() || (attached && snapshot.as_ref().is_some_and(|head| head.state == DocumentState::Draft)) {
         let opened = super::autogenerate::open_attachment(
             tx, &context, role, actor, request, root, snapshot,
         ).await?;
@@ -388,14 +383,9 @@ fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<
     Ok(())
 }
 
-pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+pub(super) fn ensure_visible(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
     if template.profile_id.is_some_and(|schema| schema != context.schema_id) {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb").into());
-    }
-    if context.format != template.format {
-        return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
-        );
     }
     Ok(())
 }
@@ -419,10 +409,14 @@ async fn issued_output_on(
     run: i64,
     revision: i32,
 ) -> Result<DocumentOutput> {
-    let (content, output_sha256): (Vec<u8>, String) = sqlx::query_as(
-        "SELECT issued_output, output_sha256 FROM doc_draft_cycles
-         WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
-           AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+    let (content, output_sha256, format): (Vec<u8>, String, DocumentFormat) = sqlx::query_as(
+        "SELECT c.issued_output, c.output_sha256, t.format FROM doc_draft_cycles c
+         JOIN doc_snapshots s ON s.schema_id = c.schema_id AND s.document_run_id = c.document_run_id
+           AND s.version_number = c.last_revision
+         JOIN doc_versions v ON v.id = s.template_version_id
+         JOIN doc_templates t ON t.id = v.template_id
+         WHERE c.schema_id = $1 AND c.document_run_id = $2 AND c.last_revision = $3
+           AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(revision)
         .fetch_optional(&mut **tx).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"))?;
@@ -431,7 +425,7 @@ async fn issued_output_on(
     }
     Ok(DocumentOutput {
         content,
-        format: common::proto::kompress::document_data::DocumentFormat::from(context.format) as i32,
+        format: common::proto::kompress::document_data::DocumentFormat::from(format) as i32,
         output_sha256,
     })
 }
@@ -568,8 +562,8 @@ async fn issue_output<'a>(
     let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    ensure_format(context, &template)?;
-    let output = match context.format {
+    ensure_visible(context, &template)?;
+    let output = match template.format {
         DocumentFormat::PlainText => {
             if pdf.is_some() {
                 return Err(crate::i18n::status(
@@ -578,7 +572,7 @@ async fn issue_output<'a>(
                 )
                 .into());
             }
-            crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?
+            crate::modules::documents::template::render(&template.source_code, &snapshot.data)?
                 .into_bytes().into()
         }
         DocumentFormat::Typst => {
@@ -881,9 +875,6 @@ pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value)
         let segments = common::typst_contract::path_segments(&path)?;
         validate_field(data, &segments)?;
     }
-    if template.format == DocumentFormat::PlainText {
-        crate::modules::documents_text::template::render(&template.source_code, data)?;
-    }
     Ok(())
 }
 
@@ -1138,10 +1129,15 @@ pub(super) async fn saved_attachment(
     Ok(Some(SavedAttachment { template, tables: TextTemplateAttachment { root_table, lists }, lost_lists }))
 }
 
-/// The tables that the fields of a template start from.
+/// Include empty parent collections even if the template has fields only on their children.
 pub(super) async fn bound_tables(db: &PgPool, schema: i64, version: i64) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT DISTINCT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2")
-        .bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
+    sqlx::query_scalar(
+        "SELECT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
+         UNION SELECT c.table_definition_id FROM active_templates a
+         CROSS JOIN LATERAL jsonb_to_recordset(a.existing_tables) l(link_column_id BIGINT)
+         JOIN table_definition_columns c ON c.id = l.link_column_id
+         WHERE a.schema_id = $1 AND a.applied_template_version_id = $2",
+    ).bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
 }
 
 /// The columns of a table that show a live value through a link: the column, its
@@ -1175,11 +1171,20 @@ pub(super) async fn column_use(
     columns: &[(i64, String)],
 ) -> Result<Option<(String, String, String)>, Status> {
     let attached = sqlx::query_as::<_, (i64, i64, String, String, sqlx::types::Json<Vec<StoredList>>)>(
-        "SELECT a.schema_id, a.template_id, s.name, a.template_name, a.existing_tables FROM active_templates a
+        "SELECT a.schema_id, a.template_id, s.name, a.template_name, COALESCE(a.existing_tables, '[]'::jsonb) FROM active_templates a
          JOIN schemas s ON s.id = a.schema_id
          JOIN table_definitions t ON t.id = $1 AND (t.is_global OR t.schema_id = a.schema_id)
-         WHERE a.existing_tables IS NOT NULL ORDER BY s.name, a.template_name",
+         ORDER BY s.name, a.template_name",
     ).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    if let Some((profile, name, column)) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT s.name, a.template_name, c.display_name FROM doc_issue_rules r
+         JOIN active_templates a ON a.id = r.enabled_id JOIN schemas s ON s.id = a.schema_id
+         JOIN table_definition_columns c ON c.id IN (r.posting_column_id, r.state_column_id, r.link_column_id)
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2) LIMIT 1",
+    ).bind(table).bind(columns.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        .fetch_optional(&mut **tx).await.map_err(crate::error::database)? {
+        return Ok(Some((profile, name, column)));
+    }
     let shown = shown_columns(tx, table).await?;
     for (schema, template, profile, name, lists) in attached {
         let mut used = lists.0.iter().map(|list| list.link_column_id).collect::<std::collections::HashSet<_>>();

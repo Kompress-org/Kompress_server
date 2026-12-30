@@ -11,6 +11,7 @@ pub(crate) mod tables;
 mod templates;
 
 pub use format::DocumentFormat;
+pub const ID: &str = "documents";
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotRow, DocumentState,

@@ -355,7 +355,7 @@ async fn save_lifecycle_policy_attempt(
             .map_err(crate::error::internal)?;
     }
     let (row_revision, system): (i64, bool) = sqlx::query_as(
-        "SELECT row_revision, table_kind <> 'dynamic' FROM table_definitions
+        "SELECT row_revision, table_kind <> 'dynamic' OR root_table_definition_id IS NOT NULL FROM table_definitions
          WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
