@@ -98,10 +98,10 @@ pub(crate) struct TableUse {
 }
 
 impl TableUsage {
-    pub(crate) fn deletion_uses(&self, table_id: i64, removing: &[i64]) -> Result<Vec<TableUse>, Status> {
+    pub(crate) fn deletion_uses(&self, table_id: i64) -> Result<Vec<TableUse>, Status> {
         let mut uses = Vec::new();
         for linked in &self.linked_values {
-            if !removing.contains(&linked.owner_id)
+            if linked.owner_id != table_id
                 && linked
                     .uses
                     .iter()
@@ -298,14 +298,11 @@ mod usage_tests {
             ],
             script_owners: vec![(1, "profile".into()), (2, "profile".into())],
         };
-        let uses = model.deletion_uses(1, &[1]).unwrap();
+        let uses = model.deletion_uses(1).unwrap();
         assert_eq!(uses.len(), 2);
         assert_eq!(uses[0].kind, TableUseKind::LinkedValueSource);
         assert_eq!(uses[1].kind, TableUseKind::ScriptReads);
         assert_eq!(uses[1].column, "Total");
-        let within_set = model.deletion_uses(1, &[1, 2]).unwrap();
-        assert_eq!(within_set.len(), 1);
-        assert_eq!(within_set[0].kind, TableUseKind::ScriptReads);
     }
 
     #[test]

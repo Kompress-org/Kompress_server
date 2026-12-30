@@ -834,7 +834,7 @@ async fn remove_columns(
     Ok(alter_sql)
 }
 
-pub(super) async fn reject_managed_or_scripted_columns(
+async fn reject_managed_or_scripted_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     remove_ids: &HashSet<i64>,

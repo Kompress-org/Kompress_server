@@ -228,7 +228,6 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
     let refused = delete_table(
         &pool,
         DeleteTableRequest {
-            expected_removed_navigations: Vec::new(),
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
                 common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
