@@ -6,9 +6,11 @@ use prost::Message;
 use sqlx::{PgConnection, PgPool};
 use tonic::Status;
 
-use super::{Header, capture, missing, require_data_scope, store::Address, wire};
+use super::{Header, capture::{self, MAX_GRAPH_BYTES}, missing, require_data_scope, store::Address, wire};
 use crate::error::{data_loss, database};
 use crate::tables_data::operations::link_positions;
+
+const MAX_RELATION_PATH: usize = 64;
 
 struct View {
     header: Header,
@@ -104,6 +106,10 @@ impl Stored {
     }
 }
 
+fn oversized() -> Status {
+    crate::i18n::status(tonic::Code::ResourceExhausted, "server-version-limit")
+}
+
 fn preview(mut member: wire::VersionMember) -> wire::VersionMember {
     member.relations.clear();
     member.calculations.clear();
@@ -144,7 +150,14 @@ async fn previews(
     let mut page = wire::VersionRows::default();
     let mut bytes = 0;
     for row in rows {
-        let preview = preview(row.decode(view)?.0);
+        let mut preview = preview(row.decode(view)?.0);
+        // Keep the cursor usable even if one row cannot fit by itself.
+        if preview.encoded_len() + 32 > MAX_GRAPH_BYTES {
+            preview = wire::VersionMember {
+                table_id: preview.table_id, table_version_id: version,
+                row_id: preview.row_id, deferred: true, ..Default::default()
+            };
+        }
         bytes += preview.encoded_len();
         if page.rows.len() == limit || (!page.rows.is_empty() && bytes > 3 * 1024 * 1024) {
             page.next_row_id = Some(preview.row_id);
@@ -152,6 +165,7 @@ async fn previews(
         }
         page.rows.push(preview);
     }
+    if page.encoded_len() > MAX_GRAPH_BYTES { return Err(oversized()) }
     Ok(page)
 }
 
@@ -168,7 +182,15 @@ pub(crate) async fn open(
         Some(id) => Address::active(view.version(table)?, id),
         None => root.clone(),
     };
-    graph(&mut tx, view, root, selected).await
+    let tables = view.tables.clone();
+    match graph(&mut tx, view, root, selected, &[]).await {
+        Err(status) if status.code() == tonic::Code::ResourceExhausted => {
+            let overview = wire::RecordVersionGraph { tables, overview_too_large: true, ..Default::default() };
+            if overview.encoded_len() > MAX_GRAPH_BYTES { return Err(status) }
+            Ok(overview)
+        }
+        result => result,
+    }
 }
 
 pub(crate) async fn row(
@@ -181,8 +203,22 @@ pub(crate) async fn row(
     let view = View::load(&mut tx, role, table, input.version.as_ref().ok_or_else(missing)?).await?;
     view.table(input.table_version_id)?;
     if input.row_id < 1 { return Err(missing()) }
-    let selected = Address::active(input.table_version_id, input.row_id);
-    graph(&mut tx, view, selected.clone(), selected).await
+    if input.relation_path.len() > MAX_RELATION_PATH { return Err(oversized()) }
+    let mut selected = Address::active(input.table_version_id, input.row_id);
+    // A variant key alone would also address copies accepted in other
+    // snapshots. Replay only outgoing edges from this authorized active row.
+    for &ordinal in &input.relation_path {
+        let (context, targets) = sqlx::query_as::<_, (Vec<u8>, sqlx::types::Json<Vec<Address>>)>(
+            "SELECT context, targets FROM record_version_members
+             WHERE table_version_id = $1 AND row_id = $2 AND variant = $3",
+        ).bind(selected.version).bind(selected.row).bind(&selected.variant)
+            .fetch_optional(&mut *tx).await.map_err(database)?.ok_or_else(missing)?;
+        let member = wire::VersionMember::decode(context.as_slice()).map_err(data_loss)?;
+        let edge = member.relations.get(ordinal as usize).ok_or_else(missing)?;
+        selected = binding(edge, &targets)?.clone();
+        view.table(selected.version)?;
+    }
+    graph(&mut tx, view, selected.clone(), selected, &input.relation_path).await
 }
 
 #[derive(Default)]
@@ -200,11 +236,20 @@ impl Queue {
     }
 }
 
+fn binding<'a>(edge: &wire::VersionRelation, targets: &'a [Address]) -> Result<&'a Address, Status> {
+    let address = targets.get(edge.member_index as usize).ok_or_else(|| data_loss("Missing version binding"))?;
+    if edge.incoming || (edge.table_version_id, edge.row_id) != (address.version, address.row) {
+        return Err(data_loss("Incorrect version binding"));
+    }
+    Ok(address)
+}
+
 async fn graph(
     conn: &mut PgConnection,
     view: View,
     root: Address,
     selected: Address,
+    path: &[u32],
 ) -> Result<wire::RecordVersionGraph, Status> {
     for incoming in [true, false] {
         match expand(conn, &view, root.clone(), selected.clone(), incoming).await {
@@ -212,11 +257,73 @@ async fn graph(
             result => return result,
         }
     }
-    let page = previews(conn, &view, selected.version, Some(selected.row), 1).await?;
-    if page.rows.first().is_none_or(|member| member.row_id != selected.row) { return Err(missing()) }
-    Ok(wire::RecordVersionGraph {
-        tables: view.tables, members: page.rows, overview_too_large: true, ..Default::default()
-    })
+    let mut rows = load_members(conn, &view, std::slice::from_ref(&selected)).await?;
+    let (member, targets) = rows.pop().ok_or_else(missing)?.decode(&view)?;
+    direct(view.tables, member, &targets, path)
+}
+
+// A response containing even the unexpanded graph may be too large.
+// Keep this row and its ledger heads. An ordinal is local to the stored
+// relation list, independent of graph traversal order or table pagination.
+fn direct(
+    tables: Vec<wire::VersionTable>,
+    mut member: wire::VersionMember,
+    targets: &[Address],
+    path: &[u32],
+) -> Result<wire::RecordVersionGraph, Status> {
+    member.include_movements = false;
+    member.calculations.clear();
+    let mut children = Vec::new();
+    let mut bytes = member.encoded_len();
+    for (ordinal, edge) in member.relations.iter_mut().enumerate() {
+        if path.len() == MAX_RELATION_PATH || bytes > MAX_GRAPH_BYTES { return Err(oversized()) }
+        let target = binding(edge, targets)?;
+        let table = tables.iter().find(|table| table.table_version_id == target.version).ok_or_else(missing)?;
+        let mut relation_path = path.to_vec();
+        relation_path.push(ordinal as u32);
+        if target.variant.is_empty() && edge.key.is_some() {
+            edge.captured_at = member.captured_at.clone();
+        }
+        edge.member_index = 1 + ordinal as u32;
+        let child = wire::VersionMember {
+            table_id: table.table_id,
+            table_version_id: target.version,
+            table_name: table.table_name.clone(),
+            row_id: target.row,
+            baseline: !target.variant.is_empty(),
+            deferred: true,
+            relation_path,
+            ..Default::default()
+        };
+        bytes += child.encoded_len();
+        children.push(child);
+    }
+    let mut result = wire::RecordVersionGraph {
+        tables, members: vec![member], overview_too_large: true, more_incoming: true, ..Default::default()
+    };
+    result.members.extend(children);
+    if result.encoded_len() > MAX_GRAPH_BYTES { return Err(oversized()) }
+    Ok(result)
+}
+
+async fn load_members(
+    conn: &mut PgConnection,
+    view: &View,
+    pending: &[Address],
+) -> Result<Vec<Stored>, Status> {
+    for address in pending { view.table(address.version)?; }
+    let rows = sqlx::query_as::<_, Stored>(
+        "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets
+         FROM unnest($1::bigint[], $2::bigint[], $3::bytea[]) WITH ORDINALITY AS i(version, row_id, variant, ordinal)
+         JOIN record_version_members m ON m.table_version_id = i.version AND m.row_id = i.row_id AND m.variant = i.variant
+         JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
+         JOIN record_version_evidence e ON e.id = m.evidence_id ORDER BY i.ordinal",
+    ).bind(pending.iter().map(|a| a.version).collect::<Vec<_>>())
+        .bind(pending.iter().map(|a| a.row).collect::<Vec<_>>())
+        .bind(pending.iter().map(|a| a.variant.as_slice()).collect::<Vec<_>>())
+        .fetch_all(&mut *conn).await.map_err(database)?;
+    if rows.len() != pending.len() { return Err(missing()) }
+    Ok(rows)
 }
 
 async fn expand(
@@ -235,6 +342,7 @@ async fn expand(
     // expand reverse edges through a shared source. All rows remain pageable.
     for address in BTreeSet::from([root, selected]) {
         if !include_reverse { break }
+        if !address.variant.is_empty() { continue }
         let incoming = sqlx::query_as::<_, (i64, i64)>(
             "SELECT m.table_version_id, m.row_id FROM record_version_members m
              JOIN record_version_tables_map t ON t.table_version_id = m.table_version_id
@@ -251,26 +359,12 @@ async fn expand(
     while result.members.len() < queue.addresses.len() {
         let start = result.members.len();
         let pending = &queue.addresses[start..queue.addresses.len().min(start + 128)];
-        for address in pending { view.table(address.version)?; }
-        let rows = sqlx::query_as::<_, Stored>(
-            "SELECT m.table_version_id, m.row_id, m.variant, s.table_definition_id, s.content, m.context, e.evidence, m.targets
-             FROM unnest($1::bigint[], $2::bigint[], $3::bytea[]) WITH ORDINALITY AS i(version, row_id, variant, ordinal)
-             JOIN record_version_members m ON m.table_version_id = i.version AND m.row_id = i.row_id AND m.variant = i.variant
-             JOIN record_states s ON s.id = m.state_id AND s.row_id = m.row_id
-             JOIN record_version_evidence e ON e.id = m.evidence_id ORDER BY i.ordinal",
-        ).bind(pending.iter().map(|a| a.version).collect::<Vec<_>>())
-            .bind(pending.iter().map(|a| a.row).collect::<Vec<_>>())
-            .bind(pending.iter().map(|a| a.variant.as_slice()).collect::<Vec<_>>())
-            .fetch_all(&mut *conn).await.map_err(database)?;
-        if rows.len() != pending.len() { return Err(missing()) }
+        let rows = load_members(conn, view, pending).await?;
         for row in rows {
             let (mut member, targets) = row.decode(view)?;
             let target = |index: u32| targets.get(index as usize).ok_or_else(|| data_loss("Missing version binding"));
             for edge in &mut member.relations {
-                let address = target(edge.member_index)?;
-                if (edge.table_version_id, edge.row_id) != (address.version, address.row) {
-                    return Err(data_loss("Incorrect version binding"));
-                }
+                let address = binding(edge, &targets)?;
                 if address.variant.is_empty() && edge.key.is_some() {
                     edge.captured_at = member.captured_at.clone();
                 }
@@ -282,9 +376,7 @@ async fn expand(
                 }
             }
             bytes += member.encoded_len();
-            if bytes > 15 * 1024 * 1024 {
-                return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-version-limit"));
-            }
+            if bytes > MAX_GRAPH_BYTES { return Err(oversized()) }
             result.members.push(member);
         }
     }
@@ -309,6 +401,50 @@ async fn expand(
         result.members[index as usize].relations.push(edge);
     }
     result.tables = view.tables.clone();
-    capture::hydrate(conn, &mut result).await?;
+    if result.encoded_len() > MAX_GRAPH_BYTES { return Err(oversized()) }
+    // Hydration mutates the member list before it knows the stream fits.
+    // Preserve only the compact heads, never a partial movement stream.
+    let heads = result.members.iter().enumerate()
+        .filter(|(_, row)| row.include_movements)
+        .map(|(index, row)| (index, row.movements.clone())).collect::<Vec<_>>();
+    if let Err(status) = capture::hydrate(conn, &mut result).await {
+        if status.code() != tonic::Code::ResourceExhausted { return Err(status) }
+        for (index, movements) in heads {
+            result.members[index].movements = movements;
+            result.members[index].include_movements = false;
+        }
+        result.overview_too_large = true;
+        if result.encoded_len() > MAX_GRAPH_BYTES { return Err(oversized()) }
+    }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_graph_preserves_heads_and_distinct_paths_to_accepted_copies() {
+        let table = wire::VersionTable { table_id: 8, table_version_id: 31, ..Default::default() };
+        let row = wire::VersionMember {
+            row_id: 1,
+            fields: vec![wire::VersionField { key: 12, ..Default::default() }],
+            movements: vec![wire::LedgerMovement { entry_id: Some(98), ..Default::default() }],
+            relations: (0..2).map(|member_index| wire::VersionRelation {
+                member_index, table_version_id: 31, row_id: 2, ..Default::default()
+            }).collect(),
+            ..Default::default()
+        };
+        let targets = [1, 2].map(|key| Address { version: 31, row: 2, variant: vec![key; 32] });
+        let result = direct(vec![table], row, &targets, &[5, 3]).unwrap();
+        assert!(result.overview_too_large);
+        assert_eq!(result.members[0].fields[0].key, 12);
+        assert_eq!(result.members[0].movements[0].entry_id, Some(98));
+        for (ordinal, edge) in result.members[0].relations.iter().enumerate() {
+            let target = &result.members[edge.member_index as usize];
+            assert!(target.deferred && target.baseline);
+            assert_eq!((target.table_version_id, target.row_id), (31, 2));
+            assert_eq!(target.relation_path, [5, 3, ordinal as u32]);
+        }
+    }
 }

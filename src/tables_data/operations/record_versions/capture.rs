@@ -25,7 +25,7 @@ pub(super) use ledger::hydrate;
 pub(super) use table::append_field;
 
 const MAX_MEMBERS: usize = 5_000;
-const MAX_GRAPH_BYTES: usize = 15 * 1024 * 1024;
+pub(super) const MAX_GRAPH_BYTES: usize = 15 * 1024 * 1024;
 // Hard exclusions stop traversal through a table in either direction.
 // No profile setting, script or client request can narrow a capture.
 // Match a module's physical relation, never an installation-specific id

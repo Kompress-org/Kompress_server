@@ -505,7 +505,7 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
     }).await.unwrap_err();
     assert_eq!(page.code(), Code::PermissionDenied);
     let row = record_versions::row(&f.pool, "accountant", table, common::proto::kompress::tables_data::GetVersionRowRequest {
-        version: Some(context), table_version_id, row_id: order,
+        version: Some(context), table_version_id, row_id: order, relation_path: vec![0],
     }).await.unwrap_err();
     assert_eq!(row.code(), Code::PermissionDenied);
     let error = record_versions::open(&f.pool, "accountant", table, read).await.unwrap_err();
@@ -883,7 +883,7 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
         version: Some(request(id)), table_version_id: version, start_row_id: start, limit: 2,
     }).await;
     let open = async |id, version, row_id| record_versions::row(&f.pool, "accountant", orders, GetVersionRowRequest {
-        version: Some(request(id)), table_version_id: version, row_id,
+        version: Some(request(id)), table_version_id: version, row_id, relation_path: Vec::new(),
     }).await;
     let field = |member: &VersionMember, name: &str| {
         member.fields.iter().find(|field| field.name == name).unwrap().value.as_ref().unwrap().kind.clone()
@@ -997,4 +997,39 @@ async fn full_table_versions_page_beyond_the_document_graph_limit(pool: sqlx::Pg
         if start.is_none() { break }
     }
     assert_eq!(ids.len(), 5001);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn deferred_reference_follows_the_accepted_path_after_source_deletion(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::GetVersionRowRequest;
+    let f = Fixture::new(pool).await;
+    f.define("buyers", vec![column("city", "text")]).await;
+    f.define("orders", vec![copied("buyer", "link(buyers)")]).await;
+    let buyer = f.insert("buyers", vec![("city", text("Prague"))]).await;
+    let order = f.insert("orders", vec![("buyer", link(buyer))]).await;
+    f.update("buyers", buyer, vec![("city", text("Brno"))]).await;
+    f.delete("buyers", buyer).await;
+    let actor = editor(&f).await;
+    let table = f.ids("orders").await.1;
+    let version = GetRecordVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
+        snapshot_id: f.save(actor, "orders", order).await,
+    };
+    let view = record_versions::open(&f.pool, "accountant", table, version.clone()).await.unwrap();
+    let source = view.members[0].table_version_id;
+    let target = view.tables.iter().find(|t| t.table_name == "buyers").unwrap();
+    assert_eq!(target.row_count, 0);
+    let read = async |relation_path| record_versions::row(&f.pool, "accountant", table, GetVersionRowRequest {
+        version: Some(version.clone()), table_version_id: source, row_id: order, relation_path,
+    }).await;
+    let reached = read(vec![0]).await.unwrap();
+    let copy = &reached.members[0];
+    assert!(copy.baseline);
+    assert_eq!((copy.table_version_id, copy.row_id), (target.table_version_id, buyer));
+    let city = copy.fields.iter().find(|field| field.name == "city").unwrap();
+    assert_eq!(city.value.as_ref().unwrap().kind, Some(Kind::Text("Prague".into())));
+    assert!(read(vec![0, 0]).await.is_err());
+    assert!(read(vec![u32::MAX]).await.is_err());
+    assert_eq!(read(vec![0; 65]).await.unwrap_err().code(), Code::ResourceExhausted);
 }
