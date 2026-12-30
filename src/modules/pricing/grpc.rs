@@ -107,7 +107,7 @@ impl Pricing for PricingService {
         let options = super::record_api::options(&self.db_pool, &row.profile_name, pricing).await?;
         let (_, preview) = owner_move::run(
             &self.db_pool, &self.indexer_tx, row, actor, &preferences.timezone,
-            Some(&preferences.phone_country), input.confirmed, &input.expected_affected_profiles,
+            Some(&preferences.phone_country),
             Some(options), input.owner_move.ok_or_else(owner_move::stale)?, false,
         ).await?;
         Ok(Response::new(preview))
@@ -147,8 +147,6 @@ impl Pricing for PricingService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
-            input.confirmed,
-            input.expected_affected_profiles,
             input.owner_move,
         )
         .await?;

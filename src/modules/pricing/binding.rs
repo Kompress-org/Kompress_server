@@ -283,7 +283,7 @@ pub(super) async fn accepted_policy(
 ) -> Result<PhysicalRow<String>, Status> {
     let positions = crate::tables_data::operations::link_positions::stored(connection, table, binding).await?;
     let pin = positions.get("policy_version")
-        .filter(|pin| pin.id == policy && pin.version == version)
+        .filter(|pin| pin.id == policy && pin.revision == version)
         .ok_or_else(|| crate::error::data_loss("Missing accepted pricing policy"))?;
     records::accepted(connection, pin).await
 }

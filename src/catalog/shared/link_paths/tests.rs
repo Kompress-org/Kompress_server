@@ -9,7 +9,6 @@ use common::proto::kompress::table_definition::{
 };
 use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
-    SaveRowVersionRequest,
 };
 use sqlx::{Executor, Row, postgres::PgPoolOptions};
 use std::collections::HashMap;
@@ -20,7 +19,7 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::{add_table_columns, post_table_definition};
 use crate::tables_data::{
-    delete_table_data, get_table_data, post_table_data, put_table_data, save_row_version,
+    delete_table_data, get_table_data, post_table_data, put_table_data,
 };
 
 struct TestEnv {
@@ -570,7 +569,7 @@ async fn manual_null_on_overridable_column() {
     assert_eq!(read.data["card_name"], "Alpha");
 
     // Set a manual NULL override: it must hide the nonempty copied source.
-    let cleared = put_table_data(
+    put_table_data(
         &env.pool,
         PutTableDataRequest {
             profile_name: env.profile.clone(),
@@ -618,34 +617,6 @@ async fn manual_null_on_overridable_column() {
         Some("99.50")
     );
     assert_eq!(ov_row.get::<Option<i64>, _>("card_ver"), Some(1));
-
-    // Historical snapshot also preserves the manual NULL.
-    let saved = save_row_version(
-        &env.pool,
-        SaveRowVersionRequest {
-            profile_name: env.profile.clone(),
-            table_name: "lines".into(),
-            id: line.inserted_id,
-            expected_revision: cleared.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
-    let snap_price: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT s.{price}::TEXT FROM table_row_versions v \
-         CROSS JOIN LATERAL {snap} s \
-         WHERE v.table_definition_id = $1 AND v.source_row_id = $2 AND v.version_number = $3",
-        price = quote(&price_phys),
-        snap = lines_source.snapshot_sql("v.snapshot"),
-    )))
-    .bind(lines_id)
-    .bind(line.inserted_id)
-    .bind(saved.saved_version)
-    .fetch_one(&*env.pool)
-    .await
-    .unwrap();
-    assert_eq!(snap_price, None);
 
     env.cleanup().await;
 }
@@ -882,25 +853,13 @@ async fn money_with_linked_currency() {
     .await
     .unwrap();
 
-    let saved = save_row_version(
-        &env.pool,
-        SaveRowVersionRequest {
-            profile_name: env.profile.clone(),
-            table_name: "products".into(),
-            id: product.inserted_id,
-            expected_revision: product.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     put_table_data(
         &env.pool,
         PutTableDataRequest {
             profile_name: env.profile.clone(),
             table_name: "products".into(),
             id: product.inserted_id,
-            expected_revision: saved.row_revision,
+            expected_revision: product.row_revision,
             data: value_writes([
                 ("account".into(), link_val(eur.inserted_id)),
                 ("price".into(), money_val("20.5", "EUR")),
@@ -983,7 +942,6 @@ async fn refused_circle_across_unneeded_column() {
         mode: LinkMode::Lookup,
         row_currency: common::row_currency::RowCurrency::None,
         currency_target_id: None,
-        currency_version: None,
         source_version: None,
         overridable: false,
     };

@@ -23,7 +23,8 @@ CREATE TABLE company_directory (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
+    -- A temporary registry outage must not create a new update offer.
+    registry_details_revision BIGINT,
     -- Last confirmed absence. An unreachable registry leaves this unchanged.
     registry_missing BOOLEAN NOT NULL DEFAULT FALSE
 );

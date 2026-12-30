@@ -9,7 +9,6 @@ CREATE TABLE price_rules (
     rounding TEXT NOT NULL DEFAULT 'none',
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -34,7 +33,6 @@ CREATE TABLE sources (
     assignment_until_column_id BIGINT REFERENCES table_definition_columns(id),
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -51,7 +49,6 @@ CREATE TABLE price_lists (
     valid_until DATE,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -78,7 +75,6 @@ CREATE TABLE price_links (
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
-    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

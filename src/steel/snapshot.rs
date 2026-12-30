@@ -368,7 +368,6 @@ pub(crate) struct LinkedInputs {
     values: HashMap<(i64, Option<i64>, i64, String), Cell>,
     pub(crate) refreshed: HashSet<String>,
     pub(crate) original: Option<i64>,
-    pub(crate) restored: std::collections::BTreeMap<String, Option<crate::tables_data::operations::link_positions::LinkPosition>>,
     /// A preview runs in a read only transaction, which cannot lock rows.
     preview: bool,
 }
@@ -445,22 +444,20 @@ impl LinkedInputs {
         } else {
             None
         };
-        let position = if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
-            restored.clone()
-        } else if inherited.is_some() {
+        let position = if inherited.is_some() {
             inherited
         } else if copied && self.refreshed.contains(&link.link_name) {
             // Explicit acceptance also refreshes a copy within the same version.
             None
         } else if let Some(id) = current_row_id.or(self.original.filter(|_| copied)) {
             crate::tables_data::operations::link_positions::referenced_position(
-                tx, link.source_table_id, id, 0, &link.version_column_name,
+                tx, link.source_table_id, id, &link.version_column_name,
             ).await?
         } else {
             None
         };
         if let Some(pin) = position.filter(|pin| pin.table == table_id && pin.id == row_id
-            && (!copied || version.is_none_or(|v| v == pin.version)))
+            && (!copied || version.is_none_or(|v| v == pin.revision)))
         {
             if let Some(captured) = pin.cells.get(column) {
                 let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
@@ -473,9 +470,7 @@ impl LinkedInputs {
             // The column did not exist when the link was accepted.
             return Ok(Cell::Empty);
         }
-        // An initial selection or explicit acceptance reads the working
-        // source. A protected row can also have an archive at the same
-        // generation, with older balances than the ones being accepted.
+        // New selections and explicit acceptance read the locked source.
         let selected = if copied { version } else { None };
         load_linked_input(tx, table_id, column, row_id, selected, !self.preview).await
     }
@@ -520,7 +515,7 @@ async fn load_linked_input(
         String::new()
     };
     let mut sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type), &extra)?;
-    sql.push_str(" AND ($2::bigint IS NULL OR dependency.version = $2)");
+    sql.push_str(" AND ($2::bigint IS NULL OR dependency.row_revision = $2)");
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(selected).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
     let row = row.ok_or_else(|| {

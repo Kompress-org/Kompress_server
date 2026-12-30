@@ -240,8 +240,6 @@ pub(crate) async fn resolve_writes_with_versions(
                         ).await?;
                     }
                 }
-                let history = source.history()
-                    == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let position = if link.virtual_value {
                     super::link_positions::projected_position(
                         tx, table_definition_id, &link.physical_name, &effective_data, false,
@@ -249,16 +247,10 @@ pub(crate) async fn resolve_writes_with_versions(
                 } else {
                     None
                 };
-                let inherited = position.as_ref().map(|pin| pin.version).or_else(|| inherited_versions
+                let inherited = position.as_ref().map(|pin| pin.revision).or_else(|| inherited_versions
                     .get(&link.physical_name)
                     .copied()
                     .flatten());
-                if !history && inherited.is_some_and(|version| version != 1) {
-                    return Err(crate::i18n::status(
-                        tonic::Code::NotFound,
-                        "server-b50bea491765",
-                    ));
-                }
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
                     return Err(crate::i18n::status_args(
                         tonic::Code::FailedPrecondition,
@@ -266,33 +258,14 @@ pub(crate) async fn resolve_writes_with_versions(
                         &[("v0", format!("{}", link.display_name))],
                     ));
                 }
-                // A projected COPIED link can name a generation which was
-                // never archived. Read that edge from its complete position.
-                let archived = inherited.is_some() && history && position.is_none();
-                let source_value = |column: &str| {
-                    let cast = if source.storage.as_ref().is_some_and(|storage| {
-                        storage.columns.iter().any(|spec| {
-                            spec.physical_name == column && spec.column_type.text_representation()
-                        })
-                    }) {
-                        "::TEXT"
-                    } else {
-                        ""
-                    };
-                    let column = quote(column);
-                    if archived {
-                        format!("saved_row.{column}{cast}")
-                    } else {
-                        format!("source_row.{column}")
-                    }
-                };
+                let source_value = |column: &str| format!("source_row.{}", quote(column));
                 let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
                     &mut **tx, link.target_table_id, &[],
                 ).await.map_err(crate::error::internal)?;
                 let currency_sources = crate::column_types::row_currency::CurrencySources::load(
                     &mut **tx, link.target_table_id, &mappings,
                 ).await?;
-                let source_alias = if archived { "saved_row." } else { "source_row." };
+                let source_alias = "source_row.";
                 let selections = link
                     .projections
                     .iter()
@@ -337,25 +310,11 @@ pub(crate) async fn resolve_writes_with_versions(
                     "FOR SHARE"
                 };
                 let qualified = source.read_sql();
-                let sql = if archived {
-                    let at_version = crate::catalog::shared::link_paths::join_at_version(
-                        &source, link.target_table_id, "source_row", "$2::BIGINT", "saved_row",
-                    );
-                    format!(
-                        "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row {at_version} \
-                        WHERE source_row.id = $1 AND saved_row.id IS NOT NULL {lock} OF source_row"
-                    )
-                } else {
-                    format!(
-                        "SELECT source_row.version{projection_clause} FROM {qualified} source_row \
-                        WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row"
-                    )
-                };
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
-                if let Some(version) = inherited.filter(|_| archived) {
-                    query = query.bind(version);
-                }
-                let row = query
+                let sql = format!(
+                    "SELECT source_row.row_revision{projection_clause} FROM {qualified} source_row \
+                     WHERE source_row.id = $1 AND (NOT source_row.deleted OR $2) {lock} OF source_row"
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(position.is_some())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(|error| {
@@ -369,10 +328,10 @@ pub(crate) async fn resolve_writes_with_versions(
                         )
                     })?;
                 let version: i64 = match &position {
-                    Some(pin) => pin.version,
-                    None => row.try_get("version").map_err(row_error)?,
+                    Some(pin) => pin.revision,
+                    None => row.try_get("row_revision").map_err(row_error)?,
                 };
-                crate::documents::tables::require_issued_link(tx, &source, row_id, version).await?;
+                crate::documents::tables::require_issued_link(tx, &source, row_id).await?;
                 if accepted_versions
                     .get(&link.physical_name)
                     .is_some_and(|expected| *expected != version)
@@ -388,7 +347,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         == common::proto::kompress::table_definition::LinkMode::Copied);
                     if projection.output_version_column.take().is_some() {
                         let version = pin.and_then(|pin| pin.links.get(projection.source_version_column.as_ref()?))
-                            .map(|child| child.version).or(row
+                            .map(|child| child.revision).or(row
                                 .try_get(format!("projection_version_{index}").as_str())
                                 .map_err(row_error)?);
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
@@ -807,7 +766,7 @@ pub(super) fn settle_overrides(
             pinned.insert(value.output.clone());
         }
         // Compare payloads only after comparing intent. A transition between
-        // automatic and manual NULL must still trigger revision and history.
+        // automatic and manual NULL must still change the row revision.
         if same_override(current, manual.as_ref()) {
             data.remove(&value.output);
         } else {

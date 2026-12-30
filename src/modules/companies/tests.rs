@@ -204,12 +204,6 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     tx.commit().await.unwrap();
     // The accepted ARES details belong to the buyer link. Registry refresh
     // must not require a separate historical company record.
-    let archived: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM table_row_versions v
-         JOIN table_definitions t ON t.id = v.table_definition_id
-         WHERE t.schema_id = $1 AND t.table_name = 'company_directory' AND v.source_row_id = $2)",
-    ).bind(schema).bind(response.id).fetch_one(&pool).await.unwrap();
-    assert!(!archived);
     let page = service.list_company_updates(authenticated(actor, ListCompanyUpdatesRequest {
         target: Some(CompanyLinkTarget {
             profile_name: "company_test".into(), table_name: "orders".into(), link_column: "Buyer".into(),

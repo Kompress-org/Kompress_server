@@ -145,6 +145,7 @@ pub(super) async fn insert(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    crate::tables_data::operations::link_positions::after_write(tx, table_definition_id, &conversions, id, None).await?;
     Ok(ConversionRecord {
         table_definition_id,
         record_id: id,

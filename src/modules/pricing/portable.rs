@@ -550,11 +550,11 @@ pub(super) async fn capture(
         table_ids.get(tables::POLICIES),
         table_ids.get(tables::BINDINGS),
     ) {
-        let policies = sqlx::query!("SELECT id, version FROM price_rules WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
+        let policies = sqlx::query!("SELECT id, row_revision FROM price_rules WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
             schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for policy in policies {
             let id = policy.id;
-            let version = policy.version;
+            let version = policy.row_revision;
             let row = records::read(&mut **tx, policy_table, id, Some(version)).await?;
             let key = result.policies.len() as i64 + 1;
             result.policies.push(SavedPolicy {
@@ -697,6 +697,10 @@ pub(super) async fn apply(
         let id: i64 = sqlx::query_scalar!("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id",
             schema, &list.name, sources[&list.source], from as _, until as _)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let table = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, tables::LISTS)
+            .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+        let storage = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+        crate::tables_data::operations::link_positions::after_write(tx, table, &storage, id, None).await?;
         lists.insert(list.key, id);
     }
     for binding in &configuration.bindings {

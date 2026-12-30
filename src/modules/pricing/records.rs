@@ -1,4 +1,4 @@
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -9,9 +9,9 @@ pub(super) async fn read(
     connection: &mut PgConnection,
     table_id: i64,
     row_id: i64,
-    version: Option<i64>,
+    revision: Option<i64>,
 ) -> Result<PhysicalRow<String>, Status> {
-    if row_id <= 0 || version.is_some_and(|version| version <= 0) {
+    if row_id <= 0 || revision.is_some_and(|revision| revision <= 0) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-e0a47afbe306",
@@ -28,60 +28,19 @@ pub(super) async fn read(
     let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &columns).await?;
     let query = format!(
-        "SELECT {}, current_row.version AS current_version
-         FROM {} current_row
-         LEFT JOIN table_row_versions archive ON archive.table_definition_id = $1
-           AND archive.source_row_id = current_row.id AND archive.version_number = $3
-         WHERE current_row.id = $2
-           AND (($3::BIGINT IS NULL AND current_row.deleted = FALSE)
-                OR ($3 IS NOT NULL AND (current_row.version = $3 OR archive.id IS NOT NULL)))",
+        "SELECT {} FROM {} current_row
+         WHERE current_row.id = $1 AND NOT current_row.deleted
+           AND ($2::bigint IS NULL OR current_row.row_revision = $2)",
         crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?,
         source.read_sql(),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query))
-        .bind(table_id)
-        .bind(row_id)
-        .bind(version)
+        .bind(row_id).bind(revision)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-67e319aa1d49"))?;
-    let current_version: i64 = row
-        .try_get("current_version")
-        .map_err(crate::error::internal)?;
-    let values = if version.is_none_or(|version| version == current_version) {
-        let row = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
-        if row.get("deleted").is_some_and(|value| value == "true") {
-            return Err(crate::i18n::status(
-                tonic::Code::NotFound,
-                "server-2f259ec72964",
-            ));
-        }
-        return Ok(row);
-    } else {
-        let query = format!(
-            "SELECT {} FROM table_row_versions archive
-             CROSS JOIN LATERAL {} restored
-             WHERE archive.table_definition_id = $1 AND archive.source_row_id = $2 AND archive.version_number = $3",
-            crate::tables_data::source_string_select(&columns, &extra, "restored", &sources)?,
-            source.snapshot_sql("archive.snapshot"),
-        );
-        let archived = sqlx::query(sqlx::AssertSqlSafe(query))
-            .bind(table_id)
-            .bind(row_id)
-            .bind(version)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?;
-        crate::tables_data::source_row_strings(&archived, &columns, &extra)?
-    };
-    if values.get("deleted").is_some_and(|value| value == "true") {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-2f259ec72964",
-        ));
-    }
-    Ok(values)
+    crate::tables_data::source_row_strings(&row, &columns, &extra)
 }
 
 /// Decode through the captured type and column identity, like the form reader.
@@ -100,7 +59,6 @@ pub(super) async fn accepted(
         }
     }
     values.insert("id".into(), pin.id.to_string());
-    values.insert("version".into(), pin.version.to_string());
     values.insert("row_revision".into(), pin.revision.to_string());
     Ok(values)
 }
@@ -119,9 +77,9 @@ pub(super) async fn read_link_target(
     let version = id(row, version_column)?;
     if let Some(source) = optional_id(row, "id")?
         && let Some(pin) = crate::tables_data::operations::link_positions::referenced_position(
-            connection, link.table_id(), source, 0, version_column,
+            connection, link.table_id(), source, version_column,
         ).await?
-        && pin.id == row_id && pin.version == version && pin.table == link.target_table_id()
+        && pin.id == row_id && pin.revision == version && pin.table == link.target_table_id()
     {
         return accepted(connection, &pin).await.map(Some);
     }

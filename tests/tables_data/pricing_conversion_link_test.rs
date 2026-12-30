@@ -361,18 +361,12 @@ impl Fixture {
         .await
         .unwrap();
         self.service
-            .put_table_data_confirmed(self.auth(PutTableDataConfirmedRequest {
-                owner_move: None,
-                update: Some(PutTableDataRequest {
-                    profile_name: self.profile.clone(),
-                    table_name: "price_lists".into(),
-                    id: list.inserted_id,
-                    expected_revision: list.row_revision,
-                    data: self
-                        .row("price_lists", vec![("publication", text("published"))])
-                        .data,
-                }),
-                expected_affected_profiles: vec![self.profile.clone()],
+            .put_table_data(self.auth(PutTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: "price_lists".into(),
+                id: list.inserted_id,
+                expected_revision: list.row_revision,
+                data: self.row("price_lists", vec![("publication", text("published"))]).data,
             }))
             .await
             .unwrap();
@@ -626,6 +620,9 @@ async fn same_currency_acceptance_keeps_empty_link_and_original_revision() {
 async fn blueprint_round_trip_preserves_conversion_links_only_for_pricing() {
     let f = Fixture::new(true, false, "EUR").await;
     f.binding().await.unwrap();
+    f.post("price_lists", vec![
+        ("name", text("Imported list")), ("source_id", link_cell(f.source)), ("publication", text("draft")),
+    ]).await.unwrap();
     crate::common::provision_accounting(&f.db, &f.profile).await;
     post_table_definition(
         &f.db,
@@ -683,6 +680,15 @@ async fn blueprint_round_trip_preserves_conversion_links_only_for_pricing() {
     sqlx::query("INSERT INTO role_permissions (role, object, action) SELECT 'pricing_writer', $1, action FROM unnest(ARRAY['read', 'insert', 'update']) action")
         .bind(format!("data:{target}/*")).execute(&f.db).await.unwrap();
     server::auth::rbac::reload(&f.db).await.unwrap();
+    let (list, source): (i64, i64) = sqlx::query_as(
+        "SELECT id, source_id FROM price_lists WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name = 'Imported list'",
+    ).bind(&target).fetch_one(&f.db).await.unwrap();
+    let imported = f.service.get_table_data(f.auth(GetTableDataRequest {
+        profile_name: target.clone(), table_name: "price_lists".into(), id: list,
+    })).await.unwrap().into_inner();
+    let baseline = imported.resolved_links["source_id"].baseline.as_ref().unwrap();
+    assert_eq!(baseline.data["id"], source.to_string());
+    assert!(!baseline.data["name"].is_empty());
     let (binding_id, revision): (i64, i64) = sqlx::query_as(
         "SELECT id, row_revision FROM price_links WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
     ).bind(&target).fetch_one(&f.db).await.unwrap();
