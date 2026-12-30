@@ -2285,3 +2285,55 @@ async fn deleting_invoice_and_items_keeps_bound_adresar_and_products_data() {
     assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE id = ANY($1))")
         .bind(&backlinks).fetch_one(&f.db).await.unwrap());
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn preview_source_requires_template_rights_in_the_selected_profile() {
+    use docs::render_document_preview_request::Source;
+    let f = Fixture::new().await;
+    let other = f.another_year().await;
+    let service = f.service();
+    let preview = |profile: &str| docs::RenderDocumentPreviewRequest {
+        profile_name: profile.into(),
+        source: Some(Source::TemplateSource("#let kompress_render(data) = [sample]".into())),
+        data_json: "{}".into(),
+        ..Default::default()
+    };
+    assert_eq!(service.render_document_preview(f.request(preview(&f.profile))).await.unwrap_err().code(), Code::PermissionDenied);
+    f.grant_templates().await;
+    assert_eq!(service.render_document_preview(f.request(preview(&other.profile))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(service.render_document_preview(f.request(preview("global"))).await.unwrap_err().code(), Code::PermissionDenied);
+    service.render_document_preview(f.request(preview(&f.profile))).await.unwrap();
+    service.render_document_preview(f.admin(preview("global")).await).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn document_reader_previews_only_the_authorized_revision_and_its_stored_data() {
+    use docs::render_document_preview_request::Source;
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let template = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let order = f.insert("Zakazka", &[("Number", text("2508"))]).await;
+    let draft = f.open(&template, order).await.unwrap();
+    let service = f.service();
+    let mut request = docs::RenderDocumentPreviewRequest {
+        source: Some(Source::Revision(docs::DocumentRevisionRequest {
+            profile_name: f.profile.clone(), document_id: draft.document_id,
+            expected_version_number: draft.version_number,
+        })),
+        ..Default::default()
+    };
+    let pdf = service.render_document_preview(f.request(request.clone())).await.unwrap().into_inner();
+    assert!(pdf.content.starts_with(b"%PDF-"));
+    request.data_json = "{}".into();
+    assert_eq!(service.render_document_preview(f.request(request.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    request.data_json.clear();
+    f.issue(&draft).await.unwrap();
+    service.render_document_preview(f.request(request.clone())).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
+        .bind(rbac::table_object(&f.profile, "Zakazka")).execute(&f.db).await.unwrap();
+    rbac::reload(&f.db).await.unwrap();
+    assert_eq!(service.render_document_preview(f.request(request)).await.unwrap_err().code(), Code::PermissionDenied);
+}
