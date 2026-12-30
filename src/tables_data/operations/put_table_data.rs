@@ -1,6 +1,5 @@
 // src/tables_data/operations/put_table_data.rs
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::TableSource;
@@ -52,8 +51,6 @@ pub async fn put_table_data_for_timezone(
         indexer_tx,
         user_timezone,
         phone_country,
-        false,
-        &[],
         None,
         None,
         None,
@@ -75,55 +72,6 @@ pub async fn put_table_data_for_actor_timezone(
         indexer_tx,
         user_timezone,
         phone_country,
-        false,
-        &[],
-        None,
-        Some(actor_id),
-        None,
-    )
-    .await
-}
-
-pub async fn put_table_data_confirmed_for_timezone(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    expected_affected_profiles: Vec<String>,
-) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt(
-        db_pool,
-        request,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-        true,
-        &expected_affected_profiles,
-        None,
-        None,
-        None,
-    )
-    .await
-}
-
-pub async fn put_table_data_confirmed_for_actor_timezone(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    actor_id: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    expected_affected_profiles: Vec<String>,
-) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt(
-        db_pool,
-        request,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-        true,
-        &expected_affected_profiles,
         None,
         Some(actor_id),
         None,
@@ -138,15 +86,13 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: Vec<String>,
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
     write_transaction::retry(|| {
         Box::pin(put_table_data_attempt_with_transaction(
-            db_pool, request.clone(), indexer_tx, user_timezone, phone_country, confirmed,
-            &expected_affected_profiles, capability_options.clone(), selected_by_user_id,
+            db_pool, request.clone(), indexer_tx, user_timezone, phone_country,
+            capability_options.clone(), selected_by_user_id,
             None, UpdatePurpose::ModuleOrBatch, None, None,
         ))
     })
@@ -163,38 +109,14 @@ pub(super) fn update_row_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    affected_profiles: &[String],
     options: crate::capabilities::RowOptions,
     purpose: UpdatePurpose<'_>,
 ) -> impl Future<Output = Result<PutTableDataResponse, Status>> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
-        confirmed, affected_profiles, Some(options), Some(actor),
+        Some(options), Some(actor),
         Some(transaction), purpose, None, None,
     ))
-}
-
-/// A restore is a validated ordinary update with one extra guarantee. The
-/// current generation is saved in this transaction even if nobody uses it.
-pub(super) async fn restore_row_in_transaction(
-    pool: &PgPool,
-    tx: &mut Transaction<'_, Postgres>,
-    request: PutTableDataRequest,
-    actor: Uuid,
-    indexer: &mpsc::Sender<IndexCommand>,
-    phone_country: &str,
-    from_version: i64,
-    open: crate::ledgers::TouchedTarget,
-    already_preserved: bool,
-    copies: &super::copied_fields::Plan,
-    owner_review: Option<(i64, i64)>,
-) -> Result<PutTableDataResponse, Status> {
-    Box::pin(put_table_data_attempt_with_transaction(
-        pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), Some(TransactionScope::Borrowed(tx)),
-        UpdatePurpose::Restore { version: from_version, open, already_preserved, copies, owner_review }, None, None,
-    )).await
 }
 
 /// A conflicting concurrent write runs the update again. When that write
@@ -205,8 +127,6 @@ pub(crate) async fn put_table_data_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     review: Option<OwnerMoveReview>,
@@ -214,57 +134,18 @@ pub(crate) async fn put_table_data_attempt(
     if let Some(review) = review {
         return super::owner_move::run(
             db_pool, indexer_tx, request, selected_by_user_id.ok_or_else(stale_move)?,
-            user_timezone, phone_country, confirmed, expected_affected_profiles,
+            user_timezone, phone_country,
             capability_options, review, true,
         ).await.map(|(response, _)| response);
     }
     write_transaction::retry(|| {
         Box::pin(put_table_data_attempt_with_transaction(
             db_pool, request.clone(), indexer_tx, user_timezone, phone_country,
-            confirmed, expected_affected_profiles, capability_options.clone(),
+            capability_options.clone(),
             selected_by_user_id, None, UpdatePurpose::Edit, None, None,
         ))
     })
     .await
-}
-
-struct EditHistory<'a> {
-    owners: Option<crate::tables_data::row_locks::OwnerChain>,
-    target: &'a ResolvedTable,
-    source: &'a TableSource,
-    record_id: i64,
-    row_version: i64,
-    shared: bool,
-    restore_from: Option<i64>,
-    already_preserved: bool,
-    actor: Uuid,
-}
-
-impl EditHistory<'_> {
-    /// Called with the live row locked.
-    async fn before_write(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> Result<bool, Status> {
-        if self.source.history() == HistoryPolicy::CurrentOnly {
-            return Ok(false);
-        }
-        let preserve = self.shared || self.restore_from.is_some();
-        if preserve && !self.already_preserved {
-            super::row_versioning::save_before_edit(
-                tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
-            ).await?;
-        }
-        if let Some(owners) = &self.owners {
-            super::owned_history::before_change(tx, owners, self.actor).await?;
-        }
-        if preserve {
-            return Ok(false);
-        }
-        super::row_versioning::generation_is_referenced(
-            tx, self.target.table_definition_id, self.record_id, self.row_version,
-        ).await
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -273,13 +154,6 @@ pub(super) enum UpdatePurpose<'a> {
     Edit,
     ModuleOrBatch,
     Mapped(&'a super::row_batch::MappedRow<'a>, super::row_batch::MappedLinks, &'a [String]),
-    Restore {
-        open: crate::ledgers::TouchedTarget,
-        owner_review: Option<(i64, i64)>,
-        version: i64,
-        already_preserved: bool,
-        copies: &'a super::copied_fields::Plan,
-    },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
@@ -287,7 +161,7 @@ impl<'a> UpdatePurpose<'a> {
     fn site(self, row: crate::ledgers::TouchedTarget) -> CheckSite<'a> {
         match self {
             Self::Mapped(mapped, ..) => CheckSite::Mapped { record: Some(row.1), sources: mapped.sources },
-            Self::Restore { open, .. } | Self::CorrectLedgers([open, _]) if open != row => CheckSite::Dependent(row.1),
+            Self::CorrectLedgers([open, _]) if open != row => CheckSite::Dependent(row.1),
             _ => CheckSite::Current,
         }
     }
@@ -321,19 +195,12 @@ async fn prepare_put(
     request_data: HashMap<String, common::proto::kompress::common::CellWrite>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    _confirmed: bool,
-    _expected_affected_profiles: &[String],
     capability_options: Option<&crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     purpose: UpdatePurpose<'_>,
     review: Option<OwnerMoveReview>,
     mut effects_review: Option<&mut super::ledger_review::Effects>,
 ) -> Result<PutStage, Status> {
-    let restore_from = match purpose {
-        UpdatePurpose::Restore { version, .. } => Some(version),
-        _ => None,
-    };
-
     // Fetch schema and table metadata inside the transaction, after the table
     // definition is locked, so the row is checked against the definition it is
     // written under.
@@ -398,7 +265,7 @@ async fn prepare_put(
     )
     .await?;
     let select_sql = format!(
-        "SELECT {columns_clause}, version AS __row_version
+        "SELECT {columns_clause}
          FROM {qualified_table} current_source WHERE id = $1 FOR UPDATE",
     );
 
@@ -458,11 +325,8 @@ async fn prepare_put(
         &parsed.data, Some(&current_row_data),
     ).await?;
 
-    // The restore planner has already excluded the fields the user chose
-    // to keep. Replaying the entire snapshot would discard those choices.
     let terms = match purpose {
         UpdatePurpose::Refresh(plan) => Some(plan),
-        UpdatePurpose::Restore { copies, .. } if !copies.changed.is_empty() => Some(copies),
         _ => None,
     };
     let current_revision = match current_row_data.get("row_revision") {
@@ -485,16 +349,6 @@ async fn prepare_put(
             ],
         ));
     }
-
-    #[cfg(feature = "custom_eshop")]
-    let shared = source.history() == HistoryPolicy::ManagedVersions
-        && capability_state.iter().any(|state| matches!(state, crate::capabilities::ModuleWriteState::Eshop(..)))
-        && crate::modules::eshop::shared_revision(
-            &mut tx, table_def.id, record_id, current_revision,
-            current_row.try_get("__row_version").map_err(crate::error::internal)?,
-        ).await?;
-    #[cfg(not(feature = "custom_eshop"))]
-    let shared = false;
 
     // Explicit automatic choices on calculated links need the same review
     // as selected links, even though their destinations are computed later.
@@ -536,11 +390,6 @@ async fn prepare_put(
         tx, capability_table, selected_by_user_id, capability_values,
     ).await?;
     let data = validated.changes();
-    let restored_owner = match purpose {
-        UpdatePurpose::Restore { owner_review, .. } => owner_review,
-        _ => None,
-    };
-    if restored_owner.is_some() && !validated.moves_owner() { return Err(stale_move()) }
     if validated.moves_owner() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
         use crate::tables_data::row_locks::linked_row_id;
         let column = table_def.lifecycle.owner_link_column.as_ref().ok_or_else(stale_move)?;
@@ -548,34 +397,18 @@ async fn prepare_put(
         let new_id = data.get(column).and_then(linked_row_id).ok_or_else(stale_move)?;
         let parent = owners.as_ref().and_then(|chain| chain.levels.first()).ok_or_else(stale_move)?;
         let destination = parent.rows.iter().find(|row| row.id == new_id).ok_or_else(stale_move)?;
-        if let Some(expected) = restored_owner {
-            if expected != (new_id, destination.revision) { return Err(stale_move()) }
-        } else {
-            let effects = effects_review.as_deref_mut().filter(|_| review.is_some())
-                .ok_or_else(super::owner_move::required)?;
-            crate::auth::rbac::authorize_catalogue_read_on(tx, &effects.role, parent.table_id).await?;
-            effects.required = true;
-            effects.references.push((parent.table_id, new_id, destination.revision));
-            effects.owner = Some(common::proto::kompress::tables_data::OwnerMove {
-                table_name: parent.source.relation.clone(), old_id, new_id,
-            });
-        }
+        let effects = effects_review.as_deref_mut().filter(|_| review.is_some())
+            .ok_or_else(super::owner_move::required)?;
+        crate::auth::rbac::authorize_catalogue_read_on(tx, &effects.role, parent.table_id).await?;
+        effects.required = true;
+        effects.references.push((parent.table_id, new_id, destination.revision));
+        effects.owner = Some(common::proto::kompress::tables_data::OwnerMove {
+            table_name: parent.source.relation.clone(), old_id, new_id,
+        });
     }
     let document = matches!(purpose, UpdatePurpose::Edit).then(|| {
         super::live_results::document(table_def.id, record_id, owners.as_ref())
     });
-    let history = EditHistory {
-        owners,
-        shared,
-        restore_from,
-        already_preserved: matches!(purpose, UpdatePurpose::Restore { already_preserved: true, .. }),
-        target: &resolved,
-        source,
-        record_id,
-        row_version: current_row.try_get("__row_version").map_err(crate::error::internal)?,
-        actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
-    };
-
     // Explicit acceptance also refreshes pins on paths that need no review.
     let accepted_link_ids = (!accepted_link_versions.is_empty()).then(|| {
         accepted_link_versions.keys().filter_map(|column| {
@@ -584,7 +417,7 @@ async fn prepare_put(
         }).collect::<HashMap<_, _>>()
     });
 
-    let mut bound = validated.bind(tx, user_timezone, None).await?;
+    let bound = validated.bind(tx, user_timezone, None).await?;
     // Compare the values the UPDATE will store. This includes the actual link
     // pins, stored overrides and normalized temporal values, even on a full save.
     let mut changed = bound.differences(tx).await?;
@@ -626,9 +459,6 @@ async fn prepare_put(
     if wrote_data {
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(bound.projection_names().cloned());
-        if history.before_write(&mut tx).await? {
-            bound.advance_generation();
-        }
     }
 
     let mut stored = if empty {
@@ -686,12 +516,6 @@ async fn prepare_put(
         }));
     }
 
-    #[cfg(feature = "custom_eshop")]
-    if shared && !wrote_data {
-        crate::modules::eshop::unchanged(
-            &mut tx, schema_id, table_def.id, record_id, current_revision, stored.revision,
-        ).await?;
-    }
     let row_revision = stored.revision(tx).await?;
     let capability_output = super::live_results::after_write(
         tx,
@@ -718,13 +542,6 @@ async fn prepare_put(
     {
         return Err(super::ledger_correction::unsupported());
     }
-    // A restore must never replay or reverse historical ledger effects,
-    // including contributions produced indirectly by recalculated scripts.
-    if restore_from.is_some() && !touched_ledger_targets.rows.is_empty() {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition, "server-row-restore-ledger",
-        ));
-    }
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut tx, &touched_ledger_targets.rows).await?;
@@ -750,7 +567,7 @@ async fn prepare_put(
     if let Some(review) = &review && !review.expected_values.is_empty() {
         let visibility = crate::capabilities::for_table_on(tx, table_def.id).await?
             .column_visibility(&table_name, &table_def.mappings)?;
-        let row = super::row_history::live_fields(
+        let row = super::record_fields::live_fields(
             tx, &resolved, source, updated_id, &table_def.mappings, &visibility,
         ).await?.ok_or_else(stale_move)?;
         let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut **tx, table_def.id).await?;
@@ -782,8 +599,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     external_transaction: Option<TransactionScope<'_, '_>>,
@@ -817,8 +632,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         request.data,
         user_timezone,
         phone_country,
-        confirmed,
-        expected_affected_profiles,
         capability_options.as_ref(),
         selected_by_user_id,
         purpose,

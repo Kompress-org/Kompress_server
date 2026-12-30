@@ -92,51 +92,15 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
-CREATE TABLE table_row_versions (
-    id BIGSERIAL PRIMARY KEY,
-    table_definition_id BIGINT NOT NULL
-        REFERENCES table_definitions(id) ON DELETE RESTRICT,
-    source_row_id BIGINT NOT NULL,
-    version_number BIGINT NOT NULL CHECK (version_number >= 1),
-    source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
-    explicit_save BOOLEAN NOT NULL DEFAULT FALSE,
-    snapshot JSONB NOT NULL,
-    snapshot_sha256 TEXT NOT NULL DEFAULT '',
-    saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    saved_by UUID NOT NULL,
-    UNIQUE (table_definition_id, source_row_id, version_number)
-);
-
-CREATE INDEX table_row_versions_source
-    ON table_row_versions (table_definition_id, source_row_id, saved_at DESC);
-
--- A saved row reads each of its links at a fixed version, even when the
--- live row is later edited or deleted. All snapshots sharing a target use one entry.
-CREATE TABLE table_row_version_links (
-    target_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
-    target_row_id BIGINT NOT NULL,
-    target_version BIGINT NOT NULL,
-    PRIMARY KEY (target_table_id, target_row_id, target_version)
-);
-
--- Saved versions are append-only history; the trigger enforces that for
--- every writer. Profile and table deletion refuse while versions exist.
-
-CREATE FUNCTION prevent_table_row_version_mutation()
+CREATE FUNCTION prevent_record_version_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    RAISE EXCEPTION 'Saved row versions cannot be changed or deleted'
+    RAISE EXCEPTION 'Named record versions cannot be changed or deleted'
         USING ERRCODE = '55000';
 END;
 $$;
-
-CREATE TRIGGER table_row_versions_immutable BEFORE UPDATE OR DELETE ON table_row_versions
-FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
-
-CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
-FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
 
 -- Named captures use their own sequence, independent of source revisions.
 CREATE TABLE record_versions (
@@ -159,12 +123,14 @@ CREATE TABLE record_versions (
 CREATE INDEX record_version_tables ON record_versions USING GIN (member_tables);
 
 CREATE TRIGGER record_versions_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_versions
-FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_record_version_mutation();
 
 CREATE TABLE record_version_hooks (
     table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     revision BIGINT NOT NULL,
+    manual BOOLEAN NOT NULL,
+    buttons TEXT[] NOT NULL,
     script TEXT NOT NULL,
     bindings JSONB NOT NULL,
     PRIMARY KEY (table_id, schema_id)

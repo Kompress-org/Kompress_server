@@ -1,6 +1,5 @@
-//! Named history is independent of source generation counters.
 //! Each capture is a closed protobuf graph. Reads never resolve today's links.
-mod capture;
+pub(crate) mod capture;
 mod hook;
 
 use crate::auth::rbac;
@@ -39,17 +38,10 @@ async fn actions(
     db: &mut sqlx::PgConnection,
     table: i64,
     scope: i64,
-) -> Result<Vec<hook::Action>, Status> {
-    let script = sqlx::query_scalar::<_, String>(
-        "SELECT script FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
-    )
-    .bind(table)
-    .bind(scope)
-    .fetch_optional(db)
-    .await
-    .map_err(database)?
-    .unwrap_or_default();
-    hook::parse(&script)
+) -> Result<(bool, Vec<String>), Status> {
+    Ok(sqlx::query_as(
+        "SELECT manual, buttons FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
+    ).bind(table).bind(scope).fetch_optional(db).await.map_err(database)?.unwrap_or_default())
 }
 
 pub(crate) async fn list(
@@ -69,15 +61,7 @@ pub(crate) async fn list(
     .await
     .map_err(database)?;
     let mut conn = db.acquire().await.map_err(database)?;
-    let actions = actions(&mut conn, table, scope).await?;
-    let manual = actions.contains(&hook::Action::Manual);
-    let buttons = actions
-        .into_iter()
-        .filter_map(|a| match a {
-            hook::Action::Button(name) => Some(name),
-            _ => None,
-        })
-        .collect();
+    let (manual, buttons) = actions(&mut conn, table, scope).await?;
     Ok(wire::RecordVersionList {
         versions: rows
             .into_iter()
@@ -92,27 +76,15 @@ pub(crate) async fn open(
     db: &PgPool,
     role: &str,
     table: i64,
-    input: wire::GetTableDataVersionRequest,
+    input: wire::GetRecordVersionRequest,
 ) -> Result<wire::RecordVersionGraph, Status> {
     let mut tx = db.begin().await.map_err(database)?;
     let scope = require_data_scope(&mut *tx, &input.profile_name).await?;
     let data = sqlx::query_scalar::<_,Vec<u8>>(
         "SELECT graph FROM record_versions WHERE schema_id = $1 AND table_id = $2 AND row_id = $3 AND number = $4",
     ).bind(scope).bind(table).bind(input.id).bind(input.version).fetch_optional(&mut *tx).await.map_err(database)?
-        .ok_or_else(super::row_history::missing)?;
-    let graph =
-        wire::RecordVersionGraph::decode(data.as_slice()).map_err(crate::error::data_loss)?;
-    let ids = graph
-        .members
-        .iter()
-        .map(|m| m.table_id)
-        .collect::<BTreeSet<_>>();
-    // Links, calculations and overrides may also expose related values.
-    // Refuse the whole graph if access to any member has been revoked.
-    for id in ids {
-        rbac::guard::authorize_catalogue_read_on(&mut tx, role, id).await?;
-    }
-    Ok(graph)
+        .ok_or_else(super::record_fields::missing)?;
+    capture::open(&mut tx, role, &data).await
 }
 
 pub(crate) async fn configure(
@@ -130,35 +102,44 @@ pub(crate) async fn configure(
             .execute(&mut *tx)
             .await
             .map_err(database)?;
-        let actions = hook::parse(&input.script)?;
-        let columns = load_table_column_mappings(&mut *tx, table, &[])
-            .await
-            .map_err(internal)?;
-        let bindings = hook::bind(&actions, &columns)?;
-        let revision = sqlx::query_scalar::<_, i64>(
-            "SELECT revision FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
-        )
-        .bind(table)
-        .bind(scope)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(database)?
-        .unwrap_or_default();
-        if input.revision != revision {
-            return Err(stale());
-        }
-        input.revision = sqlx::query_scalar(
-            "INSERT INTO record_version_hooks (table_id, revision, script, bindings, schema_id) VALUES ($1, 1, $2, $3, $4)
-             ON CONFLICT (table_id, schema_id) DO UPDATE SET revision = record_version_hooks.revision + 1,
-                 script = EXCLUDED.script, bindings = EXCLUDED.bindings RETURNING revision",
-        ).bind(table).bind(&input.script).bind(Json(bindings)).bind(scope).fetch_one(&mut *tx).await.map_err(database)?;
+        input.revision = store_hook(&mut tx, scope, table, &mut input).await?;
         tx.commit().await.map_err(database)?;
     } else {
-        (input.revision, input.script) = sqlx::query_as(
-            "SELECT revision, script FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
+        (input.revision, input.script, input.manual, input.buttons) = sqlx::query_as(
+            "SELECT revision, script, manual, buttons FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
         ).bind(table).bind(scope).fetch_optional(&mut *tx).await.map_err(database)?.unwrap_or_default();
     }
     Ok(input)
+}
+
+pub(crate) async fn store_hook(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: i64,
+    table: i64,
+    input: &mut wire::VersionHook,
+) -> Result<i64, Status> {
+    if input.buttons.len() > 32 {
+        return Err(hook::invalid());
+    }
+    let mut labels = BTreeSet::new();
+    for button in &mut input.buttons {
+        *button = hook::name(button)?;
+        if !labels.insert(button.clone()) {
+            return Err(hook::invalid());
+        }
+    }
+    let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(internal)?;
+    let bindings = hook::bind(&input.script, &columns)?;
+    sqlx::query_scalar(
+        "INSERT INTO record_version_hooks (table_id, revision, script, bindings, schema_id, manual, buttons)
+         SELECT $1, 1, $2, $3, $4, $5, $6 WHERE $7::bigint = 0 OR EXISTS (
+             SELECT 1 FROM record_version_hooks WHERE table_id = $1 AND schema_id = $4 AND revision = $7)
+         ON CONFLICT (table_id, schema_id) DO UPDATE SET revision = record_version_hooks.revision + 1,
+             script = EXCLUDED.script, bindings = EXCLUDED.bindings, manual = EXCLUDED.manual, buttons = EXCLUDED.buttons
+         WHERE record_version_hooks.revision = $7 RETURNING revision",
+    ).bind(table).bind(&input.script).bind(Json(bindings)).bind(scope).bind(input.manual)
+        .bind(&input.buttons).bind(input.revision).fetch_optional(&mut **tx).await.map_err(database)?
+        .ok_or_else(stale)
 }
 
 #[derive(Clone, Copy)]
@@ -219,12 +200,8 @@ pub(crate) async fn manual(
             }
             return Ok(info(prior.number, prior.name, prior.created_at, prior.actor_name));
         }
-        let actions = actions(&mut tx, target.table_definition_id, scope).await?;
-        if !actions.iter().any(|action| match action {
-            hook::Action::Manual => true,
-            hook::Action::Button(label) => label == &name,
-            hook::Action::Event(..) => false,
-        }) {
+        let (manual, buttons) = actions(&mut tx, target.table_definition_id, scope).await?;
+        if !manual && !buttons.contains(&name) {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-version-disabled"));
         }
         let trigger = Trigger::Manual { revision: input.expected_revision, operation, role };
@@ -256,12 +233,6 @@ async fn save(
     if expected.is_some_and(|expected| expected != revision) {
         return Err(stale());
     }
-    if graph.encoded_len() > 15 * 1024 * 1024 {
-        return Err(crate::i18n::status(
-            Code::ResourceExhausted,
-            "server-version-limit",
-        ));
-    }
     let tables = graph
         .members
         .iter()
@@ -281,6 +252,13 @@ async fn save(
     .bind(revision).bind(bytes).bind(tables)
     .fetch_optional(&mut **tx).await.map_err(database)?
     .ok_or_else(|| Status::aborted("Concurrent version request"))?;
+    use crate::tables_data::audit_events::{record_row_audit_event, RowAuditEventKind, RowAuditEventSpec};
+    record_row_audit_event(tx, RowAuditEventSpec {
+        schema_id: scope, table_definition_id: Some(table), row_id: Some(row),
+        event_kind: RowAuditEventKind::VersionSaved,
+        actor_id: (!actor.is_nil()).then_some(actor), row_revision: Some(revision),
+        version_number: Some(result.0), reason: name.to_owned(), details: serde_json::json!({}),
+    }).await?;
     Ok(info(result.0, name.to_owned(), result.1, result.2))
 }
 

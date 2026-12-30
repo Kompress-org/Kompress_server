@@ -42,8 +42,6 @@ async fn edit(batch: &mut RowBatch<'_>, request: PutTableDataRequest) -> Result<
             Uuid::nil(),
             "UTC",
             None,
-            false,
-            &[],
         )
         .await
 }

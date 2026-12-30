@@ -880,7 +880,7 @@ async fn mapped_restore_and_ledger_edits_identify_only_other_records(pool: sqlx:
         (UpdatePurpose::Edit, reason),
     ] {
         let error = put_table_data_attempt_with_transaction(
-            f.pool.pool(), request.clone(), &f.indexer, "UTC", None, false, &[], None,
+            f.pool.pool(), request.clone(), &f.indexer, "UTC", None, None,
             Some(Uuid::nil()), None, purpose, None, None,
         ).await.unwrap_err();
         assert_eq!(error.message(), expected);
@@ -929,7 +929,7 @@ async fn ordinary_and_unique_rules_identify_other_records(pool: sqlx::PgPool) {
             f.pool.pool(), PutTableDataRequest {
                 profile_name: PROFILE.into(), table_name: "Karty".into(), id, expected_revision: revision,
                 data: [(name.to_owned(), text(value))].into(),
-            }, &f.indexer, "UTC", None, false, &[], None, Some(Uuid::nil()), None, purpose, None, None,
+            }, &f.indexer, "UTC", None, None, Some(Uuid::nil()), None, purpose, None, None,
         ).await.unwrap_err()
     };
     let row = |number_value: &str, state_value: &str| PhysicalRow::from_storage([

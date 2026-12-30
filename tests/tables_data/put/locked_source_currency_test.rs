@@ -14,7 +14,7 @@ use common::proto::kompress::tables_data::{
 use server::db::DatabaseContext;
 use server::table_definition::{delete_table, post_table_definition, put_table_definition};
 use server::tables_data::{
-    delete_table_data, post_table_data, put_table_data, put_table_data_confirmed_for_timezone,
+    delete_table_data, post_table_data, put_table_data, put_table_data_for_timezone,
 };
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -134,7 +134,7 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
 
     // Editing a row others link to needs confirming; the rule still applies then.
     let edit_customer = async |values: &[(&str, Kind)], expected_revision: i64| {
-        put_table_data_confirmed_for_timezone(
+        put_table_data_for_timezone(
             &pool,
             PutTableDataRequest {
                 profile_name: profile_name.clone(),
@@ -146,7 +146,6 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
             &indexer_tx,
             "UTC",
             None,
-            vec![profile_name.clone()],
         )
         .await
     };
@@ -438,8 +437,7 @@ async fn manual_row_currency_needs_no_account_or_source_link() {
 }
 
 #[tokio::test]
-async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_cleared() {
-    use common::proto::kompress::tables_data::{SaveRowVersionRequest, GetTableDataVersionRequest};
+async fn removing_the_last_live_amount_releases_its_currency_source() {
     let pool = setup_isolated_db().await;
     let profile = customers_and_invoices(&pool).await;
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
@@ -454,30 +452,18 @@ async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_clea
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
-        expected_revision: invoice.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: invoice.row_revision,
         data: row(&[
             ("customer", Kind::Empty(Default::default())),
             ("price", Kind::Empty(Default::default())),
         ]),
     }, &indexer_tx).await.unwrap();
-    let refused = put_table_data_confirmed_for_timezone(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "customers".into(), id: customer.inserted_id,
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile, table_name: "customers".into(), id: customer.inserted_id,
         expected_revision: customer.row_revision, data: row(&[("currency", text("USD"))]),
-    }, &indexer_tx, "UTC", None, vec![profile.clone()]).await
-        .expect_err("an archived amount still depends on the source currency");
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    let saved = server::tables_data::get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
-        profile_name: profile, table_name: "invoices".into(), id: invoice.inserted_id,
-        version: archived.saved_version,
-    }, "UTC").await.unwrap();
-    assert_eq!(saved.data["mena"], "EUR");
-    assert_eq!(saved.data["price"], "12.50");
+    }, &indexer_tx).await.unwrap();
 }
 
 #[tokio::test]

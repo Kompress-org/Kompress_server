@@ -777,9 +777,8 @@ fn read_link_versions(
         let version = row.try_get::<Option<i64>, _>(link.alias.as_str()).map_err(plan_row_error)?;
         if let Some(version) = version {
             let key = link.version_column.as_str();
-            let held_version = held.as_ref().and_then(|values| values["$links"][key].as_i64());
-            let version = held_version.unwrap_or(version);
-            let position = held.as_ref().and_then(|values| values["$link_positions"].get(key))
+            let held_position = held.as_ref().and_then(|values| values["$link_positions"].get(key));
+            let position = held_position
                 .or_else(|| {
                     if link.mode == LinkMode::Copied {
                         positions.as_ref()?.get(key)
@@ -787,13 +786,13 @@ fn read_link_versions(
                         None
                     }
                 })
-                .filter(|value| value["revision"].as_i64() == Some(version));
+                .filter(|value| held_position.is_some() || value["revision"].as_i64() == Some(version));
             let label = held.as_ref().and_then(|values| values["$labels"].get(key))
                 .or_else(|| position.and_then(|value| value.get("label")))
                 .map(|parts| serde_json::from_value(parts.clone())).transpose().map_err(crate::error::internal)?;
             let position = position.cloned().map(serde_json::from_value)
                 .transpose().map_err(crate::error::data_loss)?.map(std::sync::Arc::new);
-            versions.insert(link.display_name.clone(), LinkRead { label, held: held_version.is_some(), position });
+            versions.insert(link.display_name.clone(), LinkRead { label, held: held_position.is_some(), position });
         }
     }
     Ok(versions)

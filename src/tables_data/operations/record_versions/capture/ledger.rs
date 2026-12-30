@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
-    MAX_MEMBERS, Membership, Table, Traversal, oversized, row_history::Field,
+    MAX_MEMBERS, Membership, Table, Traversal, oversized, record_fields::Field,
     wire,
 };
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};

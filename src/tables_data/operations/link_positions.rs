@@ -54,8 +54,8 @@ impl CapturedCell {
     pub(crate) fn read(
         &self, column: &crate::catalog::shared::column_mapping::TableColumnMapping,
     ) -> Result<crate::catalog::shared::cell::Cell, Status> {
-        if column.id != self.id || super::row_history::public_type(&column.field_type)
-            != super::row_history::public_type(&self.field_type)
+        if column.id != self.id || super::record_fields::public_type(&column.field_type)
+            != super::record_fields::public_type(&self.field_type)
         {
             return Err(crate::error::data_loss("Captured field identity or kind has changed"));
         }
@@ -457,7 +457,7 @@ pub(crate) async fn copy_unchanged(
     store(tx, source_table, new_id, new).await
 }
 
-pub(super) async fn latest(
+pub(crate) async fn latest(
     conn: &mut PgConnection,
     table: i64,
     row: i64,
@@ -530,7 +530,7 @@ async fn capture(
                 id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
             });
         }
-        let ledger_columns = super::row_versioning::ledger_column_names(conn, table, &mappings).await?;
+        let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
         balances.retain(|name, _| ledger_columns.contains(name));
         if !balances.is_empty() {
             position.ledger_entry_ids = crate::ledgers::numeric::ledger::column_entry_ids(
@@ -588,21 +588,4 @@ async fn capture_links(
         }
     }
     Ok(result)
-}
-
-pub(crate) async fn suspend(
-    conn: &mut PgConnection,
-    owner_table: i64,
-    owner_row: i64,
-    version_column: &str,
-    target: i64,
-    id: i64,
-    version: i64,
-    fields: &mut Value,
-) -> Result<(), Status> {
-    let mut path = Traversal::new(owner_table, owner_row);
-    if let Some(position) = capture(conn, target, id, Some(version), &mut path).await? {
-        fields["$link_positions"][version_column] = serde_json::to_value(&position).map_err(internal)?;
-    }
-    Ok(())
 }

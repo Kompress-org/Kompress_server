@@ -4,7 +4,7 @@ use common::money::MoneyRounding;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{calculations::Calculation, row_history, wire};
+use super::{calculations::Calculation, record_fields, wire};
 use crate::auth::rbac;
 use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::{
@@ -15,10 +15,8 @@ use crate::catalog::shared::{
     table_source::{self, TableSource},
 };
 use crate::error::{database, internal};
-use crate::tables_data::operations::{
-    link_positions::{self, CapturedCell, Edge},
-    row_versioning,
-};
+use crate::tables_data::ledger_position;
+use crate::tables_data::operations::link_positions::{self, CapturedCell, Edge};
 
 pub(super) struct Table {
     pub target: ResolvedTable,
@@ -40,7 +38,7 @@ impl Table {
         excluded: &BTreeSet<i64>,
     ) -> Result<Self, Status> {
         if excluded.contains(&id) {
-            return Err(row_history::missing());
+            return Err(record_fields::missing());
         }
         let (schema_id, schema_name, table_name, is_global) =
             sqlx::query_as::<_, (i64, String, String, bool)>(
@@ -53,7 +51,7 @@ impl Table {
             .fetch_optional(&mut **tx)
             .await
             .map_err(database)?
-            .ok_or_else(row_history::missing)?;
+            .ok_or_else(record_fields::missing)?;
         if let Some(role) = role {
             rbac::guard::authorize_catalogue_read_on(tx, role, id).await?;
         }
@@ -71,8 +69,7 @@ impl Table {
         let mut visibility = crate::capabilities::for_table_on(tx, id)
             .await?
             .column_visibility(&target.table_name, &columns)?;
-        // Module reference numbers are storage identities. As in row history,
-        // never expose them as historical display labels.
+        // Module reference numbers are storage identities, not display labels.
         let bindings = crate::capabilities::registry()
             .value_bindings(tx, id)
             .await?;
@@ -85,7 +82,7 @@ impl Table {
             }
         }
         let aliases = option_aliases::load_output_aliases(&mut **tx, id).await?;
-        let balances = row_versioning::ledger_column_names(tx, id, &columns).await?;
+        let balances = ledger_position::ledger_column_names(tx, id, &columns).await?;
         let outgoing = link_positions::edges(tx, id).await?;
         let scripts = Calculation::load(tx, &target, &columns, &visibility, excluded).await?;
         Ok(Self {
@@ -120,15 +117,14 @@ impl Table {
             Cell::Text(text) => self.aliases.get(name).and_then(|options| options.get(text)),
             _ => None,
         };
-        member.fields.push(wire::RowHistoryField {
+        member.fields.push(wire::VersionField {
             key: column.id,
             name: name.clone(),
-            field_type: row_history::public_type(&column.field_type).into(),
+            field_type: record_fields::public_type(&column.field_type).into(),
             value: Some(match alias {
                 Some(text) => Cell::Text(text.clone()).to_proto(),
                 None => value.to_proto(),
             }),
-            ..Default::default()
         });
         if column.field_type.is_money() {
             member.field_metadata.push(wire::VersionFieldMetadata {
@@ -146,7 +142,7 @@ impl Table {
     pub fn live_fields(
         &self,
         member: &mut wire::VersionMember,
-        fields: &[row_history::Field],
+        fields: &[record_fields::Field],
     ) -> Result<(), Status> {
         for field in fields {
             let column = self

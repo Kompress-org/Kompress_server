@@ -235,6 +235,58 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_history() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, VersionHook, tables_data_server::TablesData};
+    use server::tables_data::grpc::TablesDataService;
+    let pool = setup().await;
+    let rows = TablesDataService { db_pool: pool.clone(), indexer_tx: tokio::sync::mpsc::channel(8).0 };
+    let source = unique_profile_name();
+    let copied = unique_profile_name();
+    let imported = unique_profile_name();
+    let table = create_table(&pool, &source, "orders", &[("Status", "text", None)]).await;
+    let script = r#"(when (changed-to? "Status" "ok") (create-version "Approved"))"#;
+    rows.set_version_hook(superadmin_request(VersionHook {
+        profile_name: source.clone(), table_name: "orders".into(),
+        manual: true, buttons: vec!["Quote".into()], script: script.into(), revision: 0,
+    })).await.unwrap();
+    sqlx::query(
+        "INSERT INTO record_versions (schema_id, table_id, row_id, number, name, actor, actor_name, source_revision, member_tables, graph)
+         SELECT schema_id, id, 1, 1, 'Quote', $2, 'admin', 1, ARRAY[id], ''::bytea FROM table_definitions WHERE id = $1",
+    ).bind(table).bind(superadmin_id(&pool).await).execute(&pool).await.unwrap();
+    copy_profile(&pool, CopyProfileRequest {
+        source_profile_name: source.clone(), target_profile_name: copied.clone(), table_names: Vec::new(),
+    }).await.unwrap();
+    let exported = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+        profile_name: source, table_names: Vec::new(),
+    }).await.unwrap();
+    let plan = plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json.clone(),
+        keep_existing_tables: Vec::new(),
+    }).await.unwrap();
+    import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json,
+        expected_plan_sha256: plan.plan_sha256, keep_existing_tables: Vec::new(),
+    }, superadmin_id(&pool).await).await.unwrap();
+
+    for profile in [copied, imported] {
+        let read = GetTableDataRequest { profile_name: profile.clone(), table_name: "orders".into(), id: 1 };
+        let config = rows.get_version_hook(superadmin_request(read)).await.unwrap().into_inner();
+        assert!(config.manual);
+        assert_eq!(config.buttons, ["Quote"]);
+        assert_eq!(config.script, script);
+        let rebound = sqlx::query_scalar::<_, bool>(
+            "SELECT (h.bindings->>'Status')::bigint = c.id FROM record_version_hooks h
+             JOIN schemas s ON s.id = h.schema_id
+             JOIN table_definition_columns c ON c.table_definition_id = h.table_id
+             WHERE s.name = $1 AND c.display_name = 'Status'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(rebound);
+    }
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM record_versions").fetch_one(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interactions() {
     let pool = setup().await;
     let service = TableInteractionService {

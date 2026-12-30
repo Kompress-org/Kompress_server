@@ -1088,8 +1088,9 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     for &(order, _, invoice, _) in &cases {
         sqlx::query(
             "INSERT INTO table_connection_version_links
-                 (connection_id, root_id, source_table, source_id, target_table, target_id, main)
-             VALUES ($1, $2, $3, $2, $4, $5, true), ($1, $2, $3, $2, $6, $7, false)",
+                 (connection_id, schema_id, connection_name, root_table, root_id, source_table, source_id, target_table, target_id, main)
+             VALUES ($1, $8, 'Issue invoice', $3, $2, $3, $2, $4, $5, true),
+                    ($1, $8, 'Issue invoice', $3, $2, $3, $2, $6, $7, false)",
         )
         .bind(connection)
         .bind(order)
@@ -1098,6 +1099,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .bind(invoice)
         .bind(firms.table_definition_id)
         .bind(firm)
+        .bind(orders.schema_id)
         .execute(db.pool())
         .await
         .unwrap();
@@ -1155,7 +1157,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     )
     .await
     .unwrap();
-    let read = wire::GetTableDataVersionRequest {
+    let read = wire::GetRecordVersionRequest {
         profile_name: PROFILE.into(),
         table_name: "orders".into(),
         id: order,
@@ -1167,8 +1169,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .unwrap();
     assert_scope(&before, &expected(order, item, invoice, line));
 
-    // Removing a connection cascades to its live provenance. It must not
-    // change even the labels or links in the previously issued version.
+    // Removing setup cannot erase the link between the documents it made.
     sqlx::query("DELETE FROM table_connections WHERE id = $1 AND schema_id = $2")
         .bind(connection)
         .bind(orders.schema_id)
@@ -1176,9 +1177,8 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         .await
         .unwrap();
     let current = capture(&db, &orders, order).await;
-    let mut remaining = documents[&order].clone();
-    remaining.extend([("orders", order), ("items", item)]);
-    assert_scope(&current, &remaining);
+    assert_scope(&current, &expected(order, item, invoice, line));
+    assert_scope(&capture(&db, &invoices, invoice).await, &expected(order, item, invoice, line));
     let after = record_versions::open(db.pool(), "accountant", table, read)
         .await
         .unwrap();

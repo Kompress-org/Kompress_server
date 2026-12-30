@@ -20,7 +20,6 @@ pub(in crate::tables_data::operations) struct BoundWrite<'a> {
     row: RowWrite<'a>,
     actor: Option<Uuid>,
     reporter: Option<Uuid>,
-    advance_generation: bool,
     params: PgArguments,
     assignments: Vec<(String, String)>,
     temporal: Vec<(String, Option<RawTemporal>)>,
@@ -33,7 +32,7 @@ impl<'a> ValidatedRow<'a> {
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<BoundWrite<'a>, Status> {
-        BoundWrite::bind(tx, self.row, self.actor, self.owner_version.as_ref(), timezone, inherited_instants).await
+        BoundWrite::bind(tx, self.row, self.actor, timezone, inherited_instants).await
     }
 }
 
@@ -45,7 +44,7 @@ impl<'a> EvaluatedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         actor: Option<Uuid>,
     ) -> Result<BoundWrite<'a>, Status> {
-        let mut bound = BoundWrite::bind(tx, self.row, actor, None, "UTC", None).await?;
+        let mut bound = BoundWrite::bind(tx, self.row, actor, "UTC", None).await?;
         // A refresh reports to the editor but does not transfer ownership of overrides.
         bound.actor = None;
         Ok(bound)
@@ -57,7 +56,6 @@ impl<'a> BoundWrite<'a> {
         tx: &mut Transaction<'_, Postgres>,
         row: RowWrite<'a>,
         actor: Option<Uuid>,
-        owner_version: Option<&link_positions::OwnerVersion>,
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<Self, Status> {
@@ -109,12 +107,7 @@ impl<'a> BoundWrite<'a> {
         }
         for (key, version) in &row.links.versions {
             params.add(*version).map_err(internal)?;
-            let value = link_positions::version_parameter(
-                owner_version,
-                key,
-                *version,
-                assignments.len() + 1,
-            );
+            let value = format!("${}", assignments.len() + 1);
             assignments.push((key.clone(), value));
         }
         if let Some(stored) = row.existing {
@@ -127,7 +120,6 @@ impl<'a> BoundWrite<'a> {
             row,
             actor,
             reporter: actor,
-            advance_generation: false,
             params,
             assignments,
             temporal,
@@ -150,10 +142,6 @@ fn include_mode_changes(
 }
 
 impl<'a> BoundWrite<'a> {
-    pub fn advance_generation(&mut self) {
-        self.advance_generation = true;
-    }
-
     pub fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.row.overrides.is_empty()
     }
@@ -226,7 +214,7 @@ impl<'a> BoundWrite<'a> {
         let sql = if update {
             // Mode-only and source pin changes require a revision,
             // even when the displayed values stay identical.
-            let mut assignments = if self.assignments.is_empty() {
+            let assignments = if self.assignments.is_empty() {
                 "\"row_revision\" = \"row_revision\"".to_string()
             } else {
                 self.assignments
@@ -235,9 +223,6 @@ impl<'a> BoundWrite<'a> {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            if self.advance_generation {
-                assignments.push_str(", version = version + 1");
-            }
             format!(
                 "UPDATE {relation} SET {assignments} WHERE id = ${} AND ({}) RETURNING id, row_revision",
                 self.assignments.len() + 1,

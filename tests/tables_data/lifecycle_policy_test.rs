@@ -4,7 +4,7 @@ use common::proto::kompress::table_definition::{
     LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::{
-    CreateRecordVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetTableDataVersionRequest,
+    CreateRecordVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetRecordVersionRequest,
     RecordVersionGraph, VersionMember, tables_data_server::TablesData,
     PostTableDataRequest, PutTableDataRequest, ResolvedTableLinkStatus,
 };
@@ -165,7 +165,7 @@ pub(super) async fn open_named(
     version: i64,
 ) -> RecordVersionGraph {
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx: mpsc::channel(1).0 };
-    service.get_record_version(superadmin_request(GetTableDataVersionRequest {
+    service.get_record_version(superadmin_request(GetRecordVersionRequest {
         profile_name: profile.into(), table_name: table.into(), id, version,
     })).await.unwrap().into_inner()
 }

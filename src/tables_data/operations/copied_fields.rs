@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
-use super::{ledger_review, put_table_data, row_history};
+use super::{ledger_review, put_table_data, record_fields};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -222,7 +222,7 @@ pub(super) fn underlying_changes(
         }
         Some(DuplicateValueChange {
             column: column.display_name.clone(),
-            field_type: row_history::public_type(&column.field_type).into(),
+            field_type: record_fields::public_type(&column.field_type).into(),
             before: Some(column.preview_value(&old.copied)),
             after: Some(column.preview_value(&new.copied)),
             // An explicitly re-entered old copy can become a new manual price
@@ -312,7 +312,7 @@ async fn run_attempt(
         "SELECT row_revision FROM {} live
          WHERE id = $1 AND NOT deleted AND {} {lock}",
         table.source.physical_relation(), table.source.scope_predicate(),
-    ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
+    ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(record_fields::missing)?;
     if revision != request.expected_revision { return Err(stale()) }
     let names = ColumnNames::from_mappings(&table.columns)?;
     let mut choices = selections(&request, &names)?;
@@ -422,7 +422,7 @@ async fn run_attempt(
             expected.push((name, after.clone()));
             result.fields.push(CopiedField {
                 column: column.display_name.clone(),
-                field_type: row_history::public_type(&column.field_type).into(),
+                field_type: record_fields::public_type(&column.field_type).into(),
                 source_table: field.target_name.clone(),
                 source_id: position.id,
                 source_version: position.revision,

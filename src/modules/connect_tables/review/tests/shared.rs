@@ -3,11 +3,10 @@ use super::{
     nested::save,
     outgoing::{blockers, delete, edit, money},
 };
-use common::proto::kompress::tables_data::{self as rows, RowRestoreAction, RowRestoreIssue};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sqlx::types::Json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 async fn setup(pool: PgPool) -> (Fixture, i64) {
     let f = Fixture::new(pool).await;
@@ -160,154 +159,11 @@ async fn duplicating_an_order_rebuilds_each_shared_rate_once(pool: PgPool) {
     totals(&f, original, &initial).await;
 }
 
-// Restore the order with its lines. Everything missing comes back and everything added goes.
-// Returns the rows somebody had to decide about.
-async fn restore(f: &Fixture, order: i64, version: i64) -> BTreeSet<(String, i64, RowRestoreIssue)> {
-    let (orders, _) = table(f, "orders").await;
-    let run = async |request, apply| {
-        tables_data::operations::row_restore::run(
-            &f.api.db, request, orders, f.actor, "accountant", "SK", &f.api.indexer, apply,
-        ).await.unwrap()
-    };
-    let mut request = rows::RowRestoreRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
-        version, include_owned: true, ..Default::default()
-    };
-    let mut decided = BTreeSet::new();
-    for item in run(request.clone(), false).await.items {
-        let issue = item.issue();
-        let action = match issue {
-            RowRestoreIssue::Unspecified => continue,
-            RowRestoreIssue::Missing => RowRestoreAction::Recreate,
-            RowRestoreIssue::Extra => RowRestoreAction::DeleteExtra,
-            other => panic!("{other:?}: {item:?}"),
-        };
-        request.item_decisions.push(rows::RowRestoreDecision { key: item.decision_key, action: action.into() });
-        decided.insert((item.table_name, item.id, issue));
-    }
-    request.preview_token = run(request.clone(), false).await.preview_token;
-    run(request, true).await;
-    decided
-}
-
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn restoring_an_order_asks_only_about_its_goods_and_keeps_each_rate_once(pool: PgPool) {
-    use RowRestoreIssue::{Extra, Missing};
-    let f = orders_with_rates(pool).await;
-    let (orders, _) = table(&f, "orders").await;
-    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
-    let first = good(&f, order, dec!(23), "10").await;
-    let second = good(&f, order, dec!(23), "20").await;
-    let only = good(&f, order, dec!(5), "40").await;
-    let manual = f.insert(YEAR, "rates", &[("Order", link(order)), ("Rate", Cell::Decimal(dec!(19)))]).await;
-    let entered = good(&f, order, dec!(19), "50").await;
-    let initial = [(dec!(23), "30", "6.90"), (dec!(5), "40", "2"), (dec!(19), "50", "9.50")];
-    let save = async || {
-        let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), orders, order)
-            .await.unwrap().unwrap();
-        tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
-            profile_name: YEAR.into(), table_name: "orders".into(), id: order, expected_revision,
-        }, f.actor).await.unwrap().saved_version
-    };
-    let decided = |rows: &[(&str, i64, RowRestoreIssue)]| {
-        rows.iter().map(|&(table, id, issue)| (table.to_owned(), id, issue)).collect::<BTreeSet<_>>()
-    };
-
-    // A line with a new rate was added since. Its rate goes with it.
-    let version = save().await;
-    let added = good(&f, order, dec!(10), "100").await;
-    assert_eq!(restore(&f, order, version).await, decided(&[("goods", added, Extra)]));
-    totals(&f, order, &initial).await;
-
-    // The only line of one rate and one of two lines of another were deleted since.
-    let version = save().await;
-    for line in [first, only] {
-        delete(&f, "goods", line).await.unwrap();
-    }
-    totals(&f, order, &[(dec!(23), "20", "4.60"), initial[2]]).await;
-    assert_eq!(restore(&f, order, version).await, decided(&[("goods", first, Missing), ("goods", only, Missing)]));
-    totals(&f, order, &initial).await;
-
-    // The rate of a line was changed since, once to a new rate and once to one that is there.
-    for rate in [dec!(10), dec!(5)] {
-        let version = save().await;
-        edit(&f, "goods", second, &[("Rate", Cell::Decimal(rate).to_proto().into())]).await.unwrap();
-        assert_eq!(restore(&f, order, version).await, decided(&[]));
-        totals(&f, order, &initial).await;
-    }
-
-    // Nothing makes a rate entered by hand, so the person decides about it. Its line finds it again.
-    let version = save().await;
-    delete(&f, "goods", entered).await.unwrap();
-    delete(&f, "rates", manual).await.unwrap();
-    totals(&f, order, &initial[..2]).await;
-    assert_eq!(restore(&f, order, version).await, decided(&[("goods", entered, Missing), ("rates", manual, Missing)]));
-    totals(&f, order, &initial).await;
-}
-
 async fn rate_row(f: &Fixture, order: i64, rate: Decimal) -> i64 {
     let (rates, columns) = table(f, "rates").await;
     f.records(rates, 20).await.iter().find(|row| {
         row.cells[&columns["Order"]].link_id() == Some(order) && row.cells[&columns["Rate"]] == Cell::Decimal(rate)
     }).unwrap().id
-}
-
-async fn snapshot(f: &Fixture, table_name: &str, row: i64) {
-    let table = table(f, table_name).await.0;
-    let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), table, row)
-        .await.unwrap().unwrap();
-    tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
-        profile_name: YEAR.into(), table_name: table_name.into(), id: row, expected_revision,
-    }, f.actor).await.unwrap();
-}
-
-// The versions of an order with the rows it owned.
-async fn saved(f: &Fixture, order: i64) -> Vec<(i64, serde_json::Value)> {
-    sqlx::query_as(
-        "SELECT version_number, snapshot -> '$owned_children' FROM table_row_versions
-         WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number",
-    ).bind(table(f, "orders").await.0).bind(order).fetch_all(&f.api.db).await.unwrap()
-}
-
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn deleting_a_line_preserves_the_explicit_order_snapshot_without_another_save(pool: PgPool) {
-    use RowRestoreIssue::Missing;
-    let f = orders_with_rates(pool).await;
-    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
-    good(&f, order, dec!(23), "10").await;
-    let only = good(&f, order, dec!(5), "40").await;
-    let rate = rate_row(&f, order, dec!(5)).await;
-    let initial = [(dec!(23), "10", "2.30"), (dec!(5), "40", "2")];
-    fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Good", "link(goods)")]).await;
-    let note = f.insert(YEAR, "notes", &[("Good", link(only))]).await;
-
-    // The refused delete leaves nothing behind, also no version.
-    assert!(delete(&f, "goods", only).await.is_err());
-    assert!(saved(&f, order).await.is_empty());
-    totals(&f, order, &initial).await;
-    delete(&f, "notes", note).await.unwrap();
-
-    // The explicit version includes the rate as the connection made it.
-    snapshot(&f, "orders", order).await;
-    delete(&f, "goods", only).await.unwrap();
-    totals(&f, order, &initial[..1]).await;
-    let versions = saved(&f, order).await;
-    assert_eq!(versions.len(), 1, "{versions:?}");
-    let before = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
-        profile_name: YEAR.into(), table_name: "rates".into(), id: rate, version: 1,
-    }, "UTC").await.unwrap().data;
-    assert_eq!((before["Base"].as_str(), before["Tax"].as_str()), ("40.00", "2.00"));
-
-    // So only the line is asked about, and the rate comes back and goes with it.
-    assert_eq!(restore(&f, order, versions[0].0).await, BTreeSet::from([("goods".to_owned(), only, Missing)]));
-    totals(&f, order, &initial).await;
-    let (goods, line) = table(&f, "goods").await;
-    let back = f.records(goods, 20).await.iter()
-        .find(|row| row.cells[&line["Rate"]] == Cell::Decimal(dec!(5))).unwrap().id;
-    delete(&f, "goods", back).await.unwrap();
-    totals(&f, order, &initial[..1]).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -328,92 +184,12 @@ async fn removing_a_shared_row_does_not_create_owner_history(pool: PgPool) {
     // The note still uses this rate, so it stays and its order gets no version.
     delete(&f, "goods", kept).await.unwrap();
     assert!(exists(&f, rates, used).await);
-    assert!(saved(&f, order).await.is_empty());
-
-    // Capture the connection's provenance before removing the unused rate.
-    snapshot(&f, "orders", order).await;
     delete(&f, "goods", gone).await.unwrap();
     assert!(!exists(&f, rates, unused).await);
-    let versions = saved(&f, order).await;
-    assert_eq!(versions.len(), 1, "{versions:?}");
-    let made = versions[0].1[0]["made"].as_object().unwrap();
-    assert_eq!(made.keys().collect::<Vec<_>>(), [&unused.to_string()]);
-}
-
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(pool: PgPool) {
-    let f = orders_with_rates(pool).await;
-    let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
-    let line = good(&f, order, dec!(5), "40").await;
-    let old = rate_row(&f, order, dec!(5)).await;
-    let (breakdown, _) = table(&f, "breakdown").await;
-    let made = f.records(breakdown, 20).await[0].id;
-    snapshot(&f, "breakdown", made).await;
-
-    // Its explicit version keeps links to the line and the old rate.
-    edit(&f, "goods", line, &[("Rate", Cell::Decimal(dec!(23)).to_proto().into())]).await.unwrap();
-    let links: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT target_table_id, target_row_id FROM table_row_version_links ORDER BY target_table_id, target_row_id",
-    ).fetch_all(&f.api.db).await.unwrap();
-    for target in [(table(&f, "goods").await.0, line), (table(&f, "rates").await.0, old)] {
-        assert!(links.contains(&target), "{links:?}");
-    }
-    // The unused rate is gone all the same.
-    totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
-    assert!(saved(&f, order).await.is_empty());
-    snapshot(&f, "orders", order).await;
-    let versions = saved(&f, order).await;
-    let rates = table(&f, "rates").await.0;
-    for group in versions.iter().flat_map(|(_, groups)| groups.as_array().unwrap()).filter(|group| group["table_id"] == rates) {
-        for row in group["rows"].as_array().unwrap() {
-            let id = row["id"].to_string();
-            assert!(group["made"].get(id.trim_matches('"')).is_some(), "{versions:?}");
-        }
-    }
-    // The line can go too. Restoring the newest version asks only about it and brings its rate back.
-    delete(&f, "goods", line).await.unwrap();
-    totals(&f, order, &[]).await;
-    let newest = saved(&f, order).await.last().unwrap().0;
-    assert_eq!(restore(&f, order, newest).await, BTreeSet::from([("goods".to_owned(), line, RowRestoreIssue::Missing)]));
-    totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
-    let back = f.records(table(&f, "goods").await.0, 20).await[0].id;
-    delete(&f, "goods", back).await.unwrap();
-    totals(&f, order, &[]).await;
-
-    // The saved version still shows both as they were.
-    let before = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
-        profile_name: YEAR.into(), table_name: "breakdown".into(), id: made, version: 1,
-    }, "UTC").await.unwrap();
-    assert_eq!(before.data["Amount"], "40.00");
-    let rate = &before.resolved_links["Summary"];
-    assert_eq!(rate.id, old);
-    assert_eq!(rate.saved.as_ref().unwrap().data["Rate"], "5");
-    delete(&f, "orders", order).await.unwrap();
-}
-
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn deleting_a_former_lookup_target_keeps_its_values_in_the_explicit_snapshot(pool: PgPool) {
-    let f = orders_with_rates(pool).await;
-    fixture::table(&f.api.db, YEAR, "firms", &[("Name", "text")]).await;
-    fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Firm", "link(firms)")]).await;
-    let (old, new) = (f.insert(YEAR, "firms", &[("Name", text("Old"))]).await, f.insert(YEAR, "firms", &[("Name", text("New"))]).await);
-    let note = f.insert(YEAR, "notes", &[("Firm", link(old))]).await;
-    snapshot(&f, "notes", note).await;
-    // The note still uses it.
-    assert!(delete(&f, "firms", old).await.is_err());
-    edit(&f, "notes", note, &[("Firm", link(new).to_proto().into())]).await.unwrap();
-    delete(&f, "firms", old).await.unwrap();
-    let kept = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
-        profile_name: YEAR.into(), table_name: "notes".into(), id: note, version: 1,
-    }, "UTC").await.unwrap();
-    let firm = &kept.resolved_links["Firm"];
-    assert_eq!(firm.id, old);
-    assert_eq!(firm.saved.as_ref().unwrap().data["Name"], "Old");
-    let versions: i64 = sqlx::query_scalar("SELECT count(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2")
-        .bind(table(&f, "firms").await.0).bind(old).fetch_one(&f.api.db).await.unwrap();
-    assert_eq!(versions, 0);
+    let orders = table(&f, "orders").await.0;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM record_versions WHERE table_id = $1 AND row_id = $2")
+        .bind(orders).bind(order).fetch_one(f.api.db.pool()).await.unwrap();
+    assert_eq!(count, 0);
 }
 
 #[sqlx::test(migrations = false)]

@@ -9,7 +9,7 @@ mod direct_navigation;
 mod record_status;
 pub(crate) use record_status::RetirementView;
 mod deletion_blockers;
-mod ledger_position;
+pub(crate) mod ledger_position;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
@@ -21,18 +21,15 @@ pub mod row_locks;
 pub(crate) mod status;
 pub(crate) mod write_transaction;
 
-pub use operations::row_versioning::{row_version_ledger_entry_ids, verify_row_version_digest};
 pub use operations::{
     RowLifecycleOutcome, freeze_row, retire_row, unfreeze_row, unretire_row,
-    save_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
+    delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,
-    get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
-    get_table_data_version_for_timezone_with_link_access,
+    get_table_data_for_timezone_with_link_access,
     post_table_data, post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
-    put_table_data, put_table_data_confirmed_for_actor_timezone,
-    put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
-    put_table_data_for_timezone, table_update_impact,
+    put_table_data, put_table_data_for_actor_timezone,
+    put_table_data_for_timezone,
 };
 
 pub(crate) async fn source_record_ids(
@@ -163,7 +160,6 @@ pub(crate) fn source_string_select(
         format!("{alias}.id::TEXT AS id"),
         format!("{alias}.deleted::TEXT AS deleted"),
         format!("{alias}.row_revision::TEXT AS row_revision"),
-        format!("{alias}.version::TEXT AS version"),
         format!("{alias}.created_at AS created_at"),
     ];
     for column in columns {
@@ -199,7 +195,7 @@ pub(crate) fn source_row_strings(
     use crate::column_types::temporal::InstantText;
     use sqlx::Row;
     let mut values = std::collections::HashMap::new();
-    for name in ["id", "deleted", "row_revision", "version"] {
+    for name in ["id", "deleted", "row_revision"] {
         values.insert(
             name.to_owned(),
             row.try_get::<String, _>(name)
@@ -309,7 +305,7 @@ mod exact_source_boundary_tests {
     async fn source_rows_preserve_money_temporals_and_internal_link_versions() {
         let pool = active_pool().await;
         let row = sqlx::query(r#"SELECT '1'::TEXT AS id, 'false'::TEXT AS deleted, '2'::TEXT AS row_revision,
-            '3'::TEXT AS version, TIMESTAMPTZ '2026-10-12 10:00:00+00' AS created_at,
+            TIMESTAMPTZ '2026-10-12 10:00:00+00' AS created_at,
             9007199254740993.01::NUMERIC AS "1", DATE '2026-10-12' AS "2", '7'::TEXT AS "4_version""#)
             .fetch_one(&pool).await.unwrap();
         let columns = vec![column("1", FieldType::Money, Some("EUR")), column("2", FieldType::Date, None)];
@@ -318,7 +314,7 @@ mod exact_source_boundary_tests {
         assert_eq!(values.get("2").unwrap(), "2026-10-12");
         assert_eq!(values.get("4_version").unwrap(), "7");
         let invalid = sqlx::query(r#"SELECT '1'::TEXT AS id, 'false'::TEXT AS deleted, '2'::TEXT AS row_revision,
-            '3'::TEXT AS version, CURRENT_TIMESTAMP AS created_at, 792281625142643375935439503.36::NUMERIC AS "1""#)
+            CURRENT_TIMESTAMP AS created_at, 792281625142643375935439503.36::NUMERIC AS "1""#)
             .fetch_one(&pool).await.unwrap();
         assert!(source_row_strings(&invalid, &[column("1", FieldType::Money, Some("EUR"))], &[]).is_err());
         pool.close().await;
@@ -328,7 +324,7 @@ mod exact_source_boundary_tests {
     async fn source_rows_write_money_padded_to_its_currency() {
         let pool = active_pool().await;
         let row = sqlx::query(r#"SELECT '1'::TEXT AS id, 'false'::TEXT AS deleted, '2'::TEXT AS row_revision,
-            '3'::TEXT AS version, CURRENT_TIMESTAMP AS created_at, 10.5::NUMERIC AS "1",
+            CURRENT_TIMESTAMP AS created_at, 10.5::NUMERIC AS "1",
             10.500::NUMERIC AS "2", 10.505::NUMERIC AS "3", NULL::NUMERIC AS "4", 1.0::NUMERIC AS "5""#)
             .fetch_one(&pool).await.unwrap();
         let columns = vec![

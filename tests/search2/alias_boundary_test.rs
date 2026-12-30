@@ -289,7 +289,6 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             column,
             direction: SearchOrderDirection::Asc as i32,
         }),
-        version_scope: 0,
         linked: Vec::new(),
         children: Vec::new(),
     };
@@ -391,7 +390,6 @@ async fn search_omits_row_and_link_version_columns() {
             limit: Some(10),
             offset: None,
             order: None,
-            version_scope: 0,
             linked: Vec::new(),
             children: Vec::new(),
         }))
@@ -746,7 +744,6 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
             limit: Some(10),
             offset: None,
             order: None,
-            version_scope: 0,
             linked: Vec::new(),
             children: Vec::new(),
         }))
@@ -935,16 +932,6 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
             .code(),
         Code::NotFound
     );
-    let mut saved_version_query = query.clone();
-    saved_version_query.version_scope = common::proto::kompress::search::SearchVersionScope::SavedVersions as i32;
-    assert_eq!(
-        service
-            .get_filtered_row(superadmin_request(saved_version_query))
-            .await
-            .unwrap_err()
-            .code(),
-        Code::InvalidArgument
-    );
     assert_eq!(
         service
             .get_filtered_row(Request::new(query))
@@ -1104,11 +1091,11 @@ mod linked_index {
     use common::proto::kompress::search::{ColumnConstraint, LinkedConstraint, MatchMode};
     use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
     use common::proto::kompress::tables_data::{
-        SaveRowVersionRequest, PostTableDataRequest, PutTableDataRequest,
+        PostTableDataRequest, PutTableDataRequest,
     };
     use server::db::DatabaseContext;
     use server::search::IndexCommand;
-    use server::tables_data::{save_row_version, post_table_data, put_table_data};
+    use server::tables_data::{post_table_data, put_table_data};
     use tokio::sync::mpsc;
 
     fn column(name: &str, kind: &str) -> ColumnDefinition {
@@ -1213,11 +1200,6 @@ mod linked_index {
                 assert_eq!(response.hits[0].row_display_values, ["Oldname"]);
             }
         }
-        // The COPIED invoice shows this version, so later edits need a new one.
-        let saved_version = save_row_version(&pool, SaveRowVersionRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: revision,
-        }, uuid::Uuid::nil()).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         // Leave sentinel jobs unavailable: any dependent enqueue would advance their generation.
         for (name, id) in &owners {
@@ -1225,7 +1207,7 @@ mod linked_index {
                 .bind(&profile).bind(name).bind(id).execute(&pool).await.unwrap();
         }
         let updated = put_table_data(&pool, PutTableDataRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: saved_version.row_revision,
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: revision,
             data: common::cell_input::value_writes([("private_note".into(), value("Unshown"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
@@ -1234,14 +1216,6 @@ mod linked_index {
         assert_eq!(generations, [0, 0]);
         sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1").bind(&profile).execute(&pool).await.unwrap();
         let lookup_invoice = owners.iter().find(|(name, _)| name == "lookup_invoices").unwrap().1;
-        let invoice_row = server::tables_data::get_table_data(&pool,
-            common::proto::kompress::tables_data::GetTableDataRequest {
-                profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
-            }).await.unwrap();
-        save_row_version(&pool, SaveRowVersionRequest {
-            profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
-            expected_revision: invoice_row.data["row_revision"].parse().unwrap(),
-        }, uuid::Uuid::nil()).await.unwrap();
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
             expected_revision: updated.row_revision,
@@ -1261,17 +1235,6 @@ mod linked_index {
             assert_eq!(response.hits.len(), 1);
             // A current hit shows what the row shows now: LOOKUP the new name, COPIED the frozen one.
             assert_eq!(response.hits[0].row_display_values, [present]);
-        }
-        let customer_id = customer.to_string();
-        for (column, query) in [("customer", customer_id.as_str()), ("customer_ico", "ICOalpha"), ("customer_amount", "123.45"), ("customer_date", "2026-11-15")] {
-            let saved_version = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
-                profile_name: profile.clone(), table_name: Some("lookup_invoices".into()),
-                version_scope: common::proto::kompress::search::SearchVersionScope::SavedVersions as i32,
-                must: vec![ColumnConstraint { column: column.into(), query: query.into(), mode: MatchMode::Exact as i32 }],
-                ..Default::default()
-            })).await.unwrap().into_inner();
-            assert_eq!(saved_version.hits.len(), 1);
-            assert_eq!(saved_version.hits[0].id, lookup_invoice);
         }
     }
 
@@ -1346,39 +1309,4 @@ mod linked_index {
     }
 
     #[tokio::test]
-    #[parallel(db)]
-    async fn saved_version_hits_show_the_labels_they_were_saved_with() {
-        use common::proto::kompress::search::SearchVersionScope;
-        let pool = setup_isolated_db().await;
-        let _ = server::auth::rbac::init_rbac(&pool).await;
-        let profile = unique_profile_name();
-        table(&pool, &profile, "customers", vec![column("name", "text")], &["name"]).await;
-        table(&pool, &profile, "invoices", vec![column("customer", "link(customers)")], &["customer"]).await;
-        let (sender, _receiver) = mpsc::channel(100);
-        let (customer, customer_revision) = insert(&pool, &profile, "customers", &[("name", value("Oldname"))], &sender).await;
-        let (invoice, invoice_revision) = insert(&pool, &profile, "invoices", &[("customer", link(customer))], &sender).await;
-        let save_version_request = |table: &str, id: i64, expected_revision: i64| SaveRowVersionRequest {
-            profile_name: profile.clone(), table_name: table.into(), id, expected_revision,
-        };
-        save_row_version(&pool, save_version_request("invoices", invoice, invoice_revision), uuid::Uuid::nil()).await.unwrap();
-        let saved_version = save_row_version(&pool, save_version_request("customers", customer, customer_revision), uuid::Uuid::nil()).await.unwrap();
-        put_table_data(&pool, PutTableDataRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: saved_version.row_revision, data: common::cell_input::value_writes([("name".into(), value("Newname"))]),
-        }, &sender).await.unwrap();
-        synchronize_search_index(&pool).await.unwrap();
-        for (scope, query, shown) in [
-            (SearchVersionScope::SavedVersions, "Oldname", "Oldname"),
-            (SearchVersionScope::Current, "Newname", "Newname"),
-        ] {
-            let response = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
-                profile_name: profile.clone(), table_name: Some("invoices".into()), free_query: query.into(),
-                version_scope: scope as i32, limit: Some(10), ..Default::default()
-            })).await.unwrap().into_inner();
-            assert_eq!(response.hits.len(), 1, "{query}");
-            assert_eq!(response.hits[0].id, invoice);
-            // The saved invoice resolves its LOOKUP link at the pinned customer version.
-            assert_eq!(response.hits[0].row_display_values, [shown]);
-        }
-    }
 }

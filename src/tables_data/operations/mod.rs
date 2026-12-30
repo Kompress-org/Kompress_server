@@ -13,23 +13,20 @@ pub(crate) mod owner_move;
 pub(crate) mod link_positions;
 pub(crate) mod link_projections;
 pub(crate) mod live_results;
-pub(crate) mod owned_history;
 pub mod post_table_data;
 pub mod put_table_data;
 pub(crate) mod record_duplicate;
 pub(crate) mod record_versions;
 pub(crate) mod row_batch;
-pub(crate) mod row_history;
+pub(crate) mod record_fields;
 pub mod row_lifecycle;
-pub(crate) mod row_restore;
-pub mod row_versioning;
+mod lookup_guard;
 pub(crate) mod value_overrides;
 mod write_pipeline;
 
 use super::status::{
     computed_value_mismatch as computed_value_mismatch_status,
     row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,
-    versioned_update_confirmation as versioned_update_confirmation_status,
 };
 
 pub use delete_table_data::delete_table_data;
@@ -40,7 +37,6 @@ pub use get_last_table_data::{
 };
 pub use get_table_data::{
     get_table_data, get_table_data_for_timezone, get_table_data_for_timezone_with_link_access,
-    get_table_data_version_for_timezone, get_table_data_version_for_timezone_with_link_access,
 };
 pub use get_table_data_by_position::{
     get_table_data_by_position, get_table_data_by_position_for_timezone,
@@ -51,9 +47,7 @@ pub use post_table_data::{
     post_table_data, post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
 };
 pub use put_table_data::{
-    put_table_data, put_table_data_confirmed_for_actor_timezone,
-    put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
+    put_table_data, put_table_data_for_actor_timezone,
     put_table_data_for_timezone,
 };
 pub use row_lifecycle::{RowLifecycleOutcome, freeze_row, retire_row, unfreeze_row, unretire_row};
-pub use row_versioning::{save_row_version, table_update_impact};

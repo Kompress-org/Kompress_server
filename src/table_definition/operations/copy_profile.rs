@@ -360,6 +360,20 @@ async fn execute_copy_profile(
         crate::table_interaction::repo::copy_for_table(&mut **tx, *source_table_id, *target_table_id)
             .await?;
     }
+    // Column ids change on copy. Rebind the script against the destination.
+    let actions = sqlx::query_as::<_, (i64, bool, Vec<String>, String)>(
+        "SELECT table_id, manual, buttons, script FROM record_version_hooks
+         WHERE schema_id = $1 AND table_id = ANY($2) AND (manual OR cardinality(buttons) > 0 OR script <> '')",
+    ).bind(source_schema_id).bind(table_id_map.keys().copied().collect::<Vec<_>>())
+        .fetch_all(&mut **tx).await.map_err(crate::error::database)?;
+    for (id, manual, buttons, script) in actions {
+        let mut config = common::proto::kompress::tables_data::VersionHook {
+            manual, buttons, script, ..Default::default()
+        };
+        crate::tables_data::operations::record_versions::store_hook(
+            tx, target_schema_id, table_id_map[&id], &mut config,
+        ).await?;
+    }
     crate::table_definition::qr_input_config::copy_qr_input_configs(tx, &table_id_map).await?;
     crate::table_definition::ui_helper::copy_ui_helpers(tx, &table_id_map).await?;
     crate::ledgers::posting::copy_tables(

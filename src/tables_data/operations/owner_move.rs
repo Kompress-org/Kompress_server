@@ -137,8 +137,6 @@ pub(crate) async fn run(
     actor: Uuid,
     timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    affected: &[String],
     options: Option<RowOptions>,
     review: OwnerMoveReview,
     apply: bool,
@@ -146,7 +144,7 @@ pub(crate) async fn run(
     write_transaction::retry(|| async {
         run_locked(
             begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
-            confirmed, affected, options.clone(), review.clone(), apply,
+            options.clone(), review.clone(), apply,
         ).await
     }).await
 }
@@ -161,8 +159,6 @@ pub(crate) async fn run_locked(
     actor: Uuid,
     timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    affected: &[String],
     options: Option<RowOptions>,
     mut review: OwnerMoveReview,
     apply: bool,
@@ -183,11 +179,11 @@ pub(crate) async fn run_locked(
         actor, &profile, table.id, table.revision, id, request.expected_revision,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
-        options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
+        options.as_ref().map(RowOptions::fingerprint),
     )).map_err(internal)?;
     let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
-        pool, request, indexer, timezone, phone_country, confirmed, affected,
+        pool, request, indexer, timezone, phone_country,
         options, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;

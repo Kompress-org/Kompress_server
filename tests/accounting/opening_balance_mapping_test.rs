@@ -2380,12 +2380,12 @@ async fn carry_forward_closed_source_rule_edit_reverses_and_reposts() {
     let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM carryover_lines WHERE id = $1")
         .bind(rule.line_id).fetch_one(&f.pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    server::tables_data::put_table_data_confirmed_for_actor_timezone(&f.pool,
+    server::tables_data::put_table_data_for_actor_timezone(&f.pool,
         common::proto::kompress::tables_data::PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: LINES.into(), id: rule.line_id,
             expected_revision: revision,
             data: common::cell_input::value_writes([("target_account".into(), crate::common::link_cell(target))]),
-        }, f.actor, &indexer, "Europe/Bratislava", Some("SK"), vec![f.profile.clone()],
+        }, f.actor, &indexer, "Europe/Bratislava", Some("SK"),
     ).await.unwrap();
     let postings = f.postings().await;
     assert_eq!(postings.len(), 2);

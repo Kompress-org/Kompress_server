@@ -3,7 +3,7 @@ use tonic::Status;
 
 use common::system_column::{ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN};
 
-use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
+use super::table_spec::{DeletionPolicy, RevisionPolicy, NavigationPolicy, RowScope, TableSpec};
 
 #[derive(Clone)]
 pub(crate) struct StorageColumn {
@@ -139,7 +139,7 @@ pub(crate) async fn validate(
                 "server-d0f8bf01d7e1",
             ));
         }
-        supplied.extend(["deleted", "row_revision", "version", "created_at"].map(str::to_string));
+        supplied.extend(["deleted", "row_revision", "created_at"].map(str::to_string));
         let missing: Option<String> = sqlx::query_scalar(
             "SELECT column_meta.attname FROM pg_attribute column_meta
              LEFT JOIN pg_attrdef stored_default ON stored_default.adrelid = column_meta.attrelid AND stored_default.adnum = column_meta.attnum
@@ -202,10 +202,7 @@ pub(crate) async fn validate(
     if spec.storage.deletion.is_soft_delete() {
         require("deleted", "bool", true)?;
     }
-    if spec.storage.history == HistoryPolicy::ManagedVersions {
-        require("version", "int8", true)?;
-    }
-    if spec.storage.history == HistoryPolicy::ManagedVersions
+    if spec.storage.revision_policy == RevisionPolicy::Managed
         || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete
     {
         require("row_revision", "int8", true)?;
@@ -264,7 +261,7 @@ pub(crate) async fn validate_navigation(
     )
     .bind(relation)
     .bind(format!("{table_id}\0").into_bytes())
-    .bind(spec.storage.history == HistoryPolicy::ManagedVersions
+    .bind(spec.storage.revision_policy == RevisionPolicy::Managed
         || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete)
     .fetch_one(connection)
     .await
@@ -282,8 +279,8 @@ pub(crate) async fn provision_lifecycle(
     connection: &mut PgConnection,
     spec: &TableSpec,
 ) -> Result<(), Status> {
-    let versioned = spec.storage.history == HistoryPolicy::ManagedVersions;
-    if !versioned && spec.storage.deletion != DeletionPolicy::ManagedSoftDelete {
+    let managed = spec.storage.revision_policy == RevisionPolicy::Managed;
+    if !managed && spec.storage.deletion != DeletionPolicy::ManagedSoftDelete {
         return Ok(());
     }
     let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(
@@ -312,9 +309,8 @@ pub(crate) async fn provision_lifecycle(
             "'open'::text",
         ),
     ];
-    if versioned {
+    if managed {
         definitions.extend([
-            ("version", "BIGINT NOT NULL DEFAULT 1", "1"),
             (
                 "created_at",
                 "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
@@ -343,11 +339,7 @@ pub(crate) async fn provision_lifecycle(
         }
     }
     validate(&mut *connection, spec).await?;
-    let invalid = if versioned {
-        "row_revision < 1 OR version < 1"
-    } else {
-        "row_revision < 1"
-    };
+    let invalid = "row_revision < 1";
     let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM {relation} WHERE {invalid})"
     )))

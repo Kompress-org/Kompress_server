@@ -1359,6 +1359,17 @@ async fn build_blueprint(
     for (id, table) in &mut tables {
         declare_child_presentation(tx, schema_id, *id, table, &declarations).await?;
     }
+    let included = tables.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let version_actions = sqlx::query_as::<_, (String, bool, bool, Vec<String>, String)>(
+        "SELECT d.table_name, d.is_global, h.manual, h.buttons, h.script
+         FROM record_version_hooks h JOIN active_table_definitions d ON d.id = h.table_id
+         WHERE h.schema_id = $1 AND (h.manual OR cardinality(h.buttons) > 0 OR h.script <> '')
+           AND (d.id = ANY($2) OR EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id))
+         ORDER BY d.is_global, d.table_name",
+    ).bind(schema_id).bind(&included).fetch_all(&mut **tx).await.map_err(crate::error::database)?
+        .into_iter().map(|(table, global, manual, buttons, script)| {
+            common::blueprint::VersionActions { table, global, manual, buttons, script }
+        }).collect();
     let mut tables = tables
         .into_iter()
         .map(|(_, table)| table)
@@ -1397,6 +1408,7 @@ async fn build_blueprint(
         reports: crate::reporting::blueprint::export(tx, schema_id).await?,
         modules,
         module_tables,
+        version_actions,
     })
 }
 
@@ -3004,6 +3016,31 @@ async fn apply_blueprint(
         .await?;
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
+    for rule in &blueprint.version_actions {
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, target, &rule.table,
+        ).await?;
+        if table.is_global != rule.global {
+            return Err(export_error(&rule.table, "version actions refer to a different table scope"));
+        }
+        let existing = sqlx::query_as::<_, (bool, Vec<String>, String)>(
+            "SELECT manual, buttons, script FROM record_version_hooks WHERE schema_id = $1 AND table_id = $2",
+        ).bind(target_schema_id).bind(table.table_definition_id).fetch_optional(&mut **tx)
+            .await.map_err(crate::error::database)?;
+        if let Some((manual, buttons, script)) = existing {
+            if manual != rule.manual || buttons != rule.buttons || script != rule.script {
+                return Err(export_error(&rule.table, "existing version actions differ"));
+            }
+            continue;
+        }
+        let mut input = common::proto::kompress::tables_data::VersionHook {
+            manual: rule.manual, buttons: rule.buttons.clone(), script: rule.script.clone(),
+            ..Default::default()
+        };
+        crate::tables_data::operations::record_versions::store_hook(
+            tx, target_schema_id, table.table_definition_id, &mut input,
+        ).await?;
+    }
     script_changes.follow(tx, Some(actor)).await?;
     Ok(ApplyStats {
         tables_created,
@@ -3880,6 +3917,7 @@ mod tests {
 
     fn blueprint(tables: Vec<TableDeclaration>) -> Blueprint {
         Blueprint {
+            version_actions: Vec::new(),
             module_tables: Vec::new(),
             reports: Vec::new(),
             format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),

@@ -1,9 +1,5 @@
 use super::*;
 use crate::auth::rbac;
-use crate::tables_data::operations::row_restore;
-use common::proto::kompress::tables_data::{
-    RowRestoreAction, RowRestoreDecision, RowRestoreRequest,
-};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -100,7 +96,7 @@ async fn snapshot_query(f: &Fixture) -> String {
         parts.push(format!("SELECT {index} AS kind, t.id, jsonb_build_object({fields}) AS cells,
             t.freeze_state, m.row_id IS NOT NULL, h.row_id IS NOT NULL,
             jsonb_build_array(to_jsonb(t), to_jsonb(m), to_jsonb(h), to_jsonb(p), to_jsonb(l),
-                (SELECT count(*) FROM table_row_versions WHERE table_definition_id = {id} AND source_row_id = t.id),
+                (SELECT count(*) FROM record_versions WHERE table_id = {id} AND row_id = t.id),
                 (SELECT jsonb_agg(q ORDER BY q.effect_index) FROM quantity_ledger_contributions q
                  WHERE q.source_table_definition_id = {id} AND q.source_row_id = t.id))
             FROM {} t
@@ -155,8 +151,7 @@ enum Step {
     Unlock(Table, i64),
     Manual(i64, i64),
     Automatic(i64),
-    RemoveLeaf(i64, i64),
-    RestoreLeaf(i64, i64),
+    RemoveLeaf(i64),
 }
 
 fn verify(before: &Rows, after: &Rows, step: Option<Step>) {
@@ -386,39 +381,7 @@ async fn schema(f: &Fixture) {
     }
 }
 
-async fn recreate_leaf(f: &Fixture, id: i64, version: i64) {
-    let table = f.ids("branch").await.1;
-    let run = |request, apply| {
-        row_restore::run(
-            f.pool.pool(),
-            request,
-            table,
-            Uuid::nil(),
-            "accountant",
-            "SK",
-            &f.indexer,
-            apply,
-        )
-    };
-    let mut request = RowRestoreRequest {
-        profile_name: PROFILE.into(),
-        table_name: "branch".into(),
-        id,
-        version,
-        include_owned: true,
-        ..Default::default()
-    };
-    let preview = run(request.clone(), false).await.unwrap();
-    assert_eq!(preview.items.len(), 1);
-    request.item_decisions.push(RowRestoreDecision {
-        key: preview.items[0].decision_key.clone(),
-        action: RowRestoreAction::Recreate.into(),
-    });
-    request.preview_token = run(request.clone(), false).await.unwrap().preview_token;
-    run(request, true).await.unwrap();
-}
-
-fn generate(rng: &mut Rng, rows: &Rows, missing: &BTreeMap<i64, i64>) -> Step {
+fn generate(rng: &mut Rng, rows: &Rows) -> Step {
     use Step::*;
     let ids = |table| active(rows, table).map(|(id, _)| id).collect::<Vec<_>>();
     let lines = ids(Line);
@@ -485,17 +448,13 @@ fn generate(rng: &mut Rng, rows: &Rows, missing: &BTreeMap<i64, i64>) -> Step {
         let leaf = rng.pick(&leaves);
         steps.extend([
             Edit(Leaf, leaf, value),
-            RemoveLeaf(leaf, rows[&(Leaf, leaf)].input("branch")),
+            RemoveLeaf(leaf),
         ]);
-    }
-    if !missing.is_empty() {
-        let (&id, &version) = missing.iter().nth(rng.next(missing.len())).unwrap();
-        steps.push(RestoreLeaf(id, version));
     }
     rng.pick(&steps)
 }
 
-async fn apply(f: &Fixture, step: Step, missing: &mut BTreeMap<i64, i64>) -> Result<(), Status> {
+async fn apply(f: &Fixture, step: Step) -> Result<(), Status> {
     use Step::*;
     match step {
         AddLine(vat, product, n) => {
@@ -546,15 +505,7 @@ async fn apply(f: &Fixture, step: Step, missing: &mut BTreeMap<i64, i64>) -> Res
             };
             f.try_update("line", id, vec![("amount", input)]).await?;
         }
-        RemoveLeaf(id, branch) => {
-            let version = f.save("branch", branch).await;
-            f.delete("leaf", id).await;
-            missing.insert(branch, version);
-        }
-        RestoreLeaf(branch, version) => {
-            recreate_leaf(f, branch, version).await;
-            missing.remove(&branch);
-        }
+        RemoveLeaf(id) => f.delete("leaf", id).await,
     }
     Ok(())
 }
@@ -575,11 +526,10 @@ async fn scenario(pool: sqlx::PgPool, seed: u64) {
     let query = snapshot_query(&f).await;
     let mut rows = snapshot(&f, &query).await;
     verify(&Rows::new(), &rows, None);
-    let mut missing = BTreeMap::new();
     for index in 1..=240 {
-        let step = generate(&mut rng, &rows, &missing);
+        let step = generate(&mut rng, &rows);
         eprintln!("seed {seed} step {index} {step:?}");
-        let result = apply(&f, step, &mut missing).await;
+        let result = apply(&f, step).await;
         let next = snapshot(&f, &query).await;
         if let Err(error) = result {
             assert_eq!(rows, next, "refused operation changed stored data");

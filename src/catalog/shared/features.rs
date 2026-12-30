@@ -2,13 +2,12 @@ use common::proto::kompress::table_definition::CatalogFeature;
 use sqlx::PgExecutor;
 use tonic::Status;
 
-use crate::catalog::module_tables::table_spec::{DeletionPolicy, HistoryPolicy, StorageSpec};
+use crate::catalog::module_tables::table_spec::{DeletionPolicy, StorageSpec};
 use crate::table_definition::managed_table::ManagedTableKind;
 
 pub(crate) const ALL: &[CatalogFeature] = &[
     CatalogFeature::WriteRows,
     CatalogFeature::DeleteRows,
-    CatalogFeature::SaveRowVersions,
     CatalogFeature::ColumnPresentation,
     CatalogFeature::ColumnRequired,
     CatalogFeature::ColumnFormVisibility,
@@ -28,7 +27,6 @@ pub(crate) struct CatalogFeatures {
     bound_storage: bool,
     catalog_managed: bool,
     managed_deletion: bool,
-    managed_history: bool,
     editable_system: bool,
     write_error: Option<&'static str>,
     delete_error: Option<&'static str>,
@@ -43,8 +41,6 @@ impl CatalogFeatures {
             catalog_managed: storage.is_some_and(StorageSpec::catalog_managed),
             managed_deletion: storage
                 .is_some_and(|storage| storage.deletion == DeletionPolicy::ManagedSoftDelete),
-            managed_history: storage
-                .is_none_or(|storage| storage.history == HistoryPolicy::ManagedVersions),
             editable_system: kind == ManagedTableKind::SystemEditable,
             write_error: policy.as_ref().and_then(|policy| policy.write_error),
             delete_error: policy.as_ref().and_then(|policy| policy.delete_error),
@@ -73,13 +69,6 @@ impl CatalogFeatures {
                         self.dynamic || self.editable_system
                     }
             }
-            CatalogFeature::SaveRowVersions => {
-                if self.bound_storage {
-                    self.managed_history && self.write_error.is_none()
-                } else {
-                    self.dynamic || self.editable_system
-                }
-            }
             CatalogFeature::ColumnPresentation | CatalogFeature::ColumnOptionAliases => true,
             CatalogFeature::ColumnRequired
             | CatalogFeature::ColumnFormVisibility
@@ -100,14 +89,11 @@ impl CatalogFeatures {
             return Ok(());
         }
         let message = match feature {
-            CatalogFeature::WriteRows | CatalogFeature::SaveRowVersions => self.write_error,
+            CatalogFeature::WriteRows => self.write_error,
             CatalogFeature::DeleteRows => self.delete_error,
             _ => None,
         };
         let fallback = match feature {
-            CatalogFeature::SaveRowVersions if self.bound_storage && !self.managed_history => {
-                "server-eee20a95a9a6"
-            }
             CatalogFeature::Validation => "server-b6946aa0eb35",
             CatalogFeature::ResetModuleDefaults => "server-046e02cecc47",
             CatalogFeature::Unspecified => "server-28813447443d",

@@ -126,7 +126,7 @@ fn declaration() -> TableSpec {
             links: Vec::new(),
             projections: Vec::new(),
             deletion: DeletionPolicy::None,
-            history: HistoryPolicy::CurrentOnly,
+            revision_policy: RevisionPolicy::Constant,
             navigation: NavigationPolicy::Direct,
             created_at: None,
         },
@@ -329,7 +329,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
     assert_eq!(
         rows.get_record_version(request(
             reader,
-            data::GetTableDataVersionRequest {
+            data::GetRecordVersionRequest {
                 profile_name: "first".into(),
                 table_name: "registered_notes".into(),
                 id: 1,
@@ -1091,7 +1091,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     .unwrap();
     assert_eq!(defaults["columns"][0]["display_name"], "Report title");
     assert_eq!(storage.deletion, DeletionPolicy::SoftDelete);
-    assert_eq!(storage.history, HistoryPolicy::CurrentOnly);
+    assert_eq!(storage.revision_policy, RevisionPolicy::Constant);
     let row = sqlx::query_as::<_, (String, i32, i64, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT title, calculated, row_revision, details FROM {} visible_rows WHERE id = 1",
         source.read_sql(),
@@ -1523,7 +1523,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
         .alias("number", "Report number")
         .display_by("title")
         .soft_delete()
-        .versioned();
+        .managed_revisions();
     let table_id = attach_exposed(&db, "first", &exposure).await;
     attach_exposed(&db, "second", &exposure).await;
     assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
@@ -1615,7 +1615,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
     let saved = rows
         .get_record_version(request(
             admin,
-            data::GetTableDataVersionRequest {
+            data::GetRecordVersionRequest {
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
@@ -1667,7 +1667,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
     let saved = rows
         .get_record_version(request(
             admin,
-            data::GetTableDataVersionRequest {
+            data::GetRecordVersionRequest {
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
@@ -1725,12 +1725,12 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
         .alias("number", "Report number")
         .display_by("title")
         .soft_delete()
-        .versioned();
+        .managed_revisions();
     assert_eq!(attach_exposed(&db, "first", &renamed).await, table_id);
     let saved = rows
         .get_record_version(request(
             admin,
-            data::GetTableDataVersionRequest {
+            data::GetRecordVersionRequest {
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
@@ -1754,7 +1754,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         let table = ExposedTable::profile(name);
         let table = match name {
             "soft" => table.soft_delete(),
-            "history" => table.versioned(),
+            "history" => table.managed_revisions(),
             _ => table,
         };
         attach_exposed(&db, "first", &table).await;
@@ -1881,7 +1881,7 @@ async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisi
         "first",
         &ExposedTable::profile("invalid_lifecycle")
             .soft_delete()
-            .versioned(),
+            .managed_revisions(),
     )
     .await
     .unwrap_err();
@@ -4194,7 +4194,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     );
     let local = version_request("first", "entries", inserted[0].inserted_id, updated.row_revision);
     let saved = rows.create_record_version(request(writer, local)).await.unwrap().into_inner();
-    let snapshot = rows.get_record_version(request(writer, data::GetTableDataVersionRequest {
+    let snapshot = rows.get_record_version(request(writer, data::GetRecordVersionRequest {
         profile_name: "first".into(),
         table_name: "entries".into(),
         id: inserted[0].inserted_id,

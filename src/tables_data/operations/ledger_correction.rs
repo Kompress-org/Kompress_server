@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{put_table_data, row_history};
+use super::{put_table_data, record_fields};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -97,7 +97,7 @@ pub(super) fn value_change(
 ) -> Option<DuplicateValueChange> {
     (old != new || before != after).then(|| DuplicateValueChange {
         column: column.display_name.clone(),
-        field_type: row_history::public_type(&column.field_type).into(),
+        field_type: record_fields::public_type(&column.field_type).into(),
         before: Some(column.preview_value(old)), after: Some(column.preview_value(new)),
         mode_before: before.into(), mode_after: after.into(), retained_manual: None,
     })
@@ -173,7 +173,7 @@ impl Table {
     pub(super) async fn read(&self, tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Snapshot, Status> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
-        ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
+        ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(record_fields::missing)?;
         Snapshot::capture(
             tx, self.id, id, row.try_get("row_revision").map_err(internal)?,
             read_stored_row(&row, &self.required, &self.types, &self.columns)?,
@@ -419,7 +419,7 @@ async fn correct_attempt(
         };
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-            false, &[], None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
+            None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
             put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }

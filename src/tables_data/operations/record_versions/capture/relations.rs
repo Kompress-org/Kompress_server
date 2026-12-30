@@ -4,7 +4,7 @@ use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{PgConnection, types::Json};
 use tonic::Status;
 
-use super::{MAX_MEMBERS, Row, Table, Traversal, row_history::Field};
+use super::{MAX_MEMBERS, Row, Table, Traversal, record_fields::Field};
 use crate::catalog::shared::{
     link_paths::field_position_key,
     table_source::{self, quote},
@@ -70,7 +70,7 @@ impl Traversal {
         root: Row,
     ) -> Result<(), Status> {
         if self.excluded.contains(&root.table) {
-            return Err(super::row_history::missing());
+            return Err(super::record_fields::missing());
         }
         self.connections_enabled = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM profile_modules m JOIN schemas s ON s.name = m.scope_name

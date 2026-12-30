@@ -127,15 +127,8 @@ async fn delete_table_data_attempt_with_transaction(
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
-    let version = if source.history()
-        == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly
-    {
-        "1::BIGINT AS version"
-    } else {
-        "version"
-    };
     let context_query = format!(
-        "SELECT id, deleted, row_revision, {version} FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
+        "SELECT id, deleted, row_revision FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
@@ -167,10 +160,6 @@ async fn delete_table_data_attempt_with_transaction(
     let deleted: bool = previous_row.try_get("deleted").map_err(|error| {
         crate::error::internal(format!("Failed to decode deletion state: {}", error))
     })?;
-    let current_version: i64 = previous_row.try_get("version").map_err(|error| {
-        crate::error::internal(format!("Failed to decode row version: {}", error))
-    })?;
-
     if deleted {
         return Err(row_stale_status(
             "server-detail-eebc3813efa8",
@@ -202,28 +191,14 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    // A shared owner may have preserved this row as part of an exchange.
-    let mut live = (current_revision, current_version);
-    if let Some(owners) = crate::tables_data::row_locks::guard_stored_owners(
+    crate::tables_data::row_locks::guard_stored_owners(
         &mut tx,
         &source,
         resolved.table_definition_id,
         &lifecycle,
         request.record_id,
     )
-    .await?
-    {
-        super::owned_history::before_change(
-            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-        live = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT row_revision, {version} FROM {qualified_table} WHERE id = $1 AND {scope}"
-        )))
-        .bind(request.record_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    }
+    .await?;
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,
@@ -243,13 +218,13 @@ async fn delete_table_data_attempt_with_transaction(
         request.record_id,
     )
     .await?;
-    if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
+    if super::lookup_guard::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {
         if matches!(purpose, DeletePurpose::IfUnused) {
             return Ok(DeleteTableDataResponse { success: false });
         }
-        return Err(super::row_versioning::lookup_refusal(
+        return Err(super::lookup_guard::lookup_refusal(
             &mut tx, &resolved, request.record_id, actor_id,
         ).await?);
     }
@@ -264,7 +239,7 @@ async fn delete_table_data_attempt_with_transaction(
         mutation: crate::capabilities::RowMutation::Delete,
         result_refresh: false,
         record_id: Some(request.record_id),
-        revision: live.0,
+        revision: current_revision,
         actor_id,
         previous: None,
         changes: None,
@@ -277,17 +252,6 @@ async fn delete_table_data_attempt_with_transaction(
             &capability_context,
         )
         .await?;
-
-    #[cfg(feature = "custom_eshop")]
-    if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        && crate::modules::eshop::shared_revision(
-            &mut tx, resolved.table_definition_id, request.record_id, live.0, live.1,
-        ).await?
-    {
-        super::row_versioning::save_row_version_in_tx(
-            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-    }
 
     sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
         .bind(resolved.table_definition_id)

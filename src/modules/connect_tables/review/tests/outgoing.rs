@@ -656,7 +656,7 @@ async fn exercise(pool: PgPool) {
             expected_revision: revision,
             data: HashMap::from([(fields["order"].into(), link(external).to_proto().into())]),
         },
-        actor, "UTC", None, false, &[], None, Default::default(), false,
+        actor, "UTC", None, None, Default::default(), false,
     ).await;
     assert_eq!(review.unwrap_err().message(), sending);
     assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
@@ -737,7 +737,7 @@ async fn exercise(pool: PgPool) {
         id: posting,
         expected_revision: revision,
         data: HashMap::from([(fields["state"].into(), text("k").to_proto().into())]),
-    }, actor, "UTC", None, false, &[]).await.unwrap();
+    }, actor, "UTC", None).await.unwrap();
     let next: i64 = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
         .bind(source).fetch_one(batch.connection()).await.unwrap();
     assert!(rx.is_empty());
@@ -977,7 +977,7 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         let mut review = rows::OwnerMoveReview::default();
         for apply in [false, true] {
             let (_, preview) = tables_data::operations::owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, false, &[], None, review, apply,
+                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, None, review, apply,
             ).await.unwrap();
             review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
         }
@@ -1407,7 +1407,7 @@ async fn outgoing_dispatch(pool: PgPool) {
 }
 
 async fn dispatch(pool: PgPool) {
-    use tables_data::operations::{post_table_data, row_restore, row_versioning};
+    use tables_data::operations::post_table_data;
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let mut profile: serde_json::Value = serde_json::from_str(include_str!("dispatch.json")).unwrap();
@@ -1496,31 +1496,10 @@ async fn dispatch(pool: PgPool) {
     assert_eq!(manual(header).await.message(), refusal.message());
     assert_eq!(balance().await, "10");
 
-    let saved = row_versioning::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
-        expected_revision: get(&f, "orders", order).await.data["row_revision"].parse().unwrap(),
-    }, actor).await.unwrap();
     let extra = add().await;
     assert_eq!(tracked().await.rows.len(), 2);
     assert_eq!(balance().await, "7");
-    let restore = async |request, apply| {
-        row_restore::run(&f.api.db, request, source.id, actor, "accountant",
-            "SK", &f.api.indexer, apply).await.unwrap()
-    };
-    let mut request = rows::RowRestoreRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
-        version: saved.saved_version, include_owned: true, ..Default::default()
-    };
-    let preview = restore(request.clone(), false).await;
-    let item = preview.items.iter().find(|item| item.table_name == "order_lines" && item.id == extra).unwrap();
-    request.item_decisions.push(rows::RowRestoreDecision {
-        key: item.decision_key.clone(), action: rows::RowRestoreAction::DeleteExtra.into(),
-    });
-    while rx.try_recv().is_ok() {}
-    request.preview_token = restore(request.clone(), false).await.preview_token;
-    assert!(rx.is_empty());
-    assert_eq!(balance().await, "7");
-    restore(request, true).await;
+    delete(&f, "order_lines", extra).await.unwrap();
     assert_eq!(tracked().await.rows.len(), 1);
     assert_eq!(balance().await, "10");
 
@@ -1703,7 +1682,7 @@ async fn child_seller_follows_the_same_draft_until_issue(pool: PgPool) {
         let mut review = rows::OwnerMoveReview::default();
         for apply in [false, true] {
             let (_, preview) = owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None, review, apply,
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, None, review, apply,
             ).await?;
             review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
         }
@@ -1886,7 +1865,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         let review = async |token: String| {
             let apply = !token.is_empty();
             tables_data::operations::owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None,
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, None,
                 rows::OwnerMoveReview { preview_token: token, ..Default::default() }, apply,
             ).await.unwrap().1.preview_token
         };

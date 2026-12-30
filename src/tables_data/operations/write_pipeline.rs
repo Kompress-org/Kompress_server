@@ -50,7 +50,7 @@ use crate::tables_data::row_locks::{self, OwnerChain};
 
 use super::link_projections::{self, LinkWrites, OverridableValue};
 use super::value_overrides::{self, ManualOverride, OverrideWrite};
-use super::{copied_fields, link_positions, record_duplicate};
+use super::{copied_fields, record_duplicate};
 
 /// Says which record failed when a write other than the person's own is refused.
 pub(super) async fn refused<'a>(
@@ -497,8 +497,7 @@ impl<'a> ParsedWrite<'a> {
         )
         .await?;
         if let Some(plan) = terms {
-            linked.restored.clone_from(&plan.positions);
-            plan.prepare(&mut links, &self.data, previous.unwrap_or(&self.data))?;
+            plan.prepare(&mut links);
             plan.supply_overrides(&mut self.data, &mut self.modes);
         }
         // A calculated link must not refresh unrelated pins of the duplicate.
@@ -697,20 +696,15 @@ impl<'a> EvaluatedRow<'a> {
         let owners =
             row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
                 .await?;
-        let owner_version = link_positions::owner_version(
-            tx,
-            schema.id,
-            schema.lifecycle.owner_link_column.as_deref(),
-            owners.as_ref(),
-            &row.changes,
-            previous,
-        )
-        .await?;
+        let moves_owner = schema.lifecycle.owner_link_column.as_deref().is_some_and(|column| {
+            let id = row.changes.get(column).and_then(row_locks::linked_row_id);
+            id.is_some() && id != previous.and_then(|row| row.get(column)).and_then(row_locks::linked_row_id)
+        });
         Ok((
             ValidatedRow {
                 row,
                 actor,
-                owner_version,
+                moves_owner,
             },
             owners,
         ))
@@ -886,7 +880,7 @@ impl RowWrite<'_> {
 pub(super) struct ValidatedRow<'a> {
     row: RowWrite<'a>,
     actor: Option<Uuid>,
-    owner_version: Option<link_positions::OwnerVersion>,
+    moves_owner: bool,
 }
 
 impl ValidatedRow<'_> {
@@ -895,7 +889,7 @@ impl ValidatedRow<'_> {
     }
 
     pub fn moves_owner(&self) -> bool {
-        self.owner_version.is_some()
+        self.moves_owner
     }
 }
 

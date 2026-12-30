@@ -354,7 +354,7 @@ async fn resolve_name_from_row(
             };
             let key = column.version_column().ok_or_else(|| crate::error::data_loss("Missing journal link column"))?;
             if let Some(pin) = crate::tables_data::operations::link_positions::referenced_position(
-                tx, table_definition_id, source_record_id, 0, key,
+                tx, table_definition_id, source_record_id, key,
             ).await? {
                 if pin.table != column.target_table_id() || pin.id != link_id {
                     return Err(crate::error::data_loss("Invalid journal name reference"));

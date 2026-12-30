@@ -109,8 +109,7 @@ pub async fn delete_profile(
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
     {
         let has_saved_versions: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1))
-                 OR EXISTS (SELECT 1 FROM record_versions WHERE schema_id = $2 OR member_tables && $1)",
+            "SELECT EXISTS (SELECT 1 FROM record_versions WHERE schema_id = $2 OR member_tables && $1)",
         )
         .bind(&profile_table_ids)
         .bind(schema_id)

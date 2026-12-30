@@ -149,7 +149,7 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
 #[serial]
 async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
     use common::proto::kompress::tables_data::PutTableDataRequest;
-    use server::tables_data::put_table_data_confirmed_for_timezone;
+    use server::tables_data::put_table_data_for_timezone;
 
     let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
     crate::common::set_single_column_alias(
@@ -177,7 +177,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
     assert_eq!(account.data["Mena"], "EUR");
 
     // Clearing the currency is always rejected.
-    let cleared = put_table_data_confirmed_for_timezone(
+    let cleared = put_table_data_for_timezone(
         &pool,
         PutTableDataRequest {
             profile_name: profile_name.clone(),
@@ -194,7 +194,6 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
         &indexer_tx,
         "UTC",
         None,
-        vec![profile_name.clone()],
     )
     .await
     .expect_err("an existing account's currency must not be cleared");
@@ -238,7 +237,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
             Code::InvalidArgument,
         ),
     ] {
-        let refused = put_table_data_confirmed_for_timezone(
+        let refused = put_table_data_for_timezone(
             &pool,
             PutTableDataRequest {
                 profile_name: profile_name.clone(),
@@ -250,7 +249,6 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
             &indexer_tx,
             "UTC",
             None,
-            vec![profile_name.clone()],
         )
         .await
         .expect_err("a posted account's currency must not change or be cleared");

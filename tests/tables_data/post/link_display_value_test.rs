@@ -468,7 +468,7 @@ async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_v
 async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     use common::proto::kompress::tables_data::{
         GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
-        GetTableDataCountRequest, GetTableDataVersionRequest, RowIdDirection, RowNavigationMode,
+        GetTableDataCountRequest, GetRecordVersionRequest, RowIdDirection, RowNavigationMode,
     };
 
     let context = tables_displayed_by_name().await;
@@ -548,7 +548,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         );
         check!(
             service
-                .get_record_version(request!(GetTableDataVersionRequest {
+                .get_record_version(request!(GetRecordVersionRequest {
                     profile_name: read.profile_name.clone(),
                     table_name: read.table_name.clone(),
                     id: read.id,
@@ -628,7 +628,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     let old = service
         .get_record_version(import_request(
             actor_id,
-            GetTableDataVersionRequest {
+            GetRecordVersionRequest {
                 profile_name: read.profile_name.clone(),
                 table_name: read.table_name.clone(),
                 id: read.id,

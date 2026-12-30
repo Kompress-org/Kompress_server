@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use tonic::Status;
 
 pub use common::catalog_storage::{
-    ColumnSpec, ColumnType, DeletionPolicy, HistoryPolicy, LinkSpec, NavigationPolicy,
+    ColumnSpec, ColumnType, DeletionPolicy, RevisionPolicy, LinkSpec, NavigationPolicy,
     ProjectionSpec, RowScope, RowWritePolicy, StorageSpec,
 };
 
@@ -229,7 +229,7 @@ impl TableSpec {
             ));
         }
         if self.storage.catalog_managed()
-            && (self.storage.history != HistoryPolicy::ManagedVersions
+            && (self.storage.revision_policy != RevisionPolicy::Managed
                 || self.storage.deletion != DeletionPolicy::ManagedSoftDelete)
         {
             return Err(crate::i18n::status(
@@ -270,7 +270,7 @@ impl TableSpec {
                 "server-76bc4521d75c",
             ));
         }
-        if self.storage.history == HistoryPolicy::ManagedVersions
+        if self.storage.revision_policy == RevisionPolicy::Managed
             && (!self.storage.deletion.is_soft_delete()
                 || self.storage.created_at.as_deref() != Some("created_at"))
         {

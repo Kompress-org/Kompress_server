@@ -97,29 +97,11 @@ async fn initialize_search_indexes_with_writer(
         for table_name in table_names {
             let qualified =
                 qualify_table_name_for_data(&mut *connection, &profile_name, &table_name).await?;
-            let mut row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 "SELECT id FROM {qualified} indexed_rows ORDER BY id"
             )))
             .fetch_all(&mut *connection)
             .await?;
-            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-                &mut *connection,
-                &profile_name,
-                &table_name,
-            )
-            .await?;
-            row_ids.extend(
-                sqlx::query_scalar!(
-                    r#"SELECT DISTINCT source_row_id
-                       FROM table_row_versions
-                       WHERE table_definition_id = $1"#,
-                    resolved.table_definition_id,
-                )
-                .fetch_all(&mut *connection)
-                .await?,
-            );
-            row_ids.sort_unstable();
-            row_ids.dedup();
             for row_id_chunk in row_ids.chunks(MAX_OUTBOX_BATCH_ROWS as usize) {
                 handle_bulk_add_or_update(
                     &mut *connection,
@@ -261,10 +243,6 @@ fn indexed_row_select(columns: &[IndexedColumn]) -> String {
         "t.created_at".to_string(),
     ];
     for (index, column) in columns.iter().enumerate() {
-        if let Some(link) = &column.link {
-            fields.push(format!("t.{} AS \"__link_version_{index}\"",
-                crate::catalog::shared::table_source::quote(&link.version)));
-        }
         let name = crate::catalog::shared::table_source::quote(&column.physical_name);
         fields.push(match column.kind {
             IndexedColumnKind::Text => format!("t.{name}::TEXT AS \"__column_{index}\""),
@@ -416,7 +394,7 @@ pub async fn indexer_task(
 }
 
 async fn lock_rebuild_catalog(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
-    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_versions IN SHARE MODE")
+    sqlx::query("LOCK TABLE schemas, table_definitions IN SHARE MODE")
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -473,23 +451,12 @@ async fn lock_profile_tables(
 async fn next_rebuild_row_ids(
     connection: &mut PgConnection,
     qualified_table: &str,
-    table_definition_id: i64,
     after_row_id: i64,
 ) -> anyhow::Result<Vec<i64>> {
     Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT source.row_id
-           FROM (
-               SELECT id AS row_id FROM {qualified_table} indexed_rows WHERE id > $1
-               UNION
-               SELECT source_row_id
-               FROM table_row_versions
-               WHERE table_definition_id = $2 AND source_row_id > $1
-           ) source
-           ORDER BY source.row_id
-           LIMIT $3"#,
+        "SELECT id FROM {qualified_table} indexed_rows WHERE id > $1 ORDER BY id LIMIT $2",
     )))
     .bind(after_row_id)
-    .bind(table_definition_id)
     .bind(MAX_OUTBOX_BATCH_ROWS)
     .fetch_all(connection)
     .await?)
@@ -501,7 +468,6 @@ async fn add_complete_table_to_writer(
     profile_name: &str,
     table_name: &str,
     qualified_table: &str,
-    table_definition_id: i64,
 ) -> anyhow::Result<u64> {
     let mut after_row_id = 0_i64;
     let mut row_count = 0_u64;
@@ -509,7 +475,6 @@ async fn add_complete_table_to_writer(
         let row_ids = next_rebuild_row_ids(
             connection,
             qualified_table,
-            table_definition_id,
             after_row_id,
         )
         .await?;
@@ -548,7 +513,7 @@ async fn rebuild_table(
     .await
     .map_err(|error| anyhow::anyhow!(error.to_string()))?
     .table_name;
-    let (qualified, table_definition_id, _) = lock_profile_tables(&mut tx, profile_name)
+    let (qualified, _, _) = lock_profile_tables(&mut tx, profile_name)
         .await?
         .into_iter()
         .find(|(_, _, candidate)| candidate == &resolved_table_name)
@@ -567,7 +532,6 @@ async fn rebuild_table(
         profile_name,
         &resolved_table_name,
         &qualified,
-        table_definition_id,
     )
     .await;
     let row_count = match result {
@@ -638,7 +602,7 @@ async fn rebuild_profile(
     };
     let mut row_count = 0_u64;
     let build_result: anyhow::Result<()> = async {
-        for (qualified, definition_id, table_name) in &tables {
+        for (qualified, _, table_name) in &tables {
             row_count = row_count.saturating_add(
                 add_complete_table_to_writer(
                     &mut *tx,
@@ -646,7 +610,6 @@ async fn rebuild_profile(
                     profile_name,
                     table_name,
                     qualified,
-                    *definition_id,
                 )
                 .await?,
             );
@@ -1110,7 +1073,7 @@ async fn prepare_index_batch(
         .fetch_all(&mut *connection)
         .await?;
 
-    let mut prepared_rows = decode_labelled_rows(connection, &rows, &columns, false, &projections).await?;
+    let mut prepared_rows = decode_labelled_rows(connection, &rows, &columns, &projections).await?;
     for (row_id, indexed) in &mut prepared_rows {
         projections.apply(*row_id, &mut indexed.values)?;
     }
@@ -1128,26 +1091,6 @@ async fn prepare_index_batch(
     } else {
         HashSet::new()
     };
-    let saved_row_ids = if source.storage.is_some() {
-        prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
-    } else {
-        data.row_ids.clone()
-    };
-    let saved_versions = if source.history()
-        == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-    {
-        load_saved_version_rows(
-            &mut *connection,
-            resolved.table_definition_id,
-            &source,
-            &saved_row_ids,
-            &columns,
-            &projections,
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
     Ok(PreparedIndexBatch {
         profile_name: data.profile_name,
         table_name: data.table_name,
@@ -1155,7 +1098,6 @@ async fn prepare_index_batch(
         row_ids: data.row_ids,
         rows: prepared_rows,
         retired_ids,
-        saved_versions,
         started,
     })
 }
@@ -1167,7 +1109,6 @@ struct PreparedIndexBatch {
     row_ids: Vec<i64>,
     rows: Vec<(i64, IndexedRow)>,
     retired_ids: HashSet<i64>,
-    saved_versions: Vec<(i64, i64, IndexedRow)>,
     started: Instant,
 }
 
@@ -1195,7 +1136,6 @@ impl PreparedIndexBatch {
         let mut indexed_rows = 0;
         for row_id in &self.row_ids {
             index_writer.delete_current(&self.table_name, *row_id);
-            index_writer.delete_saved_versions(self.table_definition_id, *row_id)?;
         }
         for (row_id, row) in self.rows {
             if self.retired_ids.contains(&row_id) {
@@ -1204,15 +1144,6 @@ impl PreparedIndexBatch {
             if index_writer.replace_current(&self.table_name, row_id, row.document().as_ref())? {
                 indexed_rows += 1;
             }
-        }
-        for (row_id, version, saved_version) in self.saved_versions {
-            index_writer.replace_saved_version(
-                &self.table_name,
-                self.table_definition_id,
-                row_id,
-                version,
-                saved_version.document().as_ref(),
-            )?;
         }
         info!(
             profile_name = %self.profile_name,
@@ -1242,38 +1173,10 @@ fn handle_bulk_delete(
     Ok(())
 }
 
-async fn load_saved_version_rows(
-    connection: &mut PgConnection,
-    table_definition_id: i64,
-    source: &crate::catalog::shared::table_source::TableSource,
-    row_ids: &[i64],
-    columns: &[IndexedColumn],
-    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
-) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
-    let labels = crate::catalog::shared::link_paths::position_labels_sql("snapshot.snapshot -> '$link_positions'");
-    let query = format!(
-        "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {},
-                snapshot.snapshot -> '$suspended_lookups' -> '$labels' AS __held_labels, {labels} AS __stored_labels
-         FROM table_row_versions snapshot CROSS JOIN LATERAL {} t
-         WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2) AND snapshot.explicit_save
-         ORDER BY snapshot.source_row_id, snapshot.version_number",
-        indexed_row_select(columns), source.snapshot_sql("snapshot.snapshot"),
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
-        .fetch_all(&mut *connection).await?;
-    let decoded = decode_labelled_rows(connection, &rows, columns, true, projections).await?;
-    rows.iter().zip(decoded).map(|(row, (id, mut indexed))| {
-        projections.apply(id, &mut indexed.values)?;
-        Ok((id, row.try_get("saved_version")?, indexed))
-    }).collect()
-}
-
-/// Resolve labels in batches using the same saved versions and recursion as record reads.
 async fn decode_labelled_rows(
     connection: &mut PgConnection,
     rows: &[PgRow],
     columns: &[IndexedColumn],
-    frozen: bool,
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, IndexedRow)>> {
     use crate::catalog::shared::link_paths::{self, frozen_link};
@@ -1283,23 +1186,21 @@ async fn decode_labelled_rows(
         .collect::<Result<Vec<_>, _>>()?;
     let stored = rows.iter().map(|row| row.try_get::<Option<serde_json::Value>, _>("__stored_labels"))
         .collect::<Result<Vec<_>, _>>()?;
-    for (index, column) in columns.iter().enumerate() {
+    for column in columns {
         let Some(link) = column.link.as_ref().filter(|_| !projections.owns(&column.physical_name)) else { continue; };
         let captured = held.iter().zip(&stored).map(|(held, stored)| {
             held.as_ref().and_then(|values| values.get(&link.version))
-                .or_else(|| if frozen_link(link.mode, frozen) {
+                .or_else(|| if frozen_link(link.mode, false) {
                     stored.as_ref()?.get(&link.version)
                 } else { None })
                 .map(|parts| serde_json::from_value::<Vec<String>>(parts.clone())).transpose()
         }).collect::<Result<Vec<_>, _>>()?;
-        let keys = rows.iter().zip(&decoded).zip(&captured).map(|((row, (_, indexed)), label)| -> anyhow::Result<_> {
-            if label.is_some() { return Ok(None) }
-            let id = indexed.values.get(&column.physical_name).and_then(|id| id.parse::<i64>().ok());
-            let version = if frozen_link(link.mode, frozen) {
-                row.try_get::<Option<i64>, _>(format!("__link_version_{index}").as_str())?
-            } else { Some(0) };
-            Ok(id.zip(version))
-        }).collect::<anyhow::Result<Vec<_>>>()?;
+        // Only a live LOOKUP is allowed to supply a label from the current row.
+        let keys = decoded.iter().zip(&captured).map(|((_, indexed), label)| {
+            if label.is_some() || frozen_link(link.mode, false) { return None }
+            let id = indexed.values.get(&column.physical_name)?.parse::<i64>().ok()?;
+            Some((id, 0))
+        }).collect::<Vec<_>>();
         let requested = keys.iter().flatten().copied().collect::<std::collections::BTreeSet<_>>()
             .into_iter().collect::<Vec<_>>();
         let names = link_paths::label_rows(connection, link.target, &requested, None,
@@ -1366,7 +1267,6 @@ mod tests {
             row_ids: vec![7],
             rows: vec![(7, row(value))],
             retired_ids: HashSet::new(),
-            saved_versions: vec![(7, 1, row("original"))],
             started: Instant::now(),
         }
     }
@@ -1387,33 +1287,25 @@ mod tests {
         table_name: "customers",
         row_id: 7,
     };
-    const SAVED: IndexedTerm<'static> = IndexedTerm::SavedVersion {
-        table_definition_id: 40,
-        row_id: 7,
-        version: 1,
-    };
-
     #[test]
     fn replayed_batches_keep_one_document_per_row_and_missing_rows_are_removed() {
         let profile = ProfileIndex::in_memory().expect("in-memory index should open");
         let mut writer = profile.writer().expect("writer should open");
         for _ in 0..2 {
             apply(&profile, &mut writer, batch("current"));
-            assert_eq!(profile.num_docs(), 2);
+            assert_eq!(profile.num_docs(), 1);
             assert_eq!(frequency(&profile, CURRENT), 1);
-            assert_eq!(frequency(&profile, SAVED), 1);
         }
 
         let mut missing = batch("unused");
         missing.rows.clear();
-        missing.saved_versions.clear();
         apply(&profile, &mut writer, missing);
 
         assert_eq!(profile.num_docs(), 0);
     }
 
     #[test]
-    fn retiring_a_row_removes_live_document_while_keeping_saved_versions() {
+    fn retiring_a_row_removes_its_search_document() {
         let profile = ProfileIndex::in_memory().expect("in-memory index should open");
         let mut writer = profile.writer().expect("writer should open");
         apply(&profile, &mut writer, batch("current"));
@@ -1422,9 +1314,8 @@ mod tests {
         retired.retired_ids.insert(7);
         apply(&profile, &mut writer, retired);
 
-        assert_eq!(profile.num_docs(), 1);
+        assert_eq!(profile.num_docs(), 0);
         assert_eq!(frequency(&profile, CURRENT), 0);
-        assert_eq!(frequency(&profile, SAVED), 1);
     }
 
     #[test]
@@ -1435,7 +1326,6 @@ mod tests {
 
         let mut deleted = batch("current");
         deleted.rows[0].1.deleted = true;
-        deleted.saved_versions.clear();
         apply(&profile, &mut writer, deleted);
 
         assert_eq!(profile.num_docs(), 0);

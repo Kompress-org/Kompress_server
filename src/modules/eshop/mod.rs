@@ -83,7 +83,7 @@ impl LedgerPosition {
             return Err(crate::error::data_loss("Shop ledger target belongs to a different profile"));
         }
         let mappings = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
-        let columns = crate::tables_data::operations::row_versioning::ledger_column_names(tx, table, &mappings).await?;
+        let columns = crate::tables_data::ledger_position::ledger_column_names(tx, table, &mappings).await?;
         if columns.is_empty() { return Ok(None) }
         let types = mappings.iter().filter(|col| columns.contains(&col.physical_name))
             .map(|col| (col.physical_name.clone(), col.field_type.clone())).collect();

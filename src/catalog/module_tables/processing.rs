@@ -87,7 +87,7 @@ pub(super) async fn validate_change(
 #[cfg(test)]
 mod configuration_tests {
     use super::super::table_spec::{
-        ColumnDefaults, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope,
+        ColumnDefaults, ColumnType, DeletionPolicy, RevisionPolicy, NavigationPolicy, RowScope,
         RowWritePolicy, TableDefaults,
     };
     use super::*;
@@ -107,7 +107,7 @@ mod configuration_tests {
                 links: Vec::new(),
                 projections: Vec::new(),
                 deletion: DeletionPolicy::ManagedSoftDelete,
-                history: HistoryPolicy::ManagedVersions,
+                revision_policy: RevisionPolicy::Managed,
                 navigation: NavigationPolicy::Direct,
                 created_at: Some("created_at".into()),
             },
@@ -436,7 +436,6 @@ async fn require_empty_processing_state(
     let dependent: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
          OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)
-         OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1)
          OR EXISTS (SELECT 1 FROM record_versions WHERE member_tables @> ARRAY[$1::bigint])",
     ).bind(table_id)
     .fetch_one(&mut **tx)

@@ -568,14 +568,9 @@ async fn prepare_post(
         sqlx::query("SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    let (validated, owners) = evaluated.validate(
+    let (validated, _) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
     ).await?;
-    if let Some(owners) = owners {
-        super::owned_history::before_change(
-            tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
-        ).await?;
-    }
 
     let bound = validated.bind(tx, user_timezone, Some(&inherited_instants)).await?;
     let phase_start = Instant::now();
@@ -585,7 +580,7 @@ async fn prepare_post(
     if stored.writes_links() {
         super::link_positions::after_write(tx, table_def.id, &table_def.source, inserted_id, None).await?;
         if let Some((original_id, _)) = &duplicate_terms {
-            super::link_positions::copy_unchanged(tx, table_def.id, *original_id, 0, inserted_id).await?;
+            super::link_positions::copy_unchanged(tx, table_def.id, *original_id, inserted_id).await?;
         }
     }
 

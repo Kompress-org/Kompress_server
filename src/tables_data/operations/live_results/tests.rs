@@ -219,8 +219,6 @@ impl Fixture {
                 Uuid::nil(),
                 "UTC",
                 None,
-                false,
-                &[],
             )
             .await?;
         batch.commit().await

@@ -23,7 +23,7 @@ use crate::catalog::shared::{
 };
 use crate::column_types::temporal::InstantText;
 use crate::error::{database, internal};
-use crate::tables_data::operations::{link_positions::LinkPosition, row_history, value_overrides};
+use crate::tables_data::operations::{link_positions::LinkPosition, record_fields, value_overrides};
 use table::Table;
 
 const MAX_MEMBERS: usize = 5_000;
@@ -263,7 +263,7 @@ async fn materialize(
             // capture. Never fill gaps from a newer generation of the row.
             table.nested(&mut traversal, index, pin.links)?;
         } else {
-            let live = row_history::live_fields(
+            let live = record_fields::live_fields(
                 tx,
                 &table.target,
                 &table.source,
@@ -272,7 +272,7 @@ async fn materialize(
                 &table.visibility,
             )
             .await?
-            .ok_or_else(row_history::missing)?;
+            .ok_or_else(record_fields::missing)?;
             member.row_revision = live.revision;
             member.captured_at = Some(wire::record_timestamp(now));
             member.label = link_paths::label_rows(
@@ -328,7 +328,7 @@ async fn materialize(
     }
     traversal.finish(&mut graph.members);
     if graph.encoded_len() > 15 * 1024 * 1024 {
-        return Err(oversized());
+        return Err(crate::i18n::status(Code::ResourceExhausted, "server-version-limit"));
     }
     Ok(graph)
 }
