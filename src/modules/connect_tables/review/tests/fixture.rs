@@ -23,6 +23,15 @@ pub(super) struct Fixture {
     pub(super) actor: Uuid,
 }
 
+pub(super) fn warehouse_year() -> String {
+    let path = std::path::PathBuf::from(std::env::var_os("CONNECT_ERP2").unwrap());
+    let connections = path.with_file_name("sklad_a_predaj2.kompress-connections.json");
+    let blueprint = common::blueprint::parse_with_connections(
+        &std::fs::read_to_string(path).unwrap(), &std::fs::read_to_string(connections).unwrap(),
+    ).unwrap();
+    serde_json::to_string(&blueprint).unwrap()
+}
+
 /// Import both complete blueprints so the global table declarations must agree.
 pub(super) async fn warehouse(pool: &PgPool) -> Fixture {
     use common::proto::kompress::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
@@ -30,12 +39,7 @@ pub(super) async fn warehouse(pool: &PgPool) -> Fixture {
 
     let (db, writer) = xml::tests::database::setup(pool, &[]).await;
     setup::tests::import(&db, "global", einvoicing::warehouse_preset().into(), writer.actor).await;
-    let path = std::path::PathBuf::from(std::env::var_os("CONNECT_ERP2").unwrap());
-    let connections = path.with_file_name("sklad_a_predaj2.kompress-connections.json");
-    let blueprint = common::blueprint::parse_with_connections(
-        &std::fs::read_to_string(path).unwrap(), &std::fs::read_to_string(connections).unwrap(),
-    ).unwrap();
-    setup::tests::import(&db, YEAR, serde_json::to_string(&blueprint).unwrap(), writer.actor).await;
+    setup::tests::import(&db, YEAR, warehouse_year(), writer.actor).await;
     crate::modules::accounting::configure_accounting_period(pool, ConfigureAccountingPeriodRequest {
         profile_name: YEAR.into(),
         period_start: "2027-01-01".into(),
