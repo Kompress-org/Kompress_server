@@ -5,6 +5,7 @@ mod format;
 pub(crate) mod issue;
 pub mod grpc;
 pub(crate) mod lifecycle;
+mod rendering;
 mod repo;
 pub mod table_definition;
 pub(crate) mod tables;

@@ -1078,7 +1078,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
         assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
         documents::finalize_document(db, FinalizeDocumentInput {
             profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
-        }, actor, None, draft.issue_closure).await.unwrap();
+        }, actor, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
         if state == "k" {
             // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
@@ -1092,7 +1092,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
             documents::finalize_document(db, FinalizeDocumentInput {
                 profile_name: YEAR.into(), document_run_id: closing.document_id, expected_version_number: closing.version_number,
-            }, actor, None, closing.issue_closure).await.unwrap();
+            }, actor, closing.issue_closure).await.unwrap();
             assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
         }
     }
@@ -1162,7 +1162,7 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
     let input = crate::documents::FinalizeDocumentInput {
         profile_name: YEAR.into(), document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
     };
-    crate::documents::finalize_document(db, input, actor, None, Some(rule)).await.unwrap();
+    crate::documents::finalize_document(db, input, actor, Some(rule)).await.unwrap();
     assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
 
     let other = f.insert(YEAR, "orders", &[("Number", text("B"))]).await;
@@ -1224,7 +1224,7 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     let state = async |value: &str| {
         edit(&f, "decisions", posting, &[("Value", text(value).to_proto().into())]).await.unwrap();
     };
-    finalize_document(db, input(draft.version_number), actor, None, None).await.unwrap();
+    finalize_document(db, input(draft.version_number), actor, None).await.unwrap();
     let copy = get_document_output(db, YEAR, run, draft.version_number).await.unwrap();
     assert_eq!(refresh().await.version_number, draft.version_number);
 
@@ -1233,14 +1233,14 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
     assert_eq!(closing.document_version, 2);
     assert_eq!(refresh().await.version_number, closing.version_number);
-    assert!(finalize_document(db, input(draft.version_number), actor, None, Some(rule.clone())).await.is_err());
+    assert!(finalize_document(db, input(draft.version_number), actor, Some(rule.clone())).await.is_err());
     state("k").await;
     assert_eq!(refresh().await.version_number, draft.version_number);
     state("f").await;
     let fresh = refresh().await;
     assert!(fresh.version_number > closing.version_number);
     assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
-    finalize_document(db, input(fresh.version_number), actor, None, fresh.issue_closure).await.unwrap();
+    finalize_document(db, input(fresh.version_number), actor, fresh.issue_closure).await.unwrap();
     assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
     assert_eq!(get_document_output(db, YEAR, run, draft.version_number).await.unwrap(), copy);
     assert_eq!(get_document_output(db, YEAR, run, fresh.version_number).await.unwrap().content, copy.content);
@@ -1311,9 +1311,9 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let (b, other_goods, other_posting) = order("B", "k").await;
     let paper = draft(a, "Domestic").await;
     let sibling = draft(a, "Export").await;
-    let issue = |input| finalize_document(db, input, actor, None, Some(rule.clone()));
+    let issue = |input| finalize_document(db, input, actor, Some(rule.clone()));
     assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
-    assert!(finalize_document(db, paper.clone(), actor, None, None).await.is_err());
+    assert!(finalize_document(db, paper.clone(), actor, None).await.is_err());
 
     // A concurrent save already holds the source and could be waiting for this document run.
     let mut saving = db.begin().await.unwrap();
@@ -1352,13 +1352,13 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let refusal = edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.unwrap_err();
     assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
     assert!(f.try_insert(YEAR, "goods", &[("Order", link(a)), ("Item", text("Late"))]).await.is_err());
-    finalize_document(db, draft(a, "Delivery").await, actor, None, None).await.unwrap();
+    finalize_document(db, draft(a, "Delivery").await, actor, None).await.unwrap();
     for input in [paper, sibling] {
         let refusal = crate::documents::status(issue(input).await.unwrap_err());
         assert_eq!(refusal.message(), crate::i18n::text("server-document-closed"));
     }
     let copy = draft(b, "Domestic").await;
-    finalize_document(db, copy, actor, None, None).await.unwrap();
+    finalize_document(db, copy, actor, None).await.unwrap();
     assert_eq!(get(&f, "orders", b).await.data["State"], "k");
     edit(&f, "orders", b, &[("Note", text("Still open").to_proto().into())]).await.unwrap();
     let (table, record) = sqlx::query_as::<_, (i64, i64)>(
@@ -1374,7 +1374,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let before = get(&f, "orders", b).await.data;
     let decision = get(&f, "decisions", other_posting).await.data;
     for name in ["Export", "Delivery"] {
-        finalize_document(db, draft(b, name).await, actor, None, None).await.unwrap();
+        finalize_document(db, draft(b, name).await, actor, None).await.unwrap();
     }
     assert_eq!(get(&f, "orders", b).await.data, before);
     assert_eq!(get(&f, "decisions", other_posting).await.data, decision);

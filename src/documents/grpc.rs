@@ -311,6 +311,25 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(issued)).await? }))
     }
 
+    async fn get_document_renderer(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<DocumentRenderer>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(DocumentRenderer { version: super::rendering::version().await? }))
+    }
+
+    async fn render_document_preview(
+        &self,
+        request: Request<RenderDocumentPreviewRequest>,
+    ) -> Result<Response<DocumentPdf>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        templates::require_available(
+            &mut *self.db_pool.acquire().await.map_err(crate::error::database)?,
+        ).await.map_err(repo::status)?;
+        Ok(Response::new(super::rendering::preview(request.into_inner()).await?))
+    }
+
     async fn get_document_output(
         &self,
         request: Request<DocumentRevisionRequest>,
@@ -337,12 +356,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf, expected_closure } = request.into_inner();
+        let FinalizeDocumentRequest { revision, expected_closure } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
             .await?;
         let finalized_at = repo::finalize_document(
-            &self.db_pool, request.into(), actor, pdf, expected_closure,
+            &self.db_pool, request.into(), actor, expected_closure,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),

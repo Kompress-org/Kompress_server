@@ -213,6 +213,10 @@ CREATE TABLE doc_draft_cycles (
     -- The finalized cycle owns the exact PDF or UTF-8 bytes presented on later reads.
     issued_output BYTEA,
     output_sha256 TEXT,
+    printable_pdf BYTEA,
+    printable_sha256 TEXT,
+    printable_pages INTEGER,
+    pdf_renderer_version TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),

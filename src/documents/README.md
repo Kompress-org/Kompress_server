@@ -1,15 +1,20 @@
-# Document modules
+# Documents
 
-Select `documents_typst` or `documents_text` through `SetModuleConfiguration`
-for a profile. A profile may use one document module or neither; document
-modules cannot be selected globally. Accounting and exchange rates are separate
-choices. Startup applies shared migrations for all available modules. Enabling
-a document module registers its profile-scoped catalog entries. A new profile
-uses the same physical storage without replaying migrations.
+Enable `documents` in a profile through `SetModuleConfiguration`. Each template
+chooses text or Typst. Both formats use the same tables, mappings, revision
+history and permissions. Startup applies the shared migrations once in
+`public._sqlx_migrations_documents`. Enabling the module registers the catalog
+entries for that profile.
 
-Both providers use the internal `documents` component and the same migration
-history (`public._sqlx_migrations_documents`). This component is not another
-selectable module. Different profiles can use different providers concurrently.
+## Setup
+
+Create ordinary editable tables from either format, or attach a design to
+existing tables. Each installation chooses its actual root and maps template
+paths to columns. The suggested root in the template can differ from the
+actual table name. For example, a text invoice can create an invoice header
+and lines. A Typst invoice can then attach to both and select its own fields.
+Creating another family of tables instead gives a design independent records.
+The template that created a family retains its origin for deletion review.
 
 ## Storage and lifecycle
 
@@ -55,7 +60,8 @@ history, the frozen input preserves the values used.
    error names the field. New invoices use the new layout. Existing documents
    keep their layout until the user applies the update.
 3. Each generated collection belongs to its immediate parent through an owner
-   link. Saving an invoice or line refreshes one draft per invoice and template.
+   link. Saving an invoice or line refreshes drafts for the creating design.
+   Attached designs refresh on demand. Saving rows never starts Typst.
    Moving a line refreshes both invoices. A live LOOKUP follows its source.
    Suspended and COPIED links retain the captured values along the entire path.
 4. Opening a document as an editor calls `RefreshDocumentDraft` on its working
@@ -64,30 +70,33 @@ history, the frozen input preserves the values used.
    Opening a saved revision or reading without edit access never refreshes data.
    Applying a layout explicitly selects a new template revision. Reverting the
    input and layout clears a pending draft unless it would close the record.
-5. `FinalizeDocument` verifies the reviewed input and pins the records, template
-   and output together. A changed input requires another review. Issuing leaves
+5. `FinalizeDocument` renders the reviewed snapshot outside the write transaction.
+   The server then locks the draft, verifies its revision, source values and
+   closing rule, and saves records, template and output together.
+   A changed input requires another review. Issuing leaves
    source protections intact. A locked or sealed source can be preserved without
    advancing its live version. The last unlock or restore advances that version
    before the next edit. Unchanged inputs can reuse a saved version.
 6. Default reads return the latest issue or the initial draft before first issue.
    Drafts are preview-only. `GetDocumentOutput` returns the exact bytes stored at
-   issue after checking their digest. The server renders UTF-8 text. The desktop
-   client supplies a PDF for Typst. The server checks its declared compiler,
-   size and PDF markers and does not independently reproduce the rendering.
+   issue after checking their digests. The native output is UTF-8 text or a
+   Typst PDF. Text templates with a saved page layout also return the exact
+   printable PDF. Reading issued files never requires a live compiler.
 7. `LegalArchive.StoreDocument` copies the selected issue's stored bytes into an
    immutable, hash-chained entry. A retry returns the existing entry. Earlier
    issues can be archived during a new draft or after a later issue. Archiving
    leaves the record, draft and document workflow unchanged.
 
 Document reads and archiving require access to every recorded source table.
-Disabling or switching a provider is rejected while the profile has applied
-templates, bindings, drafts, or document history. Empty provisioned storage
-does not block switching.
+Disabling Documents is rejected while the profile has applied templates,
+bindings, drafts or document history. Empty storage does not prevent disabling
+the module.
 
 Profile copy and blueprint export/import carry the module selection, template
 versions, table definitions, and field bindings. Shared source tables remain
 shared. Business rows, document drafts, revisions, and archives are not copied.
-Blueprint import rejects an incompatible document provider in the destination.
+Older blueprints with a single format-specific module name are normalized
+at import. A conflict in module settings requires an explicit correction.
 
 ## Templates in one profile
 
@@ -123,7 +132,7 @@ of automatic invoice delivery, profile copies and blueprints.
 Activation registers `active_templates`, `doc_runs`, `doc_snapshots`, and
 `doc_bindings` as ordinary readable system tables. They use the shared
 [module storage registration API](../catalog/README.md).
-Each provider declares its tables through `Capability::tables`; the framework
+The module declares its tables through `Capability::tables`. The framework
 registers them after shared migrations. Every declaration explicitly selects metadata
 columns, so newly added storage columns remain private. SQL types and nullability
 are discovered from the migrated storage.
@@ -142,7 +151,7 @@ document RPCs for snapshot data and source references, and
 
 The shared template library also registers `doc_templates` and
 `doc_versions` once in the global catalog at startup, even before
-any profile enables a provider. Both providers share these entries. Grants use
+any profile enables Documents. Grants use
 `data:global/doc_templates` and `data:global/doc_versions`
 with action `read`; profile grants do not grant access to the global library.
 The library exposes names, format, input-table name, authors, timestamps, version
@@ -176,30 +185,53 @@ Invoice {{invoice.number}}
 This requires bindings for `invoice.number`, `invoice.lines[].description`,
 `invoice.lines[].quantity`, and `invoice.total`. Additional bound fields are
 ignored when rendering. Sections may nest. Values are
-literal text, null becomes empty text, and missing fields or wrong value types
-are errors. There is no calculation or scripting language.
+literal text. Money fields show the amount padded to the currency precision.
+Null becomes empty text. Missing fields or invalid types are errors.
+Source is limited to 1 MiB, output to 16 MiB, nesting to 32 sections and
+rendering to one million node/item steps.
 
-`RenderTextDocument` renders an issued revision. Archiving plain text
-renders on the server. Leave `rendered_output` and `renderer_version` empty in
-`LegalArchive.StoreDocument`. Source is limited to 1 MiB, output to 16 MiB,
-nesting to 32 sections, and rendering to one million node/item steps.
+A plain text template without a saved page layout issues UTF-8 without a PDF
+compiler. A printable preview can still be requested for the text. If a
+layout is configured, a failure to prepare the printable PDF blocks ordinary
+issuance. The invoice module's own delivery transaction continues to issue
+native text. The legal archive stores the native output of both formats.
 
-## Typst
+## Server PDF rendering
 
-Register `DOCUMENT_FORMAT_TYPST` with the existing `kompress_fields` contract and
-a pinned compiler version. Rendering remains caller-side.
-`LegalArchive.StoreDocument` accepts PDF bytes (up to 32 MiB) and requires that
-pinned renderer-version string. The server checks the PDF signature and version
-string. Archives preserve the submitted PDF exactly, without recompiling it or
-verifying that it was produced from the snapshot. No new UI controls are included
-in this server change.
+Typst templates declare `kompress_fields` and export `kompress_render(data)`.
+`GetDocumentRenderer` reports the server compiler. `RenderDocumentPreview`
+accepts Typst source with a JSON object or literal text with a page layout.
+Preview output is temporary. Finalization accepts only a reviewed revision
+and the expected closing action. The server renders the saved snapshot again.
+The template's renderer version records the authoring environment. After a
+compiler upgrade, restart the server. New issues record the actual compiler
+version in `pdf_renderer_version`. Existing issues retain their original bytes.
+
+PDF rendering requires Linux with unprivileged user namespaces and the tools
+`typst`, `bwrap`, `prlimit` and `ldd`. The server uses
+`../libexec/kompress-documents` relative to its executable, then the service
+`PATH`. Set `KOMPRESS_TYPST` for a custom trusted executable. Fonts come from
+the runtime's `fonts` directory or `/usr/share/fonts/truetype/dejavu`.
+`KOMPRESS_DOCUMENT_FONTS` overrides the directory. Include `DejaVuSans.ttf`
+and `DejaVuSansMono.ttf`. The Nix development shell and server package supply
+the tools and fonts. The combined Debian AppImage bundles the tools except
+the host's `ldd`. An unsupported host fails PDF requests without running an
+unconfined compiler.
+
+The compiler runs with a cleared environment, private network, private devices
+and a read-only workspace. Only the executable, its loader and libraries,
+configured fonts and request inputs are mounted from the host. Package downloads
+and host font discovery are unavailable. At most two jobs run concurrently.
+Each compiler invocation has a 15 second deadline, 12 CPU seconds, a 1.5 GiB
+address-space limit and a 32 MiB file limit. PDF compilation and page counting
+share a creation timestamp.
 
 ## Verification
 
 The global library coverage is
 `document_catalog_library_is_global_read_only_and_permission_controlled` in
-`tests/module_table_registration.rs`. It checks both providers, global grants,
-private column exclusion, write rejection, and registration after disabling providers.
+`tests/module_table_registration.rs`. It checks global grants,
+private column exclusion, write rejection, and registration after disabling Documents.
 
 The shared-storage and isolation coverage includes
 `shared_documents_isolate_profiles_using_the_same_template` and
@@ -209,18 +241,16 @@ The relevant Rust coverage is `tests/module_table_registration.rs`,
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`,
 the modified SQL-generation tests in `steel::snapshot::tests`,
 `common::text_template::tests`, `documents::table_definition::tests`,
-`capabilities::configuration_tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations`,
-and the document-provider test in `capabilities::tests`. Run these using the
-workspace's already-cached test configuration and a disposable PostgreSQL test
-database. They were not executed during implementation under the repository's
-build/test and disk restrictions.
+`capabilities::configuration_tests::documents_is_opt_in_per_profile_with_shared_migrations`,
+and `documents::rendering::tests`. PDF scenarios require the server tools
+and fonts described above.
 
 With the usual disposable PostgreSQL test environment and the cached `full`
 configuration, run:
 
 ```sh
 cargo test -p server --features full --lib db::migrations::tests
-cargo test -p server --features full --lib capabilities::configuration_tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations
+cargo test -p server --features full --lib capabilities::configuration_tests::documents_is_opt_in_per_profile_with_shared_migrations
 cargo test -p server --features full --lib capabilities::storage_contract_tests
 cargo test -p server --features full --test document_data_lifecycle
 cargo test -p server --features full --test module_table_registration
@@ -236,6 +266,6 @@ An issued version can always be printed again by anyone who can read it. A templ
 
 ### Templates on the tables of another module
 
-A module can declare tables whose records it issues itself (`Capability::issued_tables`). E-invoicing declares the main and list tables of the XML mappings its channels use. A text template of any profile can be attached to them, also when the tables are shared by all profiles. The bindings, drafts and issues belong to the profile that attached the template. A copied profile goes on with the same shared tables. A blueprint of the whole profile carries the template with `root_global` and `table_global`, and the shared tables have to exist where it is imported.
+A module can declare tables whose records it issues itself (`Capability::issued_tables`). E-invoicing declares the main and list tables of the XML mappings its channels use. A profile can attach designs to these tables even when all profiles share them. Automatic invoice delivery uses text templates. The bindings, drafts and issues belong to the profile that attached the template. A copied profile goes on with the same shared tables. A blueprint of the whole profile carries the template with `root_global` and `table_global`, and the shared tables have to exist where it is imported.
 
 The module issues such a document and closes the record in one transaction through `finalize_on`. `FinalizeDocument` refuses it while the record is open. After an accepted delivery or a printed issue it can issue a copy or another paper, but never a second edition of the document that closed the record.

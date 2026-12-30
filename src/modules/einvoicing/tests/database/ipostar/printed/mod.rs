@@ -571,7 +571,7 @@ async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: 
         .unwrap();
 
     // On the record page the document alone would leave the order open.
-    let ordinary = || documents::finalize_document(db, revision.clone().into(), actor, None, None);
+    let ordinary = || documents::finalize_document(db, revision.clone().into(), actor, None);
     let error = documents::status(ordinary().await.unwrap_err());
     assert_eq!(key(&error), "server-document-invoice-page");
 
