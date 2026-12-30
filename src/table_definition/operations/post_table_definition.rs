@@ -809,7 +809,6 @@ pub(crate) async fn execute_table_definition(
         }
     };
     let definition_context = crate::capabilities::DefinitionContext {
-        preview_template_removal: None,
         schema_id,
         profile_name: &profile_name,
         table_definition_id: None,
@@ -945,7 +944,6 @@ pub(crate) async fn execute_table_definition(
             tx,
             crate::capabilities::DefinitionPhase::AfterCreate,
             crate::capabilities::DefinitionContext {
-                preview_template_removal: None,
                 schema_id,
                 profile_name: &managed_table.profile_name,
                 table_definition_id: Some(created_table.table_definition_id),

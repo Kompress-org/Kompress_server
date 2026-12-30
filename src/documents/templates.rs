@@ -1,8 +1,7 @@
 use anyhow::Result;
-use common::proto::kompress::document_data::{DocumentTemplateDeletionTable, DocumentTemplateRetainedTable};
+use common::proto::kompress::document_data::ReviewDocumentTemplateDeletionResponse as Review;
 use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool};
-use std::collections::HashSet;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
@@ -24,8 +23,6 @@ pub struct DocumentTemplateVersionInput {
 pub struct DocumentTemplateVersionRow {
     pub id: i64,
     pub template_id: i64,
-    pub can_delete: bool,
-    pub deletion_tables: Vec<DocumentTemplateDeletionTable>,
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
@@ -156,212 +153,89 @@ pub(crate) async fn register_on(
         .ok_or_else(|| anyhow::anyhow!("Inserted template version was not found"))
 }
 
-#[derive(sqlx::Type)]
-#[sqlx(type_name = "text", rename_all = "snake_case")]
-enum LinkTarget {
-    DocTemplates,
-    DocVersions,
-    ActiveTemplates,
-    DocBindings,
+/// Both RPCs execute the same transaction. Only a confirmation with the exact
+/// current review can commit, including when both table lists are empty.
+pub(super) async fn remove(
+    db: &crate::db::DatabaseContext,
+    role: &str,
+    actor: Option<Uuid>,
+    expected: i64,
+    mut reviewed: Option<Review>,
+) -> Result<Review, Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
+    }
+    if let Some(review) = &mut reviewed {
+        review.deletion_tables.sort_by_key(|t| t.table_definition_id);
+        review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
+    }
+    write_transaction::retry(|| async {
+        let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
+        let mut tx = db.begin().await.map_err(crate::error::database)?;
+        let result = async {
+            // See rows committed by a writer while waiting for the table locks.
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                .execute(&mut *tx).await.map_err(crate::error::database)?;
+            crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+            let id = lock_library_revision(&mut tx, expected).await?;
+            let actual = super::lifecycle::remove(&mut tx, id, role).await?;
+            if reviewed.as_ref().is_some_and(|approved| approved != &actual) {
+                return Err(changed());
+            }
+            let profiles = actual.deletion_tables.iter().map(|t| t.profile_name.as_str())
+                .chain(actual.retained_tables.iter().map(|t| t.attachment_profile_name.as_str()));
+            for profile in profiles.collect::<std::collections::BTreeSet<_>>() {
+                super::tables::reindex_configuration(&mut tx, profile).await?;
+            }
+            // Settle before forcing deferred constraints, including on rollback.
+            crate::tables_data::operations::live_results::settle(&mut tx, actor).await?;
+            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *tx).await.map_err(deletion_error)?;
+            Ok(actual)
+        }.await;
+        if reviewed.is_some() && result.is_ok() {
+            gate.commit(tx).await.map_err(deletion_error)?;
+        } else {
+            tx.rollback().await.map_err(crate::error::database)?;
+        }
+        result
+    }).await
 }
 
-/// Each installation either owns its complete generated family or has a saved
-/// attachment. Bindings outside those installations always block removal.
-async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<HashSet<i64>, Status> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
+async fn lock_library_revision(tx: &mut PgConnection, expected: i64) -> Result<i64, Status> {
+    let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
+        "SELECT t.id, t.template_name, t.format FROM doc_templates t
+         JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
+    ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+    require_available(tx, format).await.map_err(super::repo::status)?;
+    lock_template(tx, format, &name).await?;
+    // Imports can have no explicit selection. Use the same fallback as the library.
+    let current = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(head.revision_id, (
+             SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
+         ))
+         FROM doc_templates t LEFT JOIN doc_template_heads head ON head.template_id = t.id
+         WHERE t.id = $1 FOR UPDATE OF t",
+    ).bind(id).fetch_optional(tx).await.map_err(crate::error::database)?;
+    if current != Some(expected) {
+        return Err(changed());
     }
-    let mut query = String::from(
-        "SELECT t.id FROM doc_templates t
-         WHERE t.id = ANY($1)
-           AND NOT EXISTS (
-               SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.existing_tables IS NULL AND (
-                   NOT (a.root_table_definition_id = ANY(a.generated_table_ids))
-                   OR a.generated_table_ids <> ARRAY(
-                       SELECT d.id FROM table_definitions d
-                       WHERE d.id = a.root_table_definition_id OR d.root_table_definition_id = a.root_table_definition_id
-                       ORDER BY d.id
-                   )
-                   OR EXISTS (
-                       SELECT 1 FROM table_definitions d WHERE d.id = ANY(a.generated_table_ids) AND (
-                           d.deleted OR d.is_global OR d.table_kind <> 'system_editable' OR d.schema_id <> a.schema_id
-                           OR (d.id = a.root_table_definition_id AND (d.root_table_definition_id IS NOT NULL OR d.table_name <> a.input_table_name))
-                           OR EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)
-                           OR EXISTS (SELECT 1 FROM doc_table_use WHERE table_definition_id = d.id)
-                           OR EXISTS (SELECT 1 FROM table_definitions child WHERE child.root_table_definition_id = d.id AND d.id <> a.root_table_definition_id)
-                       )
-                   )
-               )
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.existing_tables IS NOT NULL AND (
-                   cardinality(a.generated_table_ids) <> 0 OR EXISTS (
-                       SELECT 1 FROM jsonb_to_recordset(a.existing_tables) saved(link_column_id bigint)
-                       WHERE NOT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = saved.link_column_id)
-                   )
-               )
-           )
-           AND NOT EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = t.id)
-           AND NOT EXISTS (
-               SELECT 1 FROM doc_versions v WHERE v.template_id = t.id AND (
-                   EXISTS (
-                       SELECT 1 FROM doc_bindings b WHERE b.template_version_id = v.id AND NOT EXISTS (
-                           SELECT 1 FROM active_templates a WHERE a.template_id = t.id AND a.schema_id = b.schema_id
-                             AND (a.existing_tables IS NOT NULL OR b.table_definition_id = ANY(a.generated_table_ids))
-                       )
-                   )
-                   OR EXISTS (SELECT 1 FROM doc_snapshots WHERE template_version_id = v.id)
-               )
-           )",
-    );
-    // Managed tables can also link to any exposed template row. Read the actual
-    // foreign keys, including retained rows, with identifiers quoted by PostgreSQL.
-    let links = sqlx::query_as::<_, (LinkTarget, String, String)>(
-        "SELECT target.relname::text, fk.conrelid::regclass::text, quote_ident(col.attname)
-         FROM pg_constraint fk
-         JOIN pg_class target ON target.oid = fk.confrelid
-         JOIN pg_attribute col ON col.attrelid = fk.conrelid AND col.attnum = fk.conkey[1]
-         WHERE fk.contype = 'f' AND cardinality(fk.conkey) = 1
-           AND fk.confrelid IN ('doc_templates'::regclass, 'doc_versions'::regclass,
-                                'active_templates'::regclass, 'doc_bindings'::regclass)
-           AND fk.conrelid NOT IN ('doc_versions'::regclass, 'active_templates'::regclass,
-                                   'doc_bindings'::regclass, 'doc_snapshots'::regclass)",
-    ).fetch_all(&mut *connection).await.map_err(crate::error::database)?;
-    for (target, table, column) in links {
-        let reference = match target {
-            LinkTarget::DocTemplates => format!("WHERE r.{column} = t.id"),
-            LinkTarget::DocVersions => format!("JOIN doc_versions v ON v.id = r.{column} WHERE v.template_id = t.id"),
-            LinkTarget::ActiveTemplates => format!("JOIN active_templates a ON a.id = r.{column} WHERE a.template_id = t.id"),
-            LinkTarget::DocBindings => format!(
-                "JOIN doc_bindings b ON b.id = r.{column} JOIN doc_versions v ON v.id = b.template_version_id WHERE v.template_id = t.id"
-            ),
-        };
-        query.push_str(&format!(" AND NOT EXISTS (SELECT 1 FROM {table} r {reference})"));
-    }
-    let unused = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
-        .bind(ids).fetch_all(connection).await.map_err(crate::error::database)?;
-    Ok(unused.into_iter().collect())
+    Ok(id)
 }
 
-pub(super) fn in_use() -> Status {
-    crate::i18n::status(Code::FailedPrecondition, "server-document-template-in-use")
+pub(super) fn changed() -> Status {
+    crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-document-template-changed"))
 }
 
 pub(super) fn deletion_error(error: sqlx::Error) -> Status {
-    if error.as_database_error().is_some_and(|db| {
-        db.is_foreign_key_violation() || db.code().as_deref() == Some("2BP01")
-    }) {
-        in_use()
-    } else {
-        crate::error::database(error)
+    if let Some(db) = error.as_database_error().filter(|db| db.is_foreign_key_violation()) {
+        let table = db.table().or_else(|| db.constraint()).unwrap_or("doc_templates");
+        let schema = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>().and_then(|pg| pg.schema());
+        let target = schema.map_or_else(|| table.to_owned(), |name| format!("{name}.{table}"));
+        return crate::i18n::status_args(Code::FailedPrecondition, "server-document-delete-reference",
+            &[("table", target)]);
     }
-}
-
-async fn reviewed_scope(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    id: i64,
-    reviewed: &[DocumentTemplateDeletionTable],
-) -> Result<Vec<DocumentTemplateDeletionTable>, Status> {
-    let candidates = unused_templates(tx, &[id]).await?;
-    let current = super::lifecycle::deletion_scopes(tx, candidates).await?.remove(&id).ok_or_else(in_use)?;
-    if current != reviewed {
-        return Err(crate::modules::stale_change(crate::i18n::status(
-            Code::Aborted, "server-document-template-changed",
-        )));
-    }
-    Ok(current)
-}
-
-pub(super) async fn review_library(
-    db: &PgPool,
-    role: &str,
-    expected: i64,
-) -> Result<Vec<DocumentTemplateRetainedTable>, Status> {
-    if expected <= 0 {
-        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
-    }
-    let mut tx = db.begin().await.map_err(crate::error::database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx).await.map_err(crate::error::database)?;
-    let (id, format, current) = sqlx::query_as::<_, (i64, DocumentFormat, i64)>(
-        "SELECT t.id, t.format, COALESCE(head.revision_id, (
-             SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
-         ))
-         FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id
-         LEFT JOIN doc_template_heads head ON head.template_id = t.id WHERE v.id = $1",
-    ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
-        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
-    require_available(&mut tx, format).await.map_err(super::repo::status)?;
-    if expected != current {
-        return Err(crate::modules::stale_change(crate::i18n::status(
-            Code::Aborted, "server-document-template-changed",
-        )));
-    }
-    let candidates = unused_templates(&mut tx, &[id]).await?;
-    if !super::lifecycle::deletion_scopes(&mut tx, candidates).await?.contains_key(&id) {
-        return Err(in_use());
-    }
-    let retained = super::lifecycle::retained_tables(&mut tx, id, role).await?;
-    tx.commit().await.map_err(crate::error::database)?;
-    Ok(retained)
-}
-
-pub(super) async fn delete_unused(
-    db: &crate::db::DatabaseContext,
-    expected: i64,
-    mut reviewed: Vec<DocumentTemplateDeletionTable>,
-    mut retained: Vec<DocumentTemplateRetainedTable>,
-    role: &str,
-    actor: Option<Uuid>,
-) -> Result<(), Status> {
-    if expected <= 0 {
-        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
-    }
-    reviewed.sort_by_key(|table| table.table_definition_id);
-    super::lifecycle::sort_retained(&mut retained);
-    write_transaction::retry(|| async {
-        let change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
-        // A writer may finish while we wait for ACCESS EXCLUSIVE. READ COMMITTED
-        // gives the final review a new snapshot that includes such a write.
-        let mut tx = db.begin().await.map_err(crate::error::database)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx).await.map_err(crate::error::database)?;
-        crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
-        let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
-            "SELECT t.id, t.template_name, t.format FROM doc_templates t
-             JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
-        ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
-            .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
-        require_available(&mut tx, format).await.map_err(super::repo::status)?;
-        lock_template(&mut tx, format, &name).await?;
-        // Imports may have no explicit selection. Use the same fallback as the library.
-        let current = sqlx::query_scalar::<_, i64>(
-            "SELECT COALESCE(head.revision_id, (
-                 SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
-             ))
-             FROM doc_templates t LEFT JOIN doc_template_heads head ON head.template_id = t.id
-             WHERE t.id = $1 FOR UPDATE OF t",
-        ).bind(id).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
-        if current != expected {
-            return Err(crate::modules::stale_change(crate::i18n::status(
-                Code::Aborted, "server-document-template-changed",
-            )));
-        }
-        let tables = reviewed_scope(&mut tx, id, &reviewed).await?;
-        super::lifecycle::lock_generated_tables(&mut tx, id, &tables).await?;
-        super::lifecycle::check_retained(&mut tx, id, role, &retained).await?;
-        let tables = reviewed_scope(&mut tx, id, &reviewed).await?;
-        for root in retained.iter().filter(|t| t.parent_link_column_id.is_none()) {
-            super::table_definition::detach(
-                &mut tx, root.attachment_schema_id, id, root.applied_template_version_id,
-            ).await?;
-            super::tables::reindex_configuration(&mut tx, &root.attachment_profile_name).await?;
-        }
-        super::lifecycle::remove_generated_tables(&mut tx, id, &tables).await?;
-        sqlx::query("DELETE FROM doc_templates WHERE id = $1")
-            .bind(id).execute(&mut *tx).await.map_err(deletion_error)?;
-        write_transaction::commit_schema(tx, actor, change).await
-    }).await
+    crate::error::database(error)
 }
 
 /// Serialize first use across profiles. An unused edit never consumes a number.
@@ -429,7 +303,6 @@ pub async fn list_document_templates(
     limit: i64,
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx).await?;
     require_available(&mut tx, format).await?;
     let rows = sqlx::query_as::<_, TemplateVersionRecord>(
         r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
@@ -453,16 +326,7 @@ pub async fn list_document_templates(
     .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
-    let ids = rows.iter().map(|row| row.template_id).collect::<Vec<_>>();
-    let unused = unused_templates(&mut tx, &ids).await?;
-    let mut scopes = super::lifecycle::deletion_scopes(&mut tx, unused).await?;
-    let versions = rows.into_iter().map(decode).map(|mut version| {
-        if let Some(tables) = scopes.remove(&version.template_id) {
-            version.can_delete = true;
-            version.deletion_tables = tables;
-        }
-        version
-    }).collect();
+    let versions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
     Ok(versions)
 }
@@ -562,8 +426,6 @@ fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
     DocumentTemplateVersionRow {
         id: row.id,
         template_id: row.template_id,
-        can_delete: false,
-        deletion_tables: Vec::new(),
         template_name: row.template_name,
         input_table_name: row.input_table_name,
         format: row.format,

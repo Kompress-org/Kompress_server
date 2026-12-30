@@ -1336,25 +1336,14 @@ pub(crate) async fn ensure_enabled_template(
     // Family membership alone is not proof of ownership. A blueprint can reuse
     // a pre-existing table, and a partial copy can omit some family members.
     let generated = if existing_tables.is_none() && created_tables.contains(&root_table_id) {
-        sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT d.id, s.name, d.table_name FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
-             WHERE d.schema_id = $1 AND (d.id = $2 OR d.root_table_definition_id = $2)
-               AND d.id = ANY($3) ORDER BY d.id",
+        sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1
+               AND (id = $2 OR root_table_definition_id = $2) AND id = ANY($3) ORDER BY id",
         ).bind(schema_id).bind(root_table_id).bind(created_tables)
             .fetch_all(&mut **tx).await.map_err(crate::error::database)?
     } else {
         Vec::new()
     };
-    for (id, profile, name) in &generated {
-        let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(profile, name);
-        let trigger = format!(
-            "CREATE TRIGGER record_document_table_use AFTER INSERT ON {relation}
-             REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT
-             EXECUTE FUNCTION record_document_table_use('{id}')"
-        );
-        sqlx::query(sqlx::AssertSqlSafe(trigger))
-            .execute(&mut **tx).await.map_err(crate::error::database)?;
-    }
     sqlx::query(
         "INSERT INTO active_templates
            (template_id, applied_template_version_id, template_name, input_table_name,
@@ -1362,7 +1351,7 @@ pub(crate) async fn ensure_enabled_template(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name)
         .bind(root_table_id).bind(schema_id).bind(links)
-        .bind(generated.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>())
+        .bind(generated)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

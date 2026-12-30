@@ -4586,10 +4586,11 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         ).await.is_err());
     }
 
-    let review = server::documents::list_document_templates(
-        &db, DocumentFormat::PlainText, &template.template_name, 1,
-    ).await.unwrap().remove(0);
-    assert!(review.can_delete);
+    use common::proto::kompress::document_data::{ReviewDocumentTemplateDeletionRequest, document_data_service_server::DocumentDataService};
+    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let review = service.review_document_template_deletion(test_support::superadmin_request(
+        ReviewDocumentTemplateDeletionRequest { expected_template_version_id: template.id, profile_name: None },
+    )).await.unwrap().into_inner();
     assert_eq!(review.deletion_tables.len(), 6);
     for target in [&profile, &copied, &imported] {
         for name in ["invoices", "items"] {
@@ -4598,11 +4599,6 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         }
     }
     let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
-    let after_insert = server::documents::list_document_templates(
-        &db, DocumentFormat::PlainText, &template.template_name, 1,
-    ).await.unwrap().remove(0);
-    assert!(!after_insert.can_delete);
-    assert!(after_insert.deletion_tables.is_empty());
     let second = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("B".into()))]).await;
     let link = |id| Kind::Link(LinkValue { id, version: None });
     let item = insert_source_row(&db, &imported, "items", &[

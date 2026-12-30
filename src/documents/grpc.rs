@@ -74,15 +74,14 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<ReviewDocumentTemplateDeletionRequest>,
     ) -> Result<Response<ReviewDocumentTemplateDeletionResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        if request.profile_name.is_some() {
+        if request.get_ref().profile_name.is_some() {
             return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb"));
         }
-        let retained_tables = templates::review_library(
-            &self.db_pool, &role, request.expected_template_version_id,
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let review = templates::remove(
+            &self.db_pool, &role, actor(&request), request.get_ref().expected_template_version_id, None,
         ).await?;
-        Ok(Response::new(ReviewDocumentTemplateDeletionResponse { retained_tables }))
+        Ok(Response::new(review))
     }
 
     async fn delete_document_template(
@@ -93,9 +92,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let actor = actor(&request);
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        templates::delete_unused(
-            &self.db_pool, request.expected_template_version_id, request.expected_deletion_tables,
-            request.expected_retained_tables, &role, actor,
+        templates::remove(&self.db_pool, &role, actor, request.expected_template_version_id,
+            Some(ReviewDocumentTemplateDeletionResponse {
+                deletion_tables: request.expected_deletion_tables,
+                retained_tables: request.expected_retained_tables,
+            }),
         ).await?;
         Ok(Response::new(Empty {}))
     }
@@ -641,8 +642,6 @@ pub(crate) fn template_version_to_proto(
         lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,
-        can_delete: version.can_delete,
-        deletion_tables: version.deletion_tables,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,
