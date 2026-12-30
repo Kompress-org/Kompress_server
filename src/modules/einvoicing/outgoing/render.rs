@@ -8,7 +8,7 @@ use tonic::{Code, Status};
 
 use super::snapshot::{self, Snapshot};
 use super::super::{format::Format, printed, service, storage};
-use crate::documents::{self, attached, autogenerate::{self, FrozenText, TextInput}};
+use crate::documents::{self, attached, autogenerate::frozen};
 use crate::modules::xml;
 
 pub(super) struct Mapping {
@@ -25,23 +25,21 @@ pub(super) async fn mapping(
     schema: i64,
     channel: &storage::Channel,
     record: i64,
-    frozen: Option<&Snapshot>,
+    data: &Snapshot,
 ) -> Result<Mapping, Status> {
     let (definition, base) = xml::service::mapping_on(tx, schema, &channel.mapping).await?;
     if base.scopes[0].table_id != channel.table_id {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-postman-layout-source"));
     }
-    let layout = match frozen {
-        None => service::select_layout(tx, schema, channel, record, base.clone()).await?.0,
-        Some(data) if !channel.layouts.is_empty() => {
-            let column = storage::type_column(&base)?;
-            let code = data.tables.get(&channel.table_id).and_then(|rows| rows.get(&record))
-                .and_then(|row| row.get(column)).ok_or_else(missing)?;
-            channel.layouts.iter().find(|layout| layout.type_codes.contains(code))
-                .map(|layout| storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() })
-                .unwrap_or_else(|| channel.primary_layout())
-        }
-        Some(_) => channel.primary_layout(),
+    let layout = if channel.layouts.is_empty() {
+        channel.primary_layout()
+    } else {
+        let column = storage::type_column(&base)?;
+        let code = data.tables.get(&channel.table_id).and_then(|rows| rows.get(&record))
+            .and_then(|row| row.get(column)).ok_or_else(missing)?;
+        channel.layouts.iter().find(|layout| layout.type_codes.contains(code))
+            .map(|layout| storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() })
+            .unwrap_or_else(|| channel.primary_layout())
     };
     let (definition, template) = if layout.mapping == channel.mapping {
         (definition, base)
@@ -79,21 +77,22 @@ pub(super) fn choose(
     Ok(only.clone())
 }
 
-pub(super) async fn text(
+pub(super) async fn template(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     table: i64,
-    record: i64,
     choice: &api::InvoiceTemplate,
-    input: TextInput<'_>,
-) -> Result<FrozenText, Status> {
+) -> Result<frozen::Template, Status> {
     let attachment = attached::attached_to(tx, table).await?.into_iter()
         .find(|a| a.profile == choice.profile_name && a.template == choice.template_name
             && a.version == choice.template_version_id)
         .ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-printed-template"))?;
-    let result = autogenerate::render_frozen(tx, role, &attachment, table, record, input)
-        .await.map_err(documents::status)?;
-    if result.text.is_empty() {
+    frozen::template(tx, role, &attachment, table).await.map_err(documents::status)
+}
+
+pub(super) fn text(plan: &frozen::Template, data: &Snapshot, record: i64) -> Result<String, Status> {
+    let result = plan.render(data, record).map_err(documents::status)?;
+    if result.is_empty() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-outgoing-empty-template"));
     }
     Ok(result)
@@ -104,14 +103,14 @@ async fn derived_xml(
     profile: &str,
     table: i64,
     record: i64,
-    data: &Snapshot,
+    data: &mut Snapshot,
 ) -> Result<String, Status> {
     let schema = service::require_enabled(tx, profile).await?;
     let channel = storage::setup(tx, schema).await?;
     if table != channel.table_id {
         return Err(missing());
     }
-    let current = mapping(tx, profile, schema, &channel, record, Some(data)).await?;
+    let current = mapping(tx, profile, schema, &channel, record, data).await?;
     let (xml, _) = snapshot::render(data, table, record, &current.template)?;
     xml::parse(&xml)?;
     Ok(xml)
@@ -127,9 +126,9 @@ pub(in crate::modules::einvoicing) async fn render_missing(
 ) -> Result<(), Status> {
     let table = snapshot["table"].as_i64().ok_or_else(missing)?;
     let record = snapshot["record"].as_i64().ok_or_else(missing)?;
-    let data: Snapshot = serde_json::from_value(snapshot["data"].clone()).map_err(crate::error::data_loss)?;
+    let mut data: Snapshot = serde_json::from_value(snapshot["data"].clone()).map_err(crate::error::data_loss)?;
     if files.xml.is_empty() {
-        match derived_xml(tx, profile, table, record, &data).await {
+        match derived_xml(tx, profile, table, record, &mut data).await {
             Ok(xml) => {
                 files.xml = xml;
                 files.derived_xml = true;
@@ -143,14 +142,15 @@ pub(in crate::modules::einvoicing) async fn render_missing(
         let result = async {
             files.templates = printed::templates(tx, role, table).await?.into_iter()
                 .filter(|t| year.is_empty() || t.profile_name == year).collect();
-            let template = choose(&files.templates, requested)?;
-            let input = TextInput::Frozen { rows: &data.tables, bound: &snapshot["print"] };
-            text(tx, role, table, record, &template, input).await
+            let choice = choose(&files.templates, requested)?;
+            let plan = template(tx, role, table, &choice).await?;
+            let text = text(&plan, &data, record)?;
+            Ok::<_, Status>((text, plan.layout))
         }.await;
         match result {
-            Ok(rendered) => {
-                files.derived_text = rendered.text;
-                files.pdf_layout = rendered.layout.map(Into::into);
+            Ok((text, layout)) => {
+                files.derived_text = text;
+                files.pdf_layout = layout.map(Into::into);
                 files.pdf_unavailable.clear();
             }
             Err(error) => files.pdf_unavailable = error.message().into(),

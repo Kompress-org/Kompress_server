@@ -13,6 +13,8 @@ use common::proto::kompress::{
 };
 use tonic::{Code, Request, Status};
 
+mod warehouse;
+
 const YEAR: &str = "rok_2027";
 const NEXT: &str = "rok_2028";
 const SENDER: &str = "0245:1234567890";
@@ -66,7 +68,8 @@ async fn person(db: &DatabaseContext, name: &str, grants: &[(&str, &str)]) -> Uu
 }
 
 async fn attach(db: &DatabaseContext, year: &str, name: &str, source: &str) -> Result<i64, Status> {
-    attach_to(db, "einvoices", year, name, source).await
+    let layout = common::text_pdf::TextPdfLayout { font_size_pt: 12, ..Default::default() };
+    attach_to(db, "einvoices", year, name, source, layout).await
 }
 
 async fn attach_to(
@@ -75,6 +78,7 @@ async fn attach_to(
     year: &str,
     name: &str,
     source: &str,
+    layout: common::text_pdf::TextPdfLayout,
 ) -> Result<i64, Status> {
     let version = documents::register_document_template_version(
         db,
@@ -84,32 +88,27 @@ async fn attach_to(
             format: DocumentFormat::PlainText,
             source_code: source.into(),
             renderer_version: common::text_template::VERSION.into(),
-            pdf_layout: Some(common::text_pdf::TextPdfLayout {
-                font_size_pt: 12,
-                ..Default::default()
-            }),
+            pdf_layout: Some(layout),
             created_by: None,
         },
     )
     .await
     .unwrap()
     .id;
-    let list = |path: &str, table: &str| docs::TextTemplateList {
+    let list = |path: &str, table: &str, link: &str| docs::TextTemplateList {
         collection_path: path.into(),
         table_name: table.into(),
-        parent_link: "Invoice".into(),
+        parent_link: link.into(),
     };
+    let fields = common::text_template::fields(source).unwrap();
     let lists = [
-        list("items[]", "einvoice_lines"),
-        list("rates[]", "einvoice_vat"),
+        list("items[]", "einvoice_lines", "Invoice"),
+        list("items[].properties[]", "einvoice_line_properties", "Line"),
+        list("rates[]", "einvoice_vat", "Invoice"),
+        list("accounts[]", "einvoice_accounts", "Invoice"),
     ]
     .into_iter()
-    .filter(|list| {
-        source.contains(&format!(
-            "{{{{#{}}}}}",
-            list.collection_path.trim_end_matches("[]")
-        ))
-    });
+    .filter(|list| fields.iter().any(|field| field.starts_with(&format!("{}.", list.collection_path))));
     let request = td::ApplyInvoiceTemplateTableRequest {
         profile_name: year.into(),
         template_name: name.into(),
@@ -844,8 +843,20 @@ async fn without_live_rows(
     id: i64,
     template: Option<&api::InvoiceTemplate>,
 ) -> api::IssuedInvoiceFiles {
+    without_tables(case, id, template, "einvoice_adresar").await
+}
+
+async fn without_tables(
+    case: &Case,
+    id: i64,
+    template: Option<&api::InvoiceTemplate>,
+    address_book: &str,
+) -> api::IssuedInvoiceFiles {
     let mut held = case.db.begin().await.unwrap();
-    for table in ["einvoices", "einvoice_lines", "einvoice_vat", "einvoice_adresar"] {
+    for table in [
+        "einvoices", "einvoice_lines", "einvoice_vat", "einvoice_accounts",
+        "einvoice_line_properties", address_book,
+    ] {
         let table_id = sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = $1")
             .bind(table)
             .fetch_one(&mut *held)
@@ -912,6 +923,75 @@ async fn a_later_template_renders_the_frozen_invoice_and_keeps_the_original_xml(
     assert_eq!(case.issued(actor).await.unwrap().invoices, [issued.clone()]);
     assert_eq!(case.archive(order.invoice, &issued, &seen.xml, &[]).await, data);
     assert_eq!(case.footprint().await, after);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn every_peppol_layout_shares_its_defaults_with_the_printed_fields(pool: sqlx::PgPool) {
+    use crate::modules::einvoicing::presets::SELF_BILLING_NOTE;
+
+    let case = Case::new(&pool).await;
+    let db = &case.db;
+    attach(db, YEAR, "Effective values", concat!(
+        "{{ einvoices.Note }}|{{ #accounts }}{{ einvoice_accounts.Payment means }}{{ /accounts }}",
+        "|{{ #items }}{{ einvoice_lines.Unit }}{{ /items }}",
+    )).await.unwrap();
+    for (code, means, note) in [
+        ("380", "30", ""), ("381", "1", ""),
+        ("389", "30", SELF_BILLING_NOTE), ("261", "1", SELF_BILLING_NOTE),
+    ] {
+        let invoice = insert(db, PROFILE, "einvoices", &[
+            ("Number", &format!("DEFAULT-{code}")), ("Type code", code),
+            ("Currency code", "EUR"), ("Issue date", "2027-01-03"),
+        ]).await;
+        let id = invoice.to_string();
+        insert(db, PROFILE, "einvoice_accounts", &[("Invoice", &id), ("Payment ID", code)]).await;
+        let line = insert(db, PROFILE, "einvoice_lines", &[
+            ("Invoice", &id), ("Line ID", "1"), ("Quantity", "3"),
+        ]).await;
+        let preview = case.preview(case.actor, invoice, None).await.unwrap();
+        assert_eq!(preview.text, format!("{note}|{means}|C62"), "{code}");
+        assert!(preview.xml.contains(&format!("<cbc:PaymentMeansCode>{means}</cbc:PaymentMeansCode>")));
+        assert!(preview.xml.contains("unitCode=\"C62\">3<"));
+        assert_eq!(preview.xml.contains(SELF_BILLING_NOTE), !note.is_empty());
+        assert_eq!(values(db, PROFILE, "einvoice_lines", line, &["Unit"]).await, [""]);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_late_custom_layout_gets_the_bank_and_linked_parties_as_issued(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let book = "einvoice_adresar";
+    try_type_over(db, PROFILE, book, case.seller, &[("Banka", "Bank A"), ("Kontakt", "Eva")])
+        .await
+        .unwrap();
+    try_type_over(db, PROFILE, book, case.customer, &[("DIC", "2020123456")]).await.unwrap();
+    let order = case.order(YEAR, "F-7").await;
+    let preview = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(preview.template.is_none() && preview.text.is_empty() && !preview.xml.is_empty());
+    let mut request = reviewed(order.invoice, &preview, &[]);
+    request.confirm_missing_file = true;
+    let issued = case.issue(actor, &request).await.unwrap();
+
+    try_type_over(db, PROFILE, book, case.seller, &[
+        ("Banka", "Bank B"), ("Kontakt", "Adam"), ("DIC", "3210987654"),
+    ]).await.unwrap();
+    try_type_over(db, PROFILE, book, case.customer, &[("DIC", "9876543210")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, book, case.seller, &["Banka", "Kontakt", "DIC"]).await,
+        ["Bank B", "Adam", "3210987654"]);
+    assert_eq!(values(db, PROFILE, book, case.customer, &["DIC"]).await, ["9876543210"]);
+
+    // A customer's own form can still request fields outside the Peppol mapping.
+    attach(db, YEAR, "Bank details", concat!(
+        "{{ einvoices.Seller.Banka }} / {{ einvoices.Seller.Kontakt }} / ",
+        "{{ einvoices.Seller.DIC }} / {{ einvoices.Buyer.DIC }}",
+    )).await.unwrap();
+    let later = without_live_rows(&case, issued.id, None).await;
+    assert_eq!(later.derived_text, "Bank A / Eva / 1234567890 / 2020123456");
+    assert_eq!(later.xml, preview.xml);
+    assert!(!later.derived_xml && later.pdf.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
@@ -1350,6 +1430,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
         YEAR,
         "Adresa",
         "{{ einvoice_adresar.Nazov }}",
+        Default::default(),
     )
     .await
     .unwrap_err();

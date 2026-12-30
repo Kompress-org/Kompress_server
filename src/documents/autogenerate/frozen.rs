@@ -1,118 +1,104 @@
-//! Apply text bindings without opening a Documents draft. Capture linked
-//! values and historical references once. Later renders can read only the
-//! frozen inputs, even when a new layout has been attached in the meantime.
+//! Compile the binding metadata for a text template without reading any
+//! business rows. The caller supplies one immutable source for all values.
 
-use super::{DocumentPlan, MoneyOutput, load_plan, authorize_plan, set_path, templates};
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
-use tonic::Status;
 
-type Tables = BTreeMap<i64, BTreeMap<i64, BTreeMap<String, String>>>;
+use super::{MoneyOutput, authorize_plan, load_plan, repo, set_path, templates};
 
-fn missing() -> Status {
-    crate::i18n::status(tonic::Code::FailedPrecondition, "server-outgoing-frozen-field")
+#[derive(Serialize)]
+pub(crate) struct Binding {
+    relative: String,
+    pub column: String,
+    pub source: Vec<(i64, String)>,
 }
 
-struct Input<'a> {
-    rows: &'a Tables,
-    names: HashMap<i64, String>,
-    plan: DocumentPlan,
+#[derive(Serialize)]
+pub(crate) struct Scope {
+    pub table: i64,
+    pub parent: String,
+    key: String,
+    pub link: Option<String>,
+    pub fields: Vec<Binding>,
 }
 
-impl Input<'_> {
-    fn value(&self, table: i64, row: i64, column: i64) -> Result<&str> {
-        let name = self.names.get(&column).ok_or_else(missing)?;
-        Ok(self.rows.get(&table).and_then(|rows| rows.get(&row))
-            .and_then(|row| row.get(name)).ok_or_else(missing)?)
-    }
+pub(crate) struct Template {
+    pub scopes: BTreeMap<String, Scope>,
+    source: String,
+    pub layout: Option<common::text_pdf::TextPdfLayout>,
+}
 
-    fn data(&self, path: &str, record: i64) -> Result<Value> {
+pub(crate) trait Rows {
+    fn value(&self, table: i64, row: i64, binding: &Binding) -> Result<&str, tonic::Status>;
+    fn children(
+        &self, parent: i64, row: i64, table: i64, link: &str,
+    ) -> Result<&[i64], tonic::Status>;
+}
+
+impl Template {
+    fn data(&self, rows: &impl Rows, path: &str, record: i64) -> Result<Value> {
+        let scope = &self.scopes[path];
         let mut data = json!({});
-        for binding in self.plan.bindings.iter().filter(|binding| binding.scope == path) {
-            let mut value = self.value(self.plan.scopes[path].table, record, binding.column)?;
-            for step in &binding.source {
-                if value.is_empty() {
-                    break;
-                }
-                let linked = value.parse::<i64>().map_err(|_| missing())?;
-                value = self.value(step.target.table, linked, step.target.column)?;
-            }
-            set_path(&mut data, &binding.relative, Value::String(value.to_owned()))?;
+        for field in &scope.fields {
+            let value = rows.value(scope.table, record, field)?;
+            set_path(&mut data, &field.relative, Value::String(value.to_owned()))?;
         }
-        let parent = record.to_string();
-        for (child_path, child) in self.plan.scopes.iter().filter(|(key, scope)| !key.is_empty() && scope.parent == path) {
-            let rows = self.rows.get(&child.table).ok_or_else(missing)?;
-            let link = &self.plan.links[child_path];
-            let mut items = Vec::new();
-            for (&id, row) in rows {
-                if row.get(link).ok_or_else(missing)? == &parent {
-                    items.push(self.data(child_path, id)?);
-                }
-            }
+        for (child_path, child) in &self.scopes {
+            let Some(link) = &child.link else { continue };
+            if child.parent != path { continue; }
+            let ids = rows.children(scope.table, record, child.table, link)?;
+            repo::validate_collection_size(child_path, ids.len())?;
+            let items = ids.iter().map(|&id| self.data(rows, child_path, id))
+                .collect::<Result<Vec<_>>>()?;
             set_path(&mut data, &child.key, Value::Array(items))?;
         }
         Ok(data)
     }
+
+    pub(crate) fn render(&self, rows: &impl Rows, record: i64) -> Result<String> {
+        let data = self.data(rows, "", record)?;
+        Ok(crate::modules::documents_text::template::render(&self.source, &data)?)
+    }
 }
 
-pub(crate) enum TextInput<'a> {
-    Capture,
-    Frozen { rows: &'a Tables, bound: &'a Value },
-}
-
-pub(crate) struct FrozenText {
-    pub text: String,
-    pub layout: Option<common::text_pdf::TextPdfLayout>,
-    pub bound: Value,
-    pub tables: Vec<i64>,
-}
-
-pub(crate) async fn render_frozen(
+pub(crate) async fn template(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     template: &crate::documents::attached::Attached,
     root: i64,
-    record: i64,
-    input: TextInput<'_>,
-) -> Result<FrozenText> {
+) -> Result<Template> {
     let plan = load_plan(tx, template.schema, template.version, root, MoneyOutput::Text).await?;
     authorize_plan(tx, role, &plan).await?;
+    let missing = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-printed-template");
     let version = templates::get_on(tx, template.version).await?.ok_or_else(missing)?;
-    let fields = plan.bindings.iter().map(|binding| {
-        let path = binding.source.iter().map(|step| (step.target.table, step.target.column)).collect::<Vec<_>>();
-        (&binding.scope, &binding.relative, binding.column, path)
+    let ids = plan.bindings.iter().flat_map(|binding| {
+        std::iter::once(binding.column).chain(binding.source.iter().map(|step| step.target.column))
     }).collect::<Vec<_>>();
-    let stamp = crate::digest::sha256_hex(&serde_json::to_vec(&(fields, &plan.links))?);
-    let mut tables = Vec::new();
-    let mut references = Vec::new();
-    let data = match input {
-        TextInput::Capture => {
-            // Use the ordinary document reader, including COPIED reference versions.
-            let mut sources = super::DocumentSources { values_only: true, ..Default::default() };
-            let data = super::hydrate(tx, "", record, &plan, &mut sources).await?;
-            references = sources.records;
-            tables.extend(references.iter().map(|source| source.table_def_id));
-            data
+    let names = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, physical_name FROM table_definition_columns WHERE id = ANY($1)",
+    ).bind(&ids).fetch_all(&mut **tx).await?.into_iter().collect::<HashMap<_, _>>();
+    let name = |id| names.get(&id).cloned().ok_or_else(missing);
+    let mut scopes = BTreeMap::new();
+    for (path, scope) in plan.scopes {
+        let link = if path.is_empty() { None } else { Some(plan.links[&path].clone()) };
+        scopes.insert(path, Scope {
+            table: scope.table, parent: scope.parent, key: scope.key, link, fields: Vec::new(),
+        });
+    }
+    for binding in plan.bindings {
+        let mut source = Vec::new();
+        for step in binding.source {
+            source.push((step.target.table, name(step.target.column)?));
         }
-        TextInput::Frozen { bound, .. } if bound["bindings"].as_str() == Some(stamp.as_str()) => bound["data"].clone(),
-        TextInput::Frozen { rows, .. } => {
-            let ids = plan.bindings.iter().flat_map(|binding| {
-                std::iter::once(binding.column).chain(binding.source.iter().map(|step| step.target.column))
-            }).collect::<Vec<_>>();
-            let names = sqlx::query_as::<_, (i64, String)>(
-                "SELECT id, physical_name FROM table_definition_columns WHERE id = ANY($1)",
-            ).bind(&ids).fetch_all(&mut **tx).await?.into_iter().collect();
-            Input { rows, names, plan }.data("", record)?
-        }
-    };
-    let text = crate::modules::documents_text::template::render(&version.source_code, &data)?;
-    Ok(FrozenText {
-        text,
-        layout: version.pdf_layout,
-        bound: json!({"bindings": stamp, "data": data, "sources": references}),
-        tables,
-    })
+        scopes.get_mut(&binding.scope).ok_or_else(missing)?.fields.push(Binding {
+            relative: binding.relative,
+            column: name(binding.column)?,
+            source,
+        });
+    }
+    Ok(Template { scopes, source: version.source_code, layout: version.pdf_layout })
 }

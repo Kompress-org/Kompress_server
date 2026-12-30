@@ -21,7 +21,7 @@ use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::table_source;
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::documents::{attached, autogenerate::TextInput};
+use crate::documents::attached;
 use crate::error::{database, internal};
 use crate::modules::xml;
 use crate::tables_data::{
@@ -173,11 +173,23 @@ async fn review(
     }
     require_open(tx, schema, table, record).await?;
     let mut preview = api::OutgoingInvoicePreview { can_issue: may_issue, ..Default::default() };
-    let mapping = render::mapping(tx, profile, schema, &channel, record, None).await;
-    let template = mapping.as_ref().ok().map(|plan| &plan.template);
-    let data = snapshot::capture(tx, role, table, record, template).await?;
+    let data = snapshot::capture(tx, role, table, record).await?;
     row_lifecycle::invoice_state(tx, &source, record).await?;
-    let mut tables = data.tables.keys().copied().collect::<BTreeSet<_>>();
+    let mapping = render::mapping(tx, profile, schema, &channel, record, &data).await;
+    let offer = printed::offers(tx, role, table, &[record]).await?.remove(&record).unwrap_or_default();
+    let print = match render::choose(&offer.templates, requested) {
+        Ok(choice) => {
+            let plan = render::template(tx, role, table, &choice).await;
+            preview.template = Some(choice);
+            plan
+        }
+        Err(error) if requested.is_some() => return Err(error),
+        Err(error) => Err(error),
+    };
+    let mut data = data.with_layouts(
+        tx, role, table, record, mapping.as_ref().ok().map(|plan| &plan.template), print.as_ref().ok(),
+    ).await?;
+    let tables = data.tables.keys().copied().collect::<BTreeSet<_>>();
     let mut invoice = api::PreparedInvoice { record_id: record, unreadable: true, ..Default::default() };
     let mut billing = false;
     let mut definition = Value::Null;
@@ -194,7 +206,7 @@ async fn review(
             }
             // A linked correction still depends on an issued original even
             // when a malformed XML value leaves only the PDF or the data.
-            let rendered = match snapshot::tree(&data, table, record, &plan.template) {
+            let rendered = match snapshot::tree(&mut data, table, record, &plan.template) {
                 Err(error) => Err(error),
                 Ok((root, originals)) => {
                     for (original_table, original) in originals {
@@ -228,33 +240,27 @@ async fn review(
         }
     }
 
-    let offer = printed::offers(tx, role, table, &[record]).await?.remove(&record).unwrap_or_default();
     invoice.source_profile = offer.source_profile;
-    let mut bound = Value::Null;
-    match render::choose(&offer.templates, requested) {
-        Ok(choice) => {
-            let text = render::text(tx, role, table, record, &choice, TextInput::Capture).await;
-            preview.template = Some(choice);
-            match text {
-                Err(error) if unavailable(&error) => preview.pdf_unavailable = error.message().into(),
-                Err(error) => return Err(error),
-                Ok(rendered) => {
-                    preview.text = rendered.text;
-                    preview.pdf_layout = rendered.layout.map(Into::into);
-                    bound = rendered.bound;
-                    tables.extend(rendered.tables);
-                }
-            }
+    let mut bindings = Value::Null;
+    let text = print.and_then(|plan| {
+        bindings = json!(plan.scopes);
+        let text = render::text(&plan, &data, record)?;
+        Ok((text, plan.layout))
+    });
+    match text {
+        Ok((text, layout)) => {
+            preview.text = text;
+            preview.pdf_layout = layout.map(Into::into);
         }
-        Err(error) if requested.is_some() => return Err(error),
-        Err(error) => preview.pdf_unavailable = error.message().into(),
+        Err(error) if unavailable(&error) => preview.pdf_unavailable = error.message().into(),
+        Err(error) => return Err(error),
     }
     let origin = origin(tx, table, record).await?;
     let snapshot = json!({
         "schema": schema, "profile": profile, "table": table, "record": record,
         "source_profile": invoice.source_profile, "origin": origin, "table_ids": tables,
         "data": data, "mapping": name, "xml_layout": definition,
-        "template": preview.template, "print": bound,
+        "template": preview.template, "print": bindings,
     });
     Ok(Review { schema, table, invoice, snapshot, preview, billing })
 }

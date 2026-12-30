@@ -114,34 +114,68 @@ pub(in crate::modules::einvoicing) struct TaxSource {
     pub link: String,
     pub table_id: i64,
     pub column_name: String,
+    pub bank: Option<String>,
+    pub inputs: Vec<String>,
     pub outputs: Vec<String>,
+    address: Option<String>,
+    scheme: Option<String>,
+    country: Option<String>,
 }
 
-/// A layout chosen after issue can use any of the party's projected fields
-/// as its address. Keep the association with the same DIČ source as above.
+/// The invoice projections are authoritative, including manual overrides.
+/// The two bundled address books also carry the party's original DIČ and
+/// a seller's bank name, which a later text layout can request separately.
 pub(in crate::modules::einvoicing) async fn tax_sources(
     tx: &mut PgConnection, table: i64,
 ) -> Result<Vec<TaxSource>, Status> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT ON (link.id) link.physical_name AS link,
                 linked.linked_table_id AS table_id, number.physical_name AS column_name,
-                array_agg(address.physical_name::TEXT ORDER BY address.id) AS outputs
+                bank.physical_name AS bank,
+                array_agg(input.physical_name ORDER BY address.id) AS inputs,
+                array_agg(address.physical_name ORDER BY address.id) AS outputs,
+                max(address.physical_name) FILTER (WHERE input.display_name = 'Electronic address') AS address,
+                max(address.physical_name) FILTER (WHERE input.display_name = 'Electronic address scheme') AS scheme,
+                max(address.physical_name) FILTER (WHERE input.display_name = 'Stat') AS country
          {TAX_SOURCE}
+         JOIN table_definition_columns input ON input.id = copied.source_column_id
+         LEFT JOIN table_definition_columns bank ON bank.table_definition_id = linked.linked_table_id
+              AND link.display_name = 'Seller' AND bank.display_name = 'Banka'
          WHERE address.table_definition_id = $1
-         GROUP BY link.id, linked.linked_table_id, number.id
+         GROUP BY link.id, linked.linked_table_id, number.id, bank.id
          ORDER BY link.id, number.id"
     ))).bind(table).bind(common::company_registry::DIRECTORY_TABLE)
         .fetch_all(tx).await.map_err(crate::error::internal)
 }
 
-pub(in crate::modules::einvoicing) fn complete_frozen<'a>(
-    template: &Template, record: &mut Record, number: impl Fn(&str) -> Option<&'a str>,
-) {
-    for role in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-        if let Some(party) = Party::of(&template.root, role)
-            && party.incomplete(record)
-            && let Some(number) = number(party.address)
-        {
+impl TaxSource {
+    fn mapped<'a>(&self, template: Option<&'a Template>) -> Option<Party<'a>> {
+        let template = template?;
+        ["AccountingSupplierParty", "AccountingCustomerParty"].into_iter()
+            .filter_map(|role| Party::of(&template.root, role))
+            .find(|party| self.outputs.iter().any(|column| column == party.address))
+    }
+
+    pub(in crate::modules::einvoicing) fn is_party(&self, template: Option<&Template>) -> bool {
+        (self.address.is_some() && self.scheme.is_some()) || self.mapped(template).is_some()
+    }
+
+    /// Resolve once on the header shared by both outputs. A missing XML
+    /// mapping must not remove the endpoint from a later PDF or export.
+    pub(in crate::modules::einvoicing) fn complete(
+        &self, template: Option<&Template>, record: &mut Record, number: &str,
+    ) {
+        let country = self.country.as_ref().map(|column| Value::Column {
+            physical: column.clone(), default: None,
+        });
+        let party = match self.mapped(template) {
+            Some(party) => Party { country: party.country.or(country.as_ref()), ..party },
+            None => {
+                let (Some(address), Some(scheme)) = (&self.address, &self.scheme) else { return };
+                Party { address, scheme, country: country.as_ref() }
+            }
+        };
+        if party.incomplete(record) {
             party.fill(record, number.trim());
         }
     }
@@ -205,4 +239,32 @@ fn only_an_empty_slovak_address_takes_the_tax_number() {
     // What somebody wrote stays, also when it is only half of an address.
     assert_eq!(filled("9501101530003", "", "SK", "2020123456"), ":9501101530003");
     assert_eq!(filled("", "9950", "SK", "2020123456"), "9950:");
+}
+
+#[test]
+fn shared_header_without_an_xml_layout_keeps_explicit_and_foreign_endpoints() {
+    let source = TaxSource {
+        link: "seller".into(),
+        table_id: 2,
+        column_name: "dic".into(),
+        bank: None,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        address: Some("endpoint".into()),
+        scheme: Some("scheme".into()),
+        country: Some("country".into()),
+    };
+    let resolve = |country: &str, scheme: &str, address: &str| {
+        let mut header = Record::default();
+        for (key, text) in [("country", country), ("scheme", scheme), ("endpoint", address)] {
+            header.values.insert(key.to_owned(), text.to_owned());
+        }
+        source.complete(None, &mut header, "2020123456");
+        format!("{}:{}", header.values["scheme"], header.values["endpoint"])
+    };
+    assert_eq!(resolve("SK", "", ""), "0245:2020123456");
+    assert_eq!(resolve("SK", "0088", "1234567890123"), "0088:1234567890123");
+    assert_eq!(resolve("SK", "", "3210987654"), ":3210987654");
+    assert_eq!(resolve("CZ", "9950", "CZ1234"), "9950:CZ1234");
+    assert_eq!(resolve("CZ", "", ""), ":");
 }
