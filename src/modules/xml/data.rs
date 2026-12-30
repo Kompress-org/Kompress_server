@@ -321,10 +321,7 @@ pub(crate) async fn load_record(
         let column = loader.readers.get(&table)
             .and_then(|reader| reader.columns.iter().find(|(_, column)| column.physical_name == physical))
             .map_or(physical, |(_, column)| column.display_name.as_str());
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-character", &[
-            ("column", column.to_string()),
-            ("character", format!("U+{:04X}", u32::from(character))),
-        ]));
+        return Err(super::write::invalid_character(column, character));
     }
     Ok(LoadedRecord { record, linked_repeats: loader.linked_repeats })
 }

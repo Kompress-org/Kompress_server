@@ -673,7 +673,12 @@ async fn standalone_preview_stays_editable_and_a_pdf_only_issue_keeps_its_bytes(
         .unwrap();
     let seen = case.preview(actor, invoice, None).await.unwrap();
     assert_eq!(seen.text, old.text);
-    assert!(seen.xml.is_empty() && !seen.xml_unavailable.is_empty());
+    assert!(seen.xml.is_empty());
+    assert_eq!(seen.xml_unavailable, crate::i18n::text_args("server-xml-character", &[
+        ("column", "Note".into()), ("character", "U+000B".into()),
+    ]));
+    assert!(!old.issue_date.is_empty());
+    assert_eq!(seen.issue_date, old.issue_date);
     assert_ne!(seen.review_sha256, old.review_sha256);
     let mut request = reviewed(invoice, &seen, PDF);
     assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
@@ -685,7 +690,8 @@ async fn standalone_preview_stays_editable_and_a_pdf_only_issue_keeps_its_bytes(
     case.archive(invoice, &issued, "", PDF).await;
     let files = without_live_rows(&case, issued.id, None).await;
     assert_eq!(files.pdf, PDF);
-    assert!(files.xml.is_empty() && !files.xml_unavailable.is_empty());
+    assert!(files.xml.is_empty());
+    assert_eq!(files.xml_unavailable, seen.xml_unavailable);
     assert!(files.derived_text.is_empty() && !files.derived_xml);
 }
 
@@ -1170,7 +1176,10 @@ async fn data_only_issue_survives_missing_files_and_a_later_mapping_can_render_x
         .unwrap();
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
     assert!(seen.can_issue && seen.xml.is_empty() && seen.text.is_empty(), "{seen:?}");
-    assert!(!seen.xml_unavailable.is_empty() && !seen.pdf_unavailable.is_empty());
+    assert!(!seen.pdf_unavailable.is_empty());
+    assert_eq!(seen.xml_unavailable, crate::i18n::text_args("server-xml-character", &[
+        ("column", "Item".into()), ("character", "U+000B".into()),
+    ]));
     let mut request = reviewed(order.invoice, &seen, &[]);
     assert_eq!(key(&case.issue(actor, &request).await.unwrap_err()), "server-manual-missing");
     request.confirm_missing_file = true;

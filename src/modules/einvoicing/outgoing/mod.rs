@@ -174,7 +174,7 @@ async fn review(
     let mut preview = api::OutgoingInvoicePreview { can_issue: may_issue, ..Default::default() };
     let data = snapshot::capture(tx, role, table, record).await?;
     row_lifecycle::invoice_state(tx, &source, record).await?;
-    let mapping = render::mapping(tx, profile, schema, &channel, record, &data).await;
+    let mapping = render::mapping(tx, schema, &channel, record, &data).await;
     let offer = printed::offers(tx, role, table, &[record]).await?.remove(&record).unwrap_or_default();
     let print = match render::choose(&offer.templates, requested) {
         Ok(choice) => {
@@ -197,7 +197,7 @@ async fn review(
         Err(error) if unavailable(&error) => preview.xml_unavailable = error.message().into(),
         Err(error) => return Err(error),
         Ok(plan) => {
-            definition = json!({"definition": plan.definition, "format": plan.format.to_proto()});
+            definition = json!({"definition": plan.definition.to_proto(profile), "format": plan.format.to_proto()});
             name = plan.template.name.clone();
             let header = |field| storage::header_column(&plan.template, field)
                 .and_then(|column| data.tables.get(&table)?.get(&record)?.get(column))
@@ -221,14 +221,15 @@ async fn review(
                             break;
                         }
                     }
-                    xml::service::render(&plan.template, &root).and_then(|text| {
+                    xml::service::render_snapshot(&plan.definition, &plan.template, &root).and_then(|text| {
                         let document = xml::parse(&text)?;
                         Ok((text, document))
                     })
                 }
             };
             match rendered {
-                Err(error) => preview.xml_unavailable = error.message().into(),
+                Err(error) if unavailable(&error) => preview.xml_unavailable = error.message().into(),
+                Err(error) => return Err(error),
                 Ok((text, document)) => {
                     invoice = prepared::summary(record, &document);
                     billing = presets::is_peppol_billing(&document);
@@ -365,6 +366,14 @@ mod tests {
         };
         review.finish(check).unwrap();
         review.preview
+    }
+
+    #[test]
+    fn only_layout_failures_can_be_acknowledged_as_a_missing_file() {
+        for code in [Code::Internal, Code::DataLoss, Code::PermissionDenied, Code::Unavailable] {
+            assert!(!unavailable(&Status::new(code, "failure")));
+        }
+        assert!(unavailable(&Status::invalid_argument("invalid XML")));
     }
 
     #[test]
