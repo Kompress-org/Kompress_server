@@ -4,9 +4,11 @@ use std::collections::HashMap;
 
 pub(super) async fn import(db: &DatabaseContext, actor: Uuid, xml: &str) -> Option<i64> {
     use crate::modules::xml::{Writer, service};
-    let template = service::template(db, PROFILE, received::INVOICE_MAPPING)
-        .await
-        .unwrap();
+    let template = {
+        let mut connection = db.acquire().await.unwrap();
+        let schema = super::service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        service::template_for(&mut connection, schema, received::INVOICE_MAPPING, xml).await.unwrap()
+    };
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
     let writer = Writer {
         actor,
@@ -164,7 +166,7 @@ async fn children(db: &DatabaseContext, kind: &str, owner: &str, from: i64, to: 
     }
 }
 
-pub(super) async fn document(db: &DatabaseContext, sent: &Document, id: i64, case: Case) {
+async fn document(db: &DatabaseContext, sent: &Document, id: i64, case: Case) {
     let source = row(db, "einvoices", sent.id).await;
     let header = row(db, "received_invoices", id).await;
     same(&source, &header, &[
@@ -240,7 +242,7 @@ pub(super) async fn document(db: &DatabaseContext, sent: &Document, id: i64, cas
     }
 }
 
-pub(super) async fn supplier(db: &DatabaseContext, id: i64, currency: &str) {
+async fn supplier(db: &DatabaseContext, id: i64, currency: &str) {
     let header = row(db, "received_invoices", id).await;
     for (name, value) in [
         ("Seller country", "AT"),
@@ -284,4 +286,21 @@ async fn offline_sandbox_fixtures(pool: sqlx::PgPool) {
     let usd = fixture(include_str!("fixtures/usd.xml"), "AT-2");
     let id = import(&db, actor, &usd).await.expect("Missing USD invoice");
     supplier(&db, id, "USD").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn every_document_type_keeps_its_values_from_the_preview_to_the_import(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    let participant = "0245:1234567890";
+    configure(&db, participant, "fixture").await;
+    let mut cases: Vec<_> = invoices::TYPES.into_iter().map(|code| (code, Case::Kind(code))).collect();
+    cases.extend([
+        ("FULL380", Case::Full("380")), ("FULL381", Case::Full("381")),
+        ("SEPA", Case::Sepa), ("ADVANCE", Case::Advance),
+    ]);
+    for (label, case) in cases {
+        let doc = invoice(&db, participant, participant, label, today(), case, invoices::Validator::Fixture).await;
+        let id = import(&db, actor, &doc.preview.xml).await.unwrap();
+        document(&db, &doc, id, case).await;
+    }
 }

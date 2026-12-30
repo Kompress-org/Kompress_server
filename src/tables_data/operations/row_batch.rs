@@ -208,10 +208,8 @@ impl<'a> RowBatch<'a> {
         actor: Uuid,
         user_timezone: &str,
         phone_country: Option<&str>,
-        confirmed: bool,
-        affected_profiles: &[String],
     ) -> Result<(), Status> {
-        self.update_with(request, actor, user_timezone, phone_country, confirmed, affected_profiles,
+        self.update_with(request, actor, user_timezone, phone_country,
             UpdatePurpose::ModuleOrBatch).await
     }
 
@@ -225,7 +223,7 @@ impl<'a> RowBatch<'a> {
         user_timezone: &str,
         phone_country: Option<&str>,
     ) -> Result<(), Status> {
-        self.update_with(request, actor, user_timezone, phone_country, false, &[],
+        self.update_with(request, actor, user_timezone, phone_country,
             UpdatePurpose::Mapped(&data, links, keep_empty)).await
     }
 
@@ -235,8 +233,6 @@ impl<'a> RowBatch<'a> {
         actor: Uuid,
         user_timezone: &str,
         phone_country: Option<&str>,
-        confirmed: bool,
-        affected_profiles: &[String],
         purpose: UpdatePurpose<'_>,
     ) -> Result<(), Status> {
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
@@ -253,8 +249,6 @@ impl<'a> RowBatch<'a> {
             &self.indexer,
             user_timezone,
             phone_country,
-            confirmed,
-            affected_profiles,
             self.options.clone(),
             purpose,
         )
@@ -303,9 +297,20 @@ impl<'a> RowBatch<'a> {
         Ok(self.tx)
     }
 
-    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+    pub(crate) async fn commit(self) -> Result<(), Status> {
+        self.finish(None).await
+    }
+
+    pub(crate) async fn commit_in_profile(self, profile: &str) -> Result<(), Status> {
+        self.finish(Some(profile)).await
+    }
+
+    async fn finish(mut self, profile: Option<&str>) -> Result<(), Status> {
         self.options.values().rows_written(self.tx.transaction()).await?;
-        write_transaction::commit(self.tx.take(), self.actor).await?;
+        match profile {
+            Some(profile) => write_transaction::commit_rows(self.tx.take(), self.actor, profile).await?,
+            None => write_transaction::commit(self.tx.take(), self.actor).await?,
+        }
         for command in self.written {
             notify_indexer(&self.indexer, command);
         }

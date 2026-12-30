@@ -10,14 +10,14 @@ use server::modules::legal_archive::storage::verify_chain_on;
 use server::tables_data::audit_events::{
     RowAuditEventKind, list_row_audit_events, list_schema_audit_events,
 };
-use server::tables_data::{retire_row, unretire_row, verify_row_version_digest};
+use server::tables_data::{retire_row, unretire_row};
 use uuid::Uuid;
 
 use super::lifecycle_policy_test::{Fixture, column, suffixed, text};
 use crate::common::{close_balance_only_fixture, enable_profile_modules, provision_accounting};
 
 #[tokio::test]
-async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
+async fn row_lifecycle_and_explicit_version_are_audited() {
     let fixture = Fixture::new().await;
     let table = suffixed("audited");
     fixture.define(&table, vec![column("name", "text")]).await;
@@ -111,23 +111,7 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
             .unwrap();
         assert_eq!(event.event.details["resulting_freeze_state"], state, "{kind:?}");
     }
-    let stored: String = sqlx::query_scalar(
-        "SELECT snapshot_sha256 FROM table_row_versions
-         WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
-    )
-    .bind(table_id)
-    .bind(row_id)
-    .bind(version)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(stored.len(), 64);
-    assert_eq!(
-        verify_row_version_digest(&mut conn, table_id, row_id, version)
-            .await
-            .unwrap(),
-        stored
-    );
+    assert_eq!(version, 1);
 
     for mutation in [
         "UPDATE row_audit_events SET reason = 'changed' WHERE schema_id = $1",

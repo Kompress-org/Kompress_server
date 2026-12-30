@@ -697,7 +697,7 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registry_refresh_preserves_company_history_and_advances_only_approved_links(pool: PgPool) {
+async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
     let sk = include_str!("../../migrations/data/20261110114837_companies_sk.sql")
         .replacen("CREATE FUNCTION company_search_fold", "CREATE OR REPLACE FUNCTION company_search_fold", 1);
@@ -843,12 +843,11 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     assert_eq!(futures::StreamExt::next(&mut updates).await.unwrap().unwrap().groups[0].count, 2);
     drop(updates);
     assert_eq!(changes.len(), 2);
-    let versions: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT v.version_number, v.snapshot->>'name' FROM table_row_versions v
-         JOIN table_definitions t ON t.id = v.table_definition_id
-         WHERE t.table_name = 'company_directory' AND v.source_row_id = $1 ORDER BY v.version_number",
-    ).bind(original.id).fetch_all(&pool).await.unwrap();
-    assert_eq!(versions, vec![(1, "Original".into()), (2, "Renamed".into())]);
+    for change in &changes {
+        let baseline = change.link.as_ref().unwrap().baseline.as_ref().unwrap();
+        assert_eq!(baseline.data["name"], "Original");
+        assert_eq!(baseline.revision, 1);
+    }
     assert_eq!(changes[0].proposal.as_ref().unwrap().proposed_version, 3);
     let mut wrong = approval(&changes[0]);
     wrong.proposal.as_mut().unwrap().accepted_version = 2;
@@ -869,7 +868,7 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
         assert_eq!(row.data["Mailing city"], "Local override");
         let company = &row.resolved_links["Supplier"];
         assert_eq!(company.id, original.id);
-        assert_eq!(company.saved.as_ref().unwrap().version, if id == ids[0] { 3 } else { 1 });
+        assert_eq!(company.saved.as_ref().unwrap().revision, if id == ids[0] { 3 } else { 1 });
     }
     service.reconcile().await.unwrap();
     let page = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
@@ -885,7 +884,7 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
 
     set_modules(&db, admin, "global", &["company_directory", "companies_sk"]).await.unwrap();
-    // A return to earlier content is a new event. Keep one old version indefinitely.
+    // A return to earlier content is a new event. Unaccepted references stay unchanged.
     sqlx::query("UPDATE sk_registry SET name = 'Original', city = 'Town' WHERE rpo_id = 42")
         .execute(&pool).await.unwrap();
     service.sync_directory().await.unwrap();
@@ -914,6 +913,21 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     service.apply_company_updates(apply(offered.iter().map(approval).collect())).await.unwrap();
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    // Two changes between approvals can restore every visible value.
+    for name in ["Intermediate", "Changed again"] {
+        sqlx::query("UPDATE sk_registry SET name = $1 WHERE rpo_id = 42").bind(name).execute(&pool).await.unwrap();
+        service.sync_directory().await.unwrap();
+    }
+    let repeated = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(repeated.len(), 2);
+    for change in &repeated {
+        let link = change.link.as_ref().unwrap();
+        assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
+        assert!(link.newer.as_ref().unwrap().changed_fields.is_empty());
+        assert_eq!(link.newer.as_ref().unwrap().revision, 7);
+    }
+    let accepted = service.apply_company_updates(apply(repeated.iter().map(approval).collect())).await.unwrap().into_inner();
+    assert!(accepted.results.iter().all(|result| result.outcome() == CompanyApplyOutcome::Applied));
     sqlx::query("UPDATE sk_registry SET parse_error = 'incomplete data' WHERE rpo_id = 42").execute(&pool).await.unwrap();
     service.sync_directory().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
@@ -951,9 +965,9 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     sqlx::query("UPDATE sk_registry SET removed_on = NULL WHERE rpo_id = 42").execute(&pool).await.unwrap();
     service.sync_directory().await.unwrap();
     assert!(offline.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
-    let version: i64 = sqlx::query_scalar("SELECT version FROM company_directory WHERE id = $1")
+    let version: i64 = sqlx::query_scalar("SELECT registry_details_revision FROM company_directory WHERE id = $1")
         .bind(original.id).fetch_one(&pool).await.unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 7);
 }
 
 #[sqlx::test(migrations = false)]

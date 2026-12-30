@@ -1,37 +1,21 @@
-//! From an order to the finished sending, the way the screen goes.
+//! From an order to the preview of its invoice and to a delivery of an earlier server.
 
 use super::super::{try_type_over, values};
 use super::*;
-use common::proto::kompress::tables_data::RowFreezeState;
-use reqwest::StatusCode;
+use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 const SALES: &str = "sales";
 const SENDER: &str = "0245:1234567890";
 
-fn refused(path: &str, _: Option<&str>) -> (StatusCode, String) {
-    panic!("Nothing unchecked may go out: {path}")
-}
-
-fn accepted(path: &str, _: Option<&str>) -> (StatusCode, String) {
-    match path {
-        "/api/v1/account" => (StatusCode::OK, r#"{"dic":"1234567890","sandbox":true}"#.into()),
-        "/api/v1/validate" => (StatusCode::OK, r#"{"valid":true,"errors":0,"issues":[]}"#.into()),
-        "/api/v1/invoices" => (StatusCode::ACCEPTED,
-            r#"{"id":27,"invoiceRef":"ORDER-1","status":"QUEUED","sandbox":true}"#.into()),
-        _ => panic!("Unexpected request {path}"),
-    }
-}
-
 #[sqlx::test(migrations = false)]
-async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
+async fn an_invoice_follows_its_order_until_it_was_handed_over(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     if crate::auth::rbac::init_rbac(&pool).await.is_err() {
         crate::auth::rbac::reload(&pool).await.unwrap();
     }
     import_blueprint(&db, SALES, include_str!("fixtures/orders.json"), actor).await;
     configure(&db, SENDER, "fixture").await;
-    let date = today();
-    let day = date.to_string();
+    let day = today().to_string();
     let address = async |name: &str| {
         synthetic_party(&db, tax_id(SENDER), name, "Testovacia 1", "Bratislava", "81101").await.to_string()
     };
@@ -46,7 +30,7 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
     ]).await;
     let listed = async || {
         crate::modules::einvoicing::prepared::page(&db, crate::auth::rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), before_id: 0,
+            profile_name: PROFILE.into(), before_id: 0,
         }).await.unwrap().invoices
     };
     let draft = listed().await.pop().unwrap();
@@ -54,35 +38,29 @@ async fn an_invoice_made_from_an_order_is_checked_and_sent(pool: sqlx::PgPool) {
     assert_eq!((draft.number.as_str(), draft.customer.as_str()), ("ORDER-1", "Wrong"));
     assert_eq!((total.amount.as_str(), total.currency.as_str()), ("24.60", "EUR"));
 
-    let request = api::CheckDocumentRequest {
-        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: draft.record_id,
-    };
-    let check = async || super::super::local_gate::fixture_check(&db, &request, Some(actor), date).await.unwrap();
-    let send = async |xml_sha256: &str, respond: fn(&str, Option<&str>) -> (StatusCode, String)| {
-        digital_postman::IPOSTAR_TRANSPORT.scope(respond, service::send_document(&db, &api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: draft.record_id,
-            xml_sha256: xml_sha256.into(),
-            ..Default::default()
-        }, Some(actor), date)).await
-    };
-    // The invoice stays open while it follows the order, and can be sent all the same.
-    let first = check().await;
-    assert!(first.can_send && first.freeze_state() == RowFreezeState::Open);
+    // The invoice stays open while it follows the order, and can be issued all the same.
+    let first = preview(&db, PROFILE, draft.record_id).await.unwrap();
+    assert!(first.can_issue && !first.requires_validation_override, "{}", report::issues(&first));
+    assert_eq!(record_state(&db, PROFILE, draft.record_id).await, (RowFreezeState::Open, RecordDelivery::None));
 
-    // The order changes between Check and Send. Nothing goes out.
+    // The order changes after the preview. Nothing is issued.
     try_type_over(&db, SALES, "orders", order, &[("Customer", &customer)]).await.unwrap();
     try_type_over(&db, SALES, "order_lines", line, &[("Quantity", "3")]).await.unwrap();
     assert_eq!(values(&db, SALES, "order_lines", line, &["Amount"]).await, ["30.00"]);
     assert_eq!(values(&db, SALES, "orders", order, &["Net", "VAT", "Gross"]).await, ["30.00", "6.90", "36.90"]);
-    let changed = send(&first.xml_sha256, refused).await.unwrap_err();
+    let changed = crate::modules::einvoicing::outgoing::issue(&db, crate::auth::rbac::SUPERADMIN, actor, &api::IssueOutgoingInvoiceRequest {
+        profile_name: PROFILE.into(), record_id: draft.record_id, template: first.template.clone(),
+        review_sha256: first.review_sha256.clone(), ..Default::default()
+    }).await.unwrap_err();
     assert_eq!(changed.code(), tonic::Code::Aborted);
-    assert_eq!(changed.metadata().get("kompress-message-key").unwrap(), "server-invoice-provider-changed");
+    assert_eq!(message_key(&changed), "server-document-review-again");
 
-    let second = check().await;
-    assert!(second.can_send && second.xml_sha256 != first.xml_sha256);
-    let sent = send(&second.xml_sha256, accepted).await.unwrap().delivery.unwrap();
-    assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
-    assert_eq!((&sent.number, &sent.document_sha256), (&draft.number, &second.xml_sha256));
+    let second = preview(&db, PROFILE, draft.record_id).await.unwrap();
+    assert!(second.can_issue && second.review_sha256 != first.review_sha256);
+    let sent = deliveries::seed(&db, PROFILE, CHANNEL, draft.record_id, true).await;
+    deliveries::answer(&db, sent.id, storage::DeliveryStatus::Submitted, 202, "27", "QUEUED").await;
+    let saved = service::list_deliveries(&db, PROFILE, CHANNEL, draft.record_id).await.unwrap().remove(0);
+    assert_eq!((&saved.number, &saved.document_sha256), (&draft.number, &sha256_hex(second.xml.as_bytes())));
     let xml: String = sqlx::query_scalar("SELECT xml FROM einvoicing_deliveries").fetch_one(&pool).await.unwrap();
     assert_eq!(xml, second.xml);
     assert!(xml.contains(">Customer<"));

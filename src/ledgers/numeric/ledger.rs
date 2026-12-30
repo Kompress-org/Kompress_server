@@ -534,6 +534,10 @@ pub async fn get_column_ledger_entry(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
+    column_entry_from_row(row)
+}
+
+pub(crate) fn column_entry_from_row(row: sqlx::postgres::PgRow) -> Result<ColumnLedgerEntry, Status> {
     let profile: &str = row.try_get("profile_name").map_err(crate::error::internal)?;
     let code = row.try_get("quantity_type").map_err(crate::error::internal)?;
     Ok(match QuantityType::from_code(code)? {

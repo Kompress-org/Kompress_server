@@ -18,7 +18,7 @@ pub(super) mod certain;
 pub(super) enum Purpose {
     Preview,
     Allow,
-    Follow { previous: Taken, deleting: Option<(i64, i64)>, refresh_dates: bool, direct: bool },
+    Follow { previous: Taken, deleting: Option<(i64, i64)>, direct: bool },
 }
 
 #[derive(Clone)]
@@ -34,13 +34,13 @@ pub(super) struct Edit {
 pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
+    pub version_rows: Vec<made::VersionRow>,
     pub removals: Vec<(api::Table, i64)>,
     pub shared: SharedRows,
     pub taken: Option<Taken>,
     pub made: super::taken::Made,
     pub tracking_changed: bool,
     prior: Option<Line>,
-    refresh_dates: bool,
     direct: bool,
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
@@ -74,6 +74,17 @@ pub(super) fn change(
 }
 
 impl Plan {
+    pub(super) fn track_versions(&mut self, eval: &Eval<'_, '_>, scope: &Scope, group: &api::Group) -> Result<()> {
+        for target in &group.targets {
+            if let Some(id) = eval.rows.get(&target.key).and_then(Cell::link_id) {
+                self.version_rows.push(made::VersionRow::new(
+                    &scope.definition, eval.path.root.id, group, eval.source.id, target, id, id < 0,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
     pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
@@ -141,10 +152,9 @@ impl Plan {
         let mut plan = Plan::default();
         let mut previous = Taken::default();
         let mut omitted = None;
-        let root = if let Purpose::Follow { previous: saved, deleting, refresh_dates, direct } = purpose {
+        let root = if let Purpose::Follow { previous: saved, deleting, direct } = purpose {
             previous = saved;
             omitted = deleting;
-            plan.refresh_dates = refresh_dates;
             plan.direct = direct;
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
@@ -396,7 +406,7 @@ impl Plan {
                         let back = if main { group.link_back.as_ref() } else { None };
                         let next = self.edits.len();
                         if let Some((values, sources)) = line.values(eval, scope, group, target, pick.row.as_ref(),
-                            self.prior.as_ref(), back, self.refresh_dates).await?
+                            self.prior.as_ref(), back).await?
                         {
                             let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
                             eval.rows.insert(target.key.clone(), value);
@@ -427,6 +437,9 @@ impl Plan {
                     if shown.insert(key, value).is_none() {
                         out.targets.push(review);
                     }
+                }
+                if self.taken.is_none() {
+                    self.track_versions(eval, scope, group)?;
                 }
             }
             if index == 0 {

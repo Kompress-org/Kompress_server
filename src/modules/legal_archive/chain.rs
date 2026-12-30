@@ -11,7 +11,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::digest::sha256_hex;
-use crate::tables_data::operations::row_versioning::canonical_json_bytes;
+use crate::digest::canonical_json_bytes;
 
 /// `prev` of the first record in a profile.
 const GENESIS: &str = "GENESIS";

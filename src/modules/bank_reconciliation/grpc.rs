@@ -166,7 +166,7 @@ impl BankReconciliation for BankReconciliationService {
         }
         let id = configuration::save_batch(
             &self.db_pool, &self.indexer_tx, &input.profile_name, &role, actor,
-            binding.clone(), &input.expected_affected_profiles,
+            binding.clone(),
         ).await?;
         Ok(Response::new(api::SaveConfigurationResponse { binding_id: id.to_string() }))
     }

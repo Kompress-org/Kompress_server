@@ -36,7 +36,7 @@ impl Fixture {
             data: [(column.to_owned(), text("draft"))].into(),
             expected_revision: self.revision(table, id).await,
         };
-        owner_move::run(&self.pool, &self.indexer, request, actor, "UTC", None, false, &[], None,
+        owner_move::run(&self.pool, &self.indexer, request, actor, "UTC", None, None,
             OwnerMoveReview { preview_token: token.into(), ..Default::default() }, !token.is_empty(),
         ).await.unwrap().1
     }

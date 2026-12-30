@@ -100,8 +100,6 @@ async fn copy_attempt(
             actor,
             &preferences.timezone,
             Some(&preferences.phone_country),
-            true,
-            std::slice::from_ref(&profile),
         )
         .await?;
     let count = rules.len() as u32;

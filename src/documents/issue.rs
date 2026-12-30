@@ -127,6 +127,7 @@ async fn resolve(
                 EXISTS (SELECT 1 FROM table_scripts s WHERE s.table_definitions_id = writer.id
                         AND s.target_column = src.physical_name AND s.enforcement = $8) AS manual
          FROM active_templates a
+         JOIN table_definitions root ON root.id = a.root_table_definition_id AND root.schema_id = a.schema_id
          JOIN table_definition_columns state ON state.table_definition_id = a.root_table_definition_id
          JOIN table_definition_ledger_postings p ON p.target_column_id = state.id
          JOIN table_definition_columns src ON src.id = p.source_column_id
@@ -287,7 +288,7 @@ impl Closure {
         let (indexer, _rx) = tokio::sync::mpsc::channel(1);
         let mut transaction = TransactionScope::Borrowed(tx);
         let write = transaction.nested(pool, &indexer, move |mut batch| Box::pin(async move {
-            batch.update(request, actor, &timezone, None, false, &[]).await?;
+            batch.update(request, actor, &timezone, None).await?;
             Ok((batch.finish_nested().await?, ()))
         }));
         row_lifecycle::FINAL_POSTING.scope(permission, write).await?;

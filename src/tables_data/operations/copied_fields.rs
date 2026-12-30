@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
     CopiedField, CopiedFieldAction, CopiedFieldsRequest, CopiedFieldsResponse,
-    DuplicateValueChange, PutTableDataRequest, RefreshedSource, RestoreCopy,
+    DuplicateValueChange, PutTableDataRequest, RefreshedSource,
 };
 use prost::Message;
-use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -18,14 +17,13 @@ use uuid::Uuid;
 
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
-use super::{ledger_review, put_table_data, row_history};
+use super::{ledger_review, put_table_data, record_fields};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths::field_position_key;
-use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row, stored_row_select};
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
-use crate::catalog::shared::table_source::TableSource;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::grpc::UserTablePreferences;
@@ -68,11 +66,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
-        if let Some(versioned) = &mut own.versioned {
-            versioned.retain(|key| key == name);
-        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
+        own.captured_at = None;
         own
     }
 }
@@ -96,43 +92,6 @@ pub(super) async fn terms(conn: &mut PgConnection, table: i64) -> Result<Vec<Ter
     ).bind(table).bind(LinkMode::Copied as i16).fetch_all(conn).await.map_err(internal)
 }
 
-pub(crate) struct SourcePosition {
-    pub target: crate::catalog::shared::table_resolution::ResolvedTable,
-    pub column: String,
-    pub position: LinkPosition,
-}
-
-/// Read the same independently refreshed position as the copied-fields preview.
-/// Public aliases and the receipt revision are the only client input. The
-/// receipt's saved target, generation and movement come from its own pin.
-pub(crate) async fn source_position(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    role: &str,
-    origin: &common::proto::kompress::tables_data::GetTableDataVersionRequest,
-    copied: &common::proto::kompress::tables_data::CopiedFieldOrigin,
-) -> Result<SourcePosition, Status> {
-    let table = super::ledger_correction::Table::for_review(
-        tx, role, &origin.profile_name, &origin.table_name,
-    ).await?;
-    let names = ColumnNames::from_mappings(&table.columns)?;
-    let output = names.physical(&copied.column)?;
-    let term = terms(tx, table.id).await?.into_iter()
-        .find(|term| term.output == output).ok_or_else(unsupported)?;
-    let before = table.read(tx, origin.id).await?;
-    if before.revision != copied.expected_revision { return Err(stale()) }
-    let id = before.values.get(&term.link).and_then(Cell::link_id).ok_or_else(stale)?;
-    let positions = link_positions::stored(tx, table.id, origin.id).await?;
-    let position = term.position(&positions).filter(|p| {
-        p.table == term.target && p.id == id && p.version > 0
-    }).ok_or_else(stale)?;
-    let target = resolve_visible_table(&mut **tx, &origin.profile_name, &term.target_name).await?;
-    if target.table_definition_id != position.table { return Err(stale()) }
-    rbac::authorize_catalogue_on(tx, role, position.table, action::READ).await?;
-    Ok(SourcePosition {
-        target, position: term.own_position(position), column: term.source_column,
-    })
-}
-
 struct Replacement {
     target: Option<i64>,
     copied: Cell,
@@ -140,88 +99,16 @@ struct Replacement {
     manual: Option<Cell>,
 }
 
-pub(super) type RestoreSources = BTreeMap<String, (Option<RestoreCopy>, Option<RestoreCopy>)>;
-
-fn source_details(
-    position: &LinkPosition,
-    column: &str,
-    output: &TableColumnMapping,
-    override_value: Option<&Cell>,
-    copied: Option<&Cell>,
-) -> RestoreCopy {
-    let overridden = override_value.is_some();
-    RestoreCopy {
-        id: position.id,
-        version: position.version,
-        entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
-        overridden,
-        underlying_value: if overridden { copied.map(|value| output.preview_value(value)) } else { None },
-        from_recreated_owner: false,
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Plan {
-    pub(super) sources: RestoreSources,
     pub(super) changed: BTreeSet<String>,
     replacements: BTreeMap<String, Replacement>,
-    retained: BTreeMap<String, Option<StoredCopy>>,
-    // Physical link versions only change on restore, never on a field refresh.
-    roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
-    pub(super) positions: BTreeMap<String, Option<LinkPosition>>,
-    remapped_outputs: BTreeSet<String>,
-    remapped_owner: Option<(String, i64)>,
+    positions: BTreeMap<String, Option<LinkPosition>>,
 }
 
 impl Plan {
-    /// A newly recreated parent has its own identity and generation. Let the
-    /// insert resolve that edge, while retaining the historical manual values.
-    pub(super) fn remap_owner(&mut self, owner: &str, id: i64, fields: &[Term]) {
-        if let Some((key, _, _)) = self.roots.remove(owner) {
-            self.positions.remove(&key);
-            self.remapped_owner = Some((key, id));
-            self.sources.remove(owner);
-        }
-        for field in fields.iter().filter(|term| term.link == owner) {
-            self.positions.remove(&field.pin());
-            if let Some((_, Some(source))) = self.sources.get_mut(&field.output) {
-                source.from_recreated_owner = true;
-            }
-            if let Some(replacement) = self.replacements.get_mut(&field.output) {
-                replacement.target = Some(id);
-                self.remapped_outputs.insert(field.output.clone());
-            }
-        }
-    }
-
-    pub(super) fn prepare(
-        &self,
-        writes: &mut LinkWrites,
-        data: &PhysicalRow<Cell>,
-        current: &PhysicalRow<Cell>,
-    ) -> Result<(), Status> {
-        for (link, (key, id, version)) in &self.roots {
-            // In particular, never attach the saved owner's terms to a
-            // different owner or undo a move through record restoration.
-            if data.get(link).or_else(|| current.get(link)).and_then(Cell::link_id) != *id {
-                return Err(unsupported());
-            }
-            writes.versions.retain(|(name, _)| name != key);
-            writes.versions.push((key.clone(), *version));
-        }
-        // A changed ancestor can produce writes for a whole chain. Keep
-        // retained outputs out of the recalculation context as well.
-        writes.projections.retain(|write| !self.retained.contains_key(&write.output_physical_name));
+    pub(super) fn prepare(&self, writes: &mut LinkWrites) {
         for (output, replacement) in &self.replacements {
-            if self.remapped_outputs.contains(output) {
-                // Never claim that a new source supplied a different old value.
-                if !writes.projections.iter().any(|write| &write.output_physical_name == output
-                    && write.target_row_id == replacement.target && same_copy(&write.cell, &replacement.copied))
-                {
-                    return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-incomplete"));
-                }
-                continue;
-            }
             writes.projections.retain(|write| &write.output_physical_name != output);
             writes.projections.push(ProjectionWrite {
                 target_row_id: replacement.target,
@@ -230,12 +117,9 @@ impl Plan {
                 overridable: replacement.overridable,
             });
         }
-        Ok(())
     }
 
-    /// A reset through selective refresh is the same command as in a form.
-    /// Restore supplies typed manual inputs through the regular writer. A
-    /// refresh that retains a manual cell never re-enters it as user input.
+    /// Retaining an override never re-enters it as a new manual input.
     pub(super) fn supply_overrides(
         &self,
         data: &mut PhysicalRow<Cell>,
@@ -257,44 +141,8 @@ impl Plan {
         row: i64,
     ) -> Result<(), Status> {
         if self.positions.is_empty() { return Ok(()) }
-        let mut positions = link_positions::stored(conn, table, row).await?;
-        for (key, value) in &self.positions {
-            if let Some(value) = value {
-                positions.insert(key.clone(), value.clone());
-            } else {
-                positions.remove(key);
-            }
-        }
-        link_positions::store(conn, table, row, positions).await
+        link_positions::set_fields(conn, table, row, &self.positions).await
     }
-}
-
-/// Use the same typed SQL path as forms, scripts and history. A candidate
-/// snapshot with the manual columns removed exposes the underlying copies,
-/// including true nulls, currencies and movement-specific balances.
-async fn read(
-    conn: &mut PgConnection,
-    table: i64,
-    source: &TableSource,
-    columns: &[TableColumnMapping],
-    required: &HashSet<String>,
-    snapshot: &Value,
-) -> Result<PhysicalRow<Cell>, Status> {
-    let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
-    let select = stored_row_select(conn, table, required, &types, columns, "record.").await?;
-    let relation = source.snapshot_sql("$1::jsonb");
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {select} FROM {relation} record")))
-        .bind(snapshot).fetch_one(conn).await.map_err(internal)?;
-    read_stored_row(&row, required, &types, columns)
-}
-
-fn without_manual(mut snapshot: Value, terms: &[Term]) -> Result<Value, Status> {
-    let fields = snapshot.as_object_mut().ok_or_else(unsupported)?;
-    fields.remove("$manual");
-    for term in terms.iter().filter(|term| term.overridable) {
-        fields.remove(&term.output);
-    }
-    Ok(snapshot)
 }
 
 pub(super) async fn overrides(
@@ -331,10 +179,10 @@ pub(super) async fn refreshed_sources(
                     || old.cells.get(key) == new.cells.get(key)
             }),
         };
-        if old.version == new.version && before_entry_id == after_entry_id && same_cells { return }
+        if old.revision == new.revision && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
-            before_version: old.version, after_version: new.version,
+            before_version: old.revision, after_version: new.revision,
             before_entry_id, after_entry_id,
         });
     };
@@ -366,7 +214,7 @@ pub(super) fn underlying_changes(
         }
         Some(DuplicateValueChange {
             column: column.display_name.clone(),
-            field_type: row_history::public_type(&column.field_type).into(),
+            field_type: record_fields::public_type(&column.field_type).into(),
             before: Some(column.preview_value(&old.copied)),
             after: Some(column.preview_value(&new.copied)),
             // An explicitly re-entered old copy can become a new manual price
@@ -377,217 +225,13 @@ pub(super) fn underlying_changes(
     }).collect()
 }
 
-fn saved_positions(snapshot: &Value) -> Result<Positions, Status> {
-    let mut saved = Positions::new();
-    for key in ["$link_positions", "$copied_positions"] {
-        if let Some(value) = snapshot.get(key) {
-            saved.extend(serde_json::from_value::<Positions>(value.clone()).map_err(crate::error::data_loss)?);
-        }
-    }
-    Ok(saved)
-}
-
-/// A restoration that leaves the link id untouched can still change
-/// historical terms. Apply the source permission check to that case too.
-pub(super) async fn authorize_restore(
-    conn: &mut PgConnection,
-    role: &str,
-    table: i64,
-    changed: &BTreeSet<String>,
-) -> Result<(), Status> {
-    if changed.is_empty() { return Ok(()) }
-    let names = changed.iter().cloned().collect::<Vec<_>>();
-    let targets: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT l.linked_table_id FROM table_definition_links l
-         JOIN table_definition_columns parent ON parent.id = l.column_id
-         LEFT JOIN table_definition_link_projections p ON p.link_column_id = l.column_id
-         LEFT JOIN table_definition_columns output ON output.id = p.output_column_id
-         WHERE l.source_table_id = $1 AND (parent.physical_name = ANY($2) OR output.physical_name = ANY($2))",
-    ).bind(table).bind(names).fetch_all(&mut *conn).await.map_err(internal)?;
-    for target in targets {
-        rbac::authorize_catalogue_on(conn, role, target, action::READ).await?;
-    }
-    Ok(())
-}
-
-// Link generations are checked in the position map. For scalar copies, keep
+// Acceptance revisions are checked in the position map. For scalar copies, keep
 // even the distinction between an empty string and a database NULL.
 pub(super) fn same_copy(a: &Cell, b: &Cell) -> bool {
     match (a, b) {
         (Cell::Link { id: left, .. }, Cell::Link { id: right, .. }) => left == right,
         _ => a == b,
     }
-}
-
-impl Plan {
-    // Verify both sides of a partial restore. A matching displayed value
-    // can hide a different ledger movement or a lost manual override.
-    pub(super) async fn matches_restore(
-        &self, conn: &mut PgConnection, table: i64, id: i64,
-    ) -> Result<bool, Status> {
-        if !self.changed.is_empty() || self.remapped_owner.is_some() {
-            let positions = link_positions::stored(conn, table, id).await?;
-            if let Some((key, owner)) = &self.remapped_owner
-                && positions.get(key).map(|pos| pos.id) != Some(*owner)
-            {
-                return Ok(false);
-            }
-            if self.positions.iter().any(|(key, expected)| positions.get(key) != expected.as_ref()) {
-                return Ok(false);
-            }
-        } else if self.retained.is_empty() {
-            return Ok(true);
-        }
-        let actual = overrides(conn, table, id).await?;
-        let matches = |name: &String, manual: &Option<Cell>, copied: &Cell| {
-            actual.get(name).is_some_and(|now| &now.manual == manual && &now.copied == copied)
-        };
-        Ok(self.retained.iter().all(|(name, old)| {
-                old.as_ref().is_none_or(|old| matches(name, &old.manual, &old.copied))
-            })
-            && self.replacements.iter().all(|(name, new)| {
-                !new.overridable || matches(name, &new.manual, &new.copied)
-            }))
-    }
-}
-
-pub(super) async fn restore(
-    conn: &mut PgConnection,
-    table: i64,
-    current_id: Option<i64>,
-    snapshot: &Value,
-    source: &TableSource,
-    columns: &[TableColumnMapping],
-    fields: &[Term],
-    keep: &HashSet<i64>,
-) -> Result<Plan, Status> {
-    let mut plan = Plan::default();
-    let roots = link_positions::edges(conn, table).await?;
-    if !roots.iter().any(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
-        return Ok(plan);
-    }
-    let saved = saved_positions(snapshot)?;
-    // A replacement row starts empty. A deleted row may still have stored
-    // positions, but none of them are already present on its replacement.
-    let (live, manual) = match current_id {
-        Some(id) => (link_positions::stored(conn, table, id).await?, overrides(conn, table, id).await?),
-        None => (Positions::new(), HashMap::new()),
-    };
-    let saved_schema: Vec<row_history::StoredField> = serde_json::from_value(
-        snapshot.get("$history_fields").cloned().ok_or_else(unsupported)?,
-    ).map_err(crate::error::data_loss)?;
-    let saved_schema = saved_schema.into_iter().map(|field| (field.id, field)).collect::<HashMap<_, _>>();
-    let restore_field = |id| !keep.contains(&id) && saved_schema.contains_key(&id);
-    let required = fields.iter().filter(|field| restore_field(field.output_id))
-        .map(|field| field.output.clone()).collect::<HashSet<_>>();
-    let mut copied = PhysicalRow::from_storage(HashMap::new());
-    let mut effective = PhysicalRow::from_storage(HashMap::new());
-    if !required.is_empty() {
-        // PostgreSQL rehydrates the entire row before projecting selected
-        // cells. Never cast an incompatible old override to today's type.
-        let mut candidate = snapshot.clone();
-        let values = candidate.as_object_mut().ok_or_else(unsupported)?;
-        for column in columns.iter().filter(|column| !restore_field(column.id)
-            && !common::system_column::is_system_column(&column.physical_name))
-        {
-            values.remove(&column.physical_name);
-        }
-        effective = read(conn, table, source, columns, &required, &candidate).await?;
-        let raw = without_manual(candidate, fields)?;
-        copied = read(conn, table, source, columns, &required, &raw).await?;
-    }
-    for root in roots.into_iter().filter(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
-        let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
-            return Err(unsupported());
-        };
-        if !restore_field(link.id) {
-            // A retained projection can itself be the parent of more
-            // copies. An ancestor write rebuilds the entire position tree.
-            if keep.contains(&link.id) {
-                plan.positions.insert(root.key.clone(), live.get(&root.key).cloned());
-                for term in fields.iter().filter(|term| term.key == root.key) {
-                    plan.positions.insert(term.pin(), live.get(&term.pin()).cloned());
-                    plan.retained.insert(term.output.clone(), manual.get(&term.output).cloned());
-                }
-            }
-            continue;
-        }
-        let previous = saved.get(&root.key);
-        let current = live.get(&root.key);
-        let target = previous.map(|p| p.id);
-        let physical = snapshot.get(&root.column);
-        if previous.is_some_and(|p| p.table != root.target)
-            || physical.is_some_and(|value| value.as_i64() != target)
-        {
-            return Err(unsupported());
-        }
-        let root_changed = previous != current;
-        let company = crate::modules::company_directory::is_company_link(&link.field_type);
-        if root.mode == LinkMode::Copied && root_changed {
-            plan.changed.insert(root.column.clone());
-            let details = |position: &LinkPosition| source_details(position, "", link, None, None);
-            plan.sources.insert(root.column.clone(), (current.map(details), previous.map(details)));
-        }
-        let mut writes_terms = false;
-        for term in fields.iter().filter(|term| term.key == root.key) {
-            if !restore_field(term.output_id) {
-                // A retained field may have inherited the current link's
-                // default. Give it its own pin before replacing that default.
-                plan.retained.insert(term.output.clone(), manual.get(&term.output).cloned());
-                let retained = if root_changed && company {
-                    // New fields follow the restored company as a unit.
-                    // A kept incompatible field requires keeping its link too.
-                    if keep.contains(&term.output_id) { return Err(unsupported()) }
-                    None
-                } else if root_changed {
-                    if current.map(|p| p.id) != target { return Err(unsupported()) }
-                    term.position(&live).map(|p| term.own_position(p))
-                } else {
-                    live.get(&term.pin()).cloned()
-                };
-                plan.positions.insert(term.pin(), retained);
-                continue;
-            }
-            let descriptor = saved_schema.get(&term.output_id).ok_or_else(unsupported)?;
-            let column = columns.iter().find(|c| c.id == term.output_id).ok_or_else(unsupported)?;
-            if descriptor.field_type != column.field_type
-                || descriptor.physical != term.output
-                || term.position(&saved).is_some_and(|p| Some(p.id) != target || p.table != term.target)
-            {
-                return Err(unsupported());
-            }
-            let original = term.position(&saved).map(|p| term.own_position(p));
-            let original_manual = (term.overridable
-                && snapshot["$manual"].get(&term.output).and_then(Value::as_bool) == Some(true))
-                .then(|| effective[&term.output].clone());
-            let manual_changed = term.overridable && !link_projections::same_override(
-                manual.get(&term.output).and_then(|now| now.manual.as_ref()), original_manual.as_ref(),
-            );
-            if term.position(&live).map(|p| term.own_position(p)) != original || manual_changed {
-                plan.changed.insert(term.output.clone());
-                let now = manual.get(&term.output);
-                let from = term.position(&live).map(|pos| source_details(
-                    pos, &term.source_column, column, now.and_then(|v| v.manual.as_ref()), now.map(|v| &v.copied),
-                ));
-                let to = original.as_ref().map(|pos| source_details(
-                    pos, &term.source_column, column, original_manual.as_ref(), copied.get(&term.output),
-                ));
-                plan.sources.insert(term.output.clone(), (from, to));
-            }
-            writes_terms = true;
-            plan.positions.insert(term.pin(), saved.get(&term.pin()).cloned());
-            plan.replacements.insert(term.output.clone(), Replacement {
-                target, copied: copied[&term.output].clone(), overridable: term.overridable, manual: original_manual,
-            });
-        }
-        if root.mode == LinkMode::Copied || writes_terms {
-            plan.positions.insert(root.key.clone(), previous.cloned());
-            if physical.is_some() {
-                plan.roots.insert(root.column, (root.key, target, previous.map(|p| p.version)));
-            }
-        }
-    }
-    Ok(plan)
 }
 
 fn selections(
@@ -656,11 +300,11 @@ async fn run_attempt(
     }
     let id = request.id;
     let lock = if inspect { "FOR SHARE" } else { "FOR UPDATE" };
-    let (revision, raw): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision, to_jsonb(live) FROM {} live
+    let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {} live
          WHERE id = $1 AND NOT deleted AND {} {lock}",
         table.source.physical_relation(), table.source.scope_predicate(),
-    ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
+    ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(record_fields::missing)?;
     if revision != request.expected_revision { return Err(stale()) }
     let names = ColumnNames::from_mappings(&table.columns)?;
     let mut choices = selections(&request, &names)?;
@@ -677,7 +321,7 @@ async fn run_attempt(
     let fields = terms(&mut tx, table.id).await?;
     let current = link_positions::stored(&mut tx, table.id, id).await?;
     let mut latest = Positions::new();
-    let mut authorized = HashSet::new();
+    let mut target_columns = HashMap::new();
     let before = table.read(&mut tx, id).await?;
     let mut required = HashSet::new();
     for field in &fields {
@@ -690,7 +334,7 @@ async fn run_attempt(
             return Err(unsupported());
         }
         let Some(target_id) = before.values.get(&field.link).and_then(Cell::link_id) else { continue };
-        if authorized.insert(field.target) {
+        if !target_columns.contains_key(&field.target) {
             let target = resolve_visible_table(&mut *tx, &request.profile_name, &field.target_name).await?;
             if target.table_definition_id != field.target { return Err(unsupported()) }
             rbac::authorize_catalogue_on(&mut tx, role, field.target, action::READ).await?;
@@ -703,12 +347,15 @@ async fn run_attempt(
             }) {
                 return Err(crate::i18n::status(Code::PermissionDenied, "server-copied-fields-unsupported"));
             }
+            target_columns.insert(field.target, columns);
         }
         let position = field.position(&current).ok_or_else(unsupported)?;
         if position.table != field.target || position.id != target_id { return Err(unsupported()) }
         if !latest.contains_key(&field.key) {
-            let new = link_positions::latest(&mut tx, table.id, id, field.target, target_id).await?
-                .ok_or_else(unsupported)?;
+            let nested = fields.iter().filter(|term| term.key == field.key)
+                .filter_map(|term| term.nested_key.clone()).collect();
+            let new = link_positions::latest_terms(&mut tx, table.id, id, field.target, target_id, nested)
+                .await?.ok_or_else(unsupported)?;
             latest.insert(field.key.clone(), new);
         }
         required.insert(field.output.clone());
@@ -719,11 +366,6 @@ async fn run_attempt(
         tx.rollback().await.map_err(internal)?;
         return Ok(result);
     }
-    let mut candidate = without_manual(raw, &fields)?;
-    candidate["$copied_positions"] = serde_json::to_value(&latest).map_err(internal)?;
-    let new_values = read(
-        &mut tx, table.id, &table.source, &table.columns, &required, &candidate,
-    ).await?;
     let stored = &before.copies;
     let mut plan = Plan::default();
     // Generated companions (e.g. a money amount's currency) travel with
@@ -754,7 +396,17 @@ async fn run_attempt(
             None if !field.overridable => (&before.values[name], None),
             None => return Err(unsupported()),
         };
-        let latest_value = &new_values[name];
+        let source_column = target_columns[&field.target].iter()
+            .find(|c| c.physical_name == field.source_column).ok_or_else(unsupported)?;
+        let captured = new.cells.get(&field.source_column).ok_or_else(unsupported)?;
+        let latest_value = if column.field_type == common::field_type::FieldType::Currency
+            && source_column.field_type.is_money()
+        {
+            captured.currency().map_or(Cell::Empty, |code| Cell::Text(code.to_owned()))
+        } else {
+            captured.read(source_column)?
+        };
+        let latest_value = &latest_value;
         let action = choices.remove(name).unwrap_or(CopiedFieldAction::Unspecified);
         let refresh = matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride);
         let next_manual = selected_manual(action, manual)?;
@@ -764,11 +416,11 @@ async fn run_attempt(
             expected.push((name, after.clone()));
             result.fields.push(CopiedField {
                 column: column.display_name.clone(),
-                field_type: row_history::public_type(&column.field_type).into(),
+                field_type: record_fields::public_type(&column.field_type).into(),
                 source_table: field.target_name.clone(),
                 source_id: position.id,
-                source_version: position.version,
-                latest_version: new.version,
+                source_version: position.revision,
+                latest_version: new.revision,
                 copied: Some(column.preview_value(copied)),
                 manual: manual.map(|value| column.preview_value(value)),
                 latest: Some(column.preview_value(latest_value)),
@@ -789,7 +441,14 @@ async fn run_attempt(
         if refresh {
             let pin = field.own_position(new);
             let default = current.get(&field.key).map(|p| field.own_position(p));
-            let value = (default.as_ref() != Some(&pin)).then_some(pin);
+            // The field key selects what is accepted. Keep a pointer to the
+            // same full typed source as a whole-link acceptance, with only
+            // this term's frozen navigation.
+            let value = (default.as_ref() != Some(&pin)).then(|| {
+                let mut selected = new.clone();
+                selected.links = pin.links;
+                selected
+            });
             plan.positions.insert(field.pin(), value);
         }
         plan.replacements.insert(name.clone(), Replacement {
@@ -814,7 +473,7 @@ async fn run_attempt(
     let mut effects = ledger_review::Effects::new(role, None);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-        false, &[], None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
+        None, Some(actor), Some(super::row_batch::TransactionScope::Borrowed(&mut tx)),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
     super::live_results::settle(&mut tx, Some(actor)).await?;
@@ -871,7 +530,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn duplicate_refresh_and_restore_previews_show_register_names() {
+    fn duplicate_and_refresh_previews_show_register_names() {
         use common::proto::kompress::tables_data::RecordValueMode;
         let column = TableColumnMapping {
             id: 2, ordinal: 2, display_name: "Register".into(), physical_name: "2".into(),
@@ -895,11 +554,6 @@ mod tests {
         assert_eq!(changes[0].before, slovakia);
         assert_eq!(changes[0].after, czechia);
         assert_eq!(changes[0].retained_manual, slovakia);
-        let position = serde_json::from_value(json!({
-            "table": 1, "id": 2, "version": 1, "ledger_entry_ids": {}, "cells": {}, "links": {}
-        })).unwrap();
-        let restored = source_details(&position, "2", &column, Some(&sk), Some(&cz));
-        assert_eq!(restored.underlying_value, czechia);
         assert_eq!(sk, Cell::Text("sk".into()));
         assert_eq!(cz, Cell::Text("cz".into()));
     }
@@ -946,26 +600,27 @@ mod tests {
         let quantity = term("available", "stock");
         let cost = term("purchase", "price");
         let root = json!({
-            "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
+            "table": 2, "table_name": "products", "id": 3, "revision": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
             "cells": {
-                "stock": {"id": 4, "field_type": "int", "value": Cell::Integer(115).to_proto()},
-                "price": {"id": 5, "field_type": "int", "value": Cell::Integer(150).to_proto()}
+                "stock": {"id": 4, "name": "Stock", "field_type": "int", "value": Cell::Integer(115).to_proto()},
+                "price": {"id": 5, "name": "Price", "field_type": "int", "value": Cell::Integer(150).to_proto()}
             }, "links": {}
         });
         let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();
-        latest.version = 2;
+        latest.revision = 2;
         latest.ledger_entry_ids.insert("stock".into(), Some(56));
         latest.cells.get_mut("stock").unwrap().value = Cell::Integer(70).to_proto();
         let field = quantity.own_position(&latest);
-        let mut saved = json!({"$link_positions": {"product_version": root}});
-        saved["$copied_positions"][quantity.pin()] = json!(field);
-        let positions = saved_positions(&saved).unwrap();
+        let positions = Positions::from([
+            ("product_version".to_owned(), serde_json::from_value(root).unwrap()),
+            (quantity.pin(), field),
+        ]);
         let moved = quantity.position(&positions).unwrap();
-        assert_eq!(moved.version, 2);
+        assert_eq!(moved.revision, 2);
         assert_eq!(moved.ledger_entry_ids["stock"], Some(56));
         assert!(moved.ledger_entry_ids.get("price").is_none());
         assert_eq!(moved.cells.len(), 1);
         assert_eq!(moved.cells["stock"].value, Cell::Integer(70).to_proto());
-        assert_eq!(cost.position(&positions).unwrap().version, 1);
+        assert_eq!(cost.position(&positions).unwrap().revision, 1);
     }
 }

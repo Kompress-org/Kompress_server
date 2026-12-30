@@ -1,18 +1,14 @@
 //! Typed document exchange for Peppol access points. The caller owns the
-//! durable submission key, original XML, cursor and commitment of each page.
-//! A provider never retries a submission on another route.
+//! original XML, the cursor and the commitment of each page.
 
 mod http;
 mod ipostar;
 mod sapi;
-mod validation;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use tokio::time::Instant;
-use uuid::Uuid;
 
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
@@ -20,7 +16,6 @@ pub use ipostar::answers;
 pub use ipostar::services::*;
 #[cfg(feature = "test-transport")]
 pub use ipostar::IPOSTAR_TRANSPORT;
-pub use validation::{Issue, Severity, ValidationResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -39,12 +34,7 @@ pub struct Capabilities {
     pub invoice_warnings: bool,
     pub pdf: bool,
     pub download_history: bool,
-    pub participant_lookup: bool,
     pub credit: bool,
-    pub sandbox_inbox: bool,
-    /// Reuse a key only with identical bytes and within this window from
-    /// the first attempt. Reconcile unresolved submissions after expiry.
-    pub idempotency_window: SignedDuration,
 }
 
 impl Kind {
@@ -60,10 +50,7 @@ impl Kind {
                 invoice_warnings: false,
                 pdf: false,
                 download_history: false,
-                participant_lookup: false,
                 credit: false,
-                sandbox_inbox: false,
-                idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
                 acknowledgement: false,
@@ -75,18 +62,14 @@ impl Kind {
                 invoice_warnings: true,
                 pdf: true,
                 download_history: true,
-                participant_lookup: true,
                 credit: true,
-                sandbox_inbox: true,
-                idempotency_window: SignedDuration::from_hours(30 * 24),
             },
         }
     }
 }
 
-/// Routing extracted by the caller from the very document being submitted.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Routing extracted by the caller from the document itself.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
     pub document_id: String,
     pub document_type_id: String,
@@ -104,18 +87,6 @@ pub struct Test {
     pub company_name: String,
     pub participant_id: String,
     pub sandbox: Option<bool>,
-}
-
-/// Outcome of *submission* to an access point. Acceptance alone says
-/// nothing about AS4 receipt, the recipient's MLS or tax reporting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeliveryStatus {
-    Accepted,
-    Rejected,
-    /// Retry only the original bytes with the original key.
-    Failed,
-    /// Reconciliation required.
-    Unconfirmed,
 }
 
 /// The provider's reason for refusing a submission or requiring verification.
@@ -140,55 +111,6 @@ pub enum SubmissionIssue {
     KeyReused,
     DuplicateUnverified,
     NumberTaken,
-}
-
-#[derive(Debug)]
-pub struct Outcome {
-    pub receiver_not_in_peppol: bool,
-    pub issue: Option<SubmissionIssue>,
-    pub billing: Option<SubmissionBilling>,
-    pub status: DeliveryStatus,
-    pub http_status: i32,
-    pub provider_document_id: String,
-    pub response: String,
-    pub sandbox: Option<bool>,
-    pub replayed: bool,
-    pub transfer: Option<TransferStatus>,
-    pub retry_after_seconds: Option<u64>,
-}
-
-impl Outcome {
-    fn new(status: DeliveryStatus, http_status: i32, response: String) -> Self {
-        Self {
-            status,
-            http_status,
-            billing: None,
-            receiver_not_in_peppol: false,
-            issue: None,
-            response,
-            provider_document_id: String::new(),
-            sandbox: None,
-            replayed: false,
-            transfer: None,
-            retry_after_seconds: None,
-        }
-    }
-
-    /// A refusal answers only the request that got it. Once an earlier answer
-    /// was lost, only a verdict on these very bytes proves that nothing was
-    /// accepted. Credit, access and load may be checked before the key is, so
-    /// they keep the original key.
-    pub fn after_lost_answer(mut self) -> Self {
-        use SubmissionIssue::*;
-        if self.status == DeliveryStatus::Rejected && !(200..300).contains(&self.http_status) {
-            self.status = match self.issue {
-                Some(InvalidDocument | Validation | NumberTaken) => DeliveryStatus::Rejected,
-                Some(KeyReused) => DeliveryStatus::Unconfirmed,
-                _ => DeliveryStatus::Failed,
-            };
-        }
-        self
-    }
 }
 
 /// A change page can include repeat IDs. Commit the cursor only *after*
@@ -334,70 +256,6 @@ impl<'a> Provider<'a> {
             Connector::Sapi(provider) => provider.test(participant).await,
             Connector::Ipostar(provider) => provider.test(participant).await,
         }
-    }
-
-    pub async fn validate(
-        &self,
-        participant: &str,
-        xml: &str,
-    ) -> Result<ValidationResult, Failure> {
-        if participant.is_empty() {
-            return Err(Failure::account_mismatch());
-        }
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            match self.0 {
-                Connector::Sapi(provider) => provider.validate(participant, xml).await,
-                Connector::Ipostar(provider) => provider.validate(xml).await,
-            }
-        })
-        .await
-        .map_err(|_| Failure::unavailable())?
-    }
-
-    /// Freeze these exact bytes for hashing, reservation and keyed replay.
-    pub fn submission(&self, metadata: &Metadata, xml: &str) -> String {
-        match self.0 {
-            Connector::Sapi(_) => metadata.submission(xml),
-            Connector::Ipostar(_) => xml.into(),
-        }
-    }
-
-    pub async fn send(
-        &self,
-        metadata: &Metadata,
-        submission: &str,
-        idempotency_key: Uuid,
-        deadline: Instant,
-    ) -> Outcome {
-        if metadata.sender_participant_id.is_empty()
-            || metadata.receiver_participant_id.is_empty()
-            || idempotency_key.is_nil()
-        {
-            return Failure::local("Missing submission routing or idempotency key").outcome();
-        }
-        let call = async {
-            match self.0 {
-                Connector::Sapi(provider) => {
-                    provider
-                        .send(metadata, submission, idempotency_key, deadline)
-                        .await
-                }
-                Connector::Ipostar(provider) => {
-                    provider
-                        .send(metadata, submission, idempotency_key, deadline)
-                        .await
-                }
-            }
-        };
-        let mut outcome = tokio::time::timeout_at(deadline, call)
-            .await
-            .unwrap_or_else(|_| Failure::unavailable().outcome());
-        // Whichever way the answer got lost, this provider can safely be sent
-        // the same bytes with the same key again.
-        if self.kind() == Kind::Ipostar && outcome.status == DeliveryStatus::Failed && outcome.issue.is_none() {
-            outcome.issue = Some(SubmissionIssue::LostAnswer);
-        }
-        outcome
     }
 
     pub async fn inbox(

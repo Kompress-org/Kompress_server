@@ -21,7 +21,7 @@ pub use repo::{
     get_latest_snapshot_for_run, get_snapshot_version_for_run, list_documents,
     get_document_output,
 };
-pub(crate) use repo::{IssuedBy, finalize_on, issued_document_for_archive, record_document_on, status};
+pub(crate) use repo::{issued_document_for_archive, status};
 pub use templates::{
     DocumentTemplateFieldBindingRow, DocumentTemplateVersionInput, DocumentTemplateVersionRow,
     get_document_template_version, list_document_template_field_bindings, list_document_templates,

@@ -90,13 +90,12 @@ pub(crate) async fn get_last_table_data_with_resolved(
     };
     let row = match last_id {
         Some(id) => {
-            let mut row = super::get_table_data::load_table_data_version_with_resolved(
+            let mut row = super::get_table_data::load_table_data_with_resolved(
                 db_pool,
                 read_plans,
                 profile_name,
                 resolved,
                 id,
-                0,
                 user_timezone,
                 readable_link_targets,
             )
@@ -203,13 +202,12 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     };
     let row = match adjacent_id {
         Some(id) => {
-            let mut row = super::get_table_data::load_table_data_version_with_resolved(
+            let mut row = super::get_table_data::load_table_data_with_resolved(
                 db_pool,
                 read_plans,
                 profile_name,
                 resolved,
                 id,
-                0,
                 user_timezone,
                 readable_link_targets,
             )

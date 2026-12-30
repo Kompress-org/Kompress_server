@@ -806,11 +806,13 @@ async fn remove_columns(
             })?;
     }
 
+    let last_removed = physical_names.iter().filter_map(|name| name.parse::<i64>().ok()).max().unwrap_or(0);
     crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &catalog_columns)
         .await?;
     sqlx::query!(
         r#"UPDATE table_definitions
-           SET columns = $1, indexes = $2, row_display_columns = $3
+           SET columns = $1, indexes = $2, row_display_columns = $3,
+               last_removed_column = GREATEST(last_removed_column, $5)
            WHERE id = $4"#,
         serde_json::to_value(definitions).map_err(|error| {
             crate::error::internal(format!("Failed to serialize table columns: {error}"))
@@ -820,6 +822,7 @@ async fn remove_columns(
         })?,
         &row_display_columns,
         table.id,
+        last_removed,
     )
     .execute(&mut **tx)
     .await

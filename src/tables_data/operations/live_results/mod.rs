@@ -240,7 +240,7 @@ pub(crate) async fn unlock(
         columns.retain(|(table, id), _| held.iter().any(|(t, ids)| t == table && ids.binary_search(id).is_ok()));
         if !columns.is_empty() {
             review.required = true;
-            Box::pin(super::ledger_review::before_unlock(tx, &columns, renamed, actor, review.effects.as_deref_mut())).await?;
+            Box::pin(super::ledger_review::before_unlock(tx, &columns, renamed, review.effects.as_deref_mut())).await?;
         }
         reconnect(tx, &held).await?;
     }

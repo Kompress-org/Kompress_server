@@ -135,7 +135,7 @@ pub(super) async fn load(
     scripts: Scripts,
 ) -> Result<Template, Status> {
     let row = sqlx::query!(
-        "SELECT name, target_table_id, active, version FROM post_templates
+        "SELECT name, target_table_id, active, row_revision FROM post_templates
          WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
         schema_id,
         template_id,
@@ -211,7 +211,7 @@ pub(super) async fn load(
 
     Ok(Template {
         id: template_id,
-        version: row.version,
+        version: row.row_revision,
         name: row.name,
         active: row.active,
         target,

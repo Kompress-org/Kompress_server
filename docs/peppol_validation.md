@@ -1,13 +1,14 @@
 # Local Peppol checks
 
 Local validation is optional for outgoing Peppol Billing invoices and credit notes.
-If you enable it, **Check** runs the validator before locking the draft. Errors
-in a current report keep the draft editable. Warnings allow the lock. If the
-validator cannot return a usable report, **Check** warns you and continues.
-With local checks off or no validator selected, it continues silently.
+When enabled, the validator runs during preview and again before issue.
+You can still preview and download the draft if it reports errors. Fix the
+errors or confirm explicitly that you want to proceed. Warnings require no
+override. If the configured validator cannot return a usable report, the
+preview shows a warning. Self-Billing skips the local check.
 
-Self-Billing skips the local check. **Send** always requires
-[validation by the digital postman](einvoicing_providers.md#provider-validation-before-sending).
+[Manual issue](einvoicing_providers.md#issue-an-outgoing-invoice-manually)
+makes no validation or submission request to a digital postman.
 
 The [server integration](../src/modules/einvoicing/local_validation/) manages
 validator settings, tests programs and returns reports. The
@@ -19,7 +20,7 @@ validator settings, tests programs and returns reports. The
 Set `KOMPRESS_PEPPOL_VALIDATORS` in the server environment to the absolute
 paths of the primary validator and any backups, in order. Separate paths
 with the system path separator (`:` on Unix, `;` on Windows). Leave it
-unset to skip local validation. You can still check, lock and send invoices.
+unset to skip local validation. You can still review and issue invoices.
 An example for Linux follows.
 
 ```sh
@@ -71,13 +72,11 @@ an empty list of issues means no findings.
 
 ## When the helper runs
 
-- `CheckDocument` returns the report for the current XML without storing it.
-  Fix any reported errors and run **Check** again. An error leaves an
-  existing lock or seal in place. If the validator was unavailable, you
-  can continue to **Send** or test the configured programs under
-  **Admin → Invoice validation** and repeat **Check**.
-- **Send** does not rerun the local validator. It submits the checked XML to
-  the digital postman for validation before delivery.
+- `PreviewOutgoingInvoice` returns the current report without storing it
+  or locking the invoice.
+- `IssueOutgoingInvoice` compares the latest data and findings with the
+  reviewed version. A difference requires a fresh review. The archive keeps
+  the report and records any explicit decision to proceed despite errors.
 - Receiving invoices and retrieving their original XML do not require a
   local validator.
 

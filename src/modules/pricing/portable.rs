@@ -550,11 +550,11 @@ pub(super) async fn capture(
         table_ids.get(tables::POLICIES),
         table_ids.get(tables::BINDINGS),
     ) {
-        let policies = sqlx::query!("SELECT id, version FROM price_rules WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
+        let policies = sqlx::query!("SELECT id, row_revision FROM price_rules WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
             schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for policy in policies {
             let id = policy.id;
-            let version = policy.version;
+            let version = policy.row_revision;
             let row = records::read(&mut **tx, policy_table, id, Some(version)).await?;
             let key = result.policies.len() as i64 + 1;
             result.policies.push(SavedPolicy {
@@ -562,7 +562,7 @@ pub(super) async fn capture(
                 name: records::text(&row, "name")?.to_owned(),
                 policy: binding::load_policy(&mut **tx, schema, id, Some(version)).await?,
             });
-            policy_keys.insert((id, version), key);
+            policy_keys.insert((id, records::id(&row, "row_revision")?), key);
         }
         let binding_ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE ORDER BY name, id",
             schema, selected_tables).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -570,19 +570,18 @@ pub(super) async fn capture(
             let row = records::read(&mut **tx, binding_table, id, None).await?;
             let policy_id = records::id(&row, "policy_id")?;
             let version = records::id(&row, "policy_version")?;
-            let key = match policy_keys.get(&(policy_id, version)) {
+            let policy_row = binding::accepted_policy(&mut **tx, binding_table, id, policy_id, version).await?;
+            let identity = (policy_id, records::id(&policy_row, "row_revision")?);
+            let key = match policy_keys.get(&identity) {
                 Some(key) => *key,
                 None => {
                     let key = result.policies.len() as i64 + 1;
-                    let policy_row =
-                        records::read(&mut **tx, policy_table, policy_id, Some(version)).await?;
                     result.policies.push(SavedPolicy {
                         key,
                         name: records::text(&policy_row, "name")?.to_owned(),
-                        policy: binding::load_policy(&mut **tx, schema, policy_id, Some(version))
-                            .await?,
+                        policy: binding::parse_policy(&policy_row)?,
                     });
-                    policy_keys.insert((policy_id, version), key);
+                    policy_keys.insert(identity, key);
                     key
                 }
             };
@@ -698,6 +697,7 @@ pub(super) async fn apply(
         let id: i64 = sqlx::query_scalar!("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id",
             schema, &list.name, sources[&list.source], from as _, until as _)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        crate::tables_data::operations::link_positions::after_module_insert(tx, schema, tables::LISTS, id).await?;
         lists.insert(list.key, id);
     }
     for binding in &configuration.bindings {
@@ -715,6 +715,7 @@ pub(super) async fn apply(
             columns.get(&BindingRole::CustomerLink), columns.get(&BindingRole::Customer), columns.get(&BindingRole::DateLink), columns[&BindingRole::Date], binding.enabled,
         )
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        crate::tables_data::operations::link_positions::after_module_insert(tx, schema, tables::BINDINGS, id).await?;
         binding::Binding::load(&mut **tx, schema, id).await?;
     }
     Ok(())

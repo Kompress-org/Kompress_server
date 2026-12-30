@@ -1022,7 +1022,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         GetTableImportDescriptorRequest, GetTableStructureRequest,
     };
     use common::proto::kompress::tables_data::{
-        SaveRowVersionRequest, GetTableDataRequest, GetTableDataVersionRequest,
+        GetTableDataRequest,
         PostTableDataRequest, PutTableDataRequest,
     };
     use std::collections::HashMap;
@@ -1119,18 +1119,6 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .fetch_one(&pool)
         .await
         .unwrap();
-    let saved_version = crate::tables_data::save_row_version(
-        &db,
-        SaveRowVersionRequest {
-            profile_name: "books".into(),
-            table_name: "accounts".into(),
-            id: inserted.inserted_id,
-            expected_revision: inserted.row_revision,
-        },
-        actor,
-    )
-    .await
-    .unwrap();
     crate::tables_data::put_table_data(
         &db,
         PutTableDataRequest {
@@ -1138,7 +1126,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             table_name: "accounts".into(),
             id: inserted.inserted_id,
             data: common::cell_input::value_writes([("note".into(), text("after"))]),
-            expected_revision: saved_version.row_revision,
+            expected_revision: inserted.row_revision,
         },
         &indexer,
     )
@@ -1264,20 +1252,8 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         )
         .await
         .unwrap();
-        let saved =
-            crate::tables_data::operations::get_table_data::get_table_data_version_for_timezone(
-                &db,
-                GetTableDataVersionRequest {
-                    profile_name: "books".into(),
-                    table_name: "accounts".into(),
-                    id: inserted.inserted_id,
-                    version: saved_version.saved_version,
-                },
-                "UTC",
-            )
-            .await
-            .unwrap();
-        for row in [&current, &saved] {
+        {
+            let row = &current;
             assert_eq!(row.data.contains_key("Denomination"), enabled);
             assert_eq!(
                 row.row_display_columns.contains(&"Denomination".into()),
@@ -1290,7 +1266,6 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             }
         }
         assert_eq!(current.data["note"], "after");
-        assert_eq!(saved.data["note"], "before");
         let row = crate::tables_data::get_table_data(
             &db,
             GetTableDataRequest {

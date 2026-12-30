@@ -47,8 +47,6 @@ pub(super) async fn put(
     indexer: &mpsc::Sender<IndexCommand>,
     timezone: &str,
     phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: Vec<String>,
     review: Option<common::proto::kompress::tables_data::OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     if request.data.is_empty() {
@@ -64,8 +62,6 @@ pub(super) async fn put(
         indexer,
         timezone,
         phone_country,
-        confirmed,
-        &expected_affected_profiles,
         Some(options),
         Some(actor),
         review,

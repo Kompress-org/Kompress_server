@@ -1,5 +1,5 @@
 use super::*;
-use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
+use crate::modules::{connect_tables::setup, einvoicing::{self, deliveries::{self, DeliveryStatus}}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::{BTreeMap, HashMap};
 
@@ -101,30 +101,6 @@ pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn check(
-    f: &Fixture,
-    invoice: i64,
-) -> common::proto::kompress::einvoicing::CheckDocumentResponse {
-    use common::proto::kompress::einvoicing::{
-        CheckDocumentRequest, einvoicing_server::Einvoicing,
-    };
-    crate::modules::einvoicing::grpc::EinvoicingService {
-        db_pool: f.api.db.clone(),
-        indexer_tx: f.api.indexer.clone(),
-    }
-    .check_document(request(
-        f.actor,
-        CheckDocumentRequest {
-            profile_name: "global".into(),
-            channel: POSTMAN.into(),
-            record_id: invoice,
-        },
-    ))
-    .await
-    .unwrap()
-    .into_inner()
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires CONNECT_ERP"]
 #[serial_test::serial]
@@ -137,7 +113,7 @@ async fn outgoing_follow(pool: PgPool) {
 async fn exercise(pool: PgPool) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    // Keep the invoice header for CheckDocument and the amounts supplied by the year.
+    // Keep the invoice header for the delivery and the amounts supplied by the year.
     let mut global = setup::tests::invoice_preset("Peppol invoice");
     let profile = &mut global["profile"];
     profile["einvoicing"]["channels"][0]["name"] = POSTMAN.into();
@@ -430,6 +406,11 @@ async fn exercise(pool: PgPool) {
     let initial = get(&f, "einvoices", invoice).await;
     assert_eq!(initial.data["Number"], "2601");
     assert_eq!(initial.data["Delivery date"], "2026-12-01");
+    assert!(!initial.data["Issue date"].is_empty());
+    let chosen = if initial.data["Issue date"] == "2026-12-10" { "2026-12-11" } else { "2026-12-10" };
+    let date_input = Cell::Temporal(chosen.into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", date_input.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Delivery date", date_input.into())]).await.is_err());
     assert!(
         f.preview(&api::ReviewRequest {
             profile: YEAR.into(),
@@ -538,6 +519,16 @@ async fn exercise(pool: PgPool) {
     assert_eq!(draft.rows[1].targets["vat"], draft.rows[2].targets["vat"]);
     let line = draft.rows[1].targets["line"];
     let line2 = draft.rows[2].targets["line"];
+    // Reusing a generated invoice on later saves preserves its origin, as
+    // well as the account created for it and the lines from the order.
+    let origin = saved.source.as_ref().unwrap().id;
+    for (table, id) in [
+        ("einvoices", invoice), ("einvoice_accounts", draft.rows[0].targets["account"]),
+        ("einvoice_lines", line), ("einvoice_lines", line2),
+    ] {
+        let links = version_edges(&f, YEAR, table, id, true).await;
+        assert!(links.iter().any(|e| (e.table, e.row) == (origin, source) && e.main && e.incoming));
+    }
     let data = get(&f, "einvoice_lines", line).await.data;
     assert_eq!(data["Unit"], "H87");
     assert_eq!(data["Order line reference"], "1508");
@@ -591,6 +582,7 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
     assert_eq!(get(&f, "einvoice_lines", line2).await.data["Line ID"], "2");
     let header = get(&f, "einvoices", invoice).await.data;
+    assert_eq!(header["Issue date"], chosen);
     assert_eq!(header["Due date"], "2027-01-02");
     assert_eq!(header["Tax inclusive total"], "9.84");
     assert_eq!(header["Payable amount"], "9.84");
@@ -604,7 +596,7 @@ async fn exercise(pool: PgPool) {
         get(&f, "einvoices", invoice).await.data["Tax inclusive total"],
         "4.92"
     );
-    check(&f, invoice).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], chosen);
 
     assert_eq!(letter("fs").await.unwrap_err().message(), document_message("server-connect-after-send"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
@@ -613,18 +605,10 @@ async fn exercise(pool: PgPool) {
         edit(&f, fields["posting"], posting, &[(fields["order"], link(external).to_proto().into())]).await
     };
     let reserve = async |id, sandbox| {
-        einvoicing::reserve_for_test(&f.api.db, "global", POSTMAN, id, sandbox).await
+        deliveries::seed(&f.api.db, "global", POSTMAN, id, sandbox).await
     };
     let finish = async |id, status| {
-        einvoicing::finish_delivery(&f.api.db, "global", Some(actor), einvoicing::FinishDelivery {
-            billing: None,
-            submission: None,
-            id,
-            status,
-            http_status: if status == DeliveryStatus::Failed { 0 } else { 202 },
-            response: "",
-            provider_document_id: "",
-        }).await.unwrap();
+        deliveries::finish(&f.api.db, "global", Some(actor), id, status, "").await;
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
@@ -646,17 +630,15 @@ async fn exercise(pool: PgPool) {
             expected_revision: revision,
             data: HashMap::from([(fields["order"].into(), link(external).to_proto().into())]),
         },
-        actor, "UTC", None, false, &[], None, Default::default(), false,
+        actor, "UTC", None, None, Default::default(), false,
     ).await;
     assert_eq!(review.unwrap_err().message(), sending);
     assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
     assert!(no_draft(external).await);
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["state"]], "k");
     finish(attempt.id, DeliveryStatus::Failed).await;
-    let retry = reserve(invoice, false).await;
-    assert!(retry.retry);
-    assert_eq!(retry.key, attempt.key);
-    finish(retry.id, DeliveryStatus::Rejected).await;
+    assert_eq!(letter("s").await.unwrap_err().message(), sending);
+    finish(attempt.id, DeliveryStatus::Rejected).await;
     assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
 
@@ -727,7 +709,7 @@ async fn exercise(pool: PgPool) {
         id: posting,
         expected_revision: revision,
         data: HashMap::from([(fields["state"].into(), text("k").to_proto().into())]),
-    }, actor, "UTC", None, false, &[]).await.unwrap();
+    }, actor, "UTC", None).await.unwrap();
     let next: i64 = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
         .bind(source).fetch_one(batch.connection()).await.unwrap();
     assert!(rx.is_empty());
@@ -737,6 +719,7 @@ async fn exercise(pool: PgPool) {
     letter("s").await.unwrap();
     assert!(gone(next).await);
     assert!(no_draft(source).await);
+    assert!(version_edges(&f, YEAR, "einvoices", next, true).await.is_empty());
     assert_eq!(get(&f, fields["line"], first).await.data[fields["state"]], "s");
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["date"]], "2026-12-01");
 
@@ -771,7 +754,6 @@ async fn exercise(pool: PgPool) {
         ).await.unwrap();
     };
     let retired = retire(YEAR, fields["order"], source).await;
-    check(&f, recreated).await;
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
     unretire(YEAR, fields["order"], source, retired).await;
 
@@ -838,7 +820,7 @@ async fn exercise(pool: PgPool) {
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
         .bind(recreated).bind(uuid::Uuid::new_v4()).execute(&f.api.db).await.unwrap();
-    check(&f, recreated).await;
+    deliveries::settle(&f.api.db, "global", None, delivery.id).await;
     assert!(!pending().await);
     let sealed = tracked(source).await;
     assert!(sealed.sealed);
@@ -957,6 +939,13 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
     };
     expect(seller, buyer, "A", iban).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-03");
+    let chosen = Cell::Temporal("2027-01-05".into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", chosen.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Due date", chosen.into())]).await.is_err());
+    assert_eq!(get(&f, "Zakazka", order).await.data["Datum_vystavenia"], "2027-01-03");
+    edit(&f, "Zakazka", order, &[("Datum_vystavenia", Cell::Temporal("2027-01-06".into()).to_proto().into())])
+        .await.unwrap();
     let choose = async |column: &str, contact: i64| {
         let request = rows::PutTableDataRequest {
             profile_name: YEAR.into(), table_name: "Zakazka".into(), id: order,
@@ -966,7 +955,7 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         let mut review = rows::OwnerMoveReview::default();
         for apply in [false, true] {
             let (_, preview) = tables_data::operations::owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, false, &[], None, review, apply,
+                &f.api.db, &f.api.indexer, request.clone(), f.actor, "UTC", None, None, review, apply,
             ).await.unwrap();
             review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
         }
@@ -976,13 +965,138 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     choose("Odberatel", first).await;
     choose("Dodavatel", seller).await;
     expect(seller, first, "A", iban).await;
+    let orders = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, "Zakazka")
+        .await.unwrap().table_definition_id;
+    for (table, id) in [("einvoices", invoice), ("einvoice_accounts", account)] {
+        let links = version_edges(&f, YEAR, table, id, true).await;
+        assert!(links.iter().any(|e| (e.table, e.row) == (orders, order) && e.main && e.incoming));
+    }
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-05");
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Datum_vystavenia"], "2027-01-06");
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());
+    assert!(version_edges(&f, YEAR, "einvoices", invoice, true).await.is_empty());
     for id in [seller, other, first, buyer] {
         assert!(!get(&f, "adresar", id).await.data["Kontakt"].is_empty());
     }
     let table = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, "global", "adresar").await.unwrap();
     assert_eq!(f.records(table.table_definition_id, 10).await.len(), 4);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
+async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoice(pool: PgPool) {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use crate::tables_data::operations::record_versions;
+    use rows::tables_data_server::TablesData;
+    use std::collections::BTreeSet;
+
+    let f = fixture::warehouse(&pool).await;
+    let contact = async |name: &str, iban: &str| {
+        let company = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, name, country_code)
+             SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap();
+        let address = f.insert("global", "adresar", &[
+            ("Firma", link(company)), ("Kontakt", text(name)), ("Ucet", text(iban)),
+        ]).await;
+        (company, address)
+    };
+    let (customer, buyer) = contact("Buyer", "").await;
+    let (supplier, seller) = contact("Seller", "SK3112000000198742637541").await;
+    let item = f.insert("global", "Sk_Osnova", &[("C.Tovaru", Cell::Integer(1)), ("Tovar", text("Pen"))]).await;
+    let day = Cell::Temporal("2027-01-03".into());
+    let card = f.insert(YEAR, "Skladova_karta", &[
+        ("C.Tovaru", link(item)), ("C.Karty", text("A")), ("Dodavatel", link(seller)),
+        ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")), ("Sarza", text("B1")),
+        ("Expiracia", Cell::Temporal("2028-01-01".into())), ("Balenie", text("10")),
+    ]).await;
+    f.insert(YEAR, "Prijem", &[
+        ("Karta", link(card)), ("Datum", day.clone()), ("Pocet_MJ", Cell::Decimal(dec!(50))),
+        ("Cena", money("4.00")),
+    ]).await;
+    let dispatch = async |number: &str, invoice: &str| {
+        let order = f.insert(YEAR, "Zakazka", &[
+            ("C.Zakazky", text(number)), ("C.Faktury", text(invoice)),
+            ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
+            ("Datum_vystavenia", day.clone()), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
+        ]).await;
+        f.insert(YEAR, "Tovar", &[
+            ("C.Zakazky", link(order)), ("C.Karty", link(card)), ("PocetMJ", Cell::Decimal(dec!(2))),
+        ]).await;
+        f.insert(YEAR, "Preprava", &[("Zakazka", link(order)), ("Dopravca", link(seller))]).await;
+        let result = f.api.press_button(request(f.actor, api::ButtonRequest {
+            profile: YEAR.into(), connection: "Výdaj tovaru".into(), source: order,
+            revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
+        })).await.unwrap().into_inner();
+        assert_eq!(result.outcome(), api::ButtonOutcome::Completed);
+        order
+    };
+    let order = dispatch("17", "20270017").await;
+    // Enumerate the actual outputs before adding another complete order
+    // with the same parties, item and stock card. The receipt is out of scope.
+    let mut expected = BTreeSet::from([
+        ("Zakazka", order), ("Skladova_karta", card), ("Sk_Osnova", item),
+        ("adresar", buyer), ("adresar", seller), ("company_directory", customer), ("company_directory", supplier),
+    ]);
+    for name in [
+        "Tovar", "Fakturacia", "Vydaj", "DPH_zakazky", "DPH_polozka", "Evidencia_faktur", "Preprava",
+        "einvoices", "einvoice_accounts", "einvoice_lines", "einvoice_vat", "einvoice_line_properties",
+    ] {
+        let table = resolve_visible_table(&pool, YEAR, name).await.unwrap();
+        let records = f.records(table.table_definition_id, 10).await;
+        assert!(!records.is_empty(), "missing fixture output {name}");
+        expected.extend(records.into_iter().map(|record| (name, record.id)));
+    }
+    let invoice = expected.iter().find(|(name, _)| *name == "einvoices").unwrap().1;
+    assert_ne!(order, dispatch("18", "20270018").await);
+    assert_eq!(delete(&f, "Skladova_karta", card).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    let service = tables_data::grpc::TablesDataService {
+        db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
+    };
+    for (table, id) in [("Zakazka", order), ("einvoices", invoice)] {
+        record_versions::configure(&pool, rows::VersionHook {
+            profile_name: YEAR.into(), table_name: table.into(), manual: true, ..Default::default()
+        }, true).await.unwrap();
+        let reviewed = get(&f, table, id).await;
+        let saved = service.create_record_version(request(f.actor, rows::CreateRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: table.into(), id,
+            expected_revision: reviewed.data["row_revision"].parse().unwrap(),
+            version_review_token: reviewed.version_review_token,
+            name: "Dispatched".into(), operation_id: uuid::Uuid::new_v4().to_string(),
+        })).await.unwrap().into_inner();
+        let graph = service.get_record_version(request(f.actor, rows::GetRecordVersionRequest {
+            profile_name: YEAR.into(), table_name: table.into(), id, snapshot_id: saved.snapshot_id,
+        })).await.unwrap().into_inner();
+        let members = graph.members.iter().map(|m| (m.table_name.as_str(), m.row_id)).collect::<BTreeSet<_>>();
+        assert_eq!(members, expected, "root {table}");
+        let stock = graph.members.iter().find(|m| m.table_name == "Skladova_karta" && !m.baseline).unwrap();
+        assert!(stock.postings.is_empty());
+        assert!(stock.movements.iter().any(|m| m.column == "Pocet_MJ" && m.entry_id.is_some()));
+        assert!(stock.movements.iter().all(|m| m.added.is_none() && m.subtracted.is_none()));
+        assert!(graph.members.iter().any(|m| m.table_name == "Vydaj" && !m.postings.is_empty()));
+    }
+    let other = service.list_record_versions(request(f.actor, rows::GetTableDataRequest {
+        profile_name: "global".into(), table_name: "einvoices".into(), id: invoice,
+    })).await.unwrap().into_inner();
+    assert!(other.versions.is_empty() && !other.manual);
+
+    // The stocked card also owns its receipt, which alone prevents deletion.
+    // Isolate the ordinary Tovar.C.Karty LOOKUP on a card without receipts.
+    let empty = f.insert(YEAR, "Skladova_karta", &[
+        ("C.Tovaru", link(item)), ("C.Karty", text("B")),
+        ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")),
+    ]).await;
+    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19"))]).await;
+    f.insert(YEAR, "Tovar", &[
+        ("C.Zakazky", link(pending)), ("C.Karty", link(empty)), ("PocetMJ", Cell::Decimal(dec!(1))),
+    ]).await;
+    let blocked = delete(&f, "Skladova_karta", empty).await.unwrap_err();
+    assert_eq!(blocked.code(), Code::FailedPrecondition);
+    assert_eq!(blocked.metadata().get("kompress-message-key").unwrap(), "server-row-held-by-record");
+    assert!(blocked.message().contains("Tovar"), "{blocked}");
 }
 
 fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data::IssueClosure) {
@@ -1064,6 +1178,16 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
     let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
+    crate::tables_data::operations::record_versions::configure(db, rows::VersionHook {
+        profile_name: YEAR.into(), table_name: "orders".into(),
+        script: r#"(when (changed-to? "State" "fs") (create-version "Complete"))"#.into(),
+        ..Default::default()
+    }, true).await.unwrap();
+    let versions = async |id: i64| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM record_versions WHERE name = 'Complete' AND row_id = $1",
+        ).bind(id).fetch_one(db).await.unwrap()
+    };
     for (number, state, after) in [("A", "f", "fs"), ("B", "k", "k")] {
         let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
         let posting = f.insert(YEAR, "decisions", &[
@@ -1076,11 +1200,13 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_version_id: updated, record_id: id,
         })).await.unwrap().into_inner().document.unwrap();
         assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
+        assert_eq!(versions(id).await, 0);
         documents::finalize_document(db, FinalizeDocumentInput {
             profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
         }, actor, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
         if state == "k" {
+            assert_eq!(versions(id).await, 0);
             // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
             edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
             let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
@@ -1095,6 +1221,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             }, actor, closing.issue_closure).await.unwrap();
             assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
         }
+        assert_eq!(versions(id).await, 1);
     }
 }
 
@@ -1389,7 +1516,7 @@ async fn outgoing_dispatch(pool: PgPool) {
 }
 
 async fn dispatch(pool: PgPool) {
-    use tables_data::operations::{post_table_data, row_restore, row_versioning};
+    use tables_data::operations::post_table_data;
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let mut profile: serde_json::Value = serde_json::from_str(include_str!("dispatch.json")).unwrap();
@@ -1478,31 +1605,10 @@ async fn dispatch(pool: PgPool) {
     assert_eq!(manual(header).await.message(), refusal.message());
     assert_eq!(balance().await, "10");
 
-    let saved = row_versioning::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
-        expected_revision: get(&f, "orders", order).await.data["row_revision"].parse().unwrap(),
-    }, actor).await.unwrap();
     let extra = add().await;
     assert_eq!(tracked().await.rows.len(), 2);
     assert_eq!(balance().await, "7");
-    let restore = async |request, apply| {
-        row_restore::run(&f.api.db, request, source.id, actor, "accountant",
-            "SK", &f.api.indexer, apply).await.unwrap()
-    };
-    let mut request = rows::RowRestoreRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order,
-        version: saved.saved_version, include_owned: true, ..Default::default()
-    };
-    let preview = restore(request.clone(), false).await;
-    let item = preview.items.iter().find(|item| item.table_name == "order_lines" && item.id == extra).unwrap();
-    request.item_decisions.push(rows::RowRestoreDecision {
-        key: item.decision_key.clone(), action: rows::RowRestoreAction::DeleteExtra.into(),
-    });
-    while rx.try_recv().is_ok() {}
-    request.preview_token = restore(request.clone(), false).await.preview_token;
-    assert!(rx.is_empty());
-    assert_eq!(balance().await, "7");
-    restore(request, true).await;
+    delete(&f, "order_lines", extra).await.unwrap();
     assert_eq!(tracked().await.rows.len(), 1);
     assert_eq!(balance().await, "10");
 
@@ -1685,7 +1791,7 @@ async fn child_seller_follows_the_same_draft_until_issue(pool: PgPool) {
         let mut review = rows::OwnerMoveReview::default();
         for apply in [false, true] {
             let (_, preview) = owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None, review, apply,
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, None, review, apply,
             ).await?;
             review = rows::OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() };
         }
@@ -1868,7 +1974,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
         let review = async |token: String| {
             let apply = !token.is_empty();
             tables_data::operations::owner_move::run(
-                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, false, &[], None,
+                &f.api.db, &f.api.indexer, request.clone(), actor, "UTC", None, None,
                 rows::OwnerMoveReview { preview_token: token, ..Default::default() }, apply,
             ).await.unwrap().1.preview_token
         };

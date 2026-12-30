@@ -125,7 +125,7 @@ review. A saved user adjustment blocks removal. Deletion keeps all source tables
 columns, links and records. Library deletion continues to protect every draft.
 
 Ordinary document access still depends on the sources. Local designs stay out
-of automatic invoice delivery, profile copies and blueprints.
+of the eFaktúra template list, profile copies and blueprints.
 
 ## Catalog access
 
@@ -193,8 +193,7 @@ rendering to one million node/item steps.
 A plain text template without a saved page layout issues UTF-8 without a PDF
 compiler. A printable preview can still be requested for the text. If a
 layout is configured, a failure to prepare the printable PDF blocks ordinary
-issuance. The invoice module's own delivery transaction continues to issue
-native text. The legal archive stores the native output of both formats.
+issuance. The legal archive stores the native output of both formats.
 
 ## Server PDF rendering
 
@@ -268,6 +267,14 @@ An issued version can always be printed again by anyone who can read it. A templ
 
 ### Templates on the tables of another module
 
-A module can declare tables whose records it issues itself (`Capability::issued_tables`). E-invoicing declares the main and list tables of the XML mappings its channels use. A profile can attach designs to these tables even when all profiles share them. Automatic invoice delivery uses text templates. The bindings, drafts and issues belong to the profile that attached the template. A copied profile goes on with the same shared tables. A blueprint of the whole profile carries the template with `root_global` and `table_global`, and the shared tables have to exist where it is imported.
+A module can expose shared sources for template attachments (`Capability::issued_tables`). E-invoicing declares the main and list tables of the XML mappings its channels use. A profile can attach text and Typst designs to these tables even when all profiles share them. The bindings, drafts and issues belong to the profile that attached the template. A copied profile goes on with the same shared tables. A blueprint of the whole profile carries the template with `root_global` and `table_global`, and the shared tables have to exist where it is imported.
 
-The module issues such a document and closes the record in one transaction through `finalize_on`. `FinalizeDocument` refuses it while the record is open. After an accepted delivery or a printed issue it can issue a copy or another paper, but never a second edition of the document that closed the record.
+An attached document follows the ordinary review, revision and source permission
+rules. For example, a user can issue a delivery note from an invoice before or
+after issuing the invoice itself. The note owns its output and pins its source
+versions. A profile can only configure a closing rule for a root in that profile.
+
+Issuing a document from shared invoice rows leaves the invoice, delivery history
+and connected order open or sealed as they were. Only the explicit invoice
+action in eFaktúra can issue the invoice and close its order. It reads the
+selected template independently of Documents drafts or issued editions.

@@ -1108,35 +1108,15 @@ pub(crate) async fn guard_source_currency_change(
             .await?
             .read_sql();
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)
-                 OR EXISTS (SELECT 1 FROM table_row_versions archive
-                            WHERE archive.table_definition_id = $2
-                              AND archive.snapshot ->> $3 = $1::TEXT
-                              AND archive.snapshot ->> $4 IS NOT NULL)",
+            "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)",
             quote_identifier(&link_column),
             quote_identifier(&amount_column),
         );
-        let used_here = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.clone()))
+        let used = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
             .bind(record_id)
-            .bind(owner_id)
-            .bind(&link_column)
-            .bind(&amount_column)
             .fetch_one(&mut **tx)
             .await
-            .map_err(|error| {
-                crate::error::internal(format!("Currency source use check failed: {error}"))
-            })?;
-        let used = used_here
-            || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-                .bind(record_id)
-                .bind(owner_id)
-                .bind(&link_column)
-                .bind(&amount_column)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!("Currency source use check failed: {error}"))
-                })?;
+            .map_err(crate::error::database)?;
         if used {
             let label = columns
                 .iter()

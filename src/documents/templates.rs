@@ -352,7 +352,7 @@ pub(super) async fn save_profile(
             Some(id) => Some(lock_profile_revision(&mut tx, schema, id, None).await?),
             None => None,
         };
-        // This path cannot provision tables or join the module-managed invoice workflow.
+        // A profile design can only attach to existing tables owned by this profile.
         let mut root = None;
         for name in std::iter::once(&tables.root_table).chain(tables.lists.iter().map(|list| &list.table_name)) {
             let table = sqlx::query_scalar::<_, i64>(

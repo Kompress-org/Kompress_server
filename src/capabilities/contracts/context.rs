@@ -166,7 +166,6 @@ pub(crate) enum RecordEvent<'a> {
         actor: Option<Uuid>,
         indexer: &'a tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     },
-    Prepare { pool: &'a sqlx::PgPool, today: jiff::civil::Date, follows: &'a mut bool },
     Sealed { pool: &'a sqlx::PgPool, at: jiff::Timestamp, by: SealedBy },
 }
 
@@ -175,12 +174,12 @@ pub(crate) enum RecordEvent<'a> {
 pub(crate) enum SealedBy {
     /// A provider accepted it.
     Delivery,
-    /// Only a printed document was issued.
+    /// Manual issue of a business record, independent of its file formats.
     Document,
 }
 
-/// Tables whose records a module issues itself, together with the rows below
-/// them. Every profile can attach its own text templates to them.
+/// Shared tables a module exposes as roots and lists for text attachments.
+/// This is a catalog permission, independent of the source record's state.
 #[derive(Default)]
 pub(crate) struct IssuedTables {
     pub roots: BTreeSet<i64>,

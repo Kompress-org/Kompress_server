@@ -729,8 +729,8 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
         }
     );
     assert_eq!(
-        storage.history,
-        server::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        storage.revision_policy,
+        server::catalog::module_tables::table_spec::RevisionPolicy::Managed
     );
     assert_eq!(
         storage.row_writes,
@@ -2025,7 +2025,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
 #[tokio::test]
 #[serial_test::serial]
 async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_search() {
-    use server::catalog::module_tables::table_spec::{HistoryPolicy, RowScope, RowWritePolicy};
+    use server::catalog::module_tables::table_spec::{RevisionPolicy, RowScope, RowWritePolicy};
 
     let (pool, first) = setup_profile_with_custom_rates().await;
     let second = format!("revaluation_{}", Uuid::new_v4().simple());
@@ -2128,7 +2128,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             }
         );
         assert_eq!(storage.row_writes, RowWritePolicy::Catalog);
-        assert_eq!(storage.history, HistoryPolicy::ManagedVersions);
+        assert_eq!(storage.revision_policy, RevisionPolicy::Managed);
         assert_eq!(storage.links.len(), 4);
         let visible: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT account FROM {} rules WHERE NOT deleted",

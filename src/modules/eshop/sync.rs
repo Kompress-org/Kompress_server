@@ -403,34 +403,30 @@ impl Received {
         tx: &mut sqlx::PgConnection,
         row: i64,
         revision: i64,
-        shared_revision: Option<i64>,
     ) -> Result<(), Status> {
-        if shared_revision == Some(revision) {
-            self.remember_position(tx, self.table, row, true).await?;
-        }
+        // Keep the received body before the inbox is reused. A later
+        // conflict resolution may apply the same event a second time.
+        sqlx::query(
+            "INSERT INTO eshop_exchanges (schema_id, table_id, row_id, resource, shop_key, shop_revision, erp_revision, payload)
+             SELECT schema_id, $2, $3, resource, shop_key, shop_revision, $4, payload FROM eshop_inbox
+             WHERE schema_id = $1 AND id = $5 AND resource = $6 AND shop_key = $7 AND shop_revision = $8
+             ON CONFLICT (schema_id, resource, shop_key, shop_revision) DO NOTHING",
+        )
+        .bind(self.schema).bind(self.table).bind(row).bind(revision)
+        .bind(self.event).bind(&self.resource).bind(&self.key).bind(self.shop_revision)
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
         if self.state == Reception::PartialConflict {
-            // Some shop fields were applied. Keep the existing baseline and
-            // the unresolved inbox item until the remaining fields are chosen.
-            sqlx::query(
-                "UPDATE shop_syncs SET shared_revision = $4
-                 WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
-            )
-            .bind(self.schema)
-            .bind(self.table)
-            .bind(row)
-            .bind(revision)
-            .execute(tx)
-            .await
-            .map_err(crate::error::internal)?;
+            // Keep the existing baseline and unresolved inbox item.
             return Ok(());
         }
+        self.remember_position(tx, self.table, row).await?;
         sqlx::query(
             "INSERT INTO shop_syncs
-                 (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision, shared_revision)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
              SET row_id = EXCLUDED.row_id, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline,
-                 erp_revision = EXCLUDED.erp_revision, shared_revision = EXCLUDED.shared_revision",
+                 erp_revision = EXCLUDED.erp_revision",
         )
         .bind(self.schema)
         .bind(&self.resource)
@@ -440,7 +436,6 @@ impl Received {
         .bind(self.shop_revision)
         .bind(&self.baseline)
         .bind((self.state == Reception::Matched).then_some(revision))
-        .bind(shared_revision)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -471,7 +466,7 @@ pub(super) async fn apply_event(
     let map = mapping(db, connection, &change.resource).await?;
     let table_id = map.binding.table_id;
     authorize(db, role, table_id, action::READ).await?;
-    let record = sqlx::query("SELECT row_id, shop_revision, baseline, shared_revision FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+    let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_optional(db).await.map_err(crate::error::internal)?;
     let version = change.version.as_deref().map(model::number).transpose()?;
     // A version kompress already has (including the echo of its own write) is not news.
@@ -652,16 +647,6 @@ pub(super) async fn apply_event(
             ..received
         };
         if current == desired {
-            // A newer shop event can be identical on all mapped fields.
-            // Keep the original reference in that case, even if an unmapped
-            // ERP field was edited in the meantime.
-            let shared = if let Some(record) = &record
-                && (dirty || projected(&baseline) == incoming)
-            {
-                record.try_get("shared_revision").map_err(crate::error::internal)?
-            } else {
-                (!dirty).then_some(current_revision)
-            };
             // No write hook runs here. Recheck the revision under the same
             // lock as the sender before accepting a match.
             write_transaction::retry(|| async {
@@ -669,7 +654,7 @@ pub(super) async fn apply_event(
                     .ok_or_else(|| crate::modules::stale_change(crate::i18n::status(
                         tonic::Code::Aborted, "server-0e113b8cb3df",
                     )))?;
-                received.apply(&mut tx, id, current_revision, shared).await?;
+                received.apply(&mut tx, id, current_revision).await?;
                 if dirty {
                     mark(&mut tx, connection.schema, table_id, id, &change.resource, None).await?;
                 }
@@ -771,7 +756,7 @@ pub(super) async fn flush(
                     } else {
                         "rejected"
                     };
-                    sqlx::query("UPDATE eshop_outbox SET state = $2, explanation = $3, request_id = NULL, payload = NULL WHERE id = $1")
+                    sqlx::query("UPDATE eshop_outbox SET state = $2, explanation = $3, request_id = NULL WHERE id = $1")
                         .bind(id).bind(state).bind(error.message()).execute(db).await.map_err(crate::error::internal)?;
                 }
             }
@@ -821,27 +806,27 @@ async fn store_record_attempt(
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
     let mut tx = write_transaction::begin(db).await?;
-    // Transfer the saved request's reference atomically. A concurrent no-op
-    // can advance its revision, but an edit never replaces the saved request.
+    // A reply acknowledges the original request, even when the ERP row
+    // has changed again while the shop was processing it.
     sqlx::query(
         "WITH sent AS (
-             UPDATE eshop_outbox SET request_id = NULL, payload = NULL
-             WHERE schema_id = $1 AND resource = $2 AND table_id = $4 AND row_id = $5 AND request_id = $8
-             RETURNING erp_revision, record_version, ledger_entry_ids
+             UPDATE eshop_outbox o SET request_id = NULL
+             FROM eshop_exchanges e
+             WHERE o.schema_id = $1 AND o.resource = $2 AND o.table_id = $4 AND o.row_id = $5
+               AND o.request_id = $8 AND e.request_id = o.request_id AND e.schema_id = o.schema_id
+             RETURNING e.erp_revision, e.ledger_entry_ids
          ), positions AS (
              INSERT INTO eshop_ledger_positions
-                 (schema_id, table_id, row_id, resource, shop_key, shop_revision, record_version, ledger_entry_ids)
-             SELECT $1, $4, $5, $2, $3, $6, record_version, ledger_entry_ids FROM sent
-             WHERE ledger_entry_ids IS NOT NULL
+                 (schema_id, table_id, row_id, resource, shop_key, shop_revision, ledger_entry_ids)
+             SELECT $1, $4, $5, $2, $3, $6, ledger_entry_ids FROM sent WHERE ledger_entry_ids IS NOT NULL
              ON CONFLICT DO NOTHING
          ), confirmed AS (
              INSERT INTO shop_syncs
-                 (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision, shared_revision)
-             SELECT $1, $2, $3, $4, $5, $6, $7, erp_revision, erp_revision FROM sent
+                 (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
+             SELECT $1, $2, $3, $4, $5, $6, $7, erp_revision FROM sent
              ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
              SET shop_key = EXCLUDED.shop_key, shop_revision = EXCLUDED.shop_revision,
-                 baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision,
-                 shared_revision = EXCLUDED.shared_revision
+                 baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision
              WHERE shop_syncs.shop_revision < EXCLUDED.shop_revision
          )
          SELECT erp_revision FROM sent",
@@ -866,7 +851,10 @@ async fn saved_request(
     db: &DatabaseContext,
     id: i64,
 ) -> Result<Option<(Uuid, serde_json::Value)>, Status> {
-    let row = sqlx::query("SELECT request_id, payload FROM eshop_outbox WHERE id = $1 AND request_id IS NOT NULL")
+    let row = sqlx::query(
+        "SELECT e.request_id, e.payload FROM eshop_outbox o JOIN eshop_exchanges e
+         ON e.request_id = o.request_id AND e.schema_id = o.schema_id WHERE o.id = $1",
+    )
         .bind(id).fetch_optional(db).await.map_err(crate::error::internal)?;
     row.map(|row| {
         Ok((
@@ -930,10 +918,9 @@ async fn send_row(
                 body.get("body").filter(|b| !b.is_null()),
             )
             .await?;
-        // The saved request is dropped only once its outcome is recorded, so a
-        // crash in between resends it under the same key instead of repeating it.
+        // Release only the queue pointer. Keep the submitted request unchanged.
         let clear = || async {
-            sqlx::query("UPDATE eshop_outbox SET request_id = NULL, payload = NULL WHERE id = $1")
+            sqlx::query("UPDATE eshop_outbox SET request_id = NULL WHERE id = $1")
                 .bind(id)
                 .execute(db)
                 .await
@@ -983,17 +970,7 @@ async fn lock_revision(
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, Status> {
     let mut tx = write_transaction::begin(db).await?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await?;
-    if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly {
-        return Ok(Some(tx));
-    }
-    let live: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted AND {} FOR NO KEY UPDATE",
-        source.physical_relation(), source.scope_predicate(),
-    )))
-    .bind(row)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
+    let live = super::lock_current(&mut tx, &source, row).await?;
     Ok((live == Some(revision)).then_some(tx))
 }
 
@@ -1103,7 +1080,7 @@ pub(super) async fn prepare(
     };
     let key = Uuid::new_v4();
     let revision = body["revision"].as_i64().unwrap_or(0);
-    // Only the outbox changes here, which no formula reads.
+    // Pin the submitted body and its balance positions before any network call.
     let mut tx = if deleted {
         db.begin().await.map_err(crate::error::internal)?
     } else {
@@ -1117,17 +1094,19 @@ pub(super) async fn prepare(
     } else {
         super::LedgerPosition::capture(&mut tx, connection.schema, map.binding.table_id, row_id).await?
     };
-    sqlx::query(
-        "UPDATE eshop_outbox SET request_id = $2, payload = $3, erp_revision = $4,
-                record_version = $5, ledger_entry_ids = $6 WHERE id = $1",
+    sqlx::query_scalar::<_, i64>(
+        "WITH submitted AS (
+             INSERT INTO eshop_exchanges (schema_id, table_id, row_id, resource, request_id, payload, erp_revision, ledger_entry_ids)
+             SELECT schema_id, table_id, row_id, resource, $2, $3, $4, $5 FROM eshop_outbox
+             WHERE id = $1 AND schema_id = $6 AND table_id = $7 AND row_id = $8 AND request_id IS NULL
+             RETURNING request_id
+         )
+         UPDATE eshop_outbox o SET request_id = submitted.request_id FROM submitted
+         WHERE o.id = $1 AND o.request_id IS NULL RETURNING o.id",
     )
-    .bind(id)
-    .bind(key)
-    .bind(&body)
-    .bind(revision)
-    .bind(position.as_ref().map(|pos| pos.version))
-    .bind(position.map(|pos| pos.ids))
-    .execute(&mut *tx)
+    .bind(id).bind(key).bind(&body).bind(revision).bind(position.map(|pos| pos.ids))
+    .bind(connection.schema).bind(map.binding.table_id).bind(row_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;

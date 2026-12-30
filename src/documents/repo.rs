@@ -188,7 +188,7 @@ async fn record_document_attempt(
     Ok(snapshot)
 }
 
-pub(crate) async fn record_document_on(
+async fn record_document_on(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     actor: Option<Uuid>,
@@ -474,55 +474,39 @@ async fn finalize_attempt(
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
-    let finalized = finalize_on(&mut tx, db, input, actor, prepared, expected_closure, IssuedBy::Person).await?;
-    write_transaction::commit(tx, Some(actor)).await?;
+    let finalized = finalize_on(&mut tx, db, input, actor, prepared, expected_closure).await?;
+    if finalized.is_some() && expected_closure.is_some() {
+        write_transaction::commit_rows(tx, Some(actor), &input.profile_name).await?;
+    } else {
+        write_transaction::commit(tx, Some(actor)).await?;
+    }
     Ok(finalized)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IssuedBy {
-    Person,
-    /// The module that owns the record closes it in the same transaction.
-    Module,
 }
 
 /// Without a time nothing was issued. The current data are saved as a new
 /// draft to review, so the transaction still has to be committed.
-pub(crate) async fn finalize_on(
+async fn finalize_on(
     tx: &mut Transaction<'_, Postgres>,
     db: &PgPool,
     input: &FinalizeDocumentInput,
     actor: Uuid,
     prepared: Option<&PreparedOutput>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
-    by: IssuedBy,
 ) -> Result<Option<Timestamp>> {
     let context = profile_context(tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(tx, &context, run, input.expected_version_number).await?;
     let closure = super::issue::action(tx, &draft, true).await?;
     require_draft(&draft)?;
-    if by == IssuedBy::Person {
-        super::attached::require_closed(tx, &draft).await?;
-    }
     if closure.as_ref().map(|action| &action.rule) != expected_closure {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-rule-changed").into());
     }
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(tx, &context, &draft, actor).await? else {
         return Ok(None);
     };
-    let module_text;
-    let output = match (by, prepared) {
-        (IssuedBy::Person, Some(output)) if output.snapshot_id == draft.id => output,
-        (IssuedBy::Module, None) => {
-            // The invoice module issues native text in its own transaction.
-            let template = read_template(tx, &context, &draft).await?;
-            module_text = PreparedOutput::text(&draft, &template)?;
-            &module_text
-        }
-        _ => return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into()),
-    };
-    let finalized_at = mark_finalized(tx, &context, &draft, sources, actor, output).await?;
+    let output = prepared.filter(|output| output.snapshot_id == draft.id)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again"))?;
+    let finalized_at = mark_finalized(tx, &context, &draft, sources, output).await?;
     if let Some(closure) = closure {
         closure.apply(tx, db, &context, actor, run, finalized_at).await?;
     }
@@ -533,8 +517,7 @@ async fn mark_finalized(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
-    sources: Vec<SourceRecord>,
-    actor: Uuid,
+    sources: super::autogenerate::IssuedSources,
     output: &PreparedOutput,
 ) -> Result<Timestamp> {
     let printable = output.printable_pdf.as_ref();
@@ -542,30 +525,24 @@ async fn mark_finalized(
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
              issued_output = $5, output_sha256 = $6, printable_pdf = $7,
-             printable_sha256 = $8, printable_pages = $9, pdf_renderer_version = $10
+             printable_sha256 = $8, printable_pages = $9, pdf_renderer_version = $10, issued_graph = $11
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
-        .bind(serde_json::to_value(sources)?).bind(&output.content).bind(sha256_hex(&output.content))
+        .bind(serde_json::to_value(sources.records)?).bind(&output.content).bind(sha256_hex(&output.content))
         .bind(printable.map(|pdf| pdf.content.as_slice())).bind(printable.map(|pdf| sha256_hex(&pdf.content)))
-        .bind(printable.map(|pdf| i32::try_from(pdf.pages)).transpose()?).bind(output.compiler.as_deref())
+        .bind(printable.map(|pdf| i32::try_from(pdf.pages)).transpose()?).bind(output.compiler.as_deref()).bind(sources.graph)
         .fetch_one(&mut **tx).await?;
-    // Links to doc_runs pin the issue number, independent of the number of draft saves.
-    if draft.document_version == 1 {
-        sqlx::query(
-            "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-             WHERE schema_id = $1 AND id = $2",
-        ).bind(context.schema_id).bind(draft.document_run_id).execute(&mut **tx).await?;
-    } else {
-        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
-            &mut **tx, &context.profile_name, super::tables::RUNS,
-        ).await?;
-        let source = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?;
-        let saved = crate::tables_data::operations::row_versioning::save_row_version_in_tx(
-            tx, &target, &source, draft.document_run_id, actor,
-        ).await?;
-        anyhow::ensure!(saved.current_version == i64::from(draft.document_version), "Document issue and row version differ");
-    }
+    // The run advances once per issue. Draft edits never consume a number.
+    sqlx::query_scalar::<_, i64>(
+        "UPDATE doc_runs SET issue_number = $3
+         WHERE schema_id = $1 AND id = $2 AND issue_number = $3 - 1 RETURNING id",
+    )
+    .bind(context.schema_id)
+    .bind(draft.document_run_id)
+    .bind(i64::from(draft.document_version))
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(at.to_jiff())
 }
 
@@ -588,7 +565,7 @@ pub(crate) async fn issued_document_for_archive(
     Ok(IssuedDocument { snapshot, template_version, output })
 }
 
-pub(crate) struct PreparedOutput {
+struct PreparedOutput {
     snapshot_id: i64,
     content: Vec<u8>,
     printable_pdf: Option<DocumentPdf>,
@@ -791,10 +768,9 @@ async fn load_history(
     let mut histories: std::collections::HashMap<_, _> = snapshots.iter_mut()
         .map(|snapshot| (snapshot.document_run_id, &mut snapshot.history)).collect();
     let runs: Vec<_> = histories.keys().copied().collect();
-    let cycles = sqlx::query_as::<_, (i64, i32, i32, i32, bool, Option<i32>, Option<i64>)>(
+    let cycles = sqlx::query_as::<_, (i64, i32, i32, i32, bool, Option<i32>)>(
         "SELECT cycle.document_run_id, cycle.document_version, cycle.first_revision, cycle.last_revision,
-                cycle.finalized_at IS NOT NULL, issued.version_number,
-                (cycle.issued_sources->0->>'row_version')::bigint
+                cycle.finalized_at IS NOT NULL, issued.version_number
          FROM doc_draft_cycles cycle
          JOIN doc_snapshots snapshot ON snapshot.schema_id = cycle.schema_id
            AND snapshot.document_run_id = cycle.document_run_id AND snapshot.version_number = cycle.last_revision
@@ -803,10 +779,10 @@ async fn load_history(
          WHERE cycle.schema_id = $1 AND cycle.document_run_id = ANY($2) AND cycle.discarded_at IS NULL
          ORDER BY cycle.document_run_id, cycle.document_version",
     ).bind(context.schema_id).bind(&runs).fetch_all(&mut **tx).await?;
-    for (run, document_version, first_revision, last_revision, finalized, template_version, row_version) in cycles {
+    for (run, document_version, first_revision, last_revision, finalized, template_version) in cycles {
         if let Some(history) = histories.get_mut(&run) {
             history.push(DocumentEdition {
-                document_version, first_revision, last_revision, finalized, template_version, row_version,
+                document_version, first_revision, last_revision, finalized, template_version,
             });
         }
     }
@@ -837,7 +813,6 @@ pub(super) async fn insert_snapshot(
     data: &Value,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
-    crate::tables_data::operations::row_versioning::protect_version_links(tx, &sources.copied).await?;
     if version == 1 {
         begin_cycle(tx, context, run, 1, 1).await?;
     }

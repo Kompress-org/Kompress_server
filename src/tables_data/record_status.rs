@@ -128,7 +128,7 @@ pub(super) async fn get_record_status(
                 result.dynamic = dynamic;
                 if invoicing {
                     let delivery = crate::modules::einvoicing::record_delivery(
-                        &mut tx, source.schema_id, table_id, id, false,
+                        &mut tx, source.schema_id, table_id, id,
                     ).await?;
                     let badge = crate::modules::einvoicing::schema::badge(state.into(), delivery.state);
                     result.delivery_state = badge.into();

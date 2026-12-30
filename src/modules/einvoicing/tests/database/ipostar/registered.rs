@@ -1,5 +1,5 @@
-//! A customer who is registered for eFaktúra, from the order to the last answer
-//! of iPoštár. The replies carry the fields the sandbox returned on 28 December
+//! An invoice an earlier server handed over for a registered customer, up to the
+//! last answer of iPoštár. The replies carry the fields the sandbox returned on 28 December
 //! 2026, only marked as real sending, which nobody could try yet.
 
 use super::super::values;
@@ -16,7 +16,6 @@ const CUSTOMER: &str = "0245:9999999999";
 /// What iPoštár has and says about the one invoice at the moment.
 struct Said {
     xml: String,
-    submission: Value,
     detail: Value,
     evidence: Value,
 }
@@ -51,23 +50,12 @@ const RECEIPT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn reply(path: &str, body: Option<&str>) -> (StatusCode, String) {
     IPOSTAR.with(|said| {
-        let mut said = said.borrow_mut();
+        let said = said.borrow();
         let answer = match (path.strip_prefix("/api/v1/").unwrap(), body) {
             ("account", None) => json!({
                 "dic": "1234567890", "peppol_id": null, "sandbox": false, "sandbox_account": false,
                 "account_state": "active", "balance_cents": 9700, "low_credit_notify_pct": 80
             }),
-            // Some registered companies have no name in the directory.
-            ("participants/0245:9999999999", None) => json!({
-                "peppolId": CUSTOMER, "registered": true, "receivesInvoices": true,
-                "accessPoint": {"name": "Example postman", "peppolCertificate": "PSK000123", "host": "ap.example.sk"},
-                "name": null, "country": null, "registeredOn": "2026-10-14", "checkedAt": "2027-01-05T09:59:00Z"
-            }),
-            ("validate", Some(_)) => json!({"valid": true, "errors": 0, "issues": [], "warnings": []}),
-            ("invoices", Some(xml)) => {
-                said.xml = xml.into();
-                return (StatusCode::ACCEPTED, said.submission.to_string());
-            }
             ("invoices", None) => json!({"items": [said.detail], "nextCursor": "first", "hasMore": false}),
             ("invoices/812", None) => said.detail.clone(),
             ("invoices/812/xml", None) => return (StatusCode::OK, said.xml.clone()),
@@ -121,16 +109,9 @@ fn say(detail: Value, evidence: Value) {
     });
 }
 
-async fn at_ipostar(warnings: Value, work: impl Future<Output = ()>) {
-    let mut submission = json!({
-        "id": 812, "status": "QUEUED", "invoiceRef": "ORDER-1", "sandbox": false, "billing": "bundle", "balanceCents": 9700
-    });
-    if !warnings.is_null() {
-        submission["warnings"] = warnings;
-    }
+async fn at_ipostar(work: impl Future<Output = ()>) {
     let said = Said {
         xml: String::new(),
-        submission,
         detail: Value::Null,
         evidence: Value::Null,
     };
@@ -173,7 +154,6 @@ fn orders() -> String {
 
 struct Sale {
     db: DatabaseContext,
-    actor: Uuid,
     order: i64,
     invoice: i64,
     delivery: api::Delivery,
@@ -181,14 +161,15 @@ struct Sale {
 
 impl Sale {
     /// Only the company register knows the customer's tax number. The ID made
-    /// from it is looked up, stands on the checked invoice and is handed over.
-    async fn sent(pool: &sqlx::PgPool) -> Self {
+    /// from it stands on the previewed invoice and on the one handed over.
+    async fn sent(pool: &sqlx::PgPool, missing: bool) -> Self {
         let (db, actor) = profile(pool).await;
         if crate::auth::rbac::init_rbac(pool).await.is_err() {
             crate::auth::rbac::reload(pool).await.unwrap();
         }
         import_blueprint(&db, SALES, &orders(), actor).await;
         configure(&db, SENDER, "fixture").await;
+        sqlx::query("UPDATE einvoicing_channels SET sandbox = FALSE").execute(pool).await.unwrap();
         let day = today().to_string();
         let seller = synthetic_party(
             &db,
@@ -260,7 +241,6 @@ impl Sale {
             crate::auth::rbac::SUPERADMIN,
             &api::ListPreparedInvoicesRequest {
                 profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
                 before_id: 0,
             },
         )
@@ -276,53 +256,34 @@ impl Sale {
             ),
             ("ORDER-1", CUSTOMER)
         );
-        let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
-        let found = postman::current::lookup(
-            &db,
-            &api::LookupParticipantRequest {
-                account: Some(api::PostmanAccount {
-                    profile_name: PROFILE.into(),
-                    channel: CHANNEL.into(),
-                    channel_id: channel.id,
-                }),
-                participant_id: draft.recipient_participant_id,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            (found.registered, found.receives_invoices),
-            (Some(true), Some(true))
-        );
-        assert_eq!(
-            (found.access_point.as_deref(), found.name),
-            (Some("Example postman"), None)
-        );
-
-        let check = Self::check(&db, actor, draft.record_id).await;
-        assert!(check.can_send, "{}", report::issues(&check));
-        let document = crate::modules::xml::parse(&check.xml).unwrap();
+        let seen = preview(&db, PROFILE, draft.record_id).await.unwrap();
+        assert!(seen.can_issue && !seen.requires_validation_override, "{}", report::issues(&seen));
+        let document = crate::modules::xml::parse(&seen.xml).unwrap();
         assert_eq!(
             postman::routing::participant(&document, "AccountingCustomerParty").unwrap(),
             CUSTOMER
         );
-        let delivery = service::send_document(
-            &db,
-            &api::SendDocumentRequest {
-                profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
-                record_id: draft.record_id,
-                xml_sha256: check.xml_sha256,
-                ..Default::default()
-            },
-            Some(actor),
-            today(),
-        )
-        .await
-        .unwrap()
-        .delivery
-        .unwrap();
-        assert!(IPOSTAR.with(|said| said.borrow().xml == check.xml));
+        let id = deliveries::seed(&db, PROFILE, CHANNEL, draft.record_id, false).await.id;
+        if missing {
+            sqlx::query("UPDATE einvoicing_deliveries SET route = route || $2 WHERE id = $1")
+                .bind(id)
+                .bind(json!({"submission": {"issue": null, "wait_until": null, "receiver_not_in_peppol": true}}))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        deliveries::answer(&db, id, storage::DeliveryStatus::Submitted, 202, "812", "QUEUED").await;
+        let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let queued = digital_postman::TransferStatus::Queued;
+        postman::apply_test_transfer(&db, PROFILE, schema, &channel, id, queued, false, None, false).await;
+        let xml: String = sqlx::query_scalar("SELECT xml FROM einvoicing_deliveries WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(xml, seen.xml);
+        IPOSTAR.with(|said| said.borrow_mut().xml = xml);
+        let delivery = service::list_deliveries(&db, PROFILE, CHANNEL, draft.record_id).await.unwrap().remove(0);
         assert_eq!(
             (delivery.status(), delivery.archive_id),
             (api::DeliveryStatus::Submitted, None)
@@ -333,40 +294,19 @@ impl Sale {
         );
         Self {
             db,
-            actor,
             order,
             invoice: draft.record_id,
             delivery,
         }
     }
 
-    async fn check(
-        db: &DatabaseContext,
-        actor: Uuid,
-        record_id: i64,
-    ) -> api::CheckDocumentResponse {
-        super::super::local_gate::fixture_check(
-            db,
-            &api::CheckDocumentRequest {
-                profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
-                record_id,
-            },
-            Some(actor),
-            today(),
-        )
-        .await
-        .unwrap()
-    }
-
     /// What a person sees on the invoice and on its order.
     async fn seen(&self) -> (RecordDelivery, RowFreezeState, String) {
-        let check = Self::check(&self.db, self.actor, self.invoice).await;
-        assert!(!check.can_send);
+        let (freeze, delivery) = record_state(&self.db, PROFILE, self.invoice).await;
         let state = values(&self.db, SALES, "orders", self.order, &["State"])
             .await
             .remove(0);
-        (check.delivery_state(), check.freeze_state(), state)
+        (delivery, freeze, state)
     }
 
     async fn followed(&self) -> api::Delivery {
@@ -456,8 +396,8 @@ impl Sale {
 
 #[sqlx::test(migrations = false)]
 async fn a_registered_customer_gets_the_invoice_and_accepts_it_days_later(pool: sqlx::PgPool) {
-    at_ipostar(Value::Null, async {
-        let sale = Sale::sent(&pool).await;
+    at_ipostar(async {
+        let sale = Sale::sent(&pool, false).await;
         assert!(!sale.delivery.receiver_not_in_peppol);
         sale.waits().await;
         let archived = sale.arrives().await;
@@ -473,8 +413,8 @@ async fn a_registered_customer_gets_the_invoice_and_accepts_it_days_later(pool: 
 
 #[sqlx::test(migrations = false)]
 async fn a_refusal_after_weeks_keeps_the_invoice_issued_and_the_order_closed(pool: sqlx::PgPool) {
-    at_ipostar(Value::Null, async {
-        let sale = Sale::sent(&pool).await;
+    at_ipostar(async {
+        let sale = Sale::sent(&pool, false).await;
         let archived = sale.arrives().await;
         // Nobody asks about this invoice any more. The list of changes brings it.
         sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - INTERVAL '30 days' WHERE id = $1")
@@ -494,10 +434,9 @@ async fn a_refusal_after_weeks_keeps_the_invoice_issued_and_the_order_closed(poo
 }
 
 /// The invoice was handed over, so it is issued. It never counts as delivered.
-async fn fails(pool: sqlx::PgPool, warnings: Value) {
-    let missing = !warnings.is_null();
-    at_ipostar(warnings, async {
-        let sale = Sale::sent(&pool).await;
+async fn fails(pool: sqlx::PgPool, missing: bool) {
+    at_ipostar(async {
+        let sale = Sale::sent(&pool, missing).await;
         assert_eq!(sale.delivery.receiver_not_in_peppol, missing);
         sale.waits().await;
         let reason = "The access point of the recipient did not answer";
@@ -536,68 +475,10 @@ async fn fails(pool: sqlx::PgPool, warnings: Value) {
 async fn a_transfer_to_a_registered_customer_can_fail_and_the_invoice_stays_issued(
     pool: sqlx::PgPool,
 ) {
-    fails(pool, Value::Null).await;
+    fails(pool, false).await;
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_customer_gone_since_the_lookup_is_named_right_after_sending(pool: sqlx::PgPool) {
-    fails(
-        pool,
-        json!([{
-            "ruleId": "RECEIVER_NOT_IN_PEPPOL", "flag": "warning", "location": null,
-            "message": "The recipient is not registered in the Peppol network"
-        }]),
-    )
-    .await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn only_for_a_slovak_customer_a_no_means_not_registered(pool: sqlx::PgPool) {
-    // iPoštár knows the name and the day of registration and still says no.
-    fn directory(path: &str, _: Option<&str>) -> (StatusCode, String) {
-        let answer = match path.strip_prefix("/api/v1/").unwrap() {
-            "account" => json!({"dic": "1234567890", "peppol_id": null, "sandbox": true}),
-            "participants/9925:be0123456789" => json!({
-                "peppolId": "9925:be0123456789", "registered": false, "receivesInvoices": false,
-                "name": "Foreign customer", "country": "BE", "registeredOn": "2026-04-14", "checkedAt": "2026-12-28T15:42:25Z"
-            }),
-            "participants/0208:0123456789" => json!({
-                "peppolId": "0208:0123456789", "registered": true, "receivesInvoices": true,
-                "name": "Foreign customer", "country": "BE", "registeredOn": "2026-04-14", "checkedAt": "2026-12-28T15:42:25Z"
-            }),
-            "participants/0245:9999999999" => json!({
-                "peppolId": CUSTOMER, "registered": false, "receivesInvoices": false,
-                "name": "Slovak customer", "country": "SK", "registeredOn": "2026-05-25", "checkedAt": "2026-12-28T15:42:22Z"
-            }),
-            _ => panic!("Unexpected request {path}"),
-        };
-        (StatusCode::OK, answer.to_string())
-    }
-    let (db, _) = profile(&pool).await;
-    configure(&db, SENDER, "fixture").await;
-    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
-    for (id, found) in [
-        ("9925:be0123456789", None),
-        ("0208:0123456789", Some(true)),
-        (CUSTOMER, Some(false)),
-    ] {
-        let request = api::LookupParticipantRequest {
-            account: Some(api::PostmanAccount {
-                profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
-                channel_id: channel.id,
-            }),
-            participant_id: id.into(),
-        };
-        let answer = digital_postman::IPOSTAR_TRANSPORT
-            .scope(directory, postman::current::lookup(&db, &request))
-            .await
-            .unwrap();
-        assert_eq!(
-            (answer.registered, answer.receives_invoices),
-            (found, found),
-            "{id}"
-        );
-        assert!(answer.peppol_id == id && answer.name.is_some() && answer.problem.is_none());
-    }
+async fn a_customer_missing_in_peppol_stays_named_on_the_failed_delivery(pool: sqlx::PgPool) {
+    fails(pool, true).await;
 }

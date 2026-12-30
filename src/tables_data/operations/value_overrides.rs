@@ -195,8 +195,7 @@ pub(crate) async fn delete_row(
     Ok(())
 }
 
-/// Include automatic fields as well, so restore can tell which targets
-/// were overridable under the saved schema.
+/// Include both manual and automatic fields in copy and ledger reviews.
 pub(super) async fn manual_modes(
     conn: &mut PgConnection, table_id: i64, row_id: i64,
 ) -> Result<BTreeMap<String, bool>, Status> {

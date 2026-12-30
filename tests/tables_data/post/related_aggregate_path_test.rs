@@ -23,7 +23,7 @@ use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
-use server::tables_data::put_table_data_confirmed_for_timezone;
+use server::tables_data::put_table_data_for_timezone;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -421,7 +421,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             true,
         ),
     ] {
-        let result = put_table_data_confirmed_for_timezone(
+        let result = put_table_data_for_timezone(
             &pool,
             PutTableDataRequest {
                 profile_name: PROFILE.to_string(),
@@ -433,7 +433,6 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             &indexer_tx,
             "UTC",
             None,
-            vec![PROFILE.to_string()],
         )
         .await;
         if succeeds {

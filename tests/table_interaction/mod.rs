@@ -235,6 +235,101 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_history() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, VersionHook, tables_data_server::TablesData};
+    use server::tables_data::grpc::TablesDataService;
+    let pool = setup().await;
+    let rows = TablesDataService { db_pool: pool.clone(), indexer_tx: tokio::sync::mpsc::channel(8).0 };
+    let source = unique_profile_name();
+    let copied = unique_profile_name();
+    let imported = unique_profile_name();
+    use common::proto::kompress::table_definition::{ColumnPresentation, SetColumnPresentationRequest};
+    let table = create_table(&pool, &source, "orders", &[("Status", "text", None), ("State", "text", None)]).await;
+    let shared = format!("shared_{}", Uuid::new_v4().simple());
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: "global".into(), global: true, table_name: shared.clone(),
+        columns: vec![ColumnDefinition { name: "Stage".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let shared_rule = r#"(when (changed-to? "Stage" "ok") (create-version "Shared"))"#;
+    rows.set_version_hook(superadmin_request(VersionHook {
+        profile_name: source.clone(), table_name: shared.clone(), script: shared_rule.into(),
+        ..Default::default()
+    })).await.unwrap();
+    let script = r#"(when (and (changed-to? "Status" "ok") (equal? (steel_get_column "State") "Status")) (create-version "Status"))"#;
+    let original = rows.set_version_hook(superadmin_request(VersionHook {
+        profile_name: source.clone(), table_name: "orders".into(),
+        manual: true, buttons: vec!["Quote".into()], script: script.into(), revision: 0,
+    })).await.unwrap().into_inner();
+    let ids = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    ).bind(table).fetch_all(&pool).await.unwrap();
+    server::table_definition::set_column_presentation(&pool, SetColumnPresentationRequest {
+        profile_name: source.clone(), table_name: "orders".into(), expected_row_version: 1,
+        columns: vec![
+            ColumnPresentation { column_id: ids[0], alias: "State".into() },
+            ColumnPresentation { column_id: ids[1], alias: "Status".into() },
+        ],
+    }).await.unwrap();
+    let script = r#"(when (and (changed-to? "State" "ok") (equal? (steel_get_column "Status") "Status")) (create-version "Status"))"#;
+    let renamed = rows.get_version_hook(superadmin_request(GetTableDataRequest {
+        profile_name: source.clone(), table_name: "orders".into(), id: 0,
+    })).await.unwrap().into_inner();
+    assert_eq!(renamed.script, script);
+    assert!(rows.set_version_hook(superadmin_request(original)).await.is_err());
+    rows.set_version_hook(superadmin_request(renamed)).await.unwrap();
+    sqlx::query(
+        "INSERT INTO record_versions (schema_id, table_id, row_id, number, name, actor, actor_name, source_revision, member_tables, root_table_name)
+         SELECT schema_id, id, 1, 1, 'Quote', $2, 'admin', 1, ARRAY[id], table_name FROM table_definitions WHERE id = $1",
+    ).bind(table).bind(superadmin_id(&pool).await).execute(&pool).await.unwrap();
+    copy_profile(&pool, CopyProfileRequest {
+        source_profile_name: source.clone(), target_profile_name: copied.clone(), table_names: Vec::new(),
+    }).await.unwrap();
+    let single = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+        profile_name: source.clone(), table_names: vec![shared.clone()],
+    }).await.unwrap();
+    let single: common::blueprint::Blueprint = serde_json::from_str(&single.blueprint_json).unwrap();
+    assert_eq!(single.source_profile, source);
+    assert!(single.tables.iter().any(|table| table.global && table.name == shared));
+    assert_eq!(single.version_actions.len(), 1);
+    assert!(single.version_actions[0].global);
+    assert_eq!(single.version_actions[0].table, shared);
+    assert_eq!(single.version_actions[0].script, shared_rule);
+    let exported = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+        profile_name: source, table_names: Vec::new(),
+    }).await.unwrap();
+    let plan = plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json.clone(),
+        keep_existing_tables: Vec::new(),
+    }).await.unwrap();
+    import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json,
+        expected_plan_sha256: plan.plan_sha256, keep_existing_tables: Vec::new(),
+    }, superadmin_id(&pool).await).await.unwrap();
+
+    for profile in [copied, imported] {
+        let read = GetTableDataRequest { profile_name: profile.clone(), table_name: "orders".into(), id: 1 };
+        let config = rows.get_version_hook(superadmin_request(read)).await.unwrap().into_inner();
+        assert!(config.manual);
+        assert_eq!(config.buttons, ["Quote"]);
+        assert_eq!(config.script, script);
+        let global = rows.get_version_hook(superadmin_request(GetTableDataRequest {
+            profile_name: profile.clone(), table_name: shared.clone(), id: 0,
+        })).await.unwrap().into_inner();
+        assert_eq!(global.script, shared_rule);
+        let rebound = sqlx::query_scalar::<_, bool>(
+            "SELECT (h.bindings->>'State')::bigint = c.id FROM record_version_hooks h
+             JOIN schemas s ON s.id = h.schema_id
+             JOIN table_definition_columns c ON c.table_definition_id = h.table_id
+             WHERE s.name = $1 AND c.display_name = 'State' AND c.ordinal = 1",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(rebound);
+    }
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM record_versions").fetch_one(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interactions() {
     let pool = setup().await;
     let service = TableInteractionService {

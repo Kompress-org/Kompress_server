@@ -107,7 +107,7 @@ FOR EACH ROW EXECUTE FUNCTION protect_shared_enabled_document_template();
 CREATE TABLE doc_runs (
     id BIGINT PRIMARY KEY DEFAULT nextval('document_run_ids'),
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
-    version BIGINT NOT NULL DEFAULT 1,
+    issue_number BIGINT NOT NULL DEFAULT 0,
     created_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -122,19 +122,21 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    -- Only a newly issued cycle may advance the catalog row. The previous row
-    -- has been saved by the managed version API in the same transaction.
+    -- A run can advance only to an edition finalized in its own profile.
     IF TG_TABLE_NAME = 'doc_runs' AND TG_OP = 'UPDATE' THEN
-        IF OLD.finalized_at IS NOT NULL AND NEW.version = OLD.version + 1
-           AND to_jsonb(NEW) - 'version' - 'row_revision' = to_jsonb(OLD) - 'version' - 'row_revision' THEN
-            SELECT finalized_at INTO NEW.finalized_at
-            FROM doc_draft_cycles
-            WHERE schema_id = OLD.schema_id AND document_run_id = OLD.id
-              AND document_version = NEW.version AND discarded_at IS NULL AND finalized_at IS NOT NULL;
-            IF FOUND THEN
-                NEW.updated_at := NEW.finalized_at;
-                RETURN NEW;
+        IF NEW.issue_number <> OLD.issue_number THEN
+            IF NEW.issue_number = OLD.issue_number + 1
+               AND to_jsonb(NEW) - 'issue_number' - 'row_revision' = to_jsonb(OLD) - 'issue_number' - 'row_revision' THEN
+                SELECT finalized_at INTO NEW.finalized_at
+                FROM doc_draft_cycles
+                WHERE schema_id = OLD.schema_id AND document_run_id = OLD.id
+                  AND document_version = NEW.issue_number AND discarded_at IS NULL AND finalized_at IS NOT NULL;
+                IF FOUND THEN
+                    NEW.updated_at := NEW.finalized_at;
+                    RETURN NEW;
+                END IF;
             END IF;
+            RAISE EXCEPTION 'Missing finalized document issue';
         END IF;
     END IF;
     IF OLD.finalized_at IS NOT NULL THEN
@@ -208,8 +210,9 @@ CREATE TABLE doc_draft_cycles (
     document_version INTEGER NOT NULL,
     first_revision INTEGER NOT NULL,
     last_revision INTEGER NOT NULL,
-    -- Saved source versions belong to the issue. Draft snapshots stay immutable.
+    -- The issue owns the frozen source graph. Draft snapshots stay immutable.
     issued_sources JSONB,
+    issued_graph BYTEA,
     -- The finalized cycle owns the exact PDF or UTF-8 bytes presented on later reads.
     issued_output BYTEA,
     output_sha256 TEXT,

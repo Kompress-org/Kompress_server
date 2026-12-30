@@ -45,49 +45,26 @@ pub(crate) struct Received {
     state: Reception,
 }
 
-/// Only a confirmed exchange or a durable, immutable request can have
-/// reached the shop. Merely marking a row pending is not a shared read.
-pub(crate) async fn shared_revision(
+/// Lock the physical record and read the scoped projection. Module tables
+/// may expose a synthetic revision or deletion flag.
+async fn lock_current(
     tx: &mut sqlx::PgConnection,
-    table: i64,
+    source: &crate::catalog::shared::table_source::TableSource,
     row: i64,
-    revision: i64,
-    version: i64,
-) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM shop_links b
-             JOIN schemas s ON s.id = b.schema_id
-             JOIN profile_modules m ON m.scope_name = s.name AND m.module_id = $4
-             JOIN active_table_definitions t ON t.id = b.table_id AND t.schema_id = b.schema_id
-             WHERE b.table_id = $1 AND b.enabled AND NOT b.deleted AND (
-                 EXISTS (SELECT 1 FROM shop_syncs r
-                         WHERE r.schema_id = b.schema_id AND r.table_id = b.table_id AND r.resource = b.resource
-                           AND r.row_id = $2 AND r.shared_revision = $3)
-                 OR EXISTS (SELECT 1 FROM eshop_ledger_positions p
-                            WHERE p.schema_id = b.schema_id AND p.table_id = b.table_id AND p.row_id = $2
-                              AND p.record_version = $5)
-                 OR EXISTS (SELECT 1 FROM eshop_outbox o
-                            WHERE o.schema_id = b.schema_id AND o.table_id = b.table_id AND o.resource = b.resource
-                              AND o.row_id = $2 AND (o.erp_revision = $3 OR o.record_version = $5) AND o.state = 'pending'
-                              AND o.request_id IS NOT NULL AND o.payload IS NOT NULL)
-             )
-         )",
-    )
-    .bind(table)
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT src.row_revision FROM {} src
+         JOIN (SELECT id FROM {} WHERE id = $1 AND {} FOR NO KEY UPDATE) locked ON locked.id = src.id
+         WHERE NOT src.deleted",
+        source.read_sql(), source.physical_relation(), source.scope_predicate(),
+    )))
     .bind(row)
-    .bind(revision)
-    .bind(ID)
-    .bind(version)
-    .fetch_one(tx)
+    .fetch_optional(tx)
     .await
     .map_err(crate::error::internal)
 }
 
-/// The same row lock used for posting protects both the version and the
-/// movement ids. An empty stream has an explicit null id.
 struct LedgerPosition {
-    version: i64,
     ids: sqlx::types::Json<std::collections::BTreeMap<String, Option<i64>>>,
 }
 
@@ -105,25 +82,21 @@ impl LedgerPosition {
         if source.schema_id != schema {
             return Err(crate::error::data_loss("Shop ledger target belongs to a different profile"));
         }
-        if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-            return Ok(None);
-        }
         let mappings = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
-        let columns = crate::tables_data::operations::row_versioning::ledger_column_names(tx, table, &mappings).await?;
+        let columns = crate::tables_data::ledger_position::ledger_column_names(tx, table, &mappings).await?;
         if columns.is_empty() { return Ok(None) }
         let types = mappings.iter().filter(|col| columns.contains(&col.physical_name))
             .map(|col| (col.physical_name.clone(), col.field_type.clone())).collect();
         let names = columns.into_iter().collect();
         let fields = stored_row_select(tx, table, &names, &types, &mappings, "src.").await?;
         let data = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT version, {fields} FROM {} src WHERE src.id = $1 AND NOT src.deleted",
+            "SELECT {fields} FROM {} src WHERE src.id = $1 AND NOT src.deleted",
             source.read_sql(),
         )))
         .bind(row).fetch_one(&mut *tx).await.map_err(internal)?;
         let balances = read_stored_row(&data, &names, &types, &mappings)?;
         let ids = crate::ledgers::numeric::ledger::column_entry_ids(tx, schema, table, row, &balances).await?;
         Ok(Some(Self {
-            version: sqlx::Row::try_get(&data, "version").map_err(internal)?,
             ids: sqlx::types::Json(ids),
         }))
     }
@@ -131,46 +104,22 @@ impl LedgerPosition {
 
 impl Received {
     async fn remember_position(
-        &self, tx: &mut sqlx::PgConnection, table: i64, row: i64, shared: bool,
+        &self, tx: &mut sqlx::PgConnection, table: i64, row: i64,
     ) -> Result<(), Status> {
         let Some(position) = LedgerPosition::capture(tx, self.schema, table, row).await? else {
             return Ok(());
         };
         sqlx::query(
             "INSERT INTO eshop_ledger_positions
-                 (schema_id, table_id, row_id, resource, shop_key, shop_revision, record_version, ledger_entry_ids)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 (schema_id, table_id, row_id, resource, shop_key, shop_revision, ledger_entry_ids)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT DO NOTHING",
         )
         .bind(self.schema).bind(table).bind(row).bind(&self.resource).bind(&self.key)
-        .bind(self.shop_revision).bind(shared.then_some(position.version)).bind(position.ids)
+        .bind(self.shop_revision).bind(position.ids)
         .execute(tx).await.map_err(crate::error::internal)?;
         Ok(())
     }
-}
-
-/// A PUT with identical assignments still bumps row_revision. Carry only
-/// existing references forward, without changing any saved request body.
-pub(crate) async fn unchanged(
-    tx: &mut sqlx::PgConnection,
-    schema: i64,
-    table: i64,
-    row: i64,
-    previous: i64,
-    revision: i64,
-) -> Result<(), Status> {
-    sqlx::query(
-        "WITH carried AS (
-             UPDATE shop_syncs SET shared_revision = $5,
-                    erp_revision = CASE WHEN erp_revision = $4 THEN $5 ELSE erp_revision END
-             WHERE schema_id = $1 AND table_id = $2 AND row_id = $3 AND shared_revision = $4
-         )
-         UPDATE eshop_outbox SET erp_revision = $5
-         WHERE schema_id = $1 AND table_id = $2 AND row_id = $3 AND erp_revision = $4 AND request_id IS NOT NULL",
-    )
-    .bind(schema).bind(table).bind(row).bind(previous).bind(revision)
-    .execute(tx).await.map_err(crate::error::internal)?;
-    Ok(())
 }
 
 /// A received movement also shares the resulting stock of its variant.
@@ -209,16 +158,10 @@ impl<'a> StockTarget<'a> {
             return Ok(None);
         };
         let source = crate::catalog::shared::table_source::load(&mut *tx, table).await?;
-        if source.schema_id != received.schema
-            || source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        {
+        if source.schema_id != received.schema {
             return Ok(None);
         }
-        let current: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted AND {} FOR NO KEY UPDATE",
-            source.physical_relation(), source.scope_predicate(),
-        )))
-        .bind(row).fetch_optional(tx).await.map_err(crate::error::internal)?;
+        let current = lock_current(tx, &source, row).await?;
         Ok(current.map(|value| Self {
             table, row, source, received, shared: Some(value) == revision,
         }))
@@ -230,13 +173,12 @@ impl<'a> StockTarget<'a> {
         touched: &std::collections::BTreeSet<crate::ledgers::TouchedTarget>,
     ) -> Result<(), Status> {
         if touched.contains(&(self.table, self.row)) {
-            self.received.remember_position(tx, self.table, self.row, self.shared).await?;
+            self.received.remember_position(tx, self.table, self.row).await?;
             if !self.shared { return Ok(()) }
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE shop_syncs SET (erp_revision, shared_revision) =
-                     (SELECT row_revision, row_revision FROM {} WHERE id = $3 AND {})
+                "UPDATE shop_syncs SET erp_revision = (SELECT row_revision FROM {} WHERE id = $3)
                  WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
-                self.source.physical_relation(), self.source.scope_predicate(),
+                self.source.read_sql(),
             )))
             .bind(self.source.schema_id).bind(self.table).bind(self.row)
             .execute(tx).await.map_err(crate::error::internal)?;
@@ -380,7 +322,7 @@ impl Capability for EshopCapability {
             {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b8ed947daa71"));
             }
-            received.apply(tx, row, context.revision, Some(context.revision)).await?;
+            received.apply(tx, row, context.revision).await?;
         }
         if let Some(resource) = resource {
             sync::mark(

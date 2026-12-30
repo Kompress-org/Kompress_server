@@ -15,7 +15,7 @@ use super::infer::{Inferred, infer};
 use super::path::Path;
 use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
-use super::mapping::Mapping;
+pub(crate) use super::mapping::Mapping;
 pub(crate) use super::template::{Element, Template, Value};
 pub(crate) use super::write::{Record, render};
 use crate::db::DatabaseContext;
@@ -143,6 +143,23 @@ pub(crate) async fn mapping_on(
     storage::load(connection, &mut Catalog::new(schema_id), name).await
 }
 
+/// A frozen record already has its values. Use the resolved mapping for
+/// the same column-level diagnostics as a live export, without a row read.
+pub(crate) fn render_snapshot(
+    mapping: &Mapping, template: &Template, record: &Record,
+) -> Result<String, Status> {
+    use super::mapping::Source;
+    if let Some((table, physical, character)) = super::write::unwritable(template, record) {
+        let column = mapping.nodes.iter().find_map(|node| match &node.source {
+            Source::Column { column, .. } | Source::Linked { column, .. }
+                if column.table_id == table && column.physical == physical => Some(&column.name),
+            _ => None,
+        }).ok_or_else(|| crate::error::internal("Missing XML source column"))?;
+        return Err(super::write::invalid_character(column, character));
+    }
+    render(template, record)
+}
+
 /// Renders one record through a mapping, on the caller's connection.
 pub(crate) async fn export_on(
     connection: &mut PgConnection,
@@ -170,7 +187,6 @@ pub(crate) async fn export_record_on(
 pub(crate) struct ExportedRecord {
     pub xml: String,
     pub table_id: i64,
-    pub linked_repeats: std::collections::BTreeSet<(i64, Option<i64>)>,
 }
 
 /// [`export_record_on`] through a template the caller already compiled and
@@ -182,7 +198,7 @@ pub(crate) async fn export_template_on(
     template: &Template,
     record_id: i64,
 ) -> Result<ExportedRecord, Status> {
-    exported(template, load_template_on(connection, schema_id, template, record_id).await?)
+    exported(template, &load_template_on(connection, schema_id, template, record_id).await?)
 }
 
 /// What [`export_template_on`] renders, for a module that completes values first.
@@ -191,7 +207,7 @@ pub(crate) async fn load_template_on(
     schema_id: i64,
     template: &Template,
     record_id: i64,
-) -> Result<data::LoadedRecord, Status> {
+) -> Result<Record, Status> {
     let table_id = template.scopes[0].table_id;
     let owner = crate::catalog::repo::tables::schema_id_by_id(&mut *connection, table_id)
         .await
@@ -206,11 +222,10 @@ pub(crate) async fn load_template_on(
     data::load_record(connection, template, record_id).await
 }
 
-pub(crate) fn exported(template: &Template, loaded: data::LoadedRecord) -> Result<ExportedRecord, Status> {
+pub(crate) fn exported(template: &Template, record: &Record) -> Result<ExportedRecord, Status> {
     Ok(ExportedRecord {
-        xml: render(template, &loaded.record)?,
+        xml: render(template, record)?,
         table_id: template.scopes[0].table_id,
-        linked_repeats: loaded.linked_repeats,
     })
 }
 
@@ -222,7 +237,7 @@ pub(crate) async fn export(
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
-    let exported = exported(template, data::load_record(&mut tx, template, record_id).await?)?;
+    let exported = exported(template, &data::load_record(&mut tx, template, record_id).await?)?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(exported.xml)
 }

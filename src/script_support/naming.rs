@@ -345,7 +345,7 @@ enum Direction {
 ///
 /// The range covers the quotes as written, so the replacement is re-quoted the
 /// same way rather than assuming a form.
-fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Status> {
+pub(crate) fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Status> {
     let argument = list.args.get(index).ok_or_else(|| {
         crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-80c6de87ddaa")
     })?;
@@ -361,7 +361,7 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
 
 /// The replacement text for a literal's range. The parser's range takes in
 /// the quotes, so they are put back exactly as they were found.
-fn requote(written: Option<&str>, replacement: &str) -> String {
+pub(crate) fn requote(written: Option<&str>, replacement: &str) -> String {
     match written {
         Some(written)
             if written.len() >= 2 && written.starts_with('"') && written.ends_with('"') =>

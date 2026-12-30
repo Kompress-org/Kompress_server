@@ -43,6 +43,18 @@ pub(crate) async fn commit(
     tx.commit().await.map_err(crate::error::database)
 }
 
+/// Only an outer record write has an initiating workspace. Schema changes,
+/// imports, maintenance and rerunning formulas cannot request versions.
+pub(crate) async fn commit_rows(
+    mut tx: Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+    profile: &str,
+) -> Result<(), Status> {
+    live_results::settle(&mut tx, actor).await?;
+    super::operations::record_versions::finish(&mut tx, actor, profile).await?;
+    tx.commit().await.map_err(crate::error::database)
+}
+
 pub(crate) async fn retry<T, Attempt, Running>(mut attempt: Attempt) -> Result<T, Status>
 where
     Attempt: FnMut() -> Running,

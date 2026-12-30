@@ -179,6 +179,13 @@ fn element(template: &Element, record: &Record, parent: Option<&Record>) -> (Opt
     (rendered, weight)
 }
 
+pub(super) fn invalid_character(column: &str, character: char) -> Status {
+    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-character", &[
+        ("column", column.to_owned()),
+        ("character", format!("U+{:04X}", u32::from(character))),
+    ])
+}
+
 /// The first exported value XML cannot carry: its table, its physical column
 /// and the character. A person knows the column, not the element it becomes.
 pub(super) fn unwritable<'t>(template: &'t Template, record: &Record) -> Option<(i64, &'t str, char)> {

@@ -395,6 +395,36 @@ pub(super) async fn save_channel_if_current(
     Ok(())
 }
 
+/// Only a directly exported CBC IssueDate on the invoice header belongs
+/// to the user. Match namespace bindings, including prefixes chosen by the
+/// installer, and leave an ambiguous or incomplete setup alone.
+pub(crate) async fn issue_date_column(
+    connection: &mut PgConnection,
+    table: i64,
+) -> Result<Option<i64>, Status> {
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('einvoicing_channels') IS NOT NULL")
+        .fetch_one(&mut *connection).await.map_err(crate::error::database)?;
+    if !installed {
+        return Ok(None);
+    }
+    let columns = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT field.id
+         FROM einvoicing_channels channel
+         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
+         JOIN table_definition_columns field ON field.id = node.column_id AND field.table_definition_id = mapping.table_id
+         CROSS JOIN LATERAL jsonb_array_elements(mapping.namespaces) namespace
+         WHERE mapping.table_id = $1 AND namespace->>1 = $2
+           AND node.path = CASE WHEN namespace->>0 = '' THEN 'IssueDate' ELSE (namespace->>0) || ':IssueDate' END
+           AND node.via_column_id IS NULL AND node.repeat_table_id IS NULL AND node.direction IN ('export', 'both')
+         LIMIT 2",
+    ).bind(table).bind(super::received::CBC).fetch_all(connection).await.map_err(crate::error::database)?;
+    Ok(match columns.as_slice() {
+        [column] => Some(*column),
+        _ => None,
+    })
+}
+
 pub(super) fn type_column(template: &crate::modules::xml::service::Template) -> Result<&str, Status> {
     header_column(template, "InvoiceTypeCode").or_else(|| header_column(template, "CreditNoteTypeCode"))
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-header"))
@@ -563,7 +593,6 @@ pub(super) async fn accounts(
         let account = api::ChannelAccount {
             id,
             environment: super::postman::environment(row.get("sandbox")).into(),
-            may_lookup_participant: false,
             may_read_account: false,
             first_document: summary.map(|row| row.get::<jiff_sqlx::Timestamp, _>("first_document").to_jiff().to_string()).unwrap_or_default(),
             until: if previous { row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff().to_string() } else { String::new() },
@@ -726,42 +755,17 @@ pub(super) async fn lock_channel(
     Ok(())
 }
 
-/// A send about to happen, with the exact document that goes out.
-pub(crate) struct BeginDelivery<'a> {
-    pub follows: bool,
-    pub sandbox: bool,
-    pub channel: &'a Channel,
-    pub layout: Layout,
-    pub schema_id: i64,
-    pub table_id: i64,
-    pub source_table_ids: &'a [i64],
-    pub record_id: i64,
-    pub number: &'a str,
-    pub xml: &'a str,
-    pub document_sha256: &'a str,
-    pub request_sha256: &'a str,
-}
-
-pub(crate) struct Reservation {
-    pub id: i64,
-    pub key: uuid::Uuid,
-    pub retry: bool,
-    /// Held for as long as this server works on the submission.
-    pub sending: super::sending::Guard,
-}
-
 pub(super) async fn lock_source(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     record_id: i64,
-    follows: bool,
 ) -> Result<(TableSource, FreezeState), Status> {
     let source = table_source::load(&mut **tx, table_id).await?;
     let Some((false, _)) = row_locks::lock_physical_row(tx, &source, record_id).await? else {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-row-lock-row-missing"));
     };
     let state = row_lifecycle::invoice_state(tx, &source, record_id).await?;
-    if !follows && state == FreezeState::Open {
+    if state == FreezeState::Open {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-check-first"));
     }
     Ok((source, state))
@@ -794,7 +798,6 @@ pub(crate) async fn delivery_hold(
 #[derive(Default)]
 pub(crate) struct RecordAttempt {
     pub state: RecordDelivery,
-    pub document_sha256: String,
     id: i64,
     reason: String,
 }
@@ -812,7 +815,6 @@ impl RecordAttempt {
 
 #[derive(sqlx::FromRow)]
 struct Attempt {
-    document_sha256: String,
     status: String,
     repeatable: bool,
     protocol: String,
@@ -877,7 +879,7 @@ impl Attempt {
 /// SQL condition on a delivery: its key can still be used again. Only a provider
 /// with a safe repeat gives a key a lifetime. A send may take 10 minutes, and all
 /// of them have to fit before the key ends.
-pub(super) const KEY_USABLE: &str = "COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE)";
+const KEY_USABLE: &str = "COALESCE(retry_until > clock_timestamp() + INTERVAL '10 minutes', FALSE)";
 
 /// Only the connection it left through can repeat it, so not after a change of the postman.
 fn repeatable() -> String {
@@ -885,7 +887,7 @@ fn repeatable() -> String {
     AND EXISTS (SELECT 1 FROM einvoicing_channels c WHERE c.id = channel_id AND NOT c.disabled AND NOT c.activated) AS repeatable")
 }
 
-const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
+const ATTEMPT: &str = "SELECT d.status, d.route->>'protocol' AS protocol,
     d.http_status, d.provider_document_id, d.response, d.route->'submission' AS submission,
     (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary";
 
@@ -894,14 +896,13 @@ pub(crate) async fn record_delivery(
     schema: i64,
     table: i64,
     record: i64,
-    include_sandbox: bool,
 ) -> Result<RecordAttempt, Status> {
     let Some((id, state)) = sqlx::query_as::<_, (i64, i32)>(
         "SELECT id, effective_delivery FROM einvoicing_current_delivery
          WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-           AND ($4 OR NOT sandbox)
+           AND NOT sandbox
          ORDER BY id DESC LIMIT 1",
-    ).bind(schema).bind(table).bind(record).bind(include_sandbox).fetch_optional(&mut *connection).await.map_err(crate::error::database)? else {
+    ).bind(schema).bind(table).bind(record).fetch_optional(&mut *connection).await.map_err(crate::error::database)? else {
         return Ok(RecordAttempt::default());
     };
     let state = RecordDelivery::try_from(state).map_err(crate::error::internal)?;
@@ -909,10 +910,9 @@ pub(crate) async fn record_delivery(
         "{ATTEMPT}, {} FROM einvoicing_deliveries d WHERE d.id = $1", repeatable()
     )))
         .bind(id).fetch_one(connection).await.map_err(crate::error::database)?;
-    let document_sha256 = row.document_sha256.clone();
     let state = row.next_step(state);
     let reason = if state == RecordDelivery::None { String::new() } else { row.outcome()?.1 };
-    Ok(RecordAttempt { id, state, reason, document_sha256 })
+    Ok(RecordAttempt { id, state, reason })
 }
 
 fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
@@ -936,160 +936,6 @@ pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> R
         .bind(id).bind(state as i32).execute(&mut *connection).await.map_err(crate::error::database)?;
     sqlx::query("SELECT public.notify_record_change(source_table_id, record_id) FROM einvoicing_deliveries WHERE id = $1")
         .bind(id).execute(connection).await.map_err(crate::error::database)?;
-    Ok(())
-}
-
-/// Transfer the unique reservation only for an exact provider replay.
-/// The original key's lifetime never restarts. Allow the full send timeout
-/// before its expiry, even for an attempt that failed almost immediately.
-pub(crate) async fn begin_delivery(
-    connection: &mut PgConnection,
-    delivery: BeginDelivery<'_>,
-) -> Result<Option<Reservation>, Status> {
-    let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
-    require_current(&mut tx, delivery.channel).await?;
-    // Always lock the source before claiming a delivery or its retry key.
-    let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id, delivery.follows).await?;
-    if !delivery.follows && state != FreezeState::Sealed {
-        row_lifecycle::ensure_manual_lock(&mut tx, &source, delivery.table_id, delivery.record_id).await?;
-    }
-    let replay = (delivery.channel.protocol == Protocol::Ipostar).then_some(digital_postman::Kind::Ipostar);
-    let previous = if replay.is_some() {
-        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(sqlx::AssertSqlSafe(format!(
-            "UPDATE einvoicing_deliveries SET retried = TRUE
-             WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
-               AND document_sha256 = $5 AND route->>'protocol' = $7 AND route->>'endpoint' = $8
-               AND lower(route->>'participant_id') = lower($9)
-               AND request_sha256 = $6 AND status = 'failed' AND NOT retried
-               AND {KEY_USABLE}
-             RETURNING idempotency_key, retry_until",
-        )))
-        .bind(delivery.schema_id).bind(delivery.table_id).bind(delivery.record_id)
-        .bind(delivery.channel.id)
-        .bind(delivery.document_sha256).bind(delivery.request_sha256)
-        .bind(delivery.channel.protocol.as_str()).bind(&delivery.channel.endpoint)
-        .bind(&delivery.channel.participant_id)
-        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-    } else {
-        None
-    };
-    let retry = previous.is_some();
-    let (key, deadline) = match previous {
-        Some((key, deadline)) => (key, Some(deadline)),
-        None => (uuid::Uuid::new_v4(), None),
-    };
-    // Keep the available actions with the submission. Listing deliveries
-    // must not read and parse every archived attachment.
-    let draft_kinds = if delivery.table_id == delivery.channel.table_id {
-        crate::modules::xml::parse(delivery.xml).ok().map(|document| {
-            super::service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect::<Vec<_>>()
-        }).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let id = sqlx::query_scalar(
-        "INSERT INTO einvoicing_deliveries
-             (channel_id, record_id, status, xml, document_sha256,
-              schema_id, source_table_id, idempotency_key, route,
-              request_sha256, source_table_ids, retry_until, created_at, sandbox)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                 COALESCE($13::TIMESTAMPTZ, clock_timestamp() + $12::BIGINT * INTERVAL '1 second'),
-                 clock_timestamp(), $14)
-         ON CONFLICT DO NOTHING RETURNING id",
-    )
-    .bind(delivery.channel.id)
-    .bind(delivery.record_id)
-    .bind(DeliveryStatus::Pending.as_str())
-    .bind(delivery.xml)
-    .bind(delivery.document_sha256)
-    .bind(delivery.schema_id)
-    .bind(delivery.table_id)
-    .bind(key)
-    .bind(serde_json::json!({
-        "channel": delivery.channel.name,
-        "number": delivery.number,
-        "format": delivery.layout.format,
-        "mapping": delivery.layout.mapping,
-        "draft_kinds": draft_kinds,
-        "endpoint": delivery.channel.endpoint,
-        "protocol": delivery.channel.protocol,
-        "participant_id": delivery.channel.participant_id,
-    }))
-    .bind(delivery.request_sha256)
-    .bind(delivery.source_table_ids)
-    .bind(replay.map(|kind| kind.capabilities().idempotency_window.as_secs()))
-    .bind(deadline)
-    .bind(delivery.sandbox)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let Some(id) = id else {
-        tx.rollback().await.map_err(crate::error::database)?;
-        return Ok(None);
-    };
-    if !retry {
-        row_locks::acquire_row_lock(
-            &mut tx, &source, delivery.schema_id, delivery.table_id, delivery.record_id,
-            submission_lock(key, RowLockLevel::Frozen),
-        ).await?;
-    }
-    notify_delivery(&mut tx, id).await?;
-    // Before anybody else can see the reservation.
-    let sending = super::sending::Guard::start(key);
-    tx.commit().await.map_err(crate::error::database)?;
-    Ok(Some(Reservation { id, key, retry, sending }))
-}
-
-/// What a pending send came to.
-pub(crate) struct FinishDelivery<'a> {
-    pub billing: Option<&'a digital_postman::SubmissionBilling>,
-    pub submission: Option<&'a Submission>,
-    pub id: i64,
-    pub status: DeliveryStatus,
-    pub http_status: i32,
-    pub response: &'a str,
-    pub provider_document_id: &'a str,
-}
-
-pub(crate) async fn finish_delivery(
-    db: &DatabaseContext,
-    profile: &str,
-    actor: Option<uuid::Uuid>,
-    delivery: FinishDelivery<'_>,
-) -> Result<(), Status> {
-    // A duplicate reference is the only iPoštár conflict carrying a document ID.
-    // Identify it in the write that saves the original provider answer.
-    let duplicate = delivery.status == DeliveryStatus::Unconfirmed
-        && delivery.http_status == 409 && !delivery.provider_document_id.is_empty();
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let status: String = sqlx::query_scalar(
-        "UPDATE einvoicing_deliveries d
-         SET status = CASE WHEN $6 AND d.route->>'protocol' = $7 AND EXISTS (
-                 SELECT 1 FROM einvoicing_deliveries old
-                 WHERE old.schema_id = d.schema_id AND old.source_table_id = d.source_table_id
-                   AND old.record_id = d.record_id AND old.id < d.id AND old.provider_document_id = $5
-                   AND old.channel_id = d.channel_id AND old.route->>'protocol' = $7
-                   AND EXISTS (SELECT 1 FROM einvoicing_tracking WHERE delivery_id = old.id)
-                   AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
-                   AND old.status IN ('rejected', 'tested')
-             ) THEN 'rejected' ELSE $2 END,
-             route = d.route || jsonb_strip_nulls(jsonb_build_object('billing', $8::jsonb, 'submission', $9::jsonb)),
-             http_status = $3, response = $4, provider_document_id = $5
-         WHERE d.id = $1 AND d.status = 'pending' RETURNING status",
-    )
-    .bind(delivery.id)
-    .bind(delivery.status.as_str())
-    .bind(delivery.http_status)
-    .bind(delivery.response)
-    .bind(delivery.provider_document_id)
-    .bind(duplicate).bind(Protocol::Ipostar.as_str())
-    .bind(delivery.billing.map(sqlx::types::Json)).bind(delivery.submission.map(sqlx::types::Json))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    notify_delivery(&mut tx, delivery.id).await?;
-    tx.commit().await.map_err(crate::error::database)?;
-    settle_submission(db, profile, actor, delivery.id, DeliveryStatus::parse(&status)?).await;
     Ok(())
 }
 
@@ -1254,22 +1100,10 @@ pub(super) async fn settle_submission(
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
     }
     if status == DeliveryStatus::Accepted {
-        // Until it is archived, `retry_pending` tries both again.
-        if !super::printed::after_acceptance(db, id).await {
-            return None;
-        }
+        // A saved print choice on an old delivery must never issue a PDF during settlement.
         return super::archive::archive_accepted(db, profile, id, actor).await;
     }
     None
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StandaloneDispatch {
-    Ready,
-    Accepted,
-    /// The sandbox already has this invoice under the same number.
-    Tested,
-    Unresolved,
 }
 
 pub(super) async fn accepted(
@@ -1280,7 +1114,10 @@ pub(super) async fn accepted(
     channel: &Channel,
 ) -> Result<bool, Status> {
     let Some(record_id) = record_id else { return Ok(false) };
-    if crate::documents::attached::closed_by_document(connection, schema_id, table_id, record_id).await?.is_some() {
+    if super::issuance::exists(connection, schema_id, table_id, record_id).await? {
+        return Ok(true);
+    }
+    if super::printed::closed(connection, schema_id, table_id, record_id).await? {
         return Ok(true);
     }
     sqlx::query_scalar(
@@ -1290,51 +1127,6 @@ pub(super) async fn accepted(
                               EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $4 AND sandbox))))",
     ).bind(schema_id).bind(table_id).bind(record_id).bind(channel.id)
     .fetch_one(connection).await.map_err(crate::error::database)
-}
-
-/// iPoštár retry uses the XML itself as the request body. The reservation
-/// checks the same route, digests and deadline again before claiming its key.
-/// Everything else that was handed over, accepted or is uncertain keeps the
-/// invoice from a second key. Only a clear refusal frees it.
-pub(super) async fn standalone_dispatch(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    channel: &Channel,
-    record_id: i64,
-    number: &str,
-    xml: &str,
-) -> Result<StandaloneDispatch, Status> {
-    let retry_digest = (channel.protocol == Protocol::Ipostar)
-        .then(|| crate::digest::sha256_hex(xml.as_bytes()));
-    let (accepted, tested, unresolved) = sqlx::query_as::<_, (bool, bool, bool)>(sqlx::AssertSqlSafe(format!(
-        "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
-                COALESCE(bool_or(status = 'tested' AND (route->>'number' = $9) IS NOT FALSE
-                    AND (SELECT sandbox FROM einvoicing_channels WHERE id = $2)), FALSE),
-                COALESCE(bool_or(status IN ('pending', 'submitted', 'unconfirmed') OR
-                    (status = 'failed' AND (
-                        channel_id = $2 AND document_sha256 = $5 AND request_sha256 = $5
-                        AND route->>'protocol' = $6 AND route->>'endpoint' = $7
-                        AND lower(route->>'participant_id') = lower($8)
-                        AND {KEY_USABLE}
-                        AND NOT (SELECT activated FROM einvoicing_channels WHERE id = $2)
-                    ) IS NOT TRUE)), FALSE)
-         FROM einvoicing_deliveries
-         WHERE schema_id = $1 AND source_table_id = $3 AND record_id = $4
-           AND NOT retried",
-    )))
-    .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
-    .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
-    .bind(number)
-    .fetch_one(connection).await.map_err(crate::error::internal)?;
-    Ok(if unresolved {
-        StandaloneDispatch::Unresolved
-    } else if accepted {
-        StandaloneDispatch::Accepted
-    } else if tested {
-        StandaloneDispatch::Tested
-    } else {
-        StandaloneDispatch::Ready
-    })
 }
 
 /// A channel can be repointed to different tables. Authorize the sources
@@ -1586,7 +1378,6 @@ pub(super) async fn delivery_page(
                     _ => return Err(crate::error::data_loss("Incomplete delivery reconciliation")),
                 },
                 printed: None,
-                templates: Vec::new(),
             })
         })
         .collect()

@@ -16,6 +16,15 @@ pub(crate) async fn remove_catalog_columns(
     table_id: i64,
     physical_names: &[String],
 ) -> Result<(), Status> {
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM record_version_hooks h
+         JOIN table_definition_columns c ON c.table_definition_id = h.table_id
+         CROSS JOIN LATERAL jsonb_each_text(h.bindings) field
+         WHERE h.table_id = $1 AND c.physical_name = ANY($2) AND c.id = field.value::bigint)",
+    ).bind(table_id).bind(physical_names).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
+    if used {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-version-column-used"));
+    }
     sqlx::query!(
         "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
         table_id,
