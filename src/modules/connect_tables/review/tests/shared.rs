@@ -253,13 +253,13 @@ async fn rate_row(f: &Fixture, order: i64, rate: Decimal) -> i64 {
     }).unwrap().id
 }
 
-async fn pin(f: &Fixture, table_name: &str, row: i64) {
+async fn snapshot(f: &Fixture, table_name: &str, row: i64) {
     let table = table(f, table_name).await.0;
-    let source = crate::catalog::shared::table_source::load(&*f.api.db, table).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
-         SELECT $1, id, version FROM {} live WHERE id = $2 ON CONFLICT DO NOTHING", source.read_sql()
-    ))).bind(table).bind(row).execute(&f.api.db).await.unwrap();
+    let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), table, row)
+        .await.unwrap().unwrap();
+    tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
+        profile_name: YEAR.into(), table_name: table_name.into(), id: row, expected_revision,
+    }, f.actor).await.unwrap();
 }
 
 // The versions of an order with the rows it owned.
@@ -272,7 +272,7 @@ async fn saved(f: &Fixture, order: i64) -> Vec<(i64, serde_json::Value)> {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn deleting_a_line_of_a_pinned_order_first_saves_the_order_as_it_was(pool: PgPool) {
+async fn deleting_a_line_preserves_the_explicit_order_snapshot_without_another_save(pool: PgPool) {
     use RowRestoreIssue::Missing;
     let f = orders_with_rates(pool).await;
     let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
@@ -282,7 +282,6 @@ async fn deleting_a_line_of_a_pinned_order_first_saves_the_order_as_it_was(pool:
     let initial = [(dec!(23), "10", "2.30"), (dec!(5), "40", "2")];
     fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Good", "link(goods)")]).await;
     let note = f.insert(YEAR, "notes", &[("Good", link(only))]).await;
-    pin(&f, "orders", order).await;
 
     // The refused delete leaves nothing behind, also no version.
     assert!(delete(&f, "goods", only).await.is_err());
@@ -290,7 +289,8 @@ async fn deleting_a_line_of_a_pinned_order_first_saves_the_order_as_it_was(pool:
     totals(&f, order, &initial).await;
     delete(&f, "notes", note).await.unwrap();
 
-    // The program saves the order once, with the rate as the connection had made it.
+    // The explicit version includes the rate as the connection made it.
+    snapshot(&f, "orders", order).await;
     delete(&f, "goods", only).await.unwrap();
     totals(&f, order, &initial[..1]).await;
     let versions = saved(&f, order).await;
@@ -312,7 +312,7 @@ async fn deleting_a_line_of_a_pinned_order_first_saves_the_order_as_it_was(pool:
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(pool: PgPool) {
+async fn removing_a_shared_row_does_not_create_owner_history(pool: PgPool) {
     // Here the goods belong to nobody, so taking away a rate is the first change of its order.
     let mut profile: serde_json::Value = serde_json::from_str(include_str!("shared_rates.json")).unwrap();
     assert_eq!(profile["tables"][1]["name"], "goods");
@@ -323,7 +323,6 @@ async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(poo
     let (used, unused) = (rate_row(&f, order, dec!(23)).await, rate_row(&f, order, dec!(5)).await);
     fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Rate", "link(rates)")]).await;
     f.insert(YEAR, "notes", &[("Rate", link(used))]).await;
-    pin(&f, "orders", order).await;
     let (rates, _) = table(&f, "rates").await;
 
     // The note still uses this rate, so it stays and its order gets no version.
@@ -331,7 +330,8 @@ async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(poo
     assert!(exists(&f, rates, used).await);
     assert!(saved(&f, order).await.is_empty());
 
-    // The version knows that the connection had made the other rate.
+    // Capture the connection's provenance before removing the unused rate.
+    snapshot(&f, "orders", order).await;
     delete(&f, "goods", gone).await.unwrap();
     assert!(!exists(&f, rates, unused).await);
     let versions = saved(&f, order).await;
@@ -349,9 +349,9 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
     let old = rate_row(&f, order, dec!(5)).await;
     let (breakdown, _) = table(&f, "breakdown").await;
     let made = f.records(breakdown, 20).await[0].id;
-    pin(&f, "breakdown", made).await;
+    snapshot(&f, "breakdown", made).await;
 
-    // Its change saves it first, together with links to the line and the old rate.
+    // Its explicit version keeps links to the line and the old rate.
     edit(&f, "goods", line, &[("Rate", Cell::Decimal(dec!(23)).to_proto().into())]).await.unwrap();
     let links: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT target_table_id, target_row_id FROM table_row_version_links ORDER BY target_table_id, target_row_id",
@@ -361,7 +361,8 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
     }
     // The unused rate is gone all the same.
     totals(&f, order, &[(dec!(23), "40", "9.20")]).await;
-    // Whenever the order was saved during the change, it knew that the connection made each rate.
+    assert!(saved(&f, order).await.is_empty());
+    snapshot(&f, "orders", order).await;
     let versions = saved(&f, order).await;
     let rates = table(&f, "rates").await.0;
     for group in versions.iter().flat_map(|(_, groups)| groups.as_array().unwrap()).filter(|group| group["table_id"] == rates) {
@@ -371,7 +372,6 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
         }
     }
     // The line can go too. Restoring the newest version asks only about it and brings its rate back.
-    pin(&f, "orders", order).await;
     delete(&f, "goods", line).await.unwrap();
     totals(&f, order, &[]).await;
     let newest = saved(&f, order).await.last().unwrap().0;
@@ -386,37 +386,34 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
         profile_name: YEAR.into(), table_name: "breakdown".into(), id: made, version: 1,
     }, "UTC").await.unwrap();
     assert_eq!(before.data["Amount"], "40.00");
-    let rate = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
-        profile_name: YEAR.into(), table_name: "rates".into(), id: old, version: 1,
-    }, "UTC").await.unwrap().data;
-    assert_eq!(rate["Rate"], "5");
+    let rate = &before.resolved_links["Summary"];
+    assert_eq!(rate.id, old);
+    assert_eq!(rate.saved.as_ref().unwrap().data["Rate"], "5");
     delete(&f, "orders", order).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn a_row_only_a_saved_version_shows_is_saved_before_it_goes(pool: PgPool) {
+async fn deleting_a_former_lookup_target_keeps_its_values_in_the_explicit_snapshot(pool: PgPool) {
     let f = orders_with_rates(pool).await;
     fixture::table(&f.api.db, YEAR, "firms", &[("Name", "text")]).await;
     fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Firm", "link(firms)")]).await;
     let (old, new) = (f.insert(YEAR, "firms", &[("Name", text("Old"))]).await, f.insert(YEAR, "firms", &[("Name", text("New"))]).await);
     let note = f.insert(YEAR, "notes", &[("Firm", link(old))]).await;
-    let expected_revision = write::revision(&mut f.api.db.acquire().await.unwrap(), table(&f, "notes").await.0, note)
-        .await.unwrap().unwrap();
-    tables_data::operations::save_row_version(&f.api.db, rows::SaveRowVersionRequest {
-        profile_name: YEAR.into(), table_name: "notes".into(), id: note, expected_revision,
-    }, f.actor).await.unwrap();
+    snapshot(&f, "notes", note).await;
     // The note still uses it.
     assert!(delete(&f, "firms", old).await.is_err());
     edit(&f, "notes", note, &[("Firm", link(new).to_proto().into())]).await.unwrap();
     delete(&f, "firms", old).await.unwrap();
     let kept = tables_data::get_table_data_version_for_timezone(&f.api.db, rows::GetTableDataVersionRequest {
-        profile_name: YEAR.into(), table_name: "firms".into(), id: old, version: 1,
-    }, "UTC").await.unwrap().data;
-    assert_eq!(kept["Name"], "Old");
+        profile_name: YEAR.into(), table_name: "notes".into(), id: note, version: 1,
+    }, "UTC").await.unwrap();
+    let firm = &kept.resolved_links["Firm"];
+    assert_eq!(firm.id, old);
+    assert_eq!(firm.saved.as_ref().unwrap().data["Name"], "Old");
     let versions: i64 = sqlx::query_scalar("SELECT count(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2")
         .bind(table(&f, "firms").await.0).bind(old).fetch_one(&f.api.db).await.unwrap();
-    assert_eq!(versions, 1);
+    assert_eq!(versions, 0);
 }
 
 #[sqlx::test(migrations = false)]

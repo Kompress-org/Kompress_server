@@ -414,17 +414,22 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
         row_display_columns: vec!["city".into()],
         ..Default::default()
     }).await.unwrap();
+    f.define("batches", vec![column("title", "text")]).await;
     f.define("orders", vec![
+        column("batch", "link(batches)"),
         column("customer", "link(customers)"),
         projected("address", "customer", "city", LinkMode::Lookup),
         projected("original", "customer", "city", LinkMode::Copied),
         projected("area", "customer", "district", LinkMode::Lookup),
         column("note", "text"),
     ]).await;
+    f.set_policy("orders", owned_by("batch")).await.unwrap();
+    let batch = f.post("batches", vec![("title", text("First"))]).await.unwrap();
     let customer = f.post("customers", vec![("city", text("Bratislava"))]).await.unwrap();
     let other = f.post("customers", vec![("city", text("Vienna"))]).await.unwrap();
-    let order = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
-    let live = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
+    let order = f.post("orders", vec![("customer", link_cell(customer)), ("batch", link_cell(batch))]).await.unwrap();
+    let parallel = f.post("batches", vec![("title", text("Second"))]).await.unwrap();
+    let live = f.post("orders", vec![("customer", link_cell(customer)), ("batch", link_cell(parallel))]).await.unwrap();
     f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
     let version = f.version("customers", customer).await;
     f.put("orders", order, vec![("note", text("edited"))]).await.unwrap();
@@ -445,7 +450,8 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(saved.data["city"], "Prague");
     assert_eq!(f.read("orders", live, "address").await, "Brno");
     let held_version = f.version("orders", order).await;
-    f.pin_current("orders", order).await;
+    f.snapshot("batches", batch).await.unwrap();
+    assert_eq!(f.members("batches", batch, 1, "orders").await, [(order, held_version)]);
     crate::common::reviewed_unlock(&f.pool, &f.profile, "orders", order, f.revision("orders", order).await, false).await;
     assert_eq!(f.version("orders", order).await, held_version + 1);
     assert_eq!(f.read("orders", order, "address").await, "Brno");
@@ -776,19 +782,6 @@ impl Fixture {
         assert_eq!(groups[0].table_name, child);
         groups[0].rows.iter().map(|row| (row.id, row.version)).collect()
     }
-
-    async fn pin_current(&self, table: &str, id: i64) {
-        sqlx::query(
-            "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
-             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        )
-        .bind(self.table_id(&self.profile, table).await)
-        .bind(id)
-        .bind(self.version(table, id).await)
-        .execute(&*self.pool)
-        .await
-        .unwrap();
-    }
 }
 
 #[tokio::test]
@@ -847,7 +840,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
 }
 
 #[tokio::test]
-async fn owned_history_preserves_pinned_ancestors_but_skips_no_ops() {
+async fn owned_history_changes_only_on_explicit_snapshots_of_ancestors() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -856,18 +849,21 @@ async fn owned_history_preserves_pinned_ancestors_but_skips_no_ops() {
     f.define("receipts", vec![copied("invoice", &invoices)]).await;
     let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
     f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
+    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
+    f.snapshot(&invoices, invoice).await.unwrap();
     let item = f.post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("A"))]).await.unwrap();
     assert!(f.members(&invoices, invoice, 1, &lines).await.is_empty());
     f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.put(&lines, item, vec![("memo", text("A"))]).await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
 
+    f.snapshot(&invoices, invoice).await.unwrap();
     let discount = f.post("discounts", vec![("item", link_cell(item)), ("amount", integer(5))]).await.unwrap();
     assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(item, 1)]);
     assert!(f.members(&lines, item, 1, "discounts").await.is_empty());
-    f.pin_current(&invoices, invoice).await;
     f.put("discounts", discount, vec![("amount", integer(5))]).await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2]);
+    f.snapshot(&invoices, invoice).await.unwrap();
     f.put("discounts", discount, vec![("amount", integer(6))]).await.unwrap();
     f.put("discounts", discount, vec![("amount", integer(7))]).await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2, 3]);
@@ -889,7 +885,7 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
 
     // Pin the first membership before adding the second receipt. The new
     // receipt must point at the generation that actually contains it.
-    f.pin_current("cards", card).await;
+    f.snapshot("cards", card).await.unwrap();
     let second = f.post("receipts", vec![("card", link_cell(card)), ("note", text("two"))]).await.unwrap();
     assert_eq!(f.members("cards", card, 1, "receipts").await, [(first, 1)]);
     assert_eq!(f.version("cards", card).await, 2);
@@ -899,9 +895,9 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
     let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
     assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().version, 2);
 
-    // An actual change to a COPIED owner is still protected.
+    // Each receipt keeps its own accepted owner data without another save.
     f.put("cards", card, vec![("name", text("B"))]).await.unwrap();
-    assert_eq!(f.saved_versions("cards", card).await, [1, 2]);
+    assert_eq!(f.saved_versions("cards", card).await, [1]);
     for id in [first, second] {
         let receipt = get_table_data(&f.pool, load(id)).await.unwrap();
         assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().data["name"], "A");
@@ -910,7 +906,7 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
+async fn explicit_owner_snapshots_survive_membership_moves_and_deletions() {
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
     f.define("boxes", vec![column("order", "link(orders)")]).await;
@@ -922,15 +918,14 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     let b = f.post("boxes", vec![("order", link_cell(order))]).await.unwrap();
     let first = f.post("items", vec![("box", link_cell(a))]).await.unwrap();
     let second = f.post("items", vec![("box", link_cell(b))]).await.unwrap();
-    f.pin_current("boxes", a).await;
-    f.pin_current("boxes", b).await;
-    f.pin_current("orders", order).await;
+    f.snapshot("orders", order).await.unwrap();
     f.move_owned("items", first, "box", "boxes", b).await;
     assert_eq!(f.saved_versions("orders", order).await, [1]);
     assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
     assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
     assert_eq!(f.members("boxes", b, 1, "items").await, [(second, 1)]);
-    f.pin_current("boxes", b).await;
+    assert_eq!(f.saved_versions("boxes", b).await, [1]);
+    f.snapshot("boxes", b).await.unwrap();
     f.delete("items", first).await.unwrap();
     assert_eq!(f.members("boxes", b, 2, "items").await, [(first, 2), (second, 1)]);
     assert_eq!(f.saved_row("items", first, 2).await.data["box"], b.to_string());
@@ -1085,7 +1080,7 @@ async fn protected_children_can_be_captured_without_mutation_and_reused_after_sc
     let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.freeze(&lines, b).await.unwrap();
     let revision = f.revision(&lines, b).await;
-    f.pin_current(&invoices, invoice).await;
+    f.snapshot(&invoices, invoice).await.unwrap();
     f.put(&lines, a, vec![("memo", text("edited sibling"))]).await.unwrap();
     assert_eq!(f.members(&invoices, invoice, 1, &lines).await, [(a, 1), (b, 1)]);
     assert_eq!(f.version(&lines, b).await, 1);
@@ -1176,7 +1171,7 @@ async fn only_explicit_ownership_is_stored_and_copied_by_physical_column() {
 }
 
 #[tokio::test]
-async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
+async fn ordinary_edits_preserve_a_copied_name_without_creating_history() {
     let fixture = Fixture::new().await;
     let customers = suffixed("customers");
     let invoices = suffixed("invoices");
@@ -1212,7 +1207,7 @@ async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
         .put(&customers, customer, vec![("name", text("New name"))])
         .await
         .unwrap();
-    assert_eq!(fixture.saved_versions(&customers, customer).await, [1]);
+    assert!(fixture.saved_versions(&customers, customer).await.is_empty());
     assert_eq!(fixture.version(&customers, customer).await, 2);
 
     let new_invoice = fixture
@@ -1527,10 +1522,12 @@ async fn versions_pin_each_numeric_stream_through_alias_changes_and_corrections(
         kind: QuantityKind::Integer, unit: "unit".into(), change: QuantityChange::Add(dec!(5)),
     }).await.unwrap();
 
-    // A copied reference makes the next ordinary edit save version 3 automatically.
+    // Explicitly capture the correction before the unrelated edit and reversal.
     let orders = suffixed("orders");
     fixture.define(&orders, vec![copied("item", goods)]).await;
     fixture.post(&orders, vec![("item", link_cell(id))]).await.unwrap();
+    assert_eq!(fixture.saved_versions(goods, id).await, [1, 2]);
+    fixture.snapshot(goods, id).await.unwrap();
     fixture.put(goods, id, vec![("name", text("Seat"))]).await.unwrap();
     fixture.delete(&moves, movement).await.unwrap();
     assert_eq!(fixture.saved_versions(goods, id).await, [1, 2, 3]);
