@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::format::{Format, Severity};
+use super::format::Format;
 use super::protocol::Protocol;
 use super::storage;
 use crate::capabilities::contracts::{
@@ -32,19 +32,6 @@ pub(crate) struct PortableNamespace {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PortableRule {
-    pub path: String,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_values: Vec<String>,
-    pub severity: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct PortableFormat {
     pub name: String,
     #[serde(default)]
@@ -52,12 +39,6 @@ pub(crate) struct PortableFormat {
     pub root_element: String,
     #[serde(default)]
     pub namespaces: Vec<PortableNamespace>,
-    #[serde(default)]
-    pub rules: Vec<PortableRule>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub deadline_path: String,
-    #[serde(default)]
-    pub deadline_days: i32,
 }
 
 impl PortableFormat {
@@ -75,19 +56,6 @@ impl PortableFormat {
                     uri: namespace.uri,
                 })
                 .collect(),
-            rules: format
-                .rules
-                .iter()
-                .map(|rule| PortableRule {
-                    path: rule.path.clone(),
-                    required: rule.required,
-                    allowed_values: rule.allowed_values.clone(),
-                    severity: rule.severity.as_str().to_string(),
-                    message: rule.message.clone(),
-                })
-                .collect(),
-            deadline_path: proto.deadline_path,
-            deadline_days: proto.deadline_days,
         }
     }
 
@@ -104,21 +72,6 @@ impl PortableFormat {
                     uri: namespace.uri.clone(),
                 })
                 .collect(),
-            rules: self
-                .rules
-                .iter()
-                .map(|rule| {
-                    Ok(api::Rule {
-                        path: rule.path.clone(),
-                        required: rule.required,
-                        allowed_values: rule.allowed_values.clone(),
-                        severity: Severity::parse(&rule.severity)?.to_proto() as i32,
-                        message: rule.message.clone(),
-                    })
-                })
-                .collect::<Result<_, Status>>()?,
-            deadline_path: self.deadline_path.clone(),
-            deadline_days: self.deadline_days,
         })
     }
 }
@@ -355,10 +308,7 @@ impl BlueprintOperation for EinvoicingOperation {
                 differences: None,
                 action: BlueprintActionKind::Create,
                 resource: format!("einvoicing/format/{}", format.name),
-                detail: format!(
-                    "Create the document format with {} rules",
-                    format.rules.len()
-                ),
+                detail: "Create the document format".into(),
             },
             Self::Channel(channel) => BlueprintAction {
                 differences: None,

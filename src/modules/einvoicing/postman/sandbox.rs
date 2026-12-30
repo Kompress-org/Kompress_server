@@ -7,12 +7,7 @@ fn sandbox_only() -> Status {
     crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-test-only")
 }
 
-fn document(input: &str, limit: usize) -> Result<(), Status> {
-    if input.len() > limit {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument, "server-postman-test-size", &[("limit", (limit / 1_000_000).to_string())],
-        ));
-    }
+fn document(input: &str) -> Result<(), Status> {
     let root = xml::parse(input)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-xml"))?;
     // Deliberately skip billing rules. Testing a rejected import is useful.
@@ -50,14 +45,11 @@ pub(in crate::modules::einvoicing) async fn add(
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-source"));
         }
     };
-    let limit = provider.capabilities().document_limits.ok_or_else(sandbox_only)?.bytes;
-    document(xml, limit)?;
+    document(xml)?;
     let result = provider.inject(&current.channel.participant_id, xml).await.map_err(|error| {
         use digital_postman::FailureKind;
         match error.http_status {
-            400 | 413 => crate::i18n::status_args(
-                tonic::Code::InvalidArgument, "server-postman-test-address", &[("limit", (limit / 1_000_000).to_string())],
-            ),
+            400 => crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-test-address"),
             429 => {
                 let mut error = error;
                 error.message = crate::i18n::text_args("server-postman-test-limit", &[
@@ -87,8 +79,7 @@ fn sandbox_accepts_both_ubl_roots_without_billing_validation() {
         ("CreditNote", received::CREDIT_NOTE),
     ] {
         let xml = format!(r#"<{root} xmlns="{ns}"/>"#);
-        assert!(document(&xml, xml.len()).is_ok());
-        assert!(document(&xml, xml.len() - 1).is_err());
+        assert!(document(&xml).is_ok());
     }
-    assert!(document("<Invoice/>", 100).is_err());
+    assert!(document("<Invoice/>").is_err());
 }

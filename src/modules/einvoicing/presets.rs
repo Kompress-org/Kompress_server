@@ -19,7 +19,7 @@ pub(crate) fn all() -> Vec<Preset> {
         Preset {
             name: "sk-efaktura-peppol-bis3".into(),
             description: "Slovak eFaktúra for Peppol BIS Billing and Self-Billing invoices, credit notes and corrections \
-                          with tables, XML mappings, format rules and one channel"
+                          with tables, XML mappings, formats and one channel"
                 .into(),
             blueprint_json: SK_EFAKTURA.into(),
         },

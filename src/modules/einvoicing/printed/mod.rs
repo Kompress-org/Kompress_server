@@ -3,7 +3,6 @@
 //! alone, and then it closes the invoice and its source by itself.
 
 mod issue;
-mod law;
 mod list;
 mod suggestion;
 

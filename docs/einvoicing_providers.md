@@ -233,9 +233,9 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 
 ## Provider validation before sending
 
-Kompress exports the supplied invoice amounts and checks the configured
-format and routing rules. **Send** skips the local validator and asks the
-digital postman to validate the exact XML before submission.
+Kompress exports the supplied invoice amounts and checks the XML root,
+namespace and routing details. **Send** skips the local validator and asks
+the digital postman to validate the exact XML before submission.
 `CheckDocument` indicates when a provider check is required. Only **Send**
 transmits the full XML to the provider, even if the validation result blocks
 submission. Validation uses the same credentials as submission, consumes no
@@ -328,9 +328,8 @@ For a later discount, type the difference as the **Unit price**.
 Check and send with the current postman. The
 original invoice number is mandatory. Send the credit note within
 **15 days after the end of the calendar month** in which the reason arose.
-For goods returned on 3 February that is 15 March. Kompress does not
-know that day, so it does not warn about this deadline. It also does not
-check that you return no more than you sold.
+For goods returned on 3 February that is 15 March. Track the deadline and
+check the quantity against the original sale yourself.
 
 ## Correcting a Slovak invoice
 
