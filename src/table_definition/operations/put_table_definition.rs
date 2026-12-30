@@ -425,7 +425,6 @@ async fn rename_table(
             tx,
             crate::capabilities::DefinitionPhase::BeforeRename,
             crate::capabilities::DefinitionContext {
-                preview_template_removal: None,
                 schema_id: resolved.schema_id,
                 profile_name: &resolved.schema_name,
                 table_definition_id: Some(table.id),

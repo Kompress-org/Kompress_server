@@ -190,7 +190,6 @@ pub(crate) async fn prepare_removal(
             transaction,
             crate::capabilities::DefinitionPhase::BeforeDelete,
             crate::capabilities::DefinitionContext {
-                preview_template_removal: None,
                 schema_id,
                 profile_name: schema_name,
                 table_definition_id: Some(table_def_id),

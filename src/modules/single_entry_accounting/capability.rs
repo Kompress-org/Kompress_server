@@ -336,12 +336,7 @@ impl Capability for SingleEntryAccountingCapability {
         if phase == DefinitionPhase::BeforeDelete
             && let Some(table) = context.table_definition_id
         {
-            if source_used(tx, table, None).await?
-                || (context.preview_template_removal.is_some() && sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_history WHERE table_id = $1)
-                         OR EXISTS (SELECT 1 FROM single_entry_table_workflows WHERE table_id = $1)",
-                ).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::database)?)
-            {
+            if source_used(tx, table, None).await? {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-da8060bd3f8d",
@@ -349,7 +344,6 @@ impl Capability for SingleEntryAccountingCapability {
             }
         }
         if phase == DefinitionPhase::BeforeDelete
-            && context.preview_template_removal.is_none()
             && let Some(table) = context.table_definition_id
         {
             sqlx::query!("DELETE FROM single_entry_workflow_history WHERE table_id = $1", table)

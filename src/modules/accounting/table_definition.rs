@@ -482,9 +482,6 @@ async fn before_delete(
 
     // An empty ACCOUNT catalogue can be removed safely. Its registration must
     // be deleted first because it intentionally restricts definition deletion.
-    if context.preview_template_removal.is_some() {
-        return Ok(());
-    }
     sqlx::query!("DELETE FROM profile_account_definitions WHERE table_definition_id = $1", table_def_id)
         .execute(&mut **tx)
         .await

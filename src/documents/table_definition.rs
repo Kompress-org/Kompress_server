@@ -99,7 +99,7 @@ async fn apply_invoice_template_table_attempt(
                 super::issue::set(&mut tx, schema, template.template_id, request.issue_closure.as_ref()).await?;
             }
         } else {
-            detach(&mut tx, schema, template.template_id, template.version_id).await?;
+            detach(&mut tx, schema, &template).await?;
         }
         super::tables::reindex_configuration(&mut tx, &profile_name).await?;
         write_transaction::commit_schema(tx, None, schema_change).await?;
@@ -379,17 +379,16 @@ pub(super) async fn attach_profile_template(
     attach_existing(tx, schema, &template, tables).await
 }
 
-pub(super) async fn detach(
+async fn detach(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: i64,
-    version: i64,
+    template: &TemplateVersion,
 ) -> Result<(), Status> {
     let removed = sqlx::query(
         "DELETE FROM active_templates WHERE schema_id = $1 AND template_id = $2
          AND applied_template_version_id = $3 AND existing_tables IS NOT NULL",
-    ).bind(schema).bind(template).bind(version)
-        .execute(&mut **tx).await.map_err(super::templates::deletion_error)?;
+    ).bind(schema).bind(template.template_id).bind(template.version_id)
+        .execute(&mut **tx).await.map_err(crate::error::database)?;
     if removed.rows_affected() != 1 {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62"));
     }
@@ -397,7 +396,7 @@ pub(super) async fn detach(
     sqlx::query(
         "DELETE FROM doc_bindings b USING doc_versions v
          WHERE b.schema_id = $1 AND b.template_version_id = v.id AND v.template_id = $2",
-    ).bind(schema).bind(template).execute(&mut **tx).await.map_err(super::templates::deletion_error)?;
+    ).bind(schema).bind(template.template_id).execute(&mut **tx).await.map_err(crate::error::database)?;
     Ok(())
 }
 

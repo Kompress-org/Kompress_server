@@ -21,8 +21,6 @@ pub(crate) struct ColumnPolicy {
 
 #[derive(Clone, Copy)]
 pub(crate) struct DefinitionContext<'a> {
-    /// Read-only review of the tables owned by this document template.
-    pub preview_template_removal: Option<i64>,
     pub schema_id: i64,
     pub profile_name: &'a str,
     pub table_definition_id: Option<i64>,
