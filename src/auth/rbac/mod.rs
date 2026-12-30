@@ -29,6 +29,7 @@
 //   data:<profile>/*           every table in a profile, including future ones
 //   data:*                     every table everywhere
 //   journal:<profile>          the accounting journal of one profile
+//   templates:<profile>        designs saved only in one profile
 //   journal:*                  every profile's journal
 //   exchange-rates:<profile>              Conversion previews and evidence, one profile
 //   exchange-rates:*                      Exchange-rate conversion data everywhere
@@ -64,7 +65,7 @@ pub use objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, DENY_ACTIONS, EXCHANGE_RATE_ACTIONS,
     INTERNAL_ERROR_DETAILS, MANAGE, STRUCTURAL_ACTIONS, WRITE_ACTIONS, action, area,
     exchange_rate_object, is_exchange_rate_object, is_grantable_object, journal_object,
-    object_profile, object_table, profile_object, table_object,
+    object_profile, object_table, profile_object, table_object, templates_object,
 };
 pub use policy::{effective_permissions, enforce, init_rbac, reload};
 pub use roles::{

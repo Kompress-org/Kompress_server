@@ -37,6 +37,7 @@ AS $$
 DECLARE
     expected_schema_id BIGINT := NEW.schema_id;
     stored_template_name TEXT;
+    template_schema_id BIGINT;
     stored_input_table_name TEXT;
     applied_version_template_id BIGINT;
     root_schema_id BIGINT;
@@ -52,8 +53,8 @@ BEGIN
         END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
     END IF;
-    SELECT template_name, input_table_name
-    INTO stored_template_name, stored_input_table_name
+    SELECT template_name, input_table_name, schema_id
+    INTO stored_template_name, stored_input_table_name, template_schema_id
     FROM doc_templates
     WHERE id = NEW.template_id;
     SELECT template_id INTO applied_version_template_id
@@ -62,7 +63,8 @@ BEGIN
     SELECT schema_id, is_global, table_name INTO root_schema_id, root_is_shared, root_table_name
     FROM table_definitions
     WHERE id = NEW.root_table_definition_id;
-    IF stored_template_name IS DISTINCT FROM NEW.template_name
+    IF template_schema_id NOT IN (doc_library_schema_id(), expected_schema_id)
+       OR stored_template_name IS DISTINCT FROM NEW.template_name
        OR stored_input_table_name IS DISTINCT FROM NEW.input_table_name
        OR applied_version_template_id IS DISTINCT FROM NEW.template_id
        OR (root_schema_id IS DISTINCT FROM expected_schema_id
@@ -181,6 +183,18 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- Only a reviewed removal of the local template may discard its previews.
+    IF TG_OP = 'DELETE' AND OLD.change_kind = 'generated' AND EXISTS (
+        SELECT 1 FROM doc_versions v
+        JOIN active_templates a ON a.template_id = v.template_id AND a.schema_id = v.schema_id
+        JOIN doc_runs r ON r.schema_id = v.schema_id AND r.id = OLD.document_run_id
+        WHERE v.id = OLD.template_version_id AND v.schema_id = OLD.schema_id AND v.schema_id <> doc_library_schema_id()
+          AND a.existing_tables IS NOT NULL AND r.finalized_at IS NULL
+          AND current_setting('kompress.removing_template', TRUE) = v.template_id::TEXT
+          AND NOT EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = v.template_id)
+    ) THEN
+        RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'Document snapshots are immutable';
 END;
 $$;
