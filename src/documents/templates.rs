@@ -200,12 +200,14 @@ pub(super) async fn remove(
                 .execute(&mut *tx).await.map_err(crate::error::database)?;
             crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
             let id = if let Some(name) = profile {
-                let access = ProfileAccess::new(role, actor.ok_or_else(denied)?, name)?;
-                if !access.admin && !access.delete_own {
-                    return Err(denied());
-                }
+                let owner = if rbac::may_manage_area(role, rbac::area::TABLE)? {
+                    None
+                } else {
+                    require_template_grant(role, name)?;
+                    Some((role, actor.ok_or_else(denied)?))
+                };
                 let context = repo::profile_context(&mut tx, name).await.map_err(repo::status)?;
-                access.owned(&mut tx, context.schema_id, expected).await?
+                lock_profile_revision(&mut tx, context.schema_id, expected, owner).await?
             } else {
                 lock_library_revision(&mut tx, expected).await?
             };
@@ -281,67 +283,43 @@ fn registration_error(error: sqlx::Error) -> Status {
     }
 }
 
-pub(super) struct ProfileAccess<'a> {
-    role: &'a str,
-    actor: Uuid,
-    admin: bool,
-    create: bool,
-    edit_own: bool,
-    delete_own: bool,
+fn require_template_grant(role: &str, profile: &str) -> Result<(), Status> {
+    if !rbac::enforce(role, &rbac::templates_object(profile), rbac::action::CREATE_DELETE)
+        .map_err(crate::error::internal)?
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
-impl<'a> ProfileAccess<'a> {
-    pub(super) fn new(role: &'a str, actor: Uuid, profile: &str) -> Result<Self, Status> {
-        let object = rbac::templates_object(profile);
-        let grant = |action| rbac::enforce(role, &object, action).map_err(crate::error::internal);
-        Ok(Self {
-            role, actor,
-            admin: rbac::may_manage_area(role, rbac::area::TABLE)?,
-            create: grant(rbac::action::CREATE)?,
-            edit_own: grant(rbac::action::EDIT_OWN)?,
-            delete_own: grant(rbac::action::DELETE_OWN)?,
-        })
+// The creator stays the owner across administrator edits.
+async fn lock_profile_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    expected: i64,
+    required_owner: Option<(&str, Uuid)>,
+) -> Result<i64, Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
-
-    pub(super) fn flags(
-        &self,
-        template: &mut common::proto::kompress::document_data::DocumentTemplateVersion,
-        owner: Option<Uuid>,
-    ) {
-        if template.profile_local {
-            template.owned_by_me = owner == Some(self.actor);
-            template.can_edit = self.admin || (self.edit_own && template.owned_by_me);
-        }
-    }
-
-    /// The original creator owns the design even after an administrator edits it.
-    async fn owned(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        schema: i64,
-        expected: i64,
-    ) -> Result<i64, Status> {
-        if expected <= 0 {
-            return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
-        }
-        let (id, owner, current, root) = sqlx::query_as::<_, (i64, Option<Uuid>, i64, i64)>(
-            "SELECT t.id, t.created_by, a.applied_template_version_id, a.root_table_definition_id
-             FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id
-             JOIN active_templates a ON a.template_id = t.id AND a.schema_id = t.schema_id
-             WHERE t.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL FOR UPDATE OF t, a",
-        ).bind(schema).bind(expected).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
-            .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
-        if !self.admin && owner != Some(self.actor) {
+    let (id, owner, current, root) = sqlx::query_as::<_, (i64, Option<Uuid>, i64, i64)>(
+        "SELECT t.id, t.created_by, a.applied_template_version_id, a.root_table_definition_id
+         FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id
+         JOIN active_templates a ON a.template_id = t.id AND a.schema_id = t.schema_id
+         WHERE t.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL FOR UPDATE OF t, a",
+    ).bind(schema).bind(expected).fetch_optional(&mut **tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+    if let Some((role, actor)) = required_owner {
+        if owner != Some(actor) {
             return Err(denied());
         }
-        if current != expected {
-            return Err(changed());
-        }
-        if !self.admin {
-            super::autogenerate::authorize_attachment(tx, self.role, schema, current, root).await.map_err(repo::status)?;
-        }
-        Ok(id)
+        // Check source access before reporting any document history.
+        super::autogenerate::authorize_attachment(tx, role, schema, current, root).await.map_err(repo::status)?;
     }
+    if current != expected {
+        return Err(changed());
+    }
+    Ok(id)
 }
 
 fn denied() -> Status {
@@ -350,15 +328,15 @@ fn denied() -> Status {
 
 pub(super) async fn save_profile(
     db: &PgPool,
-    access: &ProfileAccess<'_>,
+    role: &str,
+    actor: Uuid,
     request: SaveProfileDocumentTemplateRequest,
 ) -> Result<DocumentTemplateVersionRow, Status> {
-    let allowed = match request.expected_template_version_id {
-        None => access.create,
-        Some(_) => access.edit_own,
-    };
-    if !access.admin && !allowed {
-        return Err(denied());
+    if !rbac::may_manage_area(role, rbac::area::TABLE)? {
+        if request.expected_template_version_id.is_some() {
+            return Err(denied());
+        }
+        require_template_grant(role, &request.profile_name)?;
     }
     let tables = request.existing_tables
         .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-c490d938d980"))?;
@@ -370,7 +348,7 @@ pub(super) async fn save_profile(
         let profile = repo::profile_context(&mut tx, &request.profile_name).await.map_err(repo::status)?;
         let schema = profile.schema_id;
         let editing = match request.expected_template_version_id {
-            Some(id) => Some(access.owned(&mut tx, schema, id).await?),
+            Some(id) => Some(lock_profile_revision(&mut tx, schema, id, None).await?),
             None => None,
         };
         // This path cannot provision tables or join the module-managed invoice workflow.
@@ -381,7 +359,7 @@ pub(super) async fn save_profile(
                  AND NOT is_global AND NOT deleted AND table_kind = 'dynamic'",
             ).bind(schema).bind(name).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
                 .ok_or_else(denied)?;
-            rbac::authorize_catalogue_read_on(&mut tx, access.role, table).await?;
+            rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
             root.get_or_insert(table);
         }
         let version = register_on(&mut tx, &DocumentTemplateVersionInput {
@@ -391,15 +369,15 @@ pub(super) async fn save_profile(
             format: profile.format,
             renderer_version: request.renderer_version.clone(),
             pdf_layout: layout.clone(),
-            created_by: Some(access.actor),
+            created_by: Some(actor),
         }, Registration::Profile { schema, editing }).await.map_err(repo::status)?;
         super::table_definition::attach_profile_template(&mut tx, schema, &version, &tables).await?;
         // The resolved plan includes projections and every hop of linked fields.
         super::autogenerate::authorize_attachment(
-            &mut tx, access.role, schema, version.id, root.ok_or_else(denied)?,
+            &mut tx, role, schema, version.id, root.ok_or_else(denied)?,
         ).await.map_err(repo::status)?;
         super::tables::reindex_configuration(&mut tx, &profile.profile_name).await?;
-        write_transaction::commit(tx, Some(access.actor)).await?;
+        write_transaction::commit(tx, Some(actor)).await?;
         Ok(version)
     }).await
 }

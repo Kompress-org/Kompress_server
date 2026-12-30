@@ -29,7 +29,7 @@ pub fn validate_grant_rules(
 ) -> Result<(), Status> {
     if !is_grantable_action(object, action) {
         let actions = if object.starts_with("templates:") {
-            &crate::auth::rbac::objects::TEMPLATE_ACTIONS[..]
+            &[action::CREATE_DELETE][..]
         } else {
             &DATA_ACTIONS[..]
         };
@@ -92,18 +92,16 @@ mod tests {
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
 
     #[test]
-    fn template_grants_require_one_business_profile_and_a_template_action() {
-        use crate::auth::rbac::objects::{TEMPLATE_ACTIONS, templates_object, object_profile};
+    fn one_template_grant_is_scoped_to_one_business_profile() {
+        use crate::auth::rbac::objects::{templates_object, object_profile};
         let valid = |object: &str, action: &str| validate_grant_rules(ADMIN, "accountant", RoleKind::Data, object, action).is_ok();
         let object = templates_object("year_2026");
         assert_eq!(object_profile(&object), Some("year_2026"));
-        for action in TEMPLATE_ACTIONS {
-            assert!(valid(&object, action));
-            for other in ["templates:*", "templates:global", "templates:year_2026/*", "data:year_2026/*", "struct:table"] {
-                assert!(!valid(other, action));
-            }
+        assert!(valid(&object, "create_delete"));
+        for other in ["templates:*", "templates:global", "templates:year_2026/*", "data:year_2026/*", "struct:table"] {
+            assert!(!valid(other, "create_delete"));
         }
-        for action in DATA_ACTIONS {
+        for action in ["create", "edit_own", "delete_own", "read", "delete", "manage"] {
             assert!(!valid(&object, action));
         }
     }

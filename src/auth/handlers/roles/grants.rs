@@ -313,7 +313,7 @@ pub async fn list_grantable_objects(
                 profile: profile.clone(),
                 table: String::new(),
                 kind: "templates".into(),
-                allowed_actions: rbac::TEMPLATE_ACTIONS.iter().map(|action| (*action).into()).collect(),
+                allowed_actions: vec![rbac::action::CREATE_DELETE.into()],
             });
         }
         objects.push(GrantableObject {

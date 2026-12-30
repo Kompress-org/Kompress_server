@@ -65,7 +65,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .await
         .map_err(repo::status)?;
         Ok(Response::new(RegisterDocumentTemplateResponse {
-            template_version: Some(template_version_to_proto(version)?),
+            template_version: Some(template_version_to_proto(version, None)?),
         }))
     }
 
@@ -74,12 +74,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<SaveProfileDocumentTemplateRequest>,
     ) -> Result<Response<RegisterDocumentTemplateResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, &request.get_ref().profile_name)?;
-        let saved = templates::save_profile(&self.db_pool, &access, request.into_inner()).await?;
-        let owner = saved.owner;
-        let mut template = template_version_to_proto(saved)?;
-        access.flags(&mut template, owner);
-        Ok(Response::new(RegisterDocumentTemplateResponse { template_version: Some(template) }))
+        let actor = rbac::claims(&request)?.sub;
+        let saved = templates::save_profile(&self.db_pool, &role, actor, request.into_inner()).await?;
+        Ok(Response::new(RegisterDocumentTemplateResponse {
+            template_version: Some(template_version_to_proto(saved, Some(actor))?),
+        }))
     }
 
     async fn delete_profile_document_template(
@@ -152,7 +151,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(ListDocumentTemplatesResponse {
             templates: versions
                 .into_iter()
-                .map(template_version_to_proto)
+                .map(|v| template_version_to_proto(v, None))
                 .collect::<Result<_, _>>()?,
         }))
     }
@@ -162,7 +161,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<ListEnabledDocumentTemplatesRequest>,
     ) -> Result<Response<ListDocumentTemplatesResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let access = templates::ProfileAccess::new(&role, rbac::claims(&request)?.sub, &request.get_ref().profile_name)?;
+        let actor = actor(&request);
         let request = request.into_inner();
         let versions =
             templates::list_enabled_document_templates(&self.db_pool, &request.profile_name)
@@ -223,9 +222,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 }
                 continue;
             }
-            let owner = version.owner;
-            let mut version = template_version_to_proto(version)?;
-            access.flags(&mut version, owner);
+            let mut version = template_version_to_proto(version, actor)?;
             version.lost_fields = version.field_paths.iter()
                 .filter(|path| match bindings.iter().find(|binding| binding.field_path == **path) {
                     Some(binding) => binding.broken,
@@ -473,6 +470,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<GetDocumentTemplateVersionRequest>,
     ) -> Result<Response<GetDocumentTemplateVersionResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
         let request = request.into_inner();
         let snapshot = repo::get_snapshot_version_for_run(
             &self.db_pool,
@@ -497,7 +495,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 )
                 .await
                 .map_err(repo::status)?
-                .map(template_version_to_proto)
+                .map(|v| template_version_to_proto(v, actor))
                 .transpose()?;
             }
         }
@@ -667,6 +665,7 @@ fn snapshot_to_document(
 
 pub(crate) fn template_version_to_proto(
     version: templates::DocumentTemplateVersionRow,
+    actor: Option<uuid::Uuid>,
 ) -> Result<DocumentTemplateVersion, Status> {
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
@@ -675,8 +674,7 @@ pub(crate) fn template_version_to_proto(
         id: version.id,
         template_id: version.template_id,
         profile_local: version.profile_id.is_some(),
-        can_edit: false,
-        owned_by_me: false,
+        owned_by_me: version.profile_id.is_some() && actor.is_some() && version.owner == actor,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

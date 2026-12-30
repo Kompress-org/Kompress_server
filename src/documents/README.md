@@ -91,26 +91,22 @@ Blueprint import rejects an incompatible document provider in the destination.
 
 ## Templates in one profile
 
-An administrator can grant a data role any of `create`, `edit_own` and
-`delete_own` on `templates:<profile>`. Each grant applies to one business
-profile. The original creator keeps ownership after an administrator edits a
-template. Table administrators can manage all templates in the profile.
+The single `create_delete` grant on `templates:<profile>` is off by default.
+It lets a data role create a local template and delete only its own unused
+templates. Only table administrators can edit a design or remove another
+creator's unused design. An edit keeps the original owner.
 
-`SaveProfileDocumentTemplate` creates a text or Typst design in the profile's
-format and attaches it to existing tables in one transaction. Supply the active
-revision ID for an edit. Main and list tables must belong to this profile.
-Linked fields may read shared tables. Each source requires read access.
-The operation cannot configure a closing rule or change a table definition.
+`SaveProfileDocumentTemplate` creates a text or Typst design from existing
+tables in the profile. A create request cannot overwrite a name. An administrator
+supplies the active revision ID for an edit. Every source requires read access,
+including linked fields in shared tables. The grant cannot change tables,
+publish to the library or configure a closing rule.
 
-`ListEnabledDocumentTemplates` returns the design with `profile_local`,
-`owned_by_me` and `can_edit`. Ordinary document access still
-depends on the sources. Pass `profile_name` to `ReviewDocumentTemplateDeletion`
-and echo its retained tables in `DeleteProfileDocumentTemplate`. The server
-uses the same rollback and confirmation transaction with ownership, deletion
-grants, source access and row presence checked each time.
-Only the design, attachment and bindings leave if every revision is unused. Local designs
-stay out of the global library, automated invoice delivery, profile copies and
-blueprints. A profile cannot enable two templates of the same name.
+`ListEnabledDocumentTemplates` returns `profile_local` and `owned_by_me`.
+Ordinary document access still depends on the sources. Review and confirmation
+use the same removal transaction as library templates. Local removal keeps all
+source tables. Local designs stay out of automatic invoice delivery, profile
+copies and blueprints.
 
 ## Catalog access
 

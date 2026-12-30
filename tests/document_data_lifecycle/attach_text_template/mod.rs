@@ -200,13 +200,12 @@ impl Fixture {
         request
     }
 
-    async fn grant_templates(&self, actions: &[&str]) {
-        for action in actions {
-            let request = self.admin(common::proto::kompress::auth::GrantPermissionRequest {
-                role: "row_writer".into(), object: rbac::templates_object(&self.profile), action: (*action).into(),
-            }).await;
-            server::auth::handlers::roles::grant_permission(&self.db, request).await.unwrap();
-        }
+    async fn grant_templates(&self) {
+        let request = self.admin(common::proto::kompress::auth::GrantPermissionRequest {
+            role: "row_writer".into(), object: rbac::templates_object(&self.profile),
+            action: rbac::action::CREATE_DELETE.into(),
+        }).await;
+        server::auth::handlers::roles::grant_permission(&self.db, request).await.unwrap();
     }
 
     fn local(&self, source: &str, expected: Option<i64>) -> docs::SaveProfileDocumentTemplateRequest {
@@ -583,7 +582,7 @@ const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items 
 
 #[tokio::test]
 #[serial_test::serial]
-async fn profile_template_grants_are_independent_and_ownership_survives_admin_edits() {
+async fn one_profile_grant_allows_creation_and_own_unused_deletion_but_never_editing() {
     use common::proto::kompress::auth::{ListGrantableObjectsRequest, RevokePermissionRequest};
     use server::auth::handlers::roles::{list_grantable_objects, revoke_permission};
     let f = Fixture::new().await;
@@ -595,46 +594,45 @@ async fn profile_template_grants_are_independent_and_ownership_survives_admin_ed
     let object = rbac::templates_object(&f.profile);
     let choice = choices.iter().find(|o| o.object == object).unwrap();
     assert_eq!(choice.kind, "templates");
-    assert_eq!(choice.allowed_actions, ["create", "edit_own", "delete_own"]);
+    assert_eq!(choice.allowed_actions, ["create_delete"]);
     let create = f.local("{{ Zakazka.Number }}", None);
     assert_eq!(f.save(create.clone()).await.unwrap_err().code(), Code::PermissionDenied);
-    f.grant_templates(&["create"]).await;
+    f.grant_templates().await;
     let first = f.save(create.clone()).await.unwrap();
     assert!(first.profile_local && first.owned_by_me);
-    assert_eq!(f.save(create.clone()).await.unwrap_err().code(), Code::AlreadyExists);
     let edit = f.local("Order {{ Zakazka.Number }}", Some(first.id));
     assert_eq!(f.save(edit.clone()).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(f.remove(first.id).await.unwrap_err().code(), Code::PermissionDenied);
+    let mut overwrite = f.local("Replacement {{ Zakazka.Number }}", None);
+    overwrite.template_name = " ORDER_LABEL ".into();
+    assert_eq!(f.save(overwrite).await.unwrap_err().code(), Code::AlreadyExists);
+    assert_eq!(f.local_templates().await[0].id, first.id);
     assert_eq!(f.service().register_document_template(f.request(docs::RegisterDocumentTemplateRequest::default()))
         .await.unwrap_err().code(), Code::PermissionDenied);
     assert!(!rbac::may_manage_area("row_writer", rbac::area::TABLE).unwrap());
 
-    let admin = f.service().save_profile_document_template(f.admin(edit.clone()).await)
+    let current = f.service().save_profile_document_template(f.admin(edit).await)
         .await.unwrap().into_inner().template_version.unwrap();
-    assert!(admin.can_edit && !admin.owned_by_me);
-    revoke_permission(&f.db, f.admin(RevokePermissionRequest {
-        role: "row_writer".into(), object, action: "create".into(),
-    }).await).await.unwrap();
-    f.grant_templates(&["edit_own"]).await;
-    let listed = f.local_templates().await;
-    assert!(listed[0].owned_by_me && listed[0].can_edit);
-    assert_eq!(f.save(create.clone()).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(f.save(edit).await.unwrap_err().code(), Code::Aborted);
-    let current = f.save(f.local("New {{ Zakazka.Number }}", Some(admin.id))).await.unwrap();
-    f.grant_templates(&["delete_own"]).await;
+    assert!(!current.owned_by_me);
+    assert!(f.local_templates().await[0].owned_by_me);
+    assert_eq!(f.remove(first.id).await.unwrap_err().code(), Code::Aborted);
     let peer = Fixture {
         db: f.db.clone(), profile: f.profile.clone(),
         writer: sqlx::query_scalar(
             "INSERT INTO users (username, role, phone_country) VALUES ('peer', 'row_writer', 'SK') RETURNING id",
         ).fetch_one(&f.db).await.unwrap(),
     };
-    let visible = peer.local_templates().await;
-    assert!(!visible[0].owned_by_me && !visible[0].can_edit);
-    assert_eq!(peer.save(peer.local("Attempt {{ Zakazka.Number }}", Some(current.id))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert!(!peer.local_templates().await[0].owned_by_me);
     assert_eq!(peer.remove(current.id).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(f.remove(admin.id).await.unwrap_err().code(), Code::Aborted);
-    let local = f.local_templates().await.remove(0);
-    assert_eq!(f.delete_template(local.id).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(f.delete_template(current.id).await.unwrap_err().code(), Code::NotFound);
+
+    let reviewed = f.review_local(current.id).await.unwrap();
+    revoke_permission(&f.db, f.admin(RevokePermissionRequest {
+        role: "row_writer".into(), object: object.clone(), action: rbac::action::CREATE_DELETE.into(),
+    }).await).await.unwrap();
+    assert_eq!(f.save(create).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(f.remove_local_review(current.id, reviewed).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(f.local_templates().await[0].id, current.id);
+    f.grant_templates().await;
     f.remove(current.id).await.unwrap();
     assert!(f.local_templates().await.is_empty());
     assert!(f.has_table("Zakazka").await);
@@ -642,7 +640,7 @@ async fn profile_template_grants_are_independent_and_ownership_survives_admin_ed
     server::table_definition::delete_profile(&f.db, td::DeleteProfileRequest {
         profile_name: f.profile.clone(),
     }).await.unwrap();
-    assert!(!rbac::enforce("row_writer", &rbac::templates_object(&f.profile), "edit_own").unwrap());
+    assert!(!rbac::enforce("row_writer", &object, rbac::action::CREATE_DELETE).unwrap());
 }
 
 #[tokio::test]
@@ -653,7 +651,7 @@ async fn profile_templates_check_all_sources_and_roll_back_unreadable_bindings()
     f.table("Buyer", &[("Name", Text), ("Company", Link("Company".into()))]).await;
     f.table("Zakazka", &[("Number", Text), ("Customer", Link("Buyer".into()))]).await;
     f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
-    f.grant_templates(&rbac::TEMPLATE_ACTIONS).await;
+    f.grant_templates().await;
     for table in ["Company", "Tovar"] {
         sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'deny_read')")
             .bind(rbac::table_object(&f.profile, table)).execute(&f.db).await.unwrap();
@@ -669,7 +667,6 @@ async fn profile_templates_check_all_sources_and_roll_back_unreadable_bindings()
     assert_eq!(f.save(unknown).await.unwrap_err().code(), Code::PermissionDenied);
     assert!(f.local_templates().await.is_empty());
     let first = f.save(f.local("{{ Zakazka.Number }}", None)).await.unwrap();
-    assert_eq!(f.save(f.local(path, Some(first.id))).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(f.local_templates().await[0].id, first.id);
     let counts = sqlx::query_as::<_, (i64, i64, i64)>(
         "SELECT (SELECT count(*) FROM doc_versions), (SELECT count(*) FROM doc_bindings),
@@ -686,7 +683,7 @@ async fn local_templates_stay_out_of_the_library_other_profiles_and_blueprints()
     let other = f.another_year().await;
     other.table("Zakazka", &[("Number", Text)]).await;
     test_support::data_writer(&f.db, &other.profile).await;
-    f.grant_templates(&rbac::TEMPLATE_ACTIONS).await;
+    f.grant_templates().await;
     let source = "Only here {{ Zakazka.Number }}";
     assert_eq!(other.save(other.local(source, None)).await.unwrap_err().code(), Code::PermissionDenied);
     let mut global = f.local(source, None);
@@ -741,7 +738,7 @@ async fn local_templates_stay_out_of_the_library_other_profiles_and_blueprints()
 async fn linked_template_settings_protect_a_local_design_without_documents() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
-    f.grant_templates(&["create", "delete_own"]).await;
+    f.grant_templates().await;
     let local = f.save(f.local("{{ Zakazka.Number }}", None)).await.unwrap();
     f.review_local(local.id).await.unwrap();
     f.table("Notes", &[("Title", Text), ("Design", Link("active_templates".into()))]).await;
@@ -754,10 +751,10 @@ async fn linked_template_settings_protect_a_local_design_without_documents() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn local_template_edits_retain_draft_and_issued_history() {
+async fn administrator_edits_preserve_profile_template_history_and_block_owner_deletion() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
-    f.grant_templates(&rbac::TEMPLATE_ACTIONS).await;
+    f.grant_templates().await;
     let first = f.save(f.local("Order {{ Zakazka.Number }}", None)).await.unwrap();
     let order = f.insert("Zakazka", &[("Number", text("15"))]).await;
     let draft = f.open(&ApplyInvoiceTemplateTableRequest {
@@ -765,7 +762,9 @@ async fn local_template_edits_retain_draft_and_issued_history() {
     }, order).await.unwrap();
     assert_eq!(f.remove(first.id).await.unwrap_err().code(), Code::FailedPrecondition);
     f.issue(&draft).await.unwrap();
-    let latest = f.save(f.local("New {{ Zakazka.Number }}", Some(first.id))).await.unwrap();
+    let edit = f.local("New {{ Zakazka.Number }}", Some(first.id));
+    let latest = f.service().save_profile_document_template(f.admin(edit).await)
+        .await.unwrap().into_inner().template_version.unwrap();
     assert_eq!(latest.template_id, first.template_id);
     assert_eq!(f.remove(latest.id).await.unwrap_err().code(), Code::FailedPrecondition);
     assert_eq!(f.output(&draft).await, b"Order 15");
@@ -781,7 +780,7 @@ async fn profile_typst_templates_attach_to_existing_tables_only() {
     let writer = test_support::data_writer(&db, &profile).await;
     let f = Fixture { db, profile, writer };
     f.table("Zakazka", &[("Number", Text)]).await;
-    f.grant_templates(&["create", "delete_own"]).await;
+    f.grant_templates().await;
     let mut request = f.local("#let kompress_fields = (\"Zakazka.Number\",)", None);
     request.renderer_version = "typst 0.13.1".into();
     let template = f.save(request).await.unwrap();
@@ -789,7 +788,7 @@ async fn profile_typst_templates_attach_to_existing_tables_only() {
     assert!(f.library(docs::DocumentFormat::Typst).await.is_empty());
     let active = f.local_templates().await;
     assert_eq!(active[0].existing_tables.as_ref().unwrap().root_table, "Zakazka");
-    assert!(!active[0].can_edit);
+    assert!(active[0].owned_by_me);
     f.remove(template.id).await.unwrap();
 }
 
@@ -1878,7 +1877,7 @@ async fn an_insert_during_confirmation_requires_a_new_attached_table_review() {
 async fn local_removal_requires_a_fresh_source_review_and_read_access_even_for_the_owner() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
-    f.grant_templates(&["create", "delete_own"]).await;
+    f.grant_templates().await;
     let local = f.save(f.local("{{ Zakazka.Number }}", None)).await.unwrap();
     let empty = f.review_local(local.id).await.unwrap();
     assert_eq!(empty.len(), 1);

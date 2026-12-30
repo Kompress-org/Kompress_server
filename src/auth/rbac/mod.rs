@@ -65,7 +65,7 @@ pub use objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, DENY_ACTIONS, EXCHANGE_RATE_ACTIONS,
     INTERNAL_ERROR_DETAILS, MANAGE, STRUCTURAL_ACTIONS, WRITE_ACTIONS, action, area,
     exchange_rate_object, is_exchange_rate_object, is_grantable_object, journal_object,
-    object_profile, object_table, profile_object, table_object, templates_object, TEMPLATE_ACTIONS,
+    object_profile, object_table, profile_object, table_object, templates_object,
 };
 pub use policy::{effective_permissions, enforce, init_rbac, reload};
 pub use roles::{
