@@ -576,3 +576,36 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
     assert_eq!(list.versions.len(), 1);
     assert_eq!(list.versions[0].name, "Approved");
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn version_event_on_a_steel_total_keeps_the_final_line_and_formula(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::VersionHook;
+    let f = Fixture::new(pool).await;
+    let [product, order, line] = f.order(true).await;
+    editor(&f).await;
+    let table = f.ids("orders").await.1;
+    record_versions::configure(&f.pool, VersionHook {
+        profile_name: PROFILE.into(), table_name: "orders".into(), revision: 0,
+        script: r#"(when (changed-to? "total" "24") (create-version "Quoted price"))"#.into(),
+    }, true).await.unwrap();
+
+    // A product edit changes the line, which in turn recalculates the order.
+    f.update("product", product, vec![("price", int(12))]).await;
+    f.update("product", product, vec![("price", int(17))]).await;
+    let versions = record_versions::list(&f.pool, table, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
+    }).await.unwrap();
+    assert_eq!(versions.versions.len(), 1);
+    assert_eq!(versions.versions[0].name, "Quoted price");
+    let graph = record_versions::open(&f.pool, "accountant", table, GetTableDataVersionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order, version: 1,
+    }).await.unwrap();
+    let total = &graph.members[0];
+    let formula = total.calculations.iter().find(|calc| calc.column == "total").unwrap();
+    let contributor = formula.contributor_indices.iter().map(|&id| &graph.members[id as usize])
+        .find(|member| member.table_name == "line" && member.row_id == line).unwrap();
+    let amount = contributor.fields.iter().find(|field| field.name == "amount").unwrap();
+    assert_eq!(amount.value.as_ref().unwrap().kind, Some(Kind::Integer(24)));
+    assert_eq!(f.read("orders", order, "total").await, "34");
+}
