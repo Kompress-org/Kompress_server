@@ -1,3 +1,4 @@
+use common::proto::kompress::common::Empty;
 use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use common::proto::kompress::document_data::*;
 use sqlx::PgPool;
@@ -66,6 +67,16 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(RegisterDocumentTemplateResponse {
             template_version: Some(template_version_to_proto(version)?),
         }))
+    }
+
+    async fn delete_document_template(
+        &self,
+        request: Request<DeleteDocumentTemplateRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let actor = actor(&request);
+        templates::delete_unused(&self.db_pool, request.into_inner().expected_template_version_id, actor).await?;
+        Ok(Response::new(Empty {}))
     }
 
     async fn list_document_templates(
@@ -609,6 +620,7 @@ pub(crate) fn template_version_to_proto(
         lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,
+        can_delete: version.can_delete,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

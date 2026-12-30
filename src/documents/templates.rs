@@ -1,6 +1,8 @@
 use anyhow::Result;
 use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool};
+use std::collections::HashSet;
+use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::DocumentFormat;
@@ -21,6 +23,7 @@ pub struct DocumentTemplateVersionInput {
 pub struct DocumentTemplateVersionRow {
     pub id: i64,
     pub template_id: i64,
+    pub can_delete: bool,
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
@@ -77,6 +80,13 @@ pub async fn register_document_template_version(
     }).await.map_err(Into::into)
 }
 
+async fn lock_template(connection: &mut PgConnection, format: DocumentFormat, name: &str) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("{}:{}", format.module_id(), common::alias::canonical_table_name(name)))
+        .execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
 pub(crate) async fn register_on(
     connection: &mut PgConnection,
     input: &DocumentTemplateVersionInput,
@@ -100,14 +110,7 @@ pub(crate) async fn register_on(
         &input.input_table_name,
         crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Template input table" },
     )?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!(
-            "{}:{}",
-            input.format.module_id(),
-            common::alias::canonical_table_name(name)
-        ))
-        .execute(&mut *connection)
-        .await?;
+    lock_template(connection, input.format, name).await?;
     let existing = sqlx::query!(
         "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
         name,
@@ -149,6 +152,90 @@ pub(crate) async fn register_on(
     get_on(connection, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted template version was not found"))
+}
+
+/// Check the whole library entry, including every older revision in every profile.
+async fn unused_templates(connection: &mut PgConnection, ids: &[i64]) -> Result<HashSet<i64>, Status> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut query = String::from(
+        "SELECT t.id FROM doc_templates t
+         WHERE t.id = ANY($1)
+           AND NOT EXISTS (SELECT 1 FROM active_templates WHERE template_id = t.id)
+           AND NOT EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = t.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM doc_versions v WHERE v.template_id = t.id AND (
+                   EXISTS (SELECT 1 FROM doc_bindings WHERE template_version_id = v.id)
+                   OR EXISTS (SELECT 1 FROM doc_snapshots WHERE template_version_id = v.id)
+               )
+           )",
+    );
+    // Managed tables can also link to either global catalogue. Read the actual
+    // foreign keys, including retained rows, with identifiers quoted by PostgreSQL.
+    let links = sqlx::query_as::<_, (bool, String, String)>(
+        "SELECT fk.confrelid = 'doc_versions'::regclass, fk.conrelid::regclass::text, quote_ident(col.attname)
+         FROM pg_constraint fk
+         JOIN pg_attribute col ON col.attrelid = fk.conrelid AND col.attnum = fk.conkey[1]
+         WHERE fk.contype = 'f' AND cardinality(fk.conkey) = 1
+           AND fk.confrelid IN ('doc_templates'::regclass, 'doc_versions'::regclass)
+           AND fk.conrelid NOT IN ('doc_versions'::regclass, 'active_templates'::regclass,
+                                   'doc_bindings'::regclass, 'doc_snapshots'::regclass)",
+    ).fetch_all(&mut *connection).await.map_err(crate::error::database)?;
+    for (revision, table, column) in links {
+        if revision {
+            query.push_str(&format!(
+                " AND NOT EXISTS (SELECT 1 FROM {table} r JOIN doc_versions v ON v.id = r.{column} WHERE v.template_id = t.id)"
+            ));
+        } else {
+            query.push_str(&format!(" AND NOT EXISTS (SELECT 1 FROM {table} r WHERE r.{column} = t.id)"));
+        }
+    }
+    let unused = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
+        .bind(ids).fetch_all(connection).await.map_err(crate::error::database)?;
+    Ok(unused.into_iter().collect())
+}
+
+pub(super) async fn delete_unused(db: &PgPool, expected: i64, actor: Option<Uuid>) -> Result<(), Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
+    }
+    let in_use = || crate::i18n::status(Code::FailedPrecondition, "server-document-template-in-use");
+    write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
+            "SELECT t.id, t.template_name, t.format FROM doc_templates t
+             JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
+        ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+            .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+        require_available(&mut tx, format).await.map_err(super::repo::status)?;
+        lock_template(&mut tx, format, &name).await?;
+        // Imports may have no explicit selection. Use the same fallback as the library.
+        let current = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(head.revision_id, (
+                 SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
+             ))
+             FROM doc_templates t LEFT JOIN doc_template_heads head ON head.template_id = t.id
+             WHERE t.id = $1 FOR UPDATE OF t",
+        ).bind(id).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
+        if current != expected {
+            return Err(crate::modules::stale_change(crate::i18n::status(
+                Code::Aborted, "server-document-template-changed",
+            )));
+        }
+        if !unused_templates(&mut tx, &[id]).await?.contains(&id) {
+            return Err(in_use());
+        }
+        sqlx::query("DELETE FROM doc_templates WHERE id = $1")
+            .bind(id).execute(&mut *tx).await.map_err(|error| {
+                if error.as_database_error().is_some_and(|db| db.is_foreign_key_violation()) {
+                    in_use()
+                } else {
+                    crate::error::database(error)
+                }
+            })?;
+        write_transaction::commit(tx, actor).await
+    }).await
 }
 
 /// Serialize first use across profiles. An unused edit never consumes a number.
@@ -239,7 +326,12 @@ pub async fn list_document_templates(
     .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
-    let versions = rows.into_iter().map(decode).collect();
+    let ids = rows.iter().map(|row| row.template_id).collect::<Vec<_>>();
+    let unused = unused_templates(&mut tx, &ids).await?;
+    let versions = rows.into_iter().map(decode).map(|mut version| {
+        version.can_delete = unused.contains(&version.template_id);
+        version
+    }).collect();
     tx.commit().await?;
     Ok(versions)
 }
@@ -339,6 +431,7 @@ fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
     DocumentTemplateVersionRow {
         id: row.id,
         template_id: row.template_id,
+        can_delete: false,
         template_name: row.template_name,
         input_table_name: row.input_table_name,
         format: row.format,

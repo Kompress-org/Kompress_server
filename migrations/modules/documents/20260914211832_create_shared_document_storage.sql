@@ -167,6 +167,7 @@ CREATE TABLE doc_snapshots (
 -- The documents of one record, whichever profile issued them.
 CREATE INDEX doc_snapshots_record ON doc_snapshots
     (((source_records->0->>'table_def_id')::bigint), ((source_records->0->>'record_id')::bigint));
+CREATE INDEX doc_snapshots_by_template ON doc_snapshots (template_version_id);
 
 CREATE FUNCTION reject_document_snapshot_mutation()
 RETURNS TRIGGER

@@ -172,6 +172,20 @@ impl Fixture {
         .unwrap()
         .content
     }
+
+    async fn library(&self, format: docs::DocumentFormat) -> Vec<docs::DocumentTemplateVersion> {
+        DocumentDataServiceImpl { db_pool: self.db.pool().clone() }
+            .list_document_templates(test_support::superadmin_request(docs::ListDocumentTemplatesRequest {
+                format: format.into(), ..Default::default()
+            })).await.unwrap().into_inner().templates
+    }
+
+    async fn delete_template(&self, id: i64) -> Result<(), Status> {
+        DocumentDataServiceImpl { db_pool: self.db.pool().clone() }
+            .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
+                expected_template_version_id: id,
+            })).await.map(|_| ())
+    }
 }
 
 fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
@@ -509,6 +523,92 @@ const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items 
 
 #[tokio::test]
 #[serial_test::serial]
+async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_revision() {
+    let f = Fixture::new().await;
+    let first = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await.template_version_id;
+    let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
+    let denied = service.delete_document_template(f.request(docs::DeleteDocumentTemplateRequest {
+        expected_template_version_id: first,
+    })).await.unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    assert_eq!(f.delete_template(0).await.unwrap_err().code(), Code::InvalidArgument);
+    let second = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    assert_eq!(f.delete_template(first).await.unwrap_err().code(), Code::Aborted);
+    // The library may choose an older revision again.
+    f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    let library = f.library(docs::DocumentFormat::PlainText).await;
+    assert_eq!(library[0].id, first);
+    assert!(library[0].can_delete);
+    assert_eq!(f.delete_template(second).await.unwrap_err().code(), Code::Aborted);
+    assert!(sqlx::query("DELETE FROM doc_versions WHERE id = $1")
+        .bind(second).execute(&f.db).await.is_err());
+    f.delete_template(first).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::PlainText).await.is_empty());
+    let remains: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_templates WHERE id = $1)
+             OR EXISTS (SELECT 1 FROM doc_versions WHERE template_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_template_heads WHERE template_id = $1)",
+    ).bind(library[0].template_id).fetch_one(&f.db).await.unwrap();
+    assert!(!remains);
+    let replacement = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    assert_eq!(f.delete_template(first).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(f.library(docs::DocumentFormat::PlainText).await[0].id, replacement.template_version_id);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn deleting_an_imported_typst_template_uses_the_library_fallback() {
+    let f = Fixture::new().await;
+    test_support::enable_profile_modules(&f.db, &unique_profile_name(), &["documents_typst"]).await;
+    let template = register_document_template_version(&f.db, template_input("Invoice", "typst 0.13.1")).await.unwrap();
+    // Blueprint imports create the template and its version without a separate head.
+    sqlx::query("DELETE FROM doc_template_heads WHERE template_id = $1")
+        .bind(template.template_id).execute(&f.db).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::Typst).await[0].can_delete);
+    f.delete_template(template.id).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::Typst).await.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn another_profiles_attachment_or_detached_draft_protects_every_revision() {
+    let f = Fixture::new().await;
+    let other = f.another_year().await;
+    other.table("Zakazka", &[("Number", Text)]).await;
+    let old = other.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    apply_invoice_template_table(&f.db, old.clone()).await.unwrap();
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::FailedPrecondition);
+    let detach = ApplyInvoiceTemplateTableRequest { existing_tables: None, detach: true, ..old.clone() };
+    apply_invoice_template_table(&f.db, detach.clone()).await.unwrap();
+    assert!(f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+
+    let order = other.insert("Zakazka", &[("Number", text("2507"))]).await;
+    apply_invoice_template_table(&f.db, old.clone()).await.unwrap();
+    test_support::data_writer(&f.db, &other.profile).await;
+    let draft = other.open(&old, order).await.unwrap();
+    apply_invoice_template_table(&f.db, detach).await.unwrap();
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(draft.template_version_id, old.template_version_id);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn catalog_links_to_an_old_revision_prevent_template_deletion() {
+    let f = Fixture::new().await;
+    let old = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    f.table("Notes", &[("Title", Text), ("Design", Link("doc_versions".into()))]).await;
+    f.insert("Notes", &[("Title", text("Keep")), ("Design", link(old.template_version_id))]).await;
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_again() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
@@ -522,6 +622,8 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
         existing_tables: None, detach: true, ..template.clone()
     }).await.unwrap();
+    assert!(!f.library(docs::DocumentFormat::PlainText).await[0].can_delete);
+    assert_eq!(f.delete_template(template.template_version_id).await.unwrap_err().code(), Code::FailedPrecondition);
     let service = DocumentDataServiceImpl { db_pool: f.db.pool().clone() };
     let revision = docs::DocumentRevisionRequest {
         profile_name: f.profile.clone(), document_id: first.document_id, expected_version_number: first.version_number,

@@ -33,6 +33,11 @@ history, the frozen input preserves the values used.
    shared library. Identical source, renderer and layout reuse a revision.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
+   The shared library marks an unused template with `can_delete`. An administrator
+   can pass the displayed revision ID to `DeleteDocumentTemplate` to remove the
+   template and all its revisions. The server rechecks the selection and refuses
+   removal if any profile, binding, draft, issued document, release or catalog
+   link uses any revision. Detaching a layout preserves document history.
 2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
    The bindings are the data contract. A template shows any subset of them.
    Supplying empty tables and bindings switches an existing installation to
