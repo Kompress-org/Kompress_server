@@ -223,7 +223,8 @@ async fn save(
         "INSERT INTO record_versions (schema_id, table_id, row_id, number, name, actor, operation_id,
                                       source_revision, root_table_name, actor_name, member_tables, review_token)
          SELECT $1, $2, $3, COALESCE(MAX(number), 0) + 1, $4, $5, $6, $7, $8,
-                COALESCE((SELECT username FROM users WHERE id = $5), $5::uuid::text), $9, $10
+                COALESCE((SELECT username FROM users WHERE id = $5),
+                         NULLIF($5::uuid, '00000000-0000-0000-0000-000000000000')::text, ''), $9, $10
          FROM record_versions WHERE schema_id = $1 AND table_id = $2 AND row_id = $3
          ON CONFLICT DO NOTHING
          RETURNING id, number, name, created_at, actor_name, root_table_name, row_id, member_tables",

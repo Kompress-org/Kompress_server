@@ -1095,7 +1095,7 @@ pub(super) async fn settle_submission(
         }
         notify_delivery(&mut tx, id).await?;
         if let Some(workspace) = workspace {
-            return commit_seal(tx, None, &workspace, record, Some(id)).await;
+            return commit_seal(tx, actor, &workspace, id).await;
         }
         crate::tables_data::write_transaction::commit(tx, None).await
     }).await {
@@ -1110,27 +1110,25 @@ pub(super) async fn settle_submission(
 
 /// The invoice can be shared across years. Only the connection that just
 /// posted its final state can request versions, once all results have settled.
-pub(super) async fn commit_seal(
+async fn commit_seal(
     mut tx: Transaction<'_, Postgres>,
     actor: Option<uuid::Uuid>,
     workspace: &str,
-    record: i64,
-    delivery: Option<i64>,
+    delivery: i64,
 ) -> Result<(), Status> {
     live_results::settle(&mut tx, actor).await?;
     let mut errors = Vec::new();
     record_versions::hook::finish_events(&mut tx, actor, workspace, OnFailure::Report(&mut errors)).await?;
-    if !errors.is_empty() && let Some(id) = delivery {
+    if !errors.is_empty() {
         OnFailure::Report(&mut errors).run(&mut tx, async |tx| {
-            sqlx::query(
-                "UPDATE einvoicing_deliveries SET route = route || jsonb_build_object('version_missing', TRUE) WHERE id = $1",
-            ).bind(id).execute(&mut **tx).await.map_err(crate::error::database)?;
+            sqlx::query("UPDATE einvoicing_deliveries SET version_missing = TRUE WHERE id = $1")
+                .bind(delivery).execute(&mut **tx).await.map_err(crate::error::database)?;
             Ok(())
         }).await?;
     }
     tx.commit().await.map_err(crate::error::database)?;
     if !errors.is_empty() {
-        tracing::error!(workspace, record, ?delivery, ?errors, "Could not save a record version after invoice posting");
+        tracing::error!(workspace, delivery, ?errors, "Could not save a record version after invoice posting");
     }
     Ok(())
 }
@@ -1319,7 +1317,7 @@ pub(super) async fn delivery_page(
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
                 delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
-                delivery.route @> jsonb_build_object('version_missing', TRUE) AS version_missing,
+                delivery.version_missing,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -1368,9 +1366,14 @@ pub(super) async fn delivery_page(
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             let submission = row.submission.as_deref();
+            let tracking = row.tracking.as_deref().map(super::postman::decode).transpose()?;
+            // The client shows advice in place of the state. A later refusal matters more.
+            let refused = tracking.as_ref().is_some_and(|tracking| {
+                tracking.transfer() == api::TransferStatus::Failed || tracking.mls() == api::MlsStatus::Rejected
+            });
             Ok(api::Delivery {
                 receiver_not_in_peppol: submission.is_some_and(|submission| submission.receiver_not_in_peppol),
-                submission_advice: if row.version_missing && status == DeliveryStatus::Accepted {
+                submission_advice: if row.version_missing && status == DeliveryStatus::Accepted && !refused {
                     crate::i18n::text("server-invoice-version-missing")
                 } else if row.retried && status == DeliveryStatus::Failed {
                     crate::i18n::text("server-postman-repeated")
@@ -1397,7 +1400,7 @@ pub(super) async fn delivery_page(
                 can_reconcile: row.can_reconcile,
                 submission_key: row.idempotency_key.to_string(),
                 protocol: protocol.to_proto() as i32,
-                tracking: row.tracking.as_deref().map(super::postman::decode).transpose()?,
+                tracking,
                 submission_origin: reqwest::Url::parse(&row.endpoint)
                     .map(|url| url.origin().ascii_serialization()).unwrap_or_default(),
                 reconciliation: match (row.previous_status, row.resolution_evidence, row.resolved_by, row.resolved_at) {

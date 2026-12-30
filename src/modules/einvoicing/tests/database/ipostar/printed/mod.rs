@@ -1501,6 +1501,8 @@ async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(po
     storage::retry_pending(db, PROFILE).await;
     case.closed(order, "fs").await;
     saved_order(&case, order, "fs").await;
+    // The system finished this delivery. No zero UUID poses as a person.
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT actor_name FROM record_versions").fetch_one(&pool).await.unwrap(), "");
     assert!(sqlx::query_scalar::<_, bool>("SELECT NOT seal_pending AND archive_id IS NULL FROM einvoicing_deliveries WHERE id = $1")
         .bind(delivery.id).fetch_one(&pool).await.unwrap());
     sqlx::query("ALTER TABLE legal_archive DROP CONSTRAINT archive_unavailable").execute(&pool).await.unwrap();
@@ -1579,6 +1581,14 @@ async fn invoice_version_manual_issue_uses_the_order_year(pool: sqlx::PgPool) {
     let preview = case.preview(case.actor, order.invoice, None).await.unwrap();
     let mut request = reviewed(order.invoice, &preview);
     request.confirm_missing_file = true;
+    // A person sees the refusal. Neither an issue nor a state without its version remains.
+    sqlx::query("ALTER TABLE row_audit_events ADD CONSTRAINT refuse_version CHECK (reason <> 'Invoiced') NOT VALID")
+        .execute(&pool).await.unwrap();
+    assert!(case.issue(case.actor, &request).await.is_err());
+    assert_eq!(case.state(order).await, "k");
+    assert!(case.issued(case.actor).await.unwrap().invoices.is_empty());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM record_versions").fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("ALTER TABLE row_audit_events DROP CONSTRAINT refuse_version").execute(&pool).await.unwrap();
     case.issue(case.actor, &request).await.unwrap();
     case.closed(order, "fv").await;
     saved_order(&case, order, "fv").await;

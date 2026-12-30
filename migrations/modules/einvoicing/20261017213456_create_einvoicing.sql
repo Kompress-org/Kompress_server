@@ -96,6 +96,7 @@ CREATE TABLE einvoicing_deliveries (
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
     seal_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    version_missing BOOLEAN NOT NULL DEFAULT FALSE,
     sandbox BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

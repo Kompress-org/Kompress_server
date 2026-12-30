@@ -372,11 +372,10 @@ pub(super) async fn issue(
         crate::capabilities::registry().record_event(
             &mut TransactionScope::Borrowed(&mut tx), current.table, request.record_id, event,
         ).await?;
-        if let Some(workspace) = workspace {
-            storage::commit_seal(tx, Some(actor), &workspace, request.record_id, None).await?;
-        } else {
-            write_transaction::commit_rows(tx, Some(actor), &request.profile_name).await?;
-        }
+        // A person is waiting for the result. A missing version refuses the
+        // issue with its reason, exactly like any other save.
+        let workspace = workspace.as_deref().unwrap_or(&request.profile_name);
+        write_transaction::commit_rows(tx, Some(actor), workspace).await?;
         Ok(issued)
     }).await
 }
