@@ -5,7 +5,7 @@
 mod render;
 mod snapshot;
 
-pub(super) use render::render_missing;
+pub(super) use render::{missing_pdf, render_missing};
 
 use std::collections::BTreeSet;
 
@@ -21,6 +21,7 @@ use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::table_source;
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
+use crate::documents::autogenerate::frozen::{Printable, Purpose};
 use crate::error::{database, internal};
 use crate::modules::xml;
 use crate::tables_data::{
@@ -50,17 +51,19 @@ pub(super) async fn authorize_snapshot(
     Ok(())
 }
 
+#[derive(PartialEq)]
 struct Review {
     schema: i64,
     table: i64,
     invoice: api::PreparedInvoice,
     snapshot: Value,
     preview: api::OutgoingInvoicePreview,
+    print: Option<Printable>,
     billing: bool,
 }
 
 impl Review {
-    fn finish(&mut self, local: &LocalCheck) -> Result<(), Status> {
+    fn apply_validation(&mut self, local: &LocalCheck) {
         if let LocalCheck::Attempted(report) = local {
             match report.as_ref().filter(|report| report.is_current(jiff::Timestamp::now())) {
                 Some(report) => {
@@ -74,12 +77,28 @@ impl Review {
                 }),
             }
         }
-        // Include the data even when both files are missing. A field that was
-        // invisible in the old layout can still appear in a later rendering.
-        self.preview.review_sha256 = sha256_hex(
-            &serde_json::to_vec(&(&self.snapshot, &self.preview)).map_err(internal)?,
+    }
+
+    async fn render(&self, purpose: Purpose) -> Result<api::OutgoingInvoicePreview, Status> {
+        let mut preview = self.preview.clone();
+        let mut pdf = Vec::new();
+        if let Some(print) = &self.print {
+            match print.pdf(&preview.issue_date, purpose).await {
+                Ok(rendered) => {
+                    preview.pdf_pages = rendered.pages;
+                    pdf = rendered.content;
+                }
+                Err(error) if render::missing_pdf(&error) => preview.pdf_unavailable = error.message().into(),
+                Err(error) => return Err(error),
+            }
+        }
+        // Bind the entire invoice even when both files are absent. Hash
+        // the PDF separately to avoid expanding large byte arrays in JSON.
+        preview.review_sha256 = sha256_hex(
+            &serde_json::to_vec(&(&self.snapshot, &preview, sha256_hex(&pdf))).map_err(internal)?,
         );
-        Ok(())
+        preview.pdf = pdf;
+        Ok(preview)
     }
 }
 
@@ -251,19 +270,17 @@ async fn review(
     preview.issue_date = invoice.issue_date.clone();
     invoice.source_profile = offer.source_profile;
     let mut bindings = Value::Null;
-    let text = print.and_then(|plan| {
+    let print = match print.and_then(|plan| {
         bindings = json!(plan.scopes);
-        let text = render::text(&plan, &data, record)?;
-        Ok((text, plan.layout))
-    });
-    match text {
-        Ok((text, layout)) => {
-            preview.text = text;
-            preview.pdf_layout = layout.map(Into::into);
+        plan.prepare(&data, record).map_err(crate::documents::status)
+    }) {
+        Ok(print) => Some(print),
+        Err(error) if unavailable(&error) => {
+            preview.pdf_unavailable = error.message().into();
+            None
         }
-        Err(error) if unavailable(&error) => preview.pdf_unavailable = error.message().into(),
         Err(error) => return Err(error),
-    }
+    };
     let origin = origin(tx, table, record).await?;
     let snapshot = json!({
         "schema": schema, "profile": profile, "table": table, "record": record,
@@ -271,7 +288,7 @@ async fn review(
         "data": data, "mapping": name, "xml_layout": definition,
         "template": preview.template, "print": bindings,
     });
-    Ok(Review { schema, table, invoice, snapshot, preview, billing })
+    Ok(Review { schema, table, invoice, snapshot, preview, print, billing })
 }
 
 /// Run the external local helper after releasing the read snapshot. Issuing
@@ -293,7 +310,7 @@ async fn read(
     } else {
         LocalCheck::Skipped
     };
-    seen.finish(&local)?;
+    seen.apply_validation(&local);
     Ok((seen, local))
 }
 
@@ -302,7 +319,7 @@ pub(super) async fn preview(
     role: &str,
     request: &api::PreviewOutgoingInvoiceRequest,
 ) -> Result<api::OutgoingInvoicePreview, Status> {
-    Ok(read(db, role, request, Operation::Preview).await?.0.preview)
+    read(db, role, request, Operation::Preview).await?.0.render(Purpose::Preview).await
 }
 
 pub(super) async fn issue(
@@ -319,23 +336,24 @@ pub(super) async fn issue(
     if !seen.preview.can_issue {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-original-required"));
     }
-    if seen.preview.review_sha256 != request.review_sha256 {
+    let approved = seen.render(Purpose::Issue).await?;
+    if approved.review_sha256 != request.review_sha256 {
         return Err(stale());
     }
-    let xml = seen.preview.xml;
-    drop(seen.snapshot);
     let _plans = crate::catalog::shared::read_plan_cache::read_before_save(db).await;
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let mut current = review(&mut tx, role, &request.profile_name, request.record_id,
             request.template.as_ref(), Operation::Issue).await?;
-        if current.preview.xml != xml {
+        // Repeat authorization and capture under lock. Only the exact
+        // reviewed inputs can reuse the PDF rendered before this transaction.
+        current.apply_validation(&local);
+        if current != seen {
             return Err(stale());
         }
-        current.finish(&local)?;
         let input = issuance::Issue {
             invoice: &current.invoice,
-            preview: &current.preview,
+            preview: &approved,
             request,
             snapshot: &current.snapshot,
         };
@@ -362,17 +380,18 @@ mod tests {
     use super::*;
     use crate::modules::einvoicing::{format::Severity, local_validation::Report};
 
-    fn reviewed(value: &str, check: &LocalCheck) -> api::OutgoingInvoicePreview {
+    async fn reviewed(value: &str, check: &LocalCheck) -> api::OutgoingInvoicePreview {
         let mut review = Review {
             schema: 3,
             table: 5,
             invoice: api::PreparedInvoice::default(),
             snapshot: json!({"table": 5, "record": 4, "data": {"extra": value}}),
             preview: api::OutgoingInvoicePreview { can_issue: true, ..Default::default() },
+            print: None,
             billing: true,
         };
-        review.finish(check).unwrap();
-        review.preview
+        review.apply_validation(check);
+        review.render(Purpose::Preview).await.unwrap()
     }
 
     #[test]
@@ -383,24 +402,24 @@ mod tests {
         assert!(unavailable(&Status::invalid_argument("invalid XML")));
     }
 
-    #[test]
-    fn data_only_review_binds_values_even_without_a_template_or_mapping() {
-        let original = reviewed("before", &LocalCheck::Skipped);
-        let fresh = reviewed("after", &LocalCheck::Skipped);
-        assert!(original.xml.is_empty() && original.text.is_empty() && original.can_issue);
+    #[tokio::test]
+    async fn data_only_review_binds_values_even_without_a_template_or_mapping() {
+        let original = reviewed("before", &LocalCheck::Skipped).await;
+        let fresh = reviewed("after", &LocalCheck::Skipped).await;
+        assert!(original.xml.is_empty() && original.pdf.is_empty() && original.can_issue);
         assert_ne!(original.review_sha256, fresh.review_sha256);
-        assert_eq!(original, reviewed("before", &LocalCheck::Skipped));
+        assert_eq!(original, reviewed("before", &LocalCheck::Skipped).await);
     }
 
-    #[test]
-    fn the_review_binds_the_local_report_and_only_errors_require_an_override() {
-        let warning = reviewed("x", &LocalCheck::Attempted(Some(Report::fixture(Some(Severity::Warning)))));
-        let error = reviewed("x", &LocalCheck::Attempted(Some(Report::fixture(Some(Severity::Error)))));
+    #[tokio::test]
+    async fn the_review_binds_the_local_report_and_only_errors_require_an_override() {
+        let warning = reviewed("x", &LocalCheck::Attempted(Some(Report::fixture(Some(Severity::Warning))))).await;
+        let error = reviewed("x", &LocalCheck::Attempted(Some(Report::fixture(Some(Severity::Error))))).await;
         assert!(error.can_issue && warning.can_issue);
         assert!(error.requires_validation_override && !warning.requires_validation_override);
         assert_ne!(warning.review_sha256, error.review_sha256);
         assert_eq!(error.official_validation.unwrap().issues[0].rule_id, "TEST-001");
-        let unavailable = reviewed("x", &LocalCheck::Attempted(None));
+        let unavailable = reviewed("x", &LocalCheck::Attempted(None)).await;
         assert_eq!(unavailable.issues[0].severity(), api::Severity::Warning);
         assert!(!unavailable.requires_validation_override);
     }

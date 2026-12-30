@@ -15,10 +15,10 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::column_types::column_text::reads_natively;
+use crate::column_types::column_text::{column_text, reads_natively};
+use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
-use crate::tables_data::operations::get_table_data::decode_column_value;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, MappedLinks, TransactionalInsert, insert_row_in_transaction,
@@ -31,6 +31,9 @@ pub(crate) struct SourceRow {
     pub id: i64,
     pub revision: Option<i64>,
     pub values: Values,
+    // Preserve each amount's own currency when a caller freezes these
+    // canonical XML values for a document as well.
+    pub currencies: Values,
 }
 
 /// Read canonical values and their revisions together. A link may only
@@ -139,20 +142,24 @@ impl TableReader {
                 let key: i64 = row.try_get("xml_key").map_err(crate::error::internal)?;
                 let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
                 let mut values = HashMap::with_capacity(self.columns.len());
+                let mut currencies = HashMap::new();
                 for (alias, mapping) in &self.columns {
-                    let value = decode_column_value(
-                        row,
-                        alias,
-                        &mapping.display_name,
-                        Some(mapping),
-                        "UTC",
+                    let currency = crate::column_types::row_currency::currency_on_row(
+                        row, &mapping.field_type, mapping.currency.as_deref(), &mapping.row_currency,
                     )?;
+                    let value = column_text(
+                        row, alias, &mapping.display_name, Some(&mapping.field_type),
+                        currency.as_deref(), InstantText::UserZone("UTC"),
+                    )?;
+                    if mapping.field_type.is_money() {
+                        currencies.insert(mapping.physical_name.clone(), currency.unwrap_or_default());
+                    }
                     let value = crate::catalog::shared::option_aliases::program_label(&mapping.field_type, &value)
                         .map(str::to_owned).unwrap_or(value);
                     values.insert(mapping.physical_name.clone(), value);
                 }
                 let revision = row.try_get("xml_revision").map_err(crate::error::internal)?;
-                Ok(SourceRow { key, id, revision, values })
+                Ok(SourceRow { key, id, revision, values, currencies })
             })
             .collect()
     }

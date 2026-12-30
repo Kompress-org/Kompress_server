@@ -66,7 +66,8 @@ pub(super) fn choose(
     let mut usable = templates.iter().filter(|template| template.may_use);
     if let Some(named) = requested {
         return usable.find(|candidate| candidate.template_version_id == named.template_version_id
-            && candidate.profile_name == named.profile_name && candidate.template_name == named.template_name)
+            && candidate.profile_name == named.profile_name && candidate.template_name == named.template_name
+            && candidate.format == named.format)
             .cloned().ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-printed-template"));
     }
     let only = usable.next().ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-outgoing-no-template"))?;
@@ -89,12 +90,8 @@ pub(super) async fn template(
     frozen::template(tx, role, &attachment, table).await.map_err(documents::status)
 }
 
-pub(super) fn text(plan: &frozen::Template, data: &Snapshot, record: i64) -> Result<String, Status> {
-    let result = plan.render(data, record).map_err(documents::status)?;
-    if result.is_empty() {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-outgoing-empty-template"));
-    }
-    Ok(result)
+pub(in crate::modules::einvoicing) fn missing_pdf(error: &Status) -> bool {
+    super::unavailable(error) || error.code() == Code::DeadlineExceeded
 }
 
 async fn derived_xml(
@@ -123,7 +120,7 @@ pub(in crate::modules::einvoicing) async fn render_missing(
     snapshot: &Value,
     requested: Option<&api::InvoiceTemplate>,
     files: &mut api::IssuedInvoiceFiles,
-) -> Result<(), Status> {
+) -> Result<Option<frozen::Printable>, Status> {
     let table = snapshot["table"].as_i64().ok_or_else(missing)?;
     let record = snapshot["record"].as_i64().ok_or_else(missing)?;
     let mut data: Snapshot = serde_json::from_value(snapshot["data"].clone()).map_err(crate::error::data_loss)?;
@@ -145,18 +142,13 @@ pub(in crate::modules::einvoicing) async fn render_missing(
                 .filter(|t| year.is_empty() || t.profile_name == year).collect();
             let choice = choose(&files.templates, requested)?;
             let plan = template(tx, role, table, &choice).await?;
-            let text = text(&plan, &data, record)?;
-            Ok::<_, Status>((text, plan.layout))
+            plan.prepare(&data, record).map_err(documents::status)
         }.await;
         match result {
-            Ok((text, layout)) => {
-                files.derived_text = text;
-                files.pdf_layout = layout.map(Into::into);
-                files.pdf_unavailable.clear();
-            }
+            Ok(print) => return Ok(Some(print)),
             Err(error) if super::unavailable(&error) => files.pdf_unavailable = error.message().into(),
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(None)
 }

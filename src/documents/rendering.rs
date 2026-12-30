@@ -60,7 +60,7 @@ pub(super) enum Input<'a> {
 }
 
 // The worker accepts no paths, profile names, credentials or command options.
-#[derive(Message)]
+#[derive(Clone, Message)]
 struct Job {
     #[prost(string, tag = "1")]
     main: String,
@@ -68,6 +68,10 @@ struct Job {
     template: Option<String>,
     #[prost(string, tag = "3")]
     data: String,
+    // Invoice previews and confirmations use the same date, including an
+    // absent date. Neither imports the worker's wall clock into the PDF.
+    #[prost(string, optional, tag = "4")]
+    invoice_date: Option<String>,
 }
 
 fn prepare(input: Input<'_>) -> Result<Job, Status> {
@@ -77,7 +81,7 @@ fn prepare(input: Input<'_>) -> Result<Job, Status> {
             if text.len() > MAX_DATA {
                 return Err(Status::resource_exhausted("Document text exceeds 16 MiB"));
             }
-            Ok(Job { main: text_main(layout), template: None, data: text.into() })
+            Ok(Job { main: text_main(layout), template: None, data: text.into(), invoice_date: None })
         }
         Input::Typst(source, data) => {
             if source.len() > MAX_TEMPLATE || data.len() > MAX_DATA {
@@ -90,6 +94,7 @@ fn prepare(input: Input<'_>) -> Result<Job, Status> {
                 main: "#import \"template.typ\": kompress_render\n#kompress_render(json(\"invoice-data.json\"))\n".into(),
                 template: Some(source.into()),
                 data: data.into(),
+                invoice_date: None,
             })
         }
     }
@@ -104,6 +109,7 @@ struct DocumentWorld {
     data_id: FileId,
     data: Bytes,
     now: jiff::Timestamp,
+    invoice_date: Option<String>,
 }
 
 impl DocumentWorld {
@@ -128,6 +134,7 @@ impl DocumentWorld {
             main,
             data: Bytes::from_string(job.data),
             now: jiff::Timestamp::now(),
+            invoice_date: job.invoice_date,
         }
     }
 }
@@ -150,8 +157,12 @@ impl World for DocumentWorld {
     }
 
     fn today(&self, offset: Option<i64>) -> Option<Datetime> {
-        let hours = jiff::SignedDuration::try_from_hours(offset.unwrap_or_default())?;
-        let date = self.now.checked_add(hours).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date();
+        let date = if let Some(date) = &self.invoice_date {
+            date.parse::<jiff::civil::Date>().ok()?
+        } else {
+            let hours = jiff::SignedDuration::try_from_hours(offset.unwrap_or_default())?;
+            self.now.checked_add(hours).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date()
+        };
         Datetime::from_ymd(date.year().into(), date.month() as u8, date.day() as u8)
     }
 }
@@ -169,7 +180,7 @@ fn compile(job: Job) -> Result<DocumentPdf, String> {
     let timestamp = Datetime::from_ymd_hms(
         utc.year().into(), utc.month() as u8, utc.day() as u8,
         utc.hour() as u8, utc.minute() as u8, utc.second() as u8,
-    ).map(typst_pdf::Timestamp::new_utc);
+    ).filter(|_| world.invoice_date.is_none()).map(typst_pdf::Timestamp::new_utc);
     let options = typst_pdf::PdfOptions { timestamp, ..Default::default() };
     let content = typst_pdf::pdf(&doc, &options).map_err(diagnostic)?;
     if content.len() > MAX_PDF {
@@ -275,9 +286,29 @@ async fn permit(slots: &Semaphore) -> Result<tokio::sync::SemaphorePermit<'_>, S
         .ok().and_then(Result::ok).ok_or_else(|| Status::resource_exhausted("Document renderer is busy"))
 }
 
+pub(crate) enum Purpose {
+    Preview,
+    Issue,
+}
+
+pub(super) async fn frozen(
+    input: Input<'_>, invoice_date: &str, purpose: Purpose,
+) -> Result<DocumentPdf, Status> {
+    let _preview = match purpose {
+        Purpose::Preview => Some(permit(&PREVIEWS).await?),
+        Purpose::Issue => None,
+    };
+    run(input, Some(invoice_date)).await
+}
+
 pub(super) async fn render(input: Input<'_>) -> Result<DocumentPdf, Status> {
+    run(input, None).await
+}
+
+async fn run(input: Input<'_>, invoice_date: Option<&str>) -> Result<DocumentPdf, Status> {
     let _slot = permit(&SLOTS).await?;
-    let job = prepare(input)?;
+    let mut job = prepare(input)?;
+    job.invoice_date = invoice_date.map(str::to_owned);
     timeout(Duration::from_secs(15), worker(job)).await
         .map_err(|_| Status::deadline_exceeded("Document rendering timed out"))?
 }
@@ -322,6 +353,21 @@ mod tests {
             assert_eq!(pdf.pages, 1);
             assert_eq!(pdf.renderer_version, compiler_version());
         }
+    }
+
+    #[test]
+    fn frozen_invoice_pdfs_use_the_reviewed_date_and_repeat_byte_for_byte() {
+        let source = r#"#let kompress_render(data) = [
+            #datetime.today().display() #data.number
+        ]"#;
+        let mut job = prepare(Input::Typst(source, r#"{"number":"F-1"}"#)).unwrap();
+        job.invoice_date = Some("2027-01-09".into());
+        let world = DocumentWorld::new(job.clone());
+        assert_eq!(world.today(None), Datetime::from_ymd(2027, 1, 9));
+        let original = compile(job.clone()).unwrap();
+        assert_eq!(compile(job.clone()).unwrap().content, original.content);
+        job.invoice_date = Some("2027-01-10".into());
+        assert_ne!(compile(job).unwrap().content, original.content);
     }
 
     #[test]
@@ -370,6 +416,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn previews_leave_capacity_for_issuance() {
         let _preview = permit(&PREVIEWS).await.unwrap();
         let _rendering = permit(&SLOTS).await.unwrap();

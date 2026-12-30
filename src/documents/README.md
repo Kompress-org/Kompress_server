@@ -278,3 +278,17 @@ Issuing a document from shared invoice rows leaves the invoice, delivery history
 and connected order open or sealed as they were. Only the explicit invoice
 action in eFaktúra can issue the invoice and close its order. It reads the
 selected template independently of Documents drafts or issued editions.
+
+For manual eFaktúra issuance, the invoice module captures one set of values for
+XML and PDF. Documents uses the chosen library template and its bindings to
+render the PDF from that snapshot. Text uses the saved page settings or the
+standard layout. Typst receives the same values, including currencies and
+ordered lists. The PDF worker uses the invoice date for Typst's \`datetime.today\`
+and omits the automatic creation timestamp.
+
+The review digest covers the exact PDF bytes. Confirmation renders outside the
+write transaction, then rechecks the reviewed data, permissions, template and
+validation results under lock. A change requires another review. The invoice
+archive owns the original PDF. When a user confirms issuance without a PDF,
+a later template can produce a file from the archived data. The response marks
+it as \`derived_pdf\` and leaves the archive unchanged.

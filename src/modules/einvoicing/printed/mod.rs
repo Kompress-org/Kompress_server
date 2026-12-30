@@ -1,4 +1,4 @@
-//! Invoice table ownership, available text templates and earlier printed issues.
+//! Invoice table ownership, available document templates and earlier printed issues.
 
 mod list;
 
@@ -68,12 +68,14 @@ pub(super) async fn templates(
             profile,
             template,
             version,
+            format,
             ..
         } = attached;
         templates.push(api::InvoiceTemplate {
             profile_name: profile,
             template_name: template,
             template_version_id: version,
+            format: common::proto::kompress::document_data::DocumentFormat::from(format).into(),
             may_use,
         });
     }
