@@ -324,6 +324,26 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
             .iter()
             .any(|m| m.table_name == "product" && m.row_id == other)
     );
+
+    // As a reference, this same product carries its settled values and exact
+    // ledger head without pulling in its receipts or Steel contributors.
+    let orders = define(&db, "orders", vec![column("product", "link(product)")]).await;
+    let selected_order = point(&db, "orders", "product", selected).await;
+    point(&db, "orders", "product", selected).await;
+    let order = capture(&db, &orders, selected_order).await;
+    assert_scope(&order, &[("orders", selected_order), ("product", selected)]);
+    let head = root.movements.last().unwrap().entry_id;
+    for member in order.members.iter().filter(|m| m.table_name == "product") {
+        assert_eq!(value(member, "stock"), Kind::Integer(5));
+        assert_eq!(value(member, "total"), Kind::Integer(5));
+        assert_eq!(member.movements.len(), 1);
+        assert_eq!(member.movements[0].entry_id, head);
+        assert!(member.movements[0].added.is_none());
+        assert!(member.movements[0].subtracted.is_none());
+        assert!(member.movements[0].corrects.is_none());
+        assert!(member.postings.is_empty());
+        assert!(member.calculations.iter().all(|c| c.contributor_indices.is_empty()));
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -439,6 +459,7 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
         &[("note", Kind::Text("confirmed".into()))],
     )
     .await;
+    let unrelated = write(&db, "sale", None, &[("note", Kind::Text("another sale".into()))]).await;
     let conversion = resolve_visible_table(&pool, PROFILE, "conversions")
         .await
         .unwrap();
@@ -523,6 +544,23 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
         .execute(&pool)
         .await
         .unwrap();
+        if local {
+            // The same book and account do not make a second sale part of this one.
+            sqlx::query(
+                "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref,
+                     side, amount, source_table_definition_id, source_record_id, source_row_revision)
+                 VALUES ($1, $2, 2, $3, $4, 'debit', 11.00, $5, $6, 1)",
+            )
+            .bind(schema)
+            .bind(book)
+            .bind(day.to_sqlx())
+            .bind(account)
+            .bind(source.table_definition_id)
+            .bind(unrelated)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
     }
     let saved = capture(&db, &source, row).await;
     let members = |table: &str| {
@@ -533,6 +571,7 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
             .map(|member| member.row_id)
             .collect::<Vec<_>>()
     };
+    assert_eq!(members("sale"), [row]);
     assert_eq!(members("journal_lines").len(), 1);
     assert_eq!(members("journal_books").len(), 1);
     assert_eq!(members("ledger_accounts").len(), 1);
@@ -554,4 +593,326 @@ async fn version_follows_the_scoped_journal_and_only_its_applied_conversion(pool
             .iter()
             .any(|m| m.table_id == source.table_definition_id && m.row_id == row)
     );
+}
+
+async fn owned(db: &DatabaseContext, name: &str, owner: &str, columns: Vec<ColumnDefinition>) {
+    use crate::table_definition::{lifecycle_policy::TableLifecyclePolicy, set_table_lifecycle_policy};
+    let table = define(db, name, columns).await;
+    let expected = sqlx::query_scalar::<_, i64>(
+        "SELECT row_revision FROM active_table_definitions WHERE id = $1",
+    )
+    .bind(table.table_definition_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    set_table_lifecycle_policy(
+        db,
+        PROFILE,
+        name,
+        TableLifecyclePolicy {
+            owner_link_column: Some(owner.into()),
+            ..Default::default()
+        },
+        expected,
+    )
+    .await
+    .unwrap();
+}
+
+async fn point(db: &DatabaseContext, table: &str, column: &str, id: i64) -> i64 {
+    write(db, table, None, &[(column, link(id))]).await
+}
+
+fn assert_scope(saved: &wire::RecordVersionGraph, expected: &[(&str, i64)]) {
+    let mut current = std::collections::BTreeSet::new();
+    for member in &saved.members {
+        let key = (member.table_name.as_str(), member.row_id);
+        assert!(expected.contains(&key), "unexpected record or baseline {key:?}");
+        if !member.baseline {
+            assert!(current.insert(key), "duplicate current record {key:?}");
+        }
+        for relation in &member.relations {
+            assert!((relation.member_index as usize) < saved.members.len());
+        }
+    }
+    assert_eq!(current, expected.iter().copied().collect());
+}
+
+#[sqlx::test(migrations = false)]
+async fn order_references_do_not_expand_other_orders_customers_or_stock(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    define(&db, "countries", vec![column("name", "text")]).await;
+    define(&db, "firms", vec![column("country", "link(countries)")]).await;
+    define(&db, "customers", vec![column("firm", "link(firms)")]).await;
+    owned(&db, "contacts", "customer", vec![column("customer", "link(customers)")]).await;
+    define(&db, "products", vec![column("name", "text")]).await;
+    define(&db, "stock_cards", vec![column("product", "link(products)")]).await;
+    let orders = define(&db, "orders", vec![column("customer", "link(customers)")]).await;
+    owned(
+        &db,
+        "lines",
+        "order",
+        vec![column("order", "link(orders)"), column("stock", "link(stock_cards)")],
+    ).await;
+    owned(&db, "parts", "line", vec![column("line", "link(lines)")]).await;
+    define(&db, "dispatch", vec![column("part", "link(parts)")]).await;
+
+    let country = write(&db, "countries", None, &[("name", Kind::Text("Slovakia".into()))]).await;
+    let firm = point(&db, "firms", "country", country).await;
+    let customer = point(&db, "customers", "firm", firm).await;
+    point(&db, "customers", "firm", firm).await;
+    point(&db, "contacts", "customer", customer).await;
+    let product = write(&db, "products", None, &[("name", Kind::Text("pen".into()))]).await;
+    let stock = point(&db, "stock_cards", "product", product).await;
+    point(&db, "stock_cards", "product", product).await;
+
+    let mut orders_and_lines = Vec::new();
+    for _ in 0..2 {
+        let order = point(&db, "orders", "customer", customer).await;
+        let line = write(&db, "lines", None, &[("order", link(order)), ("stock", link(stock))]).await;
+        let part = point(&db, "parts", "line", line).await;
+        let dispatch = point(&db, "dispatch", "part", part).await;
+        orders_and_lines.push((order, line, part, dispatch));
+    }
+
+    for (order, line, part, dispatch) in orders_and_lines {
+        let saved = capture(&db, &orders, order).await;
+        assert_scope(&saved, &[
+            ("orders", order), ("lines", line), ("parts", part), ("dispatch", dispatch),
+            ("customers", customer), ("firms", firm), ("countries", country),
+            ("stock_cards", stock), ("products", product),
+        ]);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn direct_records_follow_their_parent_without_collecting_siblings_or_children(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let orders = define(&db, "orders", vec![column("name", "text")]).await;
+    define(&db, "carriers", vec![column("name", "text")]).await;
+    define(&db, "routes", vec![column("carrier", "link(carriers)")]).await;
+    owned(
+        &db,
+        "receipts",
+        "route",
+        vec![column("route", "link(routes)"), column("order", "link(orders)")],
+    ).await;
+    owned(&db, "details", "receipt", vec![column("receipt", "link(receipts)")]).await;
+    define(&db, "notes", vec![column("receipt", "link(receipts)")]).await;
+
+    let carrier = write(&db, "carriers", None, &[("name", Kind::Text("North".into()))]).await;
+    let route = point(&db, "routes", "carrier", carrier).await;
+    let order = write(&db, "orders", None, &[("name", Kind::Text("A".into()))]).await;
+    let other = write(&db, "orders", None, &[("name", Kind::Text("B".into()))]).await;
+    let receipt = write(&db, "receipts", None, &[("route", link(route)), ("order", link(order))]).await;
+    write(&db, "receipts", None, &[("route", link(route)), ("order", link(other))]).await;
+    point(&db, "details", "receipt", receipt).await;
+    point(&db, "notes", "receipt", receipt).await;
+
+    let saved = capture(&db, &orders, order).await;
+    assert_scope(&saved, &[("orders", order), ("receipts", receipt), ("routes", route), ("carriers", carrier)]);
+    assert!(saved.members[0].relations.iter().any(|r| r.incoming && r.column == "order"
+        && saved.members[r.member_index as usize].table_name == "receipts"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_reference_also_owned_by_the_order_expands_once_through_a_cycle(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let orders = define(&db, "orders", vec![column("name", "text")]).await;
+    owned(&db, "lines", "order", vec![column("order", "link(orders)")]).await;
+    owned(
+        &db,
+        "parts",
+        "line",
+        vec![column("line", "link(lines)"), column("associated", "link(orders)")],
+    ).await;
+    define(&db, "notes", vec![column("part", "link(parts)")]).await;
+    crate::table_definition::add_table_columns(&db, AddTableColumnsRequest {
+        profile_name: PROFILE.into(),
+        table_name: "orders".into(),
+        columns: vec![column("featured", "link(parts)")],
+        ..Default::default()
+    }).await.unwrap();
+    let order = write(&db, "orders", None, &[("name", Kind::Text("A".into()))]).await;
+    let line = point(&db, "lines", "order", order).await;
+    let part = write(&db, "parts", None, &[("line", link(line)), ("associated", link(order))]).await;
+    let note = point(&db, "notes", "part", part).await;
+    // The part points directly at the order and is also two ownership hops
+    // away. The weaker first path must not suppress its own direct note.
+    let revision = capture(&db, &orders, order).await.members[0].row_revision;
+    write(&db, "orders", Some((order, revision)), &[("featured", link(part))]).await;
+    let saved = capture(&db, &orders, order).await;
+    assert_scope(&saved, &[("orders", order), ("lines", line), ("parts", part), ("notes", note)]);
+    let mut cursor = 0;
+    for column in ["featured", "line", "order"] {
+        let edge = saved.members[cursor].relations.iter()
+            .find(|r| !r.incoming && !r.baseline && r.column == column).unwrap();
+        cursor = edge.member_index as usize;
+    }
+    assert_eq!(cursor, 0);
+    let again = capture(&db, &orders, order).await;
+    let paths = |graph: &wire::RecordVersionGraph| graph.members.iter()
+        .map(|m| (m.table_id, m.row_id, m.baseline, m.relations.clone())).collect::<Vec<_>>();
+    assert_eq!(paths(&saved), paths(&again));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_match(
+    pool: sqlx::PgPool,
+) {
+    use crate::auth::rbac;
+    use crate::tables_data::operations::record_versions;
+    use common::proto::kompress::table_definition as td;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
+        .bind(PROFILE)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    crate::capabilities::runtime::configuration::set_configuration(
+        &db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName(PROFILE.into())),
+            }),
+            enabled_modules: vec!["connect_tables".into()],
+            ..Default::default()
+        },
+    ).await.unwrap();
+
+    let orders = define(&db, "orders", vec![column("name", "text")]).await;
+    let invoices = define(&db, "e_invoices", vec![column("number", "text")]).await;
+    let firms = define(&db, "firms", vec![column("name", "text")]).await;
+    owned(&db, "items", "order", vec![column("order", "link(orders)")]).await;
+    owned(&db, "invoice_lines", "invoice", vec![column("invoice", "link(e_invoices)")]).await;
+    let firm = write(&db, "firms", None, &[("name", Kind::Text("Buyer".into()))]).await;
+    let mut cases = Vec::new();
+    for number in ["A", "B"] {
+        let order = write(&db, "orders", None, &[("name", Kind::Text(number.into()))]).await;
+        let item = point(&db, "items", "order", order).await;
+        let invoice = write(&db, "e_invoices", None, &[("number", Kind::Text(number.into()))]).await;
+        let line = point(&db, "invoice_lines", "invoice", invoice).await;
+        cases.push((order, item, invoice, line));
+    }
+
+    // Seed the durable provenance written by an applied connection. The
+    // order and invoice share no catalog link and matching a firm alone
+    // must not pull in a second invoice.
+    let connection = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO table_connections (schema_id, name, source_id, definition)
+         VALUES ($1, 'Issue invoice', $2, $3) RETURNING id",
+    )
+    .bind(orders.schema_id)
+    .bind(orders.table_definition_id)
+    .bind(serde_json::json!({
+        "name":"Issue invoice", "profile": PROFILE,
+        "source":{"id":orders.table_definition_id, "name":"orders"}
+    }))
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    for &(order, _, invoice, _) in &cases {
+        sqlx::query(
+            "INSERT INTO table_connection_version_links
+                 (connection_id, root_id, source_table, source_id, target_table, target_id, main)
+             VALUES ($1, $2, $3, $2, $4, $5, true), ($1, $2, $3, $2, $6, $7, false)",
+        )
+        .bind(connection)
+        .bind(order)
+        .bind(orders.table_definition_id)
+        .bind(invoices.table_definition_id)
+        .bind(invoice)
+        .bind(firms.table_definition_id)
+        .bind(firm)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    for &(order, item, invoice, line) in &cases {
+        for (root, id) in [(&orders, order), (&invoices, invoice)] {
+            let saved = capture(&db, root, id).await;
+            assert_scope(&saved, &[
+                ("orders", order), ("items", item), ("e_invoices", invoice),
+                ("invoice_lines", line), ("firms", firm),
+            ]);
+        }
+    }
+    assert_scope(&capture(&db, &firms, firm).await, &[("firms", firm)]);
+
+    let actor = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('editor', 'accountant', 'SK') RETURNING id",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read'), ('accountant', $1, 'update')",
+    )
+    .bind(rbac::profile_object(PROFILE))
+    .execute(db.pool())
+    .await
+    .unwrap();
+    if rbac::init_rbac(db.pool()).await.is_err() {
+        rbac::reload(db.pool()).await.unwrap();
+    }
+    record_versions::configure(
+        db.pool(),
+        wire::VersionHook {
+            profile_name: PROFILE.into(),
+            table_name: "orders".into(),
+            script: "(create-version)".into(),
+            revision: 0,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    let (order, item, invoice, line) = cases[0];
+    let info = record_versions::manual(
+        db.pool(),
+        actor,
+        "accountant",
+        wire::CreateRecordVersionRequest {
+            profile_name: PROFILE.into(),
+            table_name: "orders".into(),
+            id: order,
+            expected_revision: capture(&db, &orders, order).await.members[0].row_revision,
+            name: "Issued".into(),
+            operation_id: Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let read = wire::GetTableDataVersionRequest {
+        profile_name: PROFILE.into(),
+        table_name: "orders".into(),
+        id: order,
+        version: info.number,
+    };
+    let table = orders.table_definition_id;
+    let before = record_versions::open(db.pool(), "accountant", table, read.clone()).await.unwrap();
+    assert_scope(&before, &[
+        ("orders", order), ("items", item), ("e_invoices", invoice),
+        ("invoice_lines", line), ("firms", firm),
+    ]);
+
+    // Removing a connection cascades to its live provenance. It must not
+    // change even the labels or links in the previously issued version.
+    sqlx::query("DELETE FROM table_connections WHERE id = $1 AND schema_id = $2")
+        .bind(connection)
+        .bind(orders.schema_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let current = capture(&db, &orders, order).await;
+    assert_scope(&current, &[("orders", order), ("items", item)]);
+    let after = record_versions::open(db.pool(), "accountant", table, read).await.unwrap();
+    assert_eq!(after, before);
 }
