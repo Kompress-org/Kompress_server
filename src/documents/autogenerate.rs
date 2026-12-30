@@ -20,6 +20,8 @@ use crate::tables_data::row_locks;
 
 use super::{repo, templates};
 
+pub(crate) mod frozen;
+
 struct Binding {
     scope: String,
     relative: String,
@@ -538,13 +540,11 @@ pub(super) async fn open_attachment(
     root: i64,
     snapshot: Option<repo::DocumentDataSnapshotRow>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
-    // A detached template loses its bindings. When reattached, an old draft
-    // may have no mapping of its own. A record that its module issues always
-    // takes the current text, no page asks a person to renew that draft.
+    // Keep an existing draft on its reviewed layout while the bindings
+    // still exist. A detached and reattached template can lose them.
     let mut version = request.expected_template_version_id;
     if let Some(head) = &snapshot
         && head.template_version_id != version
-        && !crate::capabilities::registry().issued_tables(tx).await?.roots.contains(&root)
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
         ).bind(profile.schema_id).bind(head.template_version_id).fetch_one(&mut **tx).await?

@@ -3,35 +3,21 @@ mod services;
 
 use std::time::Duration;
 
-use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{Ipostar, Response, report};
+use super::{Ipostar, Response};
 use crate::{
-    Approval, Connector, DeliveryStatus, Direction, FailureKind, IPOSTAR_ENDPOINT, Kind, Metadata,
-    MlsStatus, Provider, Severity, SubmissionIssue, TransferStatus,
+    Approval, Connector, Direction, FailureKind, IPOSTAR_ENDPOINT, MlsStatus, Provider,
+    TransferStatus,
 };
 
 const TEST_KEY: &str = "ipk_mock_only";
 const COMPANY: &str = "0245:2020123456";
-const VALIDATION: &str = include_str!("fixtures/validation.json");
 const EVIDENCE: &str = include_str!("fixtures/evidence.json");
 const XML: &str = "<?xml version=\"1.0\"?><Invoice>Žilina</Invoice>\r\n";
-const QUEUED: &str = r#"{"id":812,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":[{"ruleId":"RECEIVER_NOT_IN_PEPPOL","flag":"warning","message":"Recipient unavailable"}]}"#;
-
-fn metadata() -> Metadata {
-    Metadata {
-        document_id: "FA-7".into(),
-        document_type_id: "Invoice".into(),
-        process_id: "billing".into(),
-        sender_participant_id: COMPANY.into(),
-        receiver_participant_id: "0245:9999999997".into(),
-        creation_date_time: jiff::Timestamp::UNIX_EPOCH,
-    }
-}
 
 struct Reply(u16, &'static str, &'static str);
 fn json(body: &'static str) -> Reply {
@@ -78,10 +64,6 @@ async fn mock(replies: Vec<Reply>) -> (String, JoinHandle<Vec<String>>) {
             assert!(request.contains("x-api-key: ipk_mock_only\r\n"));
             assert!(!request.lines().next().unwrap().contains(TEST_KEY));
             requests.push(request);
-            if status == 0 {
-                // Drop the socket after reading the whole request.
-                continue;
-            }
             let mime = if body.starts_with("%PDF-") {
                 "application/pdf"
             } else if body.starts_with('<') {
@@ -104,8 +86,8 @@ async fn mock(replies: Vec<Reply>) -> (String, JoinHandle<Vec<String>>) {
 async fn pacing_wait_releases_slot_and_observes_later_backoff() {
     let pacer = super::Pacer::new(1);
     let start = Instant::now();
-    drop(pacer.admit(None).await.unwrap());
-    let mut waiting = std::pin::pin!(pacer.admit(None));
+    drop(pacer.admit().await.unwrap());
+    let mut waiting = std::pin::pin!(pacer.admit());
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(waiting.as_mut().poll(&mut context).is_pending());
     assert_eq!(pacer.connections.available_permits(), 1);
@@ -122,12 +104,15 @@ async fn pacing_wait_releases_slot_and_observes_later_backoff() {
 
     let start = Instant::now();
     pacer.observe(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some(3600));
-    let backoff = pacer.admit(None).await.err().unwrap();
+    let backoff = pacer.admit().await.err().unwrap();
+    assert!(backoff.retryable);
+    assert_eq!(pacer.connections.available_permits(), 1);
+    assert_eq!(*pacer.next.lock().unwrap(), Some(start + Duration::from_secs(3600)));
     assert_eq!(backoff.kind, crate::FailureKind::Paused);
     assert_eq!(backoff.retry_after_seconds, Some(3600));
     assert_eq!(Instant::now(), start);
     tokio::time::advance(Duration::from_secs(3599)).await;
-    drop(pacer.admit(None).await.unwrap());
+    drop(pacer.admit().await.unwrap());
     assert!(Instant::now() >= start + Duration::from_secs(3600));
 }
 
@@ -136,7 +121,7 @@ async fn pacing_after_connection_contention_spaces_actual_starts() {
     let pacer = super::Pacer::new(2);
     let held = pacer.connections.acquire_many(2).await.unwrap();
     let start = || async {
-        let _slot = pacer.admit(None).await.unwrap();
+        let _slot = pacer.admit().await.unwrap();
         Instant::now()
     };
     let mut first = std::pin::pin!(start());
@@ -154,281 +139,74 @@ async fn pacing_after_connection_contention_spaces_actual_starts() {
     assert!(a.max(b) - a.min(b) >= super::SPACING);
 }
 
-#[tokio::test(start_paused = true)]
-async fn pacing_deadline_rejects_late_admission_without_reserving_a_slot() {
-    let pacer = super::Pacer::new(1);
-    let start = Instant::now();
-    pacer.backoff(Some(10));
-    let failure = pacer.admit(Some(start + Duration::from_secs(5))).await.err().unwrap();
-    assert!(failure.retryable);
-    assert_eq!(Instant::now(), start);
-    assert_eq!(pacer.connections.available_permits(), 1);
-    assert_eq!(*pacer.next.lock().unwrap(), Some(start + Duration::from_secs(10)));
-
-    // Expired sends must fail even before payload preparation or connection admission.
-    let provider = test_provider("http://127.0.0.1:1");
-    let result = provider.send(&metadata(), "", uuid::Uuid::from_u128(1), start).await;
-    assert_eq!(result.status, DeliveryStatus::Failed);
-}
-
-#[test]
-fn rejects_ambiguous_reports_and_late_errors() {
-    let result = report::validation(VALIDATION).unwrap();
-    assert!(result.accepted);
-    assert_eq!(result.issues.len(), 1);
-    assert_eq!(result.issues[0].severity, Severity::Warning);
-    for body in [
-        r#"{"valid":true}"#,
-        r#"{"valid":true,"errors":0,"issues":[],"valid":false}"#,
-        r#"{"valid":true,"errors":0,"issues":[{"flag":{"warning":null},"message":"x","ruleId":"x"}]}"#,
-        r#"{"valid":true,"errors":0,"issues":[],"metadata":{"error":true}}"#,
-        r#"{"valid":true,"errors":0,"issues":[{"flag":"warning","message":"x","ruleId":"x","severity":"ERROR"}]}"#,
-        r#"{"valid":true,"errors":0,"issues":[],"warnings":[{"flag":"fatal","message":"x","ruleId":"x"}]}"#,
-        r#"{"valid":true,"errors":0,"issues":[["X","x",null,"warning"]]}"#,
-    ] {
-        assert!(report::validation(body).is_none());
-    }
-    let mut report = json!({"valid":true,"errors":0,"issues":vec![json!({"flag":"warning","ruleId":"W","message":"Review"});105]});
-    report["issues"][104]["flag"] = "fatal".into();
-    let result = report::validation(&report.to_string()).unwrap();
-    assert!(!result.accepted);
-    assert_eq!(result.issues[0].severity, Severity::Error);
-    assert_eq!(result.omitted, 5);
-    report["issues"][103]["message"] = " ".into();
-    assert!(report::validation(&report.to_string()).is_none());
-}
-
-#[test]
-fn nullable_warnings_require_complete_validation_and_submission_evidence() {
-    let report = report::validation(r#"{"valid":true,"errors":0,"issues":[],"warnings":null}"#).unwrap();
-    assert!(report.accepted && report.issues.is_empty());
-    for body in [
-        r#"{"valid":true,"errors":0,"warnings":null}"#,
-        r#"{"valid":true,"errors":0,"issues":null,"warnings":null}"#,
-        r#"{"valid":true,"errors":null,"issues":[],"warnings":null}"#,
-        r#"{"valid":true,"errors":0,"issues":[],"warnings":{}}"#,
-        r#"{"valid":true,"errors":0,"issues":[],"warnings":null,"warnings":[]}"#,
-    ] {
-        assert!(report::validation(body).is_none());
-    }
-    let outcome = |body: &str| Response {
-        status: reqwest::StatusCode::ACCEPTED,
-        body: body.into(),
-        replayed: false,
-        retry_after: None,
-    }.outcome("FA-7");
-    let accepted = outcome(r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null}"#);
-    assert_eq!(accepted.status, DeliveryStatus::Accepted);
-    assert_eq!(accepted.provider_document_id, "7");
-    for body in [
-        r#"{"id":null,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null}"#,
-        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":null,"warnings":null}"#,
-        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":{}}"#,
-        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null,"error":"REJECTED"}"#,
-    ] {
-        assert_eq!(outcome(body).status, DeliveryStatus::Unconfirmed);
-    }
-}
-
 #[test]
 fn refusal_code_survives_invalid_optional_details() {
-    let outcome = |status, body: &str| Response {
+    let failure = |status, body: &str| Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
         body: body.into(),
-        replayed: false,
         retry_after: Some(8),
-    }.outcome("FA-7");
+    }.failure();
     for body in [
         r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":0,"issues":null}"#,
         r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":null,"issues":[{}]}"#,
         r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":"invalid","issues":false}"#,
     ] {
-        let pending = outcome(409, body);
-        assert_eq!(pending.status, DeliveryStatus::Failed);
+        let pending = failure(409, body);
+        assert!(pending.retryable);
         assert_eq!(pending.retry_after_seconds, Some(8));
-        assert!(pending.response.contains("IDEMPOTENCY_IN_PROGRESS"));
-        assert!(pending.provider_document_id.is_empty());
+        assert_eq!(pending.message, "HTTP 409: IDEMPOTENCY_IN_PROGRESS");
     }
     for body in [r#"{"message":"NO_SEND_PLAN"}"#, r#"{"error":"FORBIDDEN","message":"NO_SEND_PLAN: text"}"#] {
-        assert_eq!(outcome(403, body).response, "HTTP 403: NO_SEND_PLAN");
+        assert_eq!(failure(403, body).message, "HTTP 403: NO_SEND_PLAN");
     }
-    let duplicate = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":7,"issues":{}}"#);
-    assert_eq!(duplicate.status, DeliveryStatus::Unconfirmed);
-    assert_eq!(duplicate.provider_document_id, "7");
-    let missing = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":0}"#);
-    assert!(missing.response.contains("DUPLICATE_INVOICE_REF"));
-    assert!(missing.provider_document_id.is_empty());
-    let refused = outcome(422, r#"{"error":"VALIDATION_FAILED","id":0,"issues":null}"#);
-    assert_eq!(refused.status, DeliveryStatus::Rejected);
-    assert!(refused.response.contains("VALIDATION_FAILED"));
-    let conflict = outcome(409, r#"{"error":"IDEMPOTENCY_IN_PROGRESS","error":"IDEMPOTENCY_KEY_REUSED"}"#);
-    assert_eq!(conflict.status, DeliveryStatus::Unconfirmed);
+    let refused = failure(422, r#"{"error":"VALIDATION_FAILED","id":0,"issues":null}"#);
+    assert_eq!(refused.message, "HTTP 422: VALIDATION_FAILED");
+    assert!(!refused.retryable);
+    let conflict = failure(409, r#"{"error":"IDEMPOTENCY_IN_PROGRESS","error":"IDEMPOTENCY_KEY_REUSED"}"#);
+    assert_eq!(conflict.message, "HTTP 409");
+    assert!(!conflict.retryable);
 }
 
 #[test]
-fn reference_conflict_is_never_confirmation() {
-    let outcome = |status, body: &str| {
-        Response {
+fn failures_keep_the_known_code_and_the_entire_retry_after() {
+    for (status, body, message, retryable) in [
+        (400, "bad XML", "HTTP 400", false),
+        (402, "", "HTTP 402", false),
+        (403, r#"{"error":"NOT_AUTHORIZED_PARTICIPANT"}"#, "HTTP 403: NOT_AUTHORIZED_PARTICIPANT", false),
+        (409, r#"{"error":"DUPLICATE_INVOICE_REF","id":42}"#, "HTTP 409: DUPLICATE_INVOICE_REF", false),
+        (409, r#"{"error":"IDEMPOTENCY_KEY_REUSED"}"#, "HTTP 409: IDEMPOTENCY_KEY_REUSED", false),
+        (429, r#"{"error":"queue_full"}"#, "HTTP 429: queue_full", true),
+        (429, r#"{"error":"validation_busy"}"#, "HTTP 429: validation_busy", true),
+        (429, "", "HTTP 429", true),
+        (503, r#"{"error":"VALIDATOR_UNAVAILABLE"}"#, "HTTP 503: VALIDATOR_UNAVAILABLE", true),
+        (503, "timeout", "HTTP 503", true),
+    ] {
+        let failure = Response {
             status: reqwest::StatusCode::from_u16(status).unwrap(),
-            body: body.into(),
-            replayed: false,
-            retry_after: Some(10),
-        }
-        .outcome("FA-7")
-    };
-    let duplicate = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":42}"#);
-    assert_eq!(duplicate.status, DeliveryStatus::Unconfirmed);
-    assert_eq!(duplicate.provider_document_id, "42");
-    let reused = outcome(409, r#"{"error":"IDEMPOTENCY_KEY_REUSED"}"#);
-    assert_eq!(reused.status, DeliveryStatus::Rejected);
-    assert_eq!(reused.issue, Some(SubmissionIssue::KeyReused));
-    let pending = outcome(409, r#"{"error":"IDEMPOTENCY_IN_PROGRESS"}"#);
-    assert_eq!(pending.status, DeliveryStatus::Failed);
-    assert_eq!(pending.retry_after_seconds, Some(10));
-    for body in [
-        r#"{}"#,
-        r#"{"id":0,"invoiceRef":"FA-7","status":"QUEUED","sandbox":false}"#,
-        r#"{"id":7,"invoiceRef":"OTHER","status":"QUEUED","sandbox":false}"#,
-        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":false,"error":"REJECTED"}"#,
-        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":false,"warnings":[{"ruleId":"X","flag":"warning","message":""}]}"#,
-    ] {
-        assert_eq!(outcome(202, body).status, DeliveryStatus::Unconfirmed);
-    }
-    assert_eq!(
-        outcome(422, r#"{"error":"VALIDATION_FAILED"}"#).status,
-        DeliveryStatus::Rejected
-    );
-    assert_eq!(outcome(503, "timeout").status, DeliveryStatus::Rejected);
-    assert_eq!(
-        Kind::Ipostar.capabilities().idempotency_window,
-        jiff::SignedDuration::from_hours(720)
-    );
-}
-
-#[test]
-fn refused_submissions_free_the_key_and_keep_the_entire_retry_after() {
-    for (status, body, issue) in [
-        (400, "bad XML", SubmissionIssue::InvalidDocument),
-        (402, "", SubmissionIssue::Credit),
-        (403, r#"{"error":"NOT_AUTHORIZED_PARTICIPANT"}"#, SubmissionIssue::Participant),
-        (422, r#"{"error":"VALIDATION_FAILED"}"#, SubmissionIssue::Validation),
-        (429, r#"{"error":"queue_full"}"#, SubmissionIssue::QueueFull),
-        (429, r#"{"error":"validation_busy"}"#, SubmissionIssue::ValidationBusy),
-        (429, "", SubmissionIssue::RateLimit),
-        (503, r#"{"error":"VALIDATOR_UNAVAILABLE"}"#, SubmissionIssue::ValidatorUnavailable),
-    ] {
-        let reply = Response {
-            status: reqwest::StatusCode::from_u16(status).unwrap(),
-            body: body.into(), replayed: false, retry_after: Some(3600),
-        }.outcome("FA-7");
-        assert_eq!(reply.status, DeliveryStatus::Rejected);
-        assert_eq!(reply.issue, Some(issue));
-        assert_eq!(reply.retry_after_seconds, Some(3600));
+            body: body.into(), retry_after: Some(3600),
+        }.failure();
+        assert_eq!(failure.kind, FailureKind::Http);
+        assert_eq!(failure.http_status, i32::from(status));
+        assert_eq!(failure.message, message);
+        assert_eq!(failure.retryable, retryable, "{message}");
+        assert_eq!(failure.retry_after_seconds, Some(3600));
     }
 }
 
 #[tokio::test]
-async fn lost_submission_replays_once_with_the_same_key_and_bytes() {
-    let (url, requests) = mock(vec![
-        Reply(0, "", ""),
-        Reply(202, "Idempotent-Replayed: true\r\n", QUEUED),
-    ]).await;
-    let key = uuid::Uuid::from_u128(101);
-    let response = test_provider(&url).send(&metadata(), XML, key, Instant::now() + Duration::from_secs(30)).await;
-    assert!(response.replayed && response.receiver_not_in_peppol);
-    assert_eq!(response.status, DeliveryStatus::Accepted);
-    let sent = requests.await.unwrap();
-    assert_eq!(sent.len(), 2);
-    for request in sent {
-        assert!(request.contains(&format!("idempotency-key: {key}\r\n")));
-        assert_eq!(request.split_once("\r\n\r\n").unwrap().1, XML);
-    }
-}
-
-#[tokio::test]
-async fn duplicate_reference_requires_the_original_xml_to_match_byte_for_byte() {
-    for (reply, status, issue) in [
-        (json(XML), DeliveryStatus::Accepted, None),
-        (json("<Invoice>Žilina</Invoice>"), DeliveryStatus::Rejected, Some(SubmissionIssue::NumberTaken)),
-        (Reply(403, "", ""), DeliveryStatus::Unconfirmed, Some(SubmissionIssue::DuplicateUnverified)),
-    ] {
-        let (url, requests) = mock(vec![
-            Reply(409, "", r#"{"error":"DUPLICATE_INVOICE_REF","id":812}"#),
-            reply,
-        ]).await;
-        let result = test_provider(&url).send(
-            &metadata(), XML, uuid::Uuid::from_u128(102), Instant::now() + Duration::from_secs(30),
-        ).await;
-        assert_eq!(result.status, status);
-        assert_eq!(result.issue, issue);
-        assert_eq!(result.provider_document_id, "812");
-        assert!(result.transfer.is_none());
-        let requests = requests.await.unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[1].starts_with("GET /api/v1/invoices/812/xml "));
-    }
-}
-
-#[tokio::test]
-async fn validation_leaves_the_invoice_size_to_the_provider() {
-    let (url, requests) = mock(vec![json(VALIDATION)]).await;
-    let provider = test_provider(&url);
-    let xml = format!("<Invoice>{}</Invoice>", " ".repeat(5_000_000));
-    assert!(provider.validate(COMPANY, &xml).await.unwrap().accepted);
-    let requests = requests.await.unwrap();
-    assert!(requests[0].starts_with("POST /api/v1/validate "));
-    assert!(requests[0].ends_with(xml.as_str()));
-}
-
-#[tokio::test]
-async fn verifies_company_and_sends_exact_bytes_with_stable_key() {
+async fn verifies_company_and_reads_the_environment_from_the_validator() {
     let (url, requests) = mock(vec![
         json(r#"{"dic":2020123456,"ico":"00123456","name":"Fixture"}"#),
         json(r#"{"environment":"sandbox"}"#),
-        json(VALIDATION),
-        Reply(202, "", QUEUED),
-        Reply(202, "Idempotent-Replayed: true\r\n", QUEUED),
     ])
     .await;
     let provider = test_provider(&url);
     let account = provider.account(COMPANY).await.unwrap();
     assert_eq!(account.sandbox, Some(true));
     assert_eq!(account.company_id, "00123456");
-    assert!(provider.validate(COMPANY, XML).await.unwrap().accepted);
-    let key = uuid::Uuid::from_u128(123);
-    let metadata = metadata();
-    let body = provider.submission(&metadata, XML);
-    for replay in [false, true] {
-        let response = provider
-            .send(
-                &metadata,
-                &body,
-                key,
-                Instant::now() + Duration::from_secs(30),
-            )
-            .await;
-        assert_eq!(response.status, DeliveryStatus::Accepted);
-        assert_eq!(response.sandbox, Some(true));
-        assert_eq!(response.transfer, Some(TransferStatus::Queued));
-        assert_eq!(response.replayed, replay);
-        assert!(response.receiver_not_in_peppol);
-        assert!(response.response.contains("RECEIVER_NOT_IN_PEPPOL"));
-        assert!(!response.response.contains("QUEUED"));
-        assert!(!response.response.contains("Idempotent-Replayed"));
-    }
     let requests = requests.await.unwrap();
     assert!(requests[0].starts_with("GET /api/v1/account "));
     assert!(requests[1].starts_with("GET /api/v1/validator "));
-    assert!(requests[2].starts_with("POST /api/v1/validate "));
-    assert!(!requests[2].contains("idempotency-key"));
-    for request in &requests[2..] {
-        assert_eq!(request.split_once("\r\n\r\n").unwrap().1, XML);
-        assert!(request.contains("content-type: application/xml"));
-    }
-    for request in &requests[3..] {
-        assert!(request.starts_with("POST /api/v1/invoices?attachPdf=false "));
-        assert!(request.contains(&format!("idempotency-key: {key}\r\n")));
-    }
 }
 
 #[tokio::test]
@@ -559,7 +337,6 @@ async fn discovery_never_reads_documents_or_authorizes_empty_routing() {
     assert!(!account.inbox_readable);
     assert!(provider.account("").await.is_err());
     assert!(provider.inbox("", None).await.is_err());
-    assert!(provider.validate("", XML).await.is_err());
     assert!(provider.fetch("", "7").await.is_err());
     assert_eq!(requests.await.unwrap().len(), 1);
 }

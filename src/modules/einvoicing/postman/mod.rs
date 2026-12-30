@@ -16,25 +16,19 @@ pub(super) mod inbox;
 pub(super) mod problem;
 pub(super) mod routing;
 pub(super) mod pdf;
-pub(super) mod sandbox;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 pub(super) use tracking::poll::Backoff;
 
 #[cfg(test)]
 pub(super) use tracking::{apply_test_transfer, poll::poll, sync};
-pub(super) use tracking::{Asked, Summary, decode, evidence, initial, record, verify_submission};
+pub(super) use tracking::{Asked, decode, evidence, verify_submission};
 
+/// Advertise only operations available through this server.
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
     let capabilities = protocol.postman().capabilities();
-    let mut supported = vec![Send, Receive, Validate];
-    if capabilities.participant_lookup {
-        supported.push(ParticipantLookup);
-    }
-    if capabilities.sandbox_inbox {
-        supported.push(SandboxInbox);
-    }
+    let mut supported = vec![Receive];
     if capabilities.credit {
         supported.push(Credit);
     }
@@ -347,7 +341,10 @@ mod tests {
     #[test]
     fn providers_advertise_only_supported_operations() {
         use api::ProviderCapability::*;
-        for feature in [InvoiceWarnings, Pdf, DownloadHistory, ParticipantLookup, Credit, SandboxInbox, ReceivedEnvelope, InvoiceAnswers] {
+        for protocol in [Protocol::SapiSk, Protocol::Ipostar] {
+            assert!(capabilities(protocol).contains(&(Receive as i32)));
+        }
+        for feature in [InvoiceWarnings, Pdf, DownloadHistory, Credit, ReceivedEnvelope, InvoiceAnswers, Evidence, Receipt] {
             assert!(capabilities(Protocol::Ipostar).contains(&(feature as i32)));
             assert!(!capabilities(Protocol::SapiSk).contains(&(feature as i32)));
         }

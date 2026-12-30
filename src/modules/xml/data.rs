@@ -26,6 +26,28 @@ use crate::tables_data::operations::post_table_data::{
 
 type Values = HashMap<String, String>;
 
+pub(crate) struct SourceRow {
+    pub key: i64,
+    pub id: i64,
+    pub revision: Option<i64>,
+    pub values: Values,
+}
+
+/// Read canonical values and their revisions together. A link may only
+/// contribute a few columns of a row owned by another record.
+pub(crate) async fn source_rows(
+    connection: &mut PgConnection,
+    table: i64,
+    column: &str,
+    keys: &[i64],
+    fields: Option<&BTreeSet<&str>>,
+) -> Result<Vec<SourceRow>, Status> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    TableReader::load(connection, table, fields).await?.rows(connection, column, keys).await
+}
+
 /// Reads a table's rows as canonical text keyed by physical column.
 struct TableReader {
     /// The value expressions, after `SELECT`.
@@ -52,10 +74,16 @@ async fn column_mappings(
 }
 
 impl TableReader {
-    async fn load(connection: &mut PgConnection, table_id: i64) -> Result<Self, Status> {
-        let mappings = column_mappings(&mut *connection, table_id).await?;
+    async fn load(
+        connection: &mut PgConnection, table_id: i64, fields: Option<&BTreeSet<&str>>,
+    ) -> Result<Self, Status> {
+        let mut mappings = column_mappings(&mut *connection, table_id).await?;
+        if let Some(fields) = fields {
+            mappings.retain(|column| fields.contains(column.physical_name.as_str()));
+        }
         let source = crate::catalog::shared::table_source::load(&mut *connection, table_id).await?;
-        let mut expressions = vec!["id".to_string()];
+        let revision = if source.has_retirement_columns() { "xml_row.row_revision" } else { "NULL::BIGINT" };
+        let mut expressions = vec!["id".to_string(), format!("{revision} AS xml_revision")];
         let sources = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &mappings).await?;
         expressions.extend(crate::column_types::row_currency::currency_select_items(&mappings, "xml_row.", &sources)?);
         let mut columns = Vec::with_capacity(mappings.len());
@@ -92,7 +120,7 @@ impl TableReader {
         connection: &mut PgConnection,
         column: &str,
         keys: &[i64],
-    ) -> Result<Vec<(i64, i64, Values)>, Status> {
+    ) -> Result<Vec<SourceRow>, Status> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
@@ -123,7 +151,8 @@ impl TableReader {
                         .map(str::to_owned).unwrap_or(value);
                     values.insert(mapping.physical_name.clone(), value);
                 }
-                Ok((key, id, values))
+                let revision = row.try_get("xml_revision").map_err(crate::error::internal)?;
+                Ok(SourceRow { key, id, revision, values })
             })
             .collect()
     }
@@ -132,7 +161,6 @@ impl TableReader {
 struct Loader<'t> {
     template: &'t Template,
     readers: HashMap<i64, TableReader>,
-    linked_repeats: BTreeSet<(i64, Option<i64>)>,
 }
 
 impl Loader<'_> {
@@ -143,7 +171,7 @@ impl Loader<'_> {
     ) -> Result<&TableReader, Status> {
         Ok(match self.readers.entry(table_id) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(TableReader::load(connection, table_id).await?),
+            Entry::Vacant(entry) => entry.insert(TableReader::load(connection, table_id, None).await?),
         })
     }
 
@@ -177,7 +205,7 @@ impl Loader<'_> {
                 .await?;
             let linked = rows
                 .into_iter()
-                .map(|(key, _, values)| (key, values))
+                .map(|row| (row.key, row.values))
                 .collect::<HashMap<_, _>>();
             for record in &mut records {
                 if let Some(row) = linked_id(&*record).and_then(|id| linked.get(&id)) {
@@ -193,11 +221,6 @@ impl Loader<'_> {
                 .link
                 .as_deref()
                 .expect("a child scope has a link");
-            let target = child_scope.via.as_ref().map(|via| {
-                let (_, table) = template.scopes[scope].linked.iter().find(|(column, _)| column == via)
-                    .expect("a linked repeat has a target");
-                table.id
-            });
             let mut positions = HashMap::<i64, Vec<usize>>::new();
             for (position, record) in records.iter_mut().enumerate() {
                 record.children.insert(child, Vec::new());
@@ -208,9 +231,6 @@ impl Loader<'_> {
                     Some(_) => None,
                     None => Some(ids[position]),
                 };
-                if let Some(table) = target {
-                    self.linked_repeats.insert((table, key));
-                }
                 if let Some(key) = key {
                     positions.entry(key).or_default().push(position);
                 }
@@ -223,11 +243,11 @@ impl Loader<'_> {
                 .await?;
             let parents = rows
                 .iter()
-                .map(|(parent, _, _)| *parent)
+                .map(|row| row.key)
                 .collect::<Vec<_>>();
             let rows = rows
                 .into_iter()
-                .map(|(_, id, values)| (id, values))
+                .map(|row| (row.id, row.values))
                 .collect();
             // Recursion needs the indirection of a box.
             let children = Box::pin(self.records(connection, child, rows)).await?;
@@ -243,12 +263,6 @@ impl Loader<'_> {
     }
 }
 
-pub(crate) struct LoadedRecord {
-    pub record: Record,
-    /// Target table and row for each repeat selected through a link. A missing link has no row.
-    pub linked_repeats: BTreeSet<(i64, Option<i64>)>,
-}
-
 /// Load a page of header values and direct links without reading any
 /// repeating groups (in particular, embedded files).
 pub(crate) async fn load_headers(
@@ -258,11 +272,11 @@ pub(crate) async fn load_headers(
 ) -> Result<BTreeMap<i64, Record>, Status> {
     let mut header = template.clone();
     header.scopes.truncate(1);
-    let mut loader = Loader { template: &header, readers: HashMap::new(), linked_repeats: BTreeSet::new() };
+    let mut loader = Loader { template: &header, readers: HashMap::new() };
     let rows = loader.reader(connection, header.scopes[0].table_id).await?
         .rows(connection, "id", ids).await?;
-    let ids = rows.iter().map(|(_, id, _)| *id).collect::<Vec<_>>();
-    let records = loader.records(connection, 0, rows.into_iter().map(|(_, id, row)| (id, row)).collect()).await?;
+    let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    let records = loader.records(connection, 0, rows.into_iter().map(|row| (row.id, row.values)).collect()).await?;
     Ok(ids.into_iter().zip(records).collect())
 }
 
@@ -271,33 +285,29 @@ pub(crate) async fn load_record(
     connection: &mut PgConnection,
     template: &Template,
     id: i64,
-) -> Result<LoadedRecord, Status> {
+) -> Result<Record, Status> {
     let mut loader = Loader {
         template,
         readers: HashMap::new(),
-        linked_repeats: BTreeSet::new(),
     };
     let rows = loader
         .reader(connection, template.scopes[0].table_id)
         .await?
         .rows(connection, "id", &[id])
         .await?;
-    let (_, id, values) = rows
+    let row = rows
         .into_iter()
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
-    let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
+    let mut records = loader.records(connection, 0, vec![(row.id, row.values)]).await?;
     let record = records.remove(0);
     if let Some((table, physical, character)) = super::write::unwritable(template, &record) {
         let column = loader.readers.get(&table)
             .and_then(|reader| reader.columns.iter().find(|(_, column)| column.physical_name == physical))
             .map_or(physical, |(_, column)| column.display_name.as_str());
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-character", &[
-            ("column", column.to_string()),
-            ("character", format!("U+{:04X}", u32::from(character))),
-        ]));
+        return Err(super::write::invalid_character(column, character));
     }
-    Ok(LoadedRecord { record, linked_repeats: loader.linked_repeats })
+    Ok(record)
 }
 
 /// Who writes imported rows.

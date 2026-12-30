@@ -25,7 +25,7 @@ mod template;
 mod write;
 
 pub(crate) use capability::XmlCapability;
-pub(crate) use data::Writer;
+pub(crate) use data::{Writer, source_rows};
 pub(crate) use read::{MAX_DOCUMENT_BYTES, XmlElement, parse};
 
 pub(crate) const ID: &str = "xml";

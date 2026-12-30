@@ -257,7 +257,8 @@ pub async fn run_server(
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::einvoicing::einvoicing_server::EinvoicingServer::new(
             crate::modules::einvoicing::grpc::EinvoicingService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
-            .max_decoding_message_size(6 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
+            // A reviewed PDF on issue, then XML and PDF together on retrieval.
+            .max_decoding_message_size(34 * 1024 * 1024).max_encoding_message_size(160 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::kompress::legal_archive::legal_archive_server::LegalArchiveServer::new(
             crate::modules::legal_archive::grpc::LegalArchiveService { db_pool: database.clone() })
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))

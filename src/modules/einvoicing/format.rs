@@ -59,26 +59,9 @@ impl Issue {
 
 pub(crate) struct Checked {
     pub issues: Vec<Issue>,
-    pub(super) requires_provider: bool,
-    pub(super) official: Option<super::local_validation::Report>,
 }
 
 impl Checked {
-    pub(super) fn apply_local_report(&mut self, check: &super::local_validation::LocalCheck) {
-        let super::local_validation::LocalCheck::Attempted(report) = check else { return };
-        self.official = report.as_ref().filter(|report| report.is_current(jiff::Timestamp::now())).cloned();
-        let (severity, message) = match &self.official {
-            None => (Severity::Warning, "server-invoice-local-unavailable"),
-            Some(report) if report.has_errors() => (Severity::Error, "server-invoice-local-errors"),
-            Some(_) => return,
-        };
-        self.issues.push(Issue {
-            severity,
-            path: "Peppol".into(),
-            message: crate::i18n::text(message),
-        });
-    }
-
     pub(crate) fn can_send(&self) -> bool {
         self.issues
             .iter()
@@ -142,6 +125,6 @@ impl Format {
                 ),
             });
         }
-        Checked { issues, requires_provider: false, official: None }
+        Checked { issues }
     }
 }

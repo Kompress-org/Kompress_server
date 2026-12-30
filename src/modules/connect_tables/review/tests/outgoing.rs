@@ -1,5 +1,5 @@
 use super::*;
-use crate::modules::{connect_tables::setup, einvoicing::{self, DeliveryStatus}, xml};
+use crate::modules::{connect_tables::setup, einvoicing::{self, deliveries::{self, DeliveryStatus}}, xml};
 use common::proto::kompress::{common::CellWrite, tables_data as rows};
 use std::collections::{BTreeMap, HashMap};
 
@@ -101,30 +101,6 @@ pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn check(
-    f: &Fixture,
-    invoice: i64,
-) -> common::proto::kompress::einvoicing::CheckDocumentResponse {
-    use common::proto::kompress::einvoicing::{
-        CheckDocumentRequest, einvoicing_server::Einvoicing,
-    };
-    crate::modules::einvoicing::grpc::EinvoicingService {
-        db_pool: f.api.db.clone(),
-        indexer_tx: f.api.indexer.clone(),
-    }
-    .check_document(request(
-        f.actor,
-        CheckDocumentRequest {
-            profile_name: "global".into(),
-            channel: POSTMAN.into(),
-            record_id: invoice,
-        },
-    ))
-    .await
-    .unwrap()
-    .into_inner()
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires CONNECT_ERP"]
 #[serial_test::serial]
@@ -137,7 +113,7 @@ async fn outgoing_follow(pool: PgPool) {
 async fn exercise(pool: PgPool) {
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let fields: HashMap<&str, &str> = serde_json::from_str(include_str!("outgoing.json")).unwrap();
-    // Keep the invoice header for CheckDocument and the amounts supplied by the year.
+    // Keep the invoice header for the delivery and the amounts supplied by the year.
     let mut global = setup::tests::invoice_preset("Peppol invoice");
     let profile = &mut global["profile"];
     profile["einvoicing"]["channels"][0]["name"] = POSTMAN.into();
@@ -430,6 +406,11 @@ async fn exercise(pool: PgPool) {
     let initial = get(&f, "einvoices", invoice).await;
     assert_eq!(initial.data["Number"], "2601");
     assert_eq!(initial.data["Delivery date"], "2026-12-01");
+    assert!(!initial.data["Issue date"].is_empty());
+    let chosen = if initial.data["Issue date"] == "2026-12-10" { "2026-12-11" } else { "2026-12-10" };
+    let date_input = Cell::Temporal(chosen.into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", date_input.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Delivery date", date_input.into())]).await.is_err());
     assert!(
         f.preview(&api::ReviewRequest {
             profile: YEAR.into(),
@@ -601,6 +582,7 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
     assert_eq!(get(&f, "einvoice_lines", line2).await.data["Line ID"], "2");
     let header = get(&f, "einvoices", invoice).await.data;
+    assert_eq!(header["Issue date"], chosen);
     assert_eq!(header["Due date"], "2027-01-02");
     assert_eq!(header["Tax inclusive total"], "9.84");
     assert_eq!(header["Payable amount"], "9.84");
@@ -614,7 +596,7 @@ async fn exercise(pool: PgPool) {
         get(&f, "einvoices", invoice).await.data["Tax inclusive total"],
         "4.92"
     );
-    check(&f, invoice).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], chosen);
 
     assert_eq!(letter("fs").await.unwrap_err().message(), document_message("server-connect-after-send"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
@@ -623,18 +605,10 @@ async fn exercise(pool: PgPool) {
         edit(&f, fields["posting"], posting, &[(fields["order"], link(external).to_proto().into())]).await
     };
     let reserve = async |id, sandbox| {
-        einvoicing::reserve_for_test(&f.api.db, "global", POSTMAN, id, sandbox).await
+        deliveries::seed(&f.api.db, "global", POSTMAN, id, sandbox).await
     };
     let finish = async |id, status| {
-        einvoicing::finish_delivery(&f.api.db, "global", Some(actor), einvoicing::FinishDelivery {
-            billing: None,
-            submission: None,
-            id,
-            status,
-            http_status: if status == DeliveryStatus::Failed { 0 } else { 202 },
-            response: "",
-            provider_document_id: "",
-        }).await.unwrap();
+        deliveries::finish(&f.api.db, "global", Some(actor), id, status, "").await;
     };
     let attempt = reserve(invoice, false).await;
     let sending = document_message("server-connect-sending");
@@ -663,10 +637,8 @@ async fn exercise(pool: PgPool) {
     assert!(no_draft(external).await);
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["state"]], "k");
     finish(attempt.id, DeliveryStatus::Failed).await;
-    let retry = reserve(invoice, false).await;
-    assert!(retry.retry);
-    assert_eq!(retry.key, attempt.key);
-    finish(retry.id, DeliveryStatus::Rejected).await;
+    assert_eq!(letter("s").await.unwrap_err().message(), sending);
+    finish(attempt.id, DeliveryStatus::Rejected).await;
     assert_eq!(move_posting().await.unwrap_err().message(), crate::i18n::text("server-review-required"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
 
@@ -782,7 +754,6 @@ async fn exercise(pool: PgPool) {
         ).await.unwrap();
     };
     let retired = retire(YEAR, fields["order"], source).await;
-    check(&f, recreated).await;
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
     unretire(YEAR, fields["order"], source, retired).await;
 
@@ -849,7 +820,7 @@ async fn exercise(pool: PgPool) {
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
         .bind(recreated).bind(uuid::Uuid::new_v4()).execute(&f.api.db).await.unwrap();
-    check(&f, recreated).await;
+    deliveries::settle(&f.api.db, "global", None, delivery.id).await;
     assert!(!pending().await);
     let sealed = tracked(source).await;
     assert!(sealed.sealed);
@@ -968,6 +939,13 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
     };
     expect(seller, buyer, "A", iban).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-03");
+    let chosen = Cell::Temporal("2027-01-05".into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", chosen.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Due date", chosen.into())]).await.is_err());
+    assert_eq!(get(&f, "Zakazka", order).await.data["Datum_vystavenia"], "2027-01-03");
+    edit(&f, "Zakazka", order, &[("Datum_vystavenia", Cell::Temporal("2027-01-06".into()).to_proto().into())])
+        .await.unwrap();
     let choose = async |column: &str, contact: i64| {
         let request = rows::PutTableDataRequest {
             profile_name: YEAR.into(), table_name: "Zakazka".into(), id: order,
@@ -993,6 +971,8 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         let links = version_edges(&f, YEAR, table, id, true).await;
         assert!(links.iter().any(|e| (e.table, e.row) == (orders, order) && e.main && e.incoming));
     }
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-05");
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Datum_vystavenia"], "2027-01-06");
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());
     assert!(version_edges(&f, YEAR, "einvoices", invoice, true).await.is_empty());

@@ -11,13 +11,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client, contains_nul};
-use crate::validation::{Findings, safe_context, validation_metadata};
-use crate::{
-    DeliveryStatus, Failure, InboxItem, Metadata, Outcome, Page, Severity, Test, ValidationResult,
-};
+use crate::{Failure, InboxItem, Page, Test};
 use sha2::{Digest, Sha256};
 
 /// The largest page the receive listing gives.
@@ -27,45 +23,8 @@ const MAX_ENVELOPE: usize = 109 * 1024 * 1024;
 /// A token is renewed this long before it expires.
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy)]
-enum CallPolicy {
-    Submission { deadline: tokio::time::Instant },
-    Bounded { limit: usize },
-}
-
-impl CallPolicy {
-    fn check_deadline(self) -> Result<(), Failure> {
-        if let Self::Submission { deadline } = self
-            && tokio::time::Instant::now() >= deadline
-        {
-            return Err(Failure::unavailable());
-        }
-        Ok(())
-    }
-
-    // A late OAuth answer says nothing about acceptance of the document.
-    async fn authorize(self, token: impl Future<Output = Result<String, Failure>>) -> Result<String, Failure> {
-        self.check_deadline()?;
-        let result = token.await;
-        self.check_deadline()?;
-        result
-    }
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-impl Metadata {
-    pub fn submission(&self, xml: &str) -> String {
-        json!({
-            "metadata": self,
-            "payload": xml,
-            "payloadFormat": "XML",
-            "checksum": sha256_hex(xml.as_bytes()),
-        })
-        .to_string()
-    }
 }
 
 struct Token {
@@ -158,116 +117,6 @@ fn tokens() -> MutexGuard<'static, HashMap<TokenKey, Token>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-enum SubmissionStatus {
-    Accepted,
-    Rejected,
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
-
-/// The access point's answer to a send.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SendAnswer {
-    #[serde(default, deserialize_with = "crate::http::enum_string")]
-    status: SubmissionStatus,
-    provider_document_id: Option<String>,
-    document_id: Option<String>,
-}
-
-impl SendAnswer {
-    fn outcome(body: &str, invoice_number: &str) -> (DeliveryStatus, String) {
-        let Ok(JsonObject(answer)) = serde_json::from_str::<JsonObject<Self>>(body) else {
-            return (DeliveryStatus::Unconfirmed, String::new());
-        };
-        // MRP supplies its own UUID as documentId. Other providers may
-        // simply echo the supplier's invoice number in that field.
-        let mut id = answer.provider_document_id.unwrap_or_default();
-        if id.is_empty()
-            && let Some(document_id) = answer.document_id
-            && let Ok(document) = Uuid::parse_str(&document_id)
-            && !document.is_nil()
-            && Uuid::parse_str(invoice_number).ok() != Some(document)
-        {
-            id = document_id;
-        }
-        if id.trim().is_empty() || id.contains(char::is_control) {
-            id.clear();
-        }
-        let status = match answer.status {
-            SubmissionStatus::Accepted if !id.is_empty() => DeliveryStatus::Accepted,
-            SubmissionStatus::Rejected => DeliveryStatus::Rejected,
-            _ => DeliveryStatus::Unconfirmed,
-        };
-        (status, id)
-    }
-}
-
-fn validation_severity<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Severity, D::Error> {
-    match String::deserialize(input)?.as_str() {
-        "ERROR" => Ok(Severity::Error),
-        "WARNING" => Ok(Severity::Warning),
-        _ => Err(serde::de::Error::custom("invalid SAPI validation severity")),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Finding {
-    rule_id: String,
-    message: String,
-    location: Option<String>,
-    #[serde(deserialize_with = "validation_severity")]
-    severity: Severity,
-    #[serde(flatten)]
-    context: BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize)]
-struct Validation {
-    valid: bool,
-    errors: Option<Vec<JsonObject<Finding>>>,
-    warnings: Option<Vec<JsonObject<Finding>>>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
-}
-
-impl Validation {
-    fn parse(body: &str) -> Option<ValidationResult> {
-        let JsonObject(report) = serde_json::from_str::<JsonObject<Self>>(body).ok()?;
-        if !validation_metadata(&report.extra) {
-            return None;
-        }
-        let mut findings = Findings::new("SAPI");
-        for (is_error, list) in [(true, report.errors), (false, report.warnings)] {
-            for JsonObject(finding) in list.unwrap_or_default() {
-                if !finding
-                    .context
-                    .iter()
-                    .all(|(name, value)| safe_context(name, value))
-                {
-                    return None;
-                }
-                // MRP also returns SK CIUS errors in the warnings array.
-                let severity = if is_error {
-                    Severity::Error
-                } else {
-                    finding.severity
-                };
-                findings.add(
-                    severity,
-                    &finding.rule_id,
-                    finding.location.as_deref(),
-                    &finding.message,
-                )?;
-            }
-        }
-        Some(findings.finish(report.valid))
-    }
-}
 /// One page of the receive listing.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -450,17 +299,16 @@ impl<'a> Sapi<'a> {
         &self,
         method: Method,
         url: Url,
-        policy: CallPolicy,
+        limit: usize,
         build: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<(StatusCode, String), Failure> {
         let mut renewed = false;
         loop {
-            let token = policy.authorize(self.token()).await?;
+            let token = self.token().await?;
             let request = build(
                 self.request(method.clone(), url.clone())?
                     .bearer_auth(&token),
             );
-            policy.check_deadline()?;
             let response = request.send().await.map_err(Failure::unreachable)?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED && !renewed {
@@ -468,22 +316,15 @@ impl<'a> Sapi<'a> {
                 renewed = true;
                 continue;
             }
-            let body = match policy {
-                CallPolicy::Bounded { limit } => {
-                    bounded_body(
-                        response,
-                        if status.is_success() {
-                            limit
-                        } else {
-                            MAX_CONTROL_RESPONSE
-                        },
-                    )
-                    .await?
-                }
-                CallPolicy::Submission { .. } => {
-                    bounded_body(response, MAX_CONTROL_RESPONSE).await?
-                }
-            };
+            let body = bounded_body(
+                response,
+                if status.is_success() {
+                    limit
+                } else {
+                    MAX_CONTROL_RESPONSE
+                },
+            )
+            .await?;
             return Ok((status, body));
         }
     }
@@ -497,7 +338,7 @@ impl<'a> Sapi<'a> {
         limit: usize,
     ) -> Result<String, Failure> {
         let (status, body) = self
-            .call(method, url, CallPolicy::Bounded { limit }, |request| {
+            .call(method, url, limit, |request| {
                 request.header("X-Peppol-Participant-Id", participant)
             })
             .await?;
@@ -505,82 +346,6 @@ impl<'a> Sapi<'a> {
             return Err(Failure::answered(status, &body));
         }
         Ok(body)
-    }
-
-    pub(super) async fn validate(
-        &self,
-        participant: &str,
-        xml: &str,
-    ) -> Result<ValidationResult, Failure> {
-        let url = self.url(&["document", "validate"])?;
-        let policy = CallPolicy::Bounded {
-            limit: MAX_CONTROL_RESPONSE,
-        };
-        let (status, body) = self
-            .call(Method::POST, url, policy, |request| {
-                request
-                    .header("X-Peppol-Participant-Id", participant)
-                    .header(CONTENT_TYPE, "application/xml")
-                    .body(xml.to_owned())
-            })
-            .await?;
-        if status != StatusCode::OK {
-            return Err(Failure::answered(status, &body));
-        }
-        Validation::parse(&body).ok_or_else(Failure::invalid_report)
-    }
-
-    /// Hands a document to the access point. A 202 confirms technical
-    /// receipt only, not delivery to the receiver.
-    pub(crate) async fn send(
-        &self,
-        metadata: &Metadata,
-        submission: &str,
-        idempotency_key: Uuid,
-        deadline: tokio::time::Instant,
-    ) -> Outcome {
-        let answer = match self.url(&["document", "send"]) {
-            Ok(url) => {
-                self.call(
-                    Method::POST,
-                    url,
-                    CallPolicy::Submission { deadline },
-                    |request| {
-                        let request = request
-                            .header("Idempotency-Key", idempotency_key.to_string())
-                            .header("X-Peppol-Participant-Id", &metadata.sender_participant_id);
-                        request
-                            .header(CONTENT_TYPE, "application/json")
-                            .body(submission.to_owned())
-                    },
-                )
-                .await
-            }
-            Err(failure) => Err(failure),
-        };
-        let (status, body) = match answer {
-            Ok(answer) => answer,
-            Err(failure) => return failure.outcome(),
-        };
-        if !status.is_success() {
-            let failure = Failure::answered(status, &body);
-            // SAPI-PROC-005 leaves a possible dispatch unresolved.
-            if status == StatusCode::UNPROCESSABLE_ENTITY
-                && serde_json::from_str::<Value>(&body)
-                    .is_ok_and(|value| value["error"]["code"] == "SAPI-PROC-005")
-            {
-                return Outcome::new(
-                    DeliveryStatus::Unconfirmed,
-                    failure.http_status,
-                    failure.message,
-                );
-            }
-            return failure.outcome();
-        }
-        let (result, id) = SendAnswer::outcome(&body, &metadata.document_id);
-        let mut outcome = Outcome::new(result, i32::from(status.as_u16()), String::new());
-        outcome.provider_document_id = id;
-        outcome
     }
 
     pub(super) async fn inbox(
@@ -685,9 +450,8 @@ impl<'a> Sapi<'a> {
 #[cfg(test)]
 mod tests {
     use super::sha256_hex;
-    use super::{DeliveryStatus, SendAnswer, Severity, Validation, bounded_body, received_payload};
+    use super::{bounded_body, received_payload};
     use crate::http::inbox_body;
-    use serde_json::json;
 
     #[test]
     fn transport_rejects_reserved_headers_and_omits_raw_error_responses() {
@@ -708,7 +472,7 @@ mod tests {
                 provider
                     .request(
                         reqwest::Method::POST,
-                        provider.url(&["document", "send"]).unwrap()
+                        provider.url(&["document", "receive"]).unwrap()
                     )
                     .is_err()
             );
@@ -719,172 +483,6 @@ mod tests {
         );
         assert!(failure.message.contains("SAPI-AUTH-001"));
         assert!(!failure.message.contains("secret"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn submission_deadline_before_and_during_oauth_is_retryable() {
-        use tokio::time::{Duration, Instant};
-
-        let policy = super::CallPolicy::Submission {
-            deadline: Instant::now() + Duration::from_secs(1),
-        };
-        let late = policy.authorize(async {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            Ok("late token".to_owned())
-        }).await.unwrap_err();
-        assert_eq!(late.kind, crate::FailureKind::Unavailable);
-        assert!(late.retryable);
-        assert_eq!(late.outcome().status, DeliveryStatus::Failed);
-
-        let expired = policy.authorize(async {
-            panic!("expired submission attempted OAuth renewal")
-        }).await.unwrap_err();
-        assert!(expired.retryable);
-        assert_eq!(expired.outcome().status, DeliveryStatus::Failed);
-    }
-
-    #[test]
-    fn nullable_sapi_ids_still_need_independent_acceptance_evidence() {
-        let id = "7f6527e8-47d7-41db-89ba-96819284aac2";
-        for answer in [
-            json!({"status":"ACCEPTED","providerDocumentId":id,"documentId":null}),
-            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":id}),
-        ] {
-            assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1"), (DeliveryStatus::Accepted, id.into()));
-        }
-        for answer in [
-            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":null}),
-            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":"FA-1"}),
-            json!({"status":"ACCEPTED","providerDocumentId":0,"documentId":id}),
-            json!({"status":null,"providerDocumentId":id}),
-        ] {
-            assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1").0, DeliveryStatus::Unconfirmed);
-        }
-        let rejected = r#"{"status":"REJECTED","providerDocumentId":null,"documentId":null}"#;
-        assert_eq!(SendAnswer::outcome(rejected, "FA-1").0, DeliveryStatus::Rejected);
-    }
-
-    #[test]
-    fn provider_acceptance_needs_a_provider_identifier() {
-        let id = "7f6527e8-47d7-41db-89ba-96819284aac2";
-        let mut answer = serde_json::json!({"status":"ACCEPTED","documentId":id});
-        assert_eq!(
-            SendAnswer::outcome(&answer.to_string(), "FA-1"),
-            (DeliveryStatus::Accepted, id.into())
-        );
-        assert_eq!(
-            SendAnswer::outcome(&answer.to_string(), id).0,
-            DeliveryStatus::Unconfirmed
-        );
-        answer["providerDocumentId"] = id.into();
-        assert_eq!(
-            SendAnswer::outcome(&answer.to_string(), "FA-1"),
-            (DeliveryStatus::Accepted, id.into())
-        );
-        assert_eq!(
-            SendAnswer::outcome(r#"{"status":"ACCEPTED","documentId":"FA-1"}"#, "FA-1").0,
-            DeliveryStatus::Unconfirmed
-        );
-    }
-
-    #[test]
-    fn validation_needs_explicit_confirmation_and_no_errors_in_either_list() {
-        for body in [
-            "{}",
-            "true",
-            "[true,null,null]",
-            r#"{"valid":"true"}"#,
-            r#"{"valid":null}"#,
-            r#"{"valid":false,"valid":true}"#,
-            r#"{"valid":true,"errors":null,"errors":[]}"#,
-            r#"{"valid":true,"warnings":[],"warnings":null}"#,
-            r#"{"valid":true,"error":"service unavailable"}"#,
-            r#"{"valid":true,"status":"REJECTED"}"#,
-            r#"{"valid":true,"isValid":false}"#,
-            r#"{"valid":true,"metadata":{"trace":"\u0000"}}"#,
-            r#"{"valid":true,"metadata":{"valid":false}}"#,
-            r#"{"valid":true,"warnings":[["SK-01","x",null,"WARNING"]]}"#,
-            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"UNKNOWN"}]}"#,
-            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":{"WARNING":null}}]}"#,
-            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"ERROR","severity":"WARNING"}]}"#,
-            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"WARNING","error":true}]}"#,
-        ] {
-            assert!(Validation::parse(body).is_none(), "{body}");
-        }
-        for body in [
-            r#"{"valid":false,"errors":null,"warnings":[]}"#,
-            r#"{"valid":true,"errors":[{"ruleId":"BR-01","message":"Missing ID","severity":"WARNING"}]}"#,
-            r#"{"valid":true,"warnings":[{"ruleId":"SK-04","message":"Missing VAT ID","severity":"ERROR"}]}"#,
-        ] {
-            let result = Validation::parse(body).unwrap();
-            assert!(!result.accepted, "{body}");
-            assert_eq!(result.issues[0].severity, Severity::Error, "{body}");
-            assert_eq!(result.omitted, 0);
-        }
-        let result = Validation::parse(r#"{"valid":true,"errors":null,"warnings":null}"#).unwrap();
-        assert!(result.accepted);
-        assert!(result.issues.is_empty());
-    }
-
-    #[test]
-    fn validation_accepts_tracing_metadata_and_bounds_only_the_displayed_text() {
-        let report = json!({
-            "valid": true, "requestId": "123", "timestamp": "2027-01-10T10:00:00Z",
-            "traceId": "456", "metadata": {"provider": "stub"},
-            "warnings": [{
-                "severity": "WARNING", "ruleId": "Ž".repeat(129),
-                "location": "Č".repeat(1025), "message": "ň".repeat(2049),
-                "source": "SK", "field": "VAT", "context": {"line": 7}
-            }]
-        });
-        let result = Validation::parse(&report.to_string()).unwrap();
-        assert!(result.accepted);
-        assert_eq!(result.omitted, 0);
-        assert_eq!(
-            result.issues[0].path,
-            format!("SAPI {}… {}…", "Ž".repeat(127), "Č".repeat(1023))
-        );
-        assert_eq!(result.issues[0].message, format!("{}…", "ň".repeat(2047)));
-        for field in ["ruleId", "location", "message", "source"] {
-            let mut unsafe_report = report.clone();
-            unsafe_report["warnings"][0][field] = format!("{}\0", "x".repeat(3000)).into();
-            assert!(
-                Validation::parse(&unsafe_report.to_string()).is_none(),
-                "{field}"
-            );
-        }
-    }
-
-    #[test]
-    fn validation_prioritizes_late_errors_and_checks_even_omitted_findings() {
-        let warnings: Vec<_> = (0..105)
-            .map(|i| {
-                json!({
-                    "severity": "WARNING", "ruleId": format!("W{i}"), "message": "Review"
-                })
-            })
-            .collect();
-        let mut report = json!({"valid": false, "warnings": warnings});
-        let rejected = Validation::parse(&report.to_string()).unwrap();
-        assert!(!rejected.accepted);
-        assert_eq!(rejected.issues.len(), 101);
-        assert_eq!(rejected.issues[0].severity, Severity::Error);
-        assert_eq!(rejected.issues[100].path, "SAPI W99");
-        assert_eq!(rejected.omitted, 5);
-
-        report["valid"] = true.into();
-        report["warnings"][102]["severity"] = "ERROR".into();
-        report["warnings"][103]["severity"] = "ERROR".into();
-        let result = Validation::parse(&report.to_string()).unwrap();
-        assert!(!result.accepted);
-        assert_eq!(result.issues.len(), 100);
-        assert_eq!(result.issues[0].path, "SAPI W102");
-        assert_eq!(result.issues[1].path, "SAPI W103");
-        assert_eq!(result.issues[2].path, "SAPI W0");
-        assert_eq!(result.issues[99].path, "SAPI W97");
-        assert_eq!(result.omitted, 5);
-        report["warnings"][104]["message"] = " ".into();
-        assert!(Validation::parse(&report.to_string()).is_none());
     }
 
     #[test]

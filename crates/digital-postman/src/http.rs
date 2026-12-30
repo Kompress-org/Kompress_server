@@ -4,8 +4,6 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use crate::{DeliveryStatus, Outcome};
-
 pub(crate) const MAX_CONTROL_RESPONSE: usize = 1024 * 1024;
 
 // Even a same-origin redirect could replay credentials or an invoice.
@@ -31,7 +29,6 @@ pub enum FailureKind {
     Paused,
     Http,
     InvalidResponse,
-    InvalidReport,
     InvalidEnvelope,
     Checksum,
     TooLarge,
@@ -71,9 +68,6 @@ impl Failure {
     }
     pub(crate) fn unsupported() -> Self {
         Self::new(FailureKind::Unsupported, "Unsupported provider operation")
-    }
-    pub(crate) fn invalid_report() -> Self {
-        Self::new(FailureKind::InvalidReport, "Invalid validation report")
     }
     pub(crate) fn invalid_response() -> Self {
         Self::new(FailureKind::InvalidResponse, "Invalid provider response")
@@ -154,22 +148,6 @@ impl Failure {
             retry_after_seconds,
         }
     }
-
-    pub(crate) fn outcome(self) -> Outcome {
-        let status = if self.retryable {
-            DeliveryStatus::Failed
-        } else if self.http_status == 0 && self.kind != FailureKind::Configuration
-            || (300..400).contains(&self.http_status)
-        {
-            DeliveryStatus::Unconfirmed
-        } else {
-            DeliveryStatus::Rejected
-        };
-        Outcome {
-            retry_after_seconds: self.retry_after_seconds,
-            ..Outcome::new(status, self.http_status, self.message)
-        }
-    }
 }
 
 // Lossy decoding would change the original XML before its digest is recorded.
@@ -243,7 +221,7 @@ where
     optional_enum_string(input).map(Some)
 }
 
-// Validation reports require named fields. Serde structs also accept positional
+// Provider answers require named fields. Serde structs also accept positional
 // arrays by default. Forward only maps, retaining Serde's duplicate-field checks.
 pub(crate) struct JsonObject<T>(pub(crate) T);
 

@@ -51,6 +51,26 @@ CREATE UNIQUE INDEX einvoicing_channels_name_key ON einvoicing_channels (schema_
 CREATE INDEX einvoicing_channels_format_idx ON einvoicing_channels (format_id);
 CREATE INDEX einvoicing_channels_mapping_idx ON einvoicing_channels (mapping_id);
 
+-- A manual issue points to the immutable data in Legal Archive. The archive
+-- entry also identifies the original files, if any. Neither depends on a channel.
+CREATE TABLE einvoicing_issues (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    source_table_id BIGINT NOT NULL,
+    record_id BIGINT NOT NULL,
+    archive_id BIGINT NOT NULL UNIQUE,
+    UNIQUE (schema_id, source_table_id, record_id)
+);
+CREATE INDEX einvoicing_issues_page ON einvoicing_issues (schema_id, id DESC);
+
+-- A person's declaration, separate from delivery evidence and from the issue.
+CREATE TABLE einvoicing_manual_sends (
+    issue_id BIGINT PRIMARY KEY REFERENCES einvoicing_issues(id),
+    sent_by UUID NOT NULL REFERENCES users(id),
+    sent_name TEXT NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE einvoicing_deliveries (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,

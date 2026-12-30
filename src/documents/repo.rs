@@ -194,7 +194,7 @@ async fn record_document_attempt(
     Ok(snapshot)
 }
 
-pub(crate) async fn record_document_on(
+async fn record_document_on(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     actor: Option<Uuid>,
@@ -459,7 +459,7 @@ async fn finalize_attempt(
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
-    let finalized = finalize_on(&mut tx, db, input, actor, pdf, expected_closure, IssuedBy::Person).await?;
+    let finalized = finalize_on(&mut tx, db, input, actor, pdf, expected_closure).await?;
     if finalized.is_some() && expected_closure.is_some() {
         write_transaction::commit_rows(tx, Some(actor), &input.profile_name).await?;
     } else {
@@ -468,32 +468,21 @@ async fn finalize_attempt(
     Ok(finalized)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IssuedBy {
-    Person,
-    /// The module that owns the record closes it in the same transaction.
-    Module,
-}
-
 /// Without a time nothing was issued. The current data are saved as a new
 /// draft to review, so the transaction still has to be committed.
-pub(crate) async fn finalize_on(
+async fn finalize_on(
     tx: &mut Transaction<'_, Postgres>,
     db: &PgPool,
     input: &FinalizeDocumentInput,
     actor: Uuid,
     pdf: Option<&RenderedDocumentPdf>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
-    by: IssuedBy,
 ) -> Result<Option<Timestamp>> {
     let context = profile_context(tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(tx, &context, run, input.expected_version_number).await?;
     let closure = super::issue::action(tx, &draft, true).await?;
     require_draft(&draft)?;
-    if by == IssuedBy::Person {
-        super::attached::require_closed(tx, &draft).await?;
-    }
     if closure.as_ref().map(|action| &action.rule) != expected_closure {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-rule-changed").into());
     }

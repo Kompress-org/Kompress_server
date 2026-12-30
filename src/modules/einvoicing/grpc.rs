@@ -1,5 +1,4 @@
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
-use jiff::civil::Date;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -29,40 +28,15 @@ impl EinvoicingService {
         Ok(())
     }
 
-    async fn authorize_document<T>(
-        &self,
-        request: &Request<T>,
-        profile: &str,
-        channel: &str,
-    ) -> Result<(Uuid, Date), Status> {
-        let (_, channel) = service::load_channel(&self.db_pool, profile, channel).await?;
-        self.authorize_layouts(request, profile, &channel, action::UPDATE).await
-    }
-
-    /// The same rights without a connected account. A correction only reads the original.
-    async fn authorize_printing<T>(
-        &self, request: &Request<T>, profile: &str, right: &'static str,
-    ) -> Result<(Uuid, Date, String), Status> {
+    /// A correction only reads the original, so it needs no connected account.
+    async fn authorize_printing<T>(&self, request: &Request<T>, profile: &str) -> Result<(), Status> {
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
         let schema = service::require_enabled(&mut tx, profile).await?;
         let channel = storage::setup(&mut tx, schema).await?;
         tx.rollback().await.map_err(crate::error::internal)?;
-        let (actor, today) = self.authorize_layouts(request, profile, &channel, right).await?;
-        Ok((actor, today, rbac::role_of(&self.db_pool, request).await?))
-    }
-
-    async fn authorize_layouts<T>(
-        &self,
-        request: &Request<T>,
-        profile: &str,
-        channel: &storage::Channel,
-        right: &'static str,
-    ) -> Result<(Uuid, Date), Status> {
         let template = crate::modules::xml::service::template(&self.db_pool, profile, &channel.mapping).await?;
-        let actor = authorize_table_action(
-            &self.db_pool, request, profile, &template.scopes[0].table_name, right,
-        ).await?;
         let mut tables = template.read_tables().into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        tables.insert(template.scopes[0].table_name.clone());
         for layout in &channel.layouts {
             let alternative = crate::modules::xml::service::template(&self.db_pool, profile, &layout.mapping).await?;
             tables.extend(alternative.read_tables().into_iter().map(str::to_owned));
@@ -70,12 +44,7 @@ impl EinvoicingService {
         for table in tables {
             authorize_table_action(&self.db_pool, request, profile, &table, action::READ).await?;
         }
-        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let today = jiff::Timestamp::now()
-            .in_tz(&preferences.timezone)
-            .map_err(crate::error::internal)?
-            .date();
-        Ok((actor, today))
+        Ok(())
     }
 
     /// Resolve the original source for an action on a historical delivery.
@@ -283,11 +252,7 @@ impl Einvoicing for EinvoicingService {
         }
         tx.rollback().await.map_err(crate::error::internal)?;
         let mut channels = Vec::with_capacity(entries.len());
-        for (channel, mut account) in entries {
-            if !channel.disabled && channel.protocol.postman().capabilities().participant_lookup {
-                // Use the very same root update and layout read grants as LookupParticipant.
-                account.may_lookup_participant = self.authorize_document(&request, profile, &channel.name).await.is_ok();
-            }
+        for (channel, account) in entries {
             channels.push(ListedChannel { channel: Some(channel.to_proto(profile)), account: Some(account) });
         }
         Ok(Response::new(ListChannelsResponse { channels }))
@@ -303,56 +268,48 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(DeleteChannelResponse {}))
     }
 
-    async fn check_document(
+    async fn preview_outgoing_invoice(
         &self,
-        request: Request<CheckDocumentRequest>,
-    ) -> Result<Response<CheckDocumentResponse>, Status> {
-        let input = request.get_ref();
-        let (actor, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel)
-            .await?;
-        Ok(Response::new(
-            service::check_document_for_role(
-                &self.db_pool, input, Some(actor), today, &rbac::role_of(&self.db_pool, &request).await?,
-            ).await?,
-        ))
-    }
-
-    async fn send_document(
-        &self,
-        request: Request<SendDocumentRequest>,
-    ) -> Result<Response<SendDocumentResponse>, Status> {
-        let input = request.get_ref();
-        let (actor, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel)
-            .await?;
+        request: Request<PreviewOutgoingInvoiceRequest>,
+    ) -> Result<Response<OutgoingInvoicePreview>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let template = printed::for_sending(&self.db_pool, &role, input).await?;
-        // A person already chose Send. It finishes here even if their
-        // program is closed or the connection to it breaks.
-        let (db, input) = (self.db_pool.clone(), SendDocumentRequest { template, ..request.into_inner() });
-        let sent = tokio::spawn(async move { service::send_document(&db, &input, Some(actor), today).await });
-        let mut sent = sent.await.map_err(crate::error::internal)??;
-        printed::complete(&self.db_pool, &role, sent.delivery.as_mut_slice()).await?;
-        Ok(Response::new(sent))
+        let preview = super::outgoing::preview(&self.db_pool, &role, request.get_ref()).await?;
+        Ok(Response::new(preview))
     }
 
-    async fn check_printed_invoice(
+    async fn issue_outgoing_invoice(
         &self,
-        request: Request<CheckPrintedInvoiceRequest>,
-    ) -> Result<Response<CheckPrintedInvoiceResponse>, Status> {
-        let input = request.get_ref();
-        let (actor, today, role) = self.authorize_printing(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(printed::check(&self.db_pool, &role, actor, today, input).await?))
+        request: Request<IssueOutgoingInvoiceRequest>,
+    ) -> Result<Response<IssuedInvoice>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let invoice = super::outgoing::issue(&self.db_pool, &role, actor, request.get_ref()).await?;
+        Ok(Response::new(invoice))
     }
 
-    async fn issue_printed_invoice(
+    async fn list_issued_invoices(
         &self,
-        request: Request<IssuePrintedInvoiceRequest>,
-    ) -> Result<Response<PrintedInvoice>, Status> {
-        let input = request.get_ref();
-        let (actor, today, role) = self.authorize_printing(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(printed::issue(&self.db_pool, &role, actor, today, input).await?))
+        request: Request<ListIssuedInvoicesRequest>,
+    ) -> Result<Response<ListIssuedInvoicesResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::issuance::list(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn get_issued_invoice(
+        &self,
+        request: Request<IssuedInvoiceRequest>,
+    ) -> Result<Response<IssuedInvoiceFiles>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::issuance::get(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn mark_invoice_sent(
+        &self,
+        request: Request<IssuedInvoiceRequest>,
+    ) -> Result<Response<IssuedInvoice>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::issuance::mark_sent(&self.db_pool, &role, actor, request.get_ref()).await?))
     }
 
     async fn list_printed_invoices(
@@ -369,7 +326,7 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<InvoiceDraft>, Status> {
         let input = request.get_ref();
         if input.record_id > 0 {
-            self.authorize_printing(&request, &input.profile_name, action::READ).await?;
+            self.authorize_printing(&request, &input.profile_name).await?;
         } else {
             self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
         }
@@ -430,7 +387,6 @@ impl Einvoicing for EinvoicingService {
         } else {
             0
         };
-        printed::complete(&self.db_pool, &role, &mut deliveries).await?;
         // Only a person who sees a sent invoice needs to know that it is not followed.
         let problem = if input.before_id == 0 && !deliveries.is_empty() {
             service::following_problem(&self.db_pool, &input.profile_name, &input.channel).await?
@@ -449,34 +405,12 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(DeliveryXml { xml: service::delivery_xml(&self.db_pool, input).await? }))
     }
 
-    async fn add_sandbox_invoice(
-        &self, request: Request<AddSandboxInvoiceRequest>,
-    ) -> Result<Response<SandboxReceipt>, Status> {
-        let input = request.get_ref();
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        if !rbac::may_manage_area(&role, rbac::area::TABLE)? {
-            let profile = &input.account.as_ref().ok_or_else(postman::changed)?.profile_name;
-            self.authorize_inbox(&request, profile, action::IMPORT).await?;
-            self.authorize_inbox(&request, profile, action::READ).await?;
-        }
-        Ok(Response::new(postman::sandbox::add(&self.db_pool, &role, input).await?))
-    }
-
     async fn set_notify_threshold(
         &self, request: Request<SetNotifyThresholdRequest>,
     ) -> Result<Response<ThresholdSaved>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         postman::account::set_threshold(&self.db_pool, request.get_ref()).await?;
         Ok(Response::new(ThresholdSaved {}))
-    }
-
-    async fn lookup_participant(
-        &self, request: Request<LookupParticipantRequest>,
-    ) -> Result<Response<Participant>, Status> {
-        let input = request.get_ref();
-        let account = input.account.as_ref().ok_or_else(postman::changed)?;
-        self.authorize_document(&request, &account.profile_name, &account.channel).await?;
-        Ok(Response::new(postman::current::lookup(&self.db_pool, input).await?))
     }
 
     async fn get_received_envelope(
@@ -529,9 +463,7 @@ impl Einvoicing for EinvoicingService {
         let actor = authorize_table_action(
             &self.db_pool, &request, &input.profile_name, &table, action::UPDATE,
         ).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let mut delivery = service::reconcile_delivery(&self.db_pool, input, actor).await?;
-        printed::complete(&self.db_pool, &role, std::slice::from_mut(&mut delivery)).await?;
+        let delivery = service::reconcile_delivery(&self.db_pool, input, actor).await?;
         Ok(Response::new(delivery))
     }
 

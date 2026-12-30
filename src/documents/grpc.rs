@@ -553,7 +553,10 @@ impl DocumentDataServiceImpl {
         }
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await?;
+        // The attachment's profile and the source's profile may differ.
+        // Authorize the recorded source, even if a local table has the same name.
+        let mut connection = self.db_pool.acquire().await.map_err(crate::error::database)?;
+        rbac::authorize_catalogue_on(&mut connection, role, root.table_def_id, rbac::action::UPDATE).await?;
         Ok(snapshot)
     }
 

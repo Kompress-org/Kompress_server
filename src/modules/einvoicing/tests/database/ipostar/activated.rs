@@ -7,9 +7,6 @@ fn answer(path: &str, sandbox: bool) -> (StatusCode, String) {
     match path {
         "/api/v1/account" => (StatusCode::OK, format!(r#"{{"dic":"1234567890","name":"Example","sandbox":{sandbox}}}"#)),
         "/api/v1/inbox" => (StatusCode::OK, r#"{"documents":[],"hasMore":false}"#.into()),
-        "/api/v1/validate" => (StatusCode::OK, r#"{"valid":true,"errors":0,"issues":[]}"#.into()),
-        "/api/v1/invoices" if sandbox => (StatusCode::ACCEPTED,
-            r#"{"id":27,"invoiceRef":"LIVE-1","status":"QUEUED","sandbox":true}"#.into()),
         _ => panic!("Unexpected request {path}"),
     }
 }
@@ -22,24 +19,26 @@ fn live(path: &str, _: Option<&str>) -> (StatusCode, String) {
     answer(path, false)
 }
 
+/// The account was a sandbox when an earlier server handed the invoice over.
+async fn tried(db: &DatabaseContext, number: &str) -> (invoices::Document, i64) {
+    let sender = "0245:1234567890";
+    configure(db, sender, "saved").await;
+    sqlx::query("UPDATE einvoicing_channels SET sandbox = TRUE").execute(&**db).await.unwrap();
+    let doc = invoice(db, sender, sender, number, today(), Case::Single, invoices::Validator::Fixture).await;
+    let sent = deliveries::seed(db, PROFILE, CHANNEL, doc.id, true).await;
+    (doc, sent.id)
+}
+
 #[sqlx::test(migrations = false)]
 async fn an_activated_sandbox_account_lets_its_tries_go_and_is_connected_once_more(pool: sqlx::PgPool) {
-    let (db, actor) = profile(&pool).await;
-    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
-        crate::auth::rbac::reload(&pool).await.unwrap();
-    }
-    let sender = "0245:1234567890";
-    configure(&db, sender, "saved").await;
-    let date = today();
-    let doc = invoice(&db, sender, sender, "LIVE-1", date, Case::Single, invoices::Validator::Fixture).await;
-    let sent = digital_postman::IPOSTAR_TRANSPORT.scope(trial, service::send_document(&db, &api::SendDocumentRequest {
-        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
-        xml_sha256: doc.check.xml_sha256.clone(),
-        ..Default::default()
-    }, Some(actor), date)).await.unwrap().delivery.unwrap();
-    assert_eq!(sent.status(), api::DeliveryStatus::Submitted);
+    let (db, _) = profile(&pool).await;
+    let (doc, sent) = tried(&db, "LIVE-1").await;
+    deliveries::answer(&db, sent, storage::DeliveryStatus::Submitted, 202, "27", "QUEUED").await;
+    let (schema, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    // iPoštár had already confirmed that this was only a try.
+    assert_eq!(postman::apply_test_transfer(&db, PROFILE, schema, &old, sent,
+        digital_postman::TransferStatus::Queued, true, None, false).await, None);
 
-    let (_, old) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
     let mut draft = old.to_proto(PROFILE);
     draft.name = "Real".into();
     draft.credentials.clear();
@@ -74,22 +73,14 @@ async fn an_activated_sandbox_account_lets_its_tries_go_and_is_connected_once_mo
     assert!(account(old.id).0.disabled && !account(old.id).1.activated);
     assert_eq!(account(old.id).1.environment(), api::ProviderEnvironment::Sandbox);
     assert_eq!(account(real.id).1.environment(), api::ProviderEnvironment::Production);
-    // The try issued nothing, so the invoice can go out for real.
+    // The try issued nothing, so the invoice can still be issued.
     let ready = crate::modules::einvoicing::prepared::page(&db, crate::auth::rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
-        profile_name: PROFILE.into(), channel: "Real".into(), before_id: 0,
+        profile_name: PROFILE.into(), before_id: 0,
     }).await.unwrap().invoices;
     assert_eq!(ready.iter().map(|invoice| invoice.number.as_str()).collect::<Vec<_>>(), ["LIVE-1"]);
 }
 
 static ISSUED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// The account was still a sandbox when it was asked, but not any more when the invoice came.
-fn between(path: &str, _: Option<&str>) -> (StatusCode, String) {
-    match path {
-        "/api/v1/invoices" => (StatusCode::ACCEPTED, r#"{"id":28,"invoiceRef":"LIVE-2","status":"QUEUED","sandbox":false}"#.into()),
-        _ => answer(path, true),
-    }
-}
 
 /// The activated account still knows what it got, real or not.
 fn found(path: &str, sandbox: bool) -> (StatusCode, String) {
@@ -105,37 +96,26 @@ fn found(path: &str, sandbox: bool) -> (StatusCode, String) {
 #[sqlx::test(migrations = false)]
 async fn an_uncertain_try_waits_for_a_person_after_the_activation(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
-    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
-        crate::auth::rbac::reload(&pool).await.unwrap();
-    }
-    let sender = "0245:1234567890";
-    configure(&db, sender, "saved").await;
-    let date = today();
-    let doc = invoice(&db, sender, sender, "LIVE-2", date, Case::Single, invoices::Validator::Fixture).await;
-    ISSUED.set(doc.check.xml.clone()).unwrap();
-    let sent = digital_postman::IPOSTAR_TRANSPORT.scope(between, service::send_document(&db, &api::SendDocumentRequest {
-        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
-        xml_sha256: doc.check.xml_sha256.clone(),
-        ..Default::default()
-    }, Some(actor), date)).await.unwrap().delivery.unwrap();
-    assert_eq!(sent.status(), api::DeliveryStatus::Unconfirmed);
+    let (doc, sent) = tried(&db, "LIVE-2").await;
+    ISSUED.set(doc.preview.xml.clone()).unwrap();
+    deliveries::answer(&db, sent, storage::DeliveryStatus::Unconfirmed, 202, "28", "").await;
 
     let test = || digital_postman::IPOSTAR_TRANSPORT.scope(live, service::test_channel(&db, PROFILE, CHANNEL));
     assert!(postman::is_activation(&test().await.unwrap_err()));
     let kept = service::list_deliveries(&db, PROFILE, CHANNEL, doc.id).await.unwrap().remove(0);
     assert_eq!(kept.status(), api::DeliveryStatus::Unconfirmed);
     assert!(kept.can_reconcile && kept.submission_advice.is_empty());
-    // A lost answer is not offered for sending on an activated account either.
-    let ready = async |channel: &str| crate::modules::einvoicing::prepared::page(
+    // A lost answer is not offered for manual issuance on an activated account either.
+    let ready = async || crate::modules::einvoicing::prepared::page(
         &db, crate::auth::rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
-            profile_name: PROFILE.into(), channel: channel.into(), before_id: 0,
+            profile_name: PROFILE.into(), before_id: 0,
         },
     ).await.unwrap().invoices.len();
     let status = async |status: &str| {
         sqlx::query("UPDATE einvoicing_deliveries SET status = $1").bind(status).execute(&pool).await.unwrap();
     };
     status("failed").await;
-    assert_eq!(ready(CHANNEL).await, 0);
+    assert_eq!(ready().await, 0);
     status("unconfirmed").await;
 
     // An older real account of the same company does not count as this step.
@@ -151,7 +131,7 @@ async fn an_uncertain_try_waits_for_a_person_after_the_activation(pool: sqlx::Pg
     // Nothing is left to do with the old connection, and nobody is told to connect it again.
     let over = test().await.unwrap_err();
     assert_eq!(over.message(), crate::i18n::text("server-postman-sandbox-over"));
-    assert_eq!(ready("Real").await, 0);
+    assert_eq!(ready().await, 0);
 
     let mut accepted = super::super::not_accepted(PROFILE, &kept);
     accepted.resolution = api::DeliveryResolution::Accepted.into();
@@ -177,5 +157,5 @@ async fn an_uncertain_try_waits_for_a_person_after_the_activation(pool: sqlx::Pg
     let decided = digital_postman::IPOSTAR_TRANSPORT.scope(|path, _| found(path, true), service::reconcile_delivery(&db, &accepted, actor))
         .await.unwrap();
     assert_eq!((decided.channel.as_str(), decided.status()), (CHANNEL, api::DeliveryStatus::Tested));
-    assert_eq!(ready("Real").await, 1);
+    assert_eq!(ready().await, 1);
 }

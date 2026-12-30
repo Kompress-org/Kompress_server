@@ -9,8 +9,7 @@ tested yet.
   `cargo test -p server --features full --lib modules::xml modules::einvoicing catalog::module_tables::exposure`
 - [ ] Regenerate and check the preset:
   `UPDATE_EINVOICING_PRESETS=1 cargo test -p server --features full --lib the_bundled_preset_is_the_recipe`
-- [ ] Verify that table formulas calculate invoice amounts and the digital
-  postman rejects an incorrect total before submission.
+- [ ] Verify that table formulas calculate invoice amounts.
 - [ ] Connect a channel to a provider's test environment and receive one
   invoice and one credit note. Check the reviews in the inbox.
 - [ ] Import the preset into a profile where the einvoicing module is already
