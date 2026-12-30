@@ -11,7 +11,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{law, refused};
+use super::refused;
 use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::db::DatabaseContext;
 use crate::documents::{
@@ -110,9 +110,8 @@ impl Subject {
         row_lifecycle::preview_for_check(tx, profile, &base.scopes[0].table_name, record).await?;
         require_open(tx, schema, table, record).await?;
         let (layout, template) = service::select_layout(tx, schema, &channel, record, base).await?;
-        let (_, format) = storage::load_format(tx, &layout.format).await?;
         let exported = prepared::export(tx, schema, &template, record, None).await?;
-        let mut issues = law::check(&format, &xml::parse(&exported.xml)?);
+        let mut issues = Vec::new();
         for (table, original) in exported.linked_repeats {
             if !storage::accepted(tx, schema, table, original, &channel).await? {
                 issues.push(Issue {
@@ -201,8 +200,8 @@ pub(in crate::modules::einvoicing) async fn check(
         let draft = open(&mut tx, role, Some(actor), &template, invoice.record).await?;
         write_transaction::commit(tx, Some(actor)).await?;
         Ok(api::CheckPrintedInvoiceResponse {
-            can_issue: law::may_issue(&invoice.issues),
-            issues: law::to_proto(&invoice.issues),
+            can_issue: invoice.issues.is_empty(),
+            issues: invoice.issues.iter().map(Issue::to_proto).collect(),
             revision: Some(DocumentRevisionRequest {
                 profile_name: draft.profile_name,
                 document_id: draft.document_run_id,
@@ -264,8 +263,8 @@ pub(in crate::modules::einvoicing) async fn issue(
         let invoice = subject
             .hold(&mut tx, db, &request.profile_name, today)
             .await?;
-        if !law::may_issue(&invoice.issues) {
-            return Err(refused("server-printed-errors"));
+        if !invoice.issues.is_empty() {
+            return Err(refused("server-invoice-original-required"));
         }
         let version =
             attached::authorize_draft(&mut tx, role, &input, invoice.table, invoice.record).await?;

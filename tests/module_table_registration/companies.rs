@@ -868,7 +868,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         assert_eq!(row.data["Mailing city"], "Local override");
         let company = &row.resolved_links["Supplier"];
         assert_eq!(company.id, original.id);
-        assert_eq!(company.saved.as_ref().unwrap().version, if id == ids[0] { 3 } else { 1 });
+        assert_eq!(company.saved.as_ref().unwrap().revision, if id == ids[0] { 3 } else { 1 });
     }
     service.reconcile().await.unwrap();
     let page = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();

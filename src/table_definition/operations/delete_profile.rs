@@ -193,11 +193,12 @@ pub async fn delete_profile(
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Search queue cleanup failed: {error}")))?;
-    let removed_profile_grants = sqlx::query_scalar!(
+    let removed_profile_grants = sqlx::query_scalar::<_, bool>(
         r#"WITH RECURSIVE removed(role) AS (
                DELETE FROM role_permissions
                WHERE object = 'journal:' || $1
                   OR object = 'exchange-rates:' || $1
+                  OR object = 'templates:' || $1
                   OR starts_with(object, 'data:' || $1 || '/')
                RETURNING role
            ), affected_roles(name) AS (
@@ -212,9 +213,9 @@ pub async fn delete_profile(
                WHERE role IN (SELECT name FROM affected_roles)
                RETURNING id
            )
-           SELECT EXISTS (SELECT 1 FROM removed) AS "exists!""#,
-        profile_name,
+           SELECT EXISTS (SELECT 1 FROM removed)"#,
     )
+    .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;

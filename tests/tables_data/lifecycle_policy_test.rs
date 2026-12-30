@@ -484,7 +484,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(suspended.data["original"], "Bratislava");
     assert_eq!(suspended.data["area"], "");
     let saved = suspended.resolved_links["customer"].saved.as_ref().unwrap();
-    assert_eq!(saved.version, version);
+    assert_eq!(saved.revision, version);
     assert_eq!(saved.row_display_values, ["Prague"]);
     assert_eq!(saved.data["city"], "Prague");
     assert_eq!(f.read("orders", live, "address").await, "Brno");
@@ -895,7 +895,7 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
         profile_name: f.profile.clone(), table_name: "receipts".into(), id,
     };
     let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
-    assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().version, revision);
+    assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().revision, revision);
 
     // Each receipt keeps its own accepted owner data without another save.
     f.put("cards", card, vec![("name", text("B"))]).await.unwrap();

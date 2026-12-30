@@ -193,9 +193,10 @@ pub(super) async fn insert_binding(
         .bind(schema).bind(resource).bind(table_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for field in fields {
-        sqlx::query("INSERT INTO shop_fields (schema_id, binding_id, field, column_id, conversion) VALUES ($1, $2, $3, $4, $5)")
+        let row = sqlx::query_scalar("INSERT INTO shop_fields (schema_id, binding_id, field, column_id, conversion) VALUES ($1, $2, $3, $4, $5) RETURNING id")
             .bind(schema).bind(id).bind(&field.field).bind(field.column_id).bind(field.conversion.as_str())
-            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        crate::tables_data::operations::link_positions::after_module_insert(connection, schema, super::tables::FIELDS, row).await?;
     }
     Ok(())
 }

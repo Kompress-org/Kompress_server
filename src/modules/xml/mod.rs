@@ -18,7 +18,6 @@ mod infer;
 mod links;
 mod mapping;
 pub(crate) mod path;
-pub(crate) mod query;
 mod read;
 pub(crate) mod service;
 mod storage;

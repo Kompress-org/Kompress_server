@@ -1074,12 +1074,12 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
             company_link.status,
             common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
-        assert_eq!(company_link.saved.as_ref().unwrap().version, 1);
+        assert_eq!(company_link.saved.as_ref().unwrap().revision, 1);
         assert_eq!(
             company_link.saved.as_ref().unwrap().data["address"],
             "Old Street"
         );
-        assert_eq!(company_link.newer.as_ref().unwrap().version, 2);
+        assert_eq!(company_link.newer.as_ref().unwrap().revision, 2);
         assert_eq!(
             company_link.newer.as_ref().unwrap().data["address"],
             "New Street"
@@ -1121,7 +1121,7 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
+    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
     assert!(current_link.newer.is_none());
 }
 
@@ -1243,8 +1243,8 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         );
         let saved = link.saved.as_ref().unwrap();
         let newer = link.newer.as_ref().unwrap();
-        assert_eq!(saved.version, 1);
-        assert_eq!(newer.version, 2);
+        assert_eq!(saved.revision, 1);
+        assert_eq!(newer.revision, 2);
         assert_eq!(saved.data["name"], "Old name");
         assert_eq!(newer.data["name"], "New name");
         assert_eq!(newer.changed_fields, ["name"]);
@@ -1361,7 +1361,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
+    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
     assert!(current_link.newer.is_none());
 
     let delete_request = DeleteTableDataRequest {
@@ -1413,7 +1413,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     let deleted_current_version = deleted_current_link.saved.as_ref().unwrap();
-    assert_eq!(deleted_current_version.version, 2);
+    assert_eq!(deleted_current_version.revision, 2);
     assert_eq!(deleted_current_version.data["name"], "New name");
     assert!(deleted_current_link.newer.is_none());
 
@@ -1471,18 +1471,20 @@ async fn copied_and_lookup_baselines_move_only_on_explicit_acceptance() {
     ]).await.unwrap();
     let before = read().await.unwrap();
     assert_values(&before, "10.00", "15.00", "10.00");
+    assert!(!before.resolved_links["accepted"].saved.as_ref().unwrap().live);
+    assert!(before.resolved_links["live"].saved.as_ref().unwrap().live);
     f.snapshot("invoices", invoice).await.unwrap();
     for name in ["accepted", "live"] {
         let newer = before.resolved_links[name].newer.as_ref().unwrap();
         assert_eq!(newer.revision, f.revision("products", product).await);
-        f.refresh_link("invoices", invoice, name, product, newer.version).await;
+        f.refresh_link("invoices", invoice, name, product, newer.revision).await;
     }
     assert_values(&read().await.unwrap(), "15.00", "15.00", "15.00");
     f.put("products", product, vec![("price", money_cell("20.00", "EUR"))]).await.unwrap();
     assert_values(&read().await.unwrap(), "15.00", "20.00", "15.00");
     let historical = f.graph("invoices", invoice, 1).await;
     let root = &historical.members[0];
-    assert_eq!(root.row_revision, before.row_version);
+    assert_eq!(root.row_revision, before.data["row_revision"].parse::<i64>().unwrap());
     assert_eq!(field(root, "fixed"), money_cell("10.00", "EUR"));
     assert_eq!(field(root, "current"), money_cell("15.00", "EUR"));
     for (name, effective) in [("accepted", "10.00"), ("live", "15.00")] {

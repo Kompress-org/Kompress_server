@@ -252,7 +252,7 @@ pub(super) async fn list(
         };
         let missing = offer.outcome == CompanyCheckOutcome::NotFound;
         let available = resolved.status() == ResolvedTableLinkStatus::Superseded
-            && resolved.newer.as_ref().is_some_and(|newer| newer.version == proposal.proposed_version);
+            && resolved.newer.as_ref().is_some_and(|newer| newer.revision == proposal.company_revision);
         response.updates.push(CompanyUpdate {
             row_id: proposal.row_id,
             source: offer.source.into(),

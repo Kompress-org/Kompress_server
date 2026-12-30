@@ -73,8 +73,10 @@ async fn apply_invoice_template_table_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock document template: {error}"))
         })?;
-    let template =
-        load_global_template(&mut tx, selected_template_name, request.template_version_id).await?;
+    let template = load_applicable_template(
+        &mut tx, selected_template_name, request.template_version_id,
+        request.detach.then_some(profile_name.as_str()),
+    ).await?;
     let root_table_name = template.input_table_name.clone();
     if template.format != format {
         return Err(crate::i18n::status(
@@ -87,46 +89,14 @@ async fn apply_invoice_template_table_attempt(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-document-rule-invalid"));
     }
     if request.existing_tables.is_some() || request.detach {
-        if format != super::DocumentFormat::PlainText || !request.tables.is_empty()
+        if (format != super::DocumentFormat::PlainText && !template.profile_local) || !request.tables.is_empty()
             || !request.field_bindings.is_empty() || (request.detach && request.existing_tables.is_some())
         {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
         }
         let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, &profile_name).await?;
         if let Some(tables) = &request.existing_tables {
-            let scopes = attachment_scopes(&template.source_code)?;
-            if tables.lists.len() + 1 != scopes.len() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
-            }
-            let root = if keep_bindings(&mut tx, schema, &template).await? { None } else {
-                Some(bind_existing_tables(
-                    &mut tx, schema, template.version_id, &root_table_name, scopes, tables,
-                ).await?)
-            };
-            if let Some(mut saved) = super::repo::attachment(&mut tx, schema, template.version_id).await? {
-                // Keep choices used by drafts on earlier versions, even for
-                // lists no longer shown. A new list can add its own link.
-                for list in &tables.lists {
-                    if let Some(old) = saved.lists.iter().find(|old| old.collection_path == list.collection_path) {
-                        if old != list {
-                            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
-                        }
-                    } else {
-                        saved.lists.push(list.clone());
-                    }
-                }
-                let links = super::repo::stored_lists(&mut tx, schema, &saved).await?;
-                sqlx::query(
-                    "UPDATE active_templates SET applied_template_version_id = $3, existing_tables = $4
-                     WHERE schema_id = $1 AND template_id = $2",
-                ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
-                    .execute(&mut *tx).await.map_err(crate::error::database)?;
-            } else if let Some(root) = root {
-                super::repo::ensure_enabled_template(
-                    &mut tx, schema, template.template_id, template.version_id, &template.template_name,
-                    &root_table_name, root, Some(tables),
-                ).await?;
-            }
+            attach_existing(&mut tx, schema, &template, tables).await?;
             if change_rule {
                 super::issue::set(&mut tx, schema, template.template_id, request.issue_closure.as_ref()).await?;
             }
@@ -238,6 +208,10 @@ async fn apply_invoice_template_table_attempt(
         &approved.bindings,
     )
     .await?;
+    let created = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND NOT deleted",
+    ).bind(schema_id).bind(tables.iter().map(|t| t.table_name.as_str()).collect::<Vec<_>>())
+        .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     super::repo::ensure_enabled_template(
         &mut tx,
         schema_id,
@@ -247,6 +221,7 @@ async fn apply_invoice_template_table_attempt(
         &template.input_table_name,
         root_table_definition_id,
         None,
+        &created,
     )
     .await?;
     if let Some(rule) = &request.issue_closure {
@@ -267,7 +242,7 @@ async fn apply_invoice_template_table_attempt(
 async fn apply_layout_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &str,
-    template: &GlobalTemplateVersion,
+    template: &TemplateVersion,
     fields: &[String],
 ) -> Result<(), Status> {
     let (schema, previous) = sqlx::query_as::<_, (i64, i64)>(
@@ -300,7 +275,7 @@ async fn apply_layout_revision(
 async fn keep_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &GlobalTemplateVersion,
+    template: &TemplateVersion,
 ) -> Result<bool, Status> {
     let previous = sqlx::query_scalar::<_, i64>(
         "SELECT v.id FROM active_templates a JOIN doc_versions v ON v.id = a.applied_template_version_id
@@ -316,7 +291,7 @@ async fn copy_layout_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
     previous: i64,
-    template: &GlobalTemplateVersion,
+    template: &TemplateVersion,
     fields: &[String],
 ) -> Result<(), Status> {
     let bound: Vec<String> = sqlx::query_scalar(
@@ -343,10 +318,74 @@ async fn copy_layout_bindings(
     Ok(())
 }
 
+async fn attach_existing(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    template: &TemplateVersion,
+    tables: &TextTemplateAttachment,
+) -> Result<(), Status> {
+    let root_table_name = &template.input_table_name;
+    let scopes = match template.format {
+        super::DocumentFormat::PlainText => attachment_scopes(&template.source_code)?,
+        super::DocumentFormat::Typst => group_fields_by_scope(template.format.fields(&template.source_code)?)?,
+    };
+    if tables.lists.len() + 1 != scopes.len() {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
+    }
+    let root = if keep_bindings(tx, schema, template).await? { None } else {
+        Some(bind_existing_tables(
+            tx, schema, template.version_id, root_table_name, scopes, tables,
+        ).await?)
+    };
+    if let Some(mut saved) = super::repo::attachment(tx, schema, template.version_id).await? {
+        // Keep choices used by drafts on earlier versions, even for
+        // lists no longer shown. A new list can add its own link.
+        for list in &tables.lists {
+            if let Some(old) = saved.lists.iter().find(|old| old.collection_path == list.collection_path) {
+                if old != list {
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
+                }
+            } else {
+                saved.lists.push(list.clone());
+            }
+        }
+        let links = super::repo::stored_lists(tx, schema, &saved).await?;
+        sqlx::query(
+            "UPDATE active_templates SET applied_template_version_id = $3, existing_tables = $4
+             WHERE schema_id = $1 AND template_id = $2",
+        ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
+            .execute(&mut **tx).await.map_err(crate::error::database)?;
+    } else if let Some(root) = root {
+        super::repo::ensure_enabled_template(
+            tx, schema, template.template_id, template.version_id, &template.template_name,
+            root_table_name, root, Some(tables), &[],
+        ).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn attach_profile_template(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    version: &super::DocumentTemplateVersionRow,
+    tables: &TextTemplateAttachment,
+) -> Result<(), Status> {
+    let template = TemplateVersion {
+        template_id: version.template_id,
+        profile_local: true,
+        version_id: version.id,
+        template_name: version.template_name.clone(),
+        input_table_name: version.input_table_name.clone(),
+        source_code: version.source_code.clone(),
+        format: version.format,
+    };
+    attach_existing(tx, schema, &template, tables).await
+}
+
 async fn detach(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &GlobalTemplateVersion,
+    template: &TemplateVersion,
 ) -> Result<(), Status> {
     let removed = sqlx::query(
         "DELETE FROM active_templates WHERE schema_id = $1 AND template_id = $2
@@ -978,8 +1017,10 @@ async fn persist_approved_bindings(
     Ok(())
 }
 
-struct GlobalTemplateVersion {
+#[derive(sqlx::FromRow)]
+struct TemplateVersion {
     template_id: i64,
+    profile_local: bool,
     version_id: i64,
     template_name: String,
     input_table_name: String,
@@ -987,23 +1028,31 @@ struct GlobalTemplateVersion {
     format: super::DocumentFormat,
 }
 
-async fn load_global_template(
+// Local designs enter this administrative path only to detach a used design.
+// An unused design must go through reviewed removal so it never becomes orphaned.
+async fn load_applicable_template(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_name: &str,
     template_version_id: i64,
-) -> Result<GlobalTemplateVersion, Status> {
-    sqlx::query_as!(
-        GlobalTemplateVersion,
+    detach_profile: Option<&str>,
+) -> Result<TemplateVersion, Status> {
+    sqlx::query_as::<_, TemplateVersion>(
         r#"SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,
-                  template.input_table_name, version_row.source_code, template.format AS "format: super::DocumentFormat"
+                  template.input_table_name, version_row.source_code, template.format,
+                  template.schema_id <> doc_library_schema_id() AS profile_local
            FROM doc_templates template
            JOIN doc_versions version_row
              ON version_row.template_id = template.id
            WHERE template.canonical_template_name = lower(btrim($1))
-             AND version_row.id = $2"#,
-        template_name,
-        template_version_id,
+             AND version_row.id = $2
+             AND (template.schema_id = doc_library_schema_id() OR (
+                 template.schema_id = (SELECT id FROM schemas WHERE name = $3)
+                 AND EXISTS (SELECT 1 FROM doc_template_releases WHERE template_id = template.id)
+             ))"#,
     )
+    .bind(template_name)
+    .bind(template_version_id)
+    .bind(detach_profile)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load document template: {error}")))?

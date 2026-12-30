@@ -191,6 +191,7 @@ pub(crate) async fn load_table_data_with_resolved(
                 if let Some(position) = &link.read.position {
                     visible.links = nested.captured(&target_plan, position).await?;
                 } else if link.mode == LinkMode::Lookup && !saved.current_deleted {
+                    visible.live = true;
                     visible.links = nested.live_children(&target_plan, saved).await?;
                 }
                 let baseline = match &link.baseline {
@@ -210,7 +211,7 @@ pub(crate) async fn load_table_data_with_resolved(
             } else {
                 ResolvedTableLink {
                     id,
-                    saved: Some(restricted_link_version(resolved.row_version, resolved)),
+                    saved: Some(restricted_link_version(resolved)),
                     status: ResolvedTableLinkStatus::Restricted as i32,
                     newer: None,
                     baseline: None,
@@ -235,12 +236,12 @@ struct StoredLink {
 
 fn link_version(row: GetTableDataResponse, revision: i64) -> ResolvedTableLinkVersion {
     ResolvedTableLinkVersion {
-        version: row.row_version,
         revision,
         data: row.data,
         row_display_values: row.row_display_values,
         row_display_columns: row.row_display_columns,
         links: HashMap::new(),
+        live: false,
     }
 }
 
@@ -252,7 +253,6 @@ async fn apply_position(
     plan: &TableReadPlan,
     instants: InstantText<'_>,
 ) -> Result<(), Status> {
-    resolved.row_version = position.revision;
     if let Some(revision) = resolved.data.get_mut("row_revision") {
         *revision = position.revision.to_string();
     }
@@ -400,7 +400,9 @@ impl NestedLinks<'_> {
             }
             for (link, id) in group {
                 if let Some(target) = self.live.get(&(table, id)).filter(|row| !row.current_deleted) {
-                    links.insert(link.display_name.clone(), link_version(target.saved.clone(), target.current_revision));
+                    let mut live = link_version(target.saved.clone(), target.current_revision);
+                    live.live = true;
+                    links.insert(link.display_name.clone(), live);
                 }
             }
         }
@@ -599,7 +601,7 @@ impl BatchedLinkRow {
         let changed_fields = changed_link_fields(&accepted.data, &current.data);
         let (status, newer) = if self.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
-        } else if (baseline.is_some() || self.current_revision == accepted.version)
+        } else if (baseline.is_some() || self.current_revision == accepted.revision)
             && accepted.row_display_values == current.row_display_values
             // Balance movements have their own review and do not supersede a link.
             && changed_fields.iter().all(|name| self.ledger_columns.contains(name))
@@ -609,7 +611,6 @@ impl BatchedLinkRow {
             (
                 ResolvedTableLinkStatus::Superseded,
                 Some(ResolvedTableLinkUpdate {
-                    version: self.current_revision,
                     revision: self.current_revision,
                     data: current.data.clone(),
                     row_display_values: current.row_display_values.clone(),
@@ -743,7 +744,6 @@ pub(crate) async fn load_link_rows_batch(
             row_display_values: saved_display_values,
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
-            row_version: current_revision,
             module_records: Vec::new(),
             navigation: None,
             value_overrides: Vec::new(),
@@ -948,7 +948,6 @@ async fn load_table_data_payload_with_plan(
     );
     select_columns.push(format!("{held} AS __suspended"));
     select_columns.push(format!("{positions} AS __positions"));
-    select_columns.push("current_source.row_revision AS __revision".to_owned());
     let sql = format!(
         "SELECT {} FROM {} current_source WHERE id = $1 AND NOT deleted",
         select_columns.join(", "), plan.qualified_table,
@@ -1065,7 +1064,6 @@ async fn load_table_data_payload_with_plan(
             row_display_values,
             row_display_columns,
             resolved_links: HashMap::new(),
-            row_version: row.try_get("__revision").map_err(plan_row_error)?,
             module_records: Vec::new(),
             navigation: None,
             value_overrides,
@@ -1085,10 +1083,7 @@ pub(crate) fn unavailable_link(id: i64) -> ResolvedTableLink {
     }
 }
 
-fn restricted_link_version(
-    version: i64,
-    response: GetTableDataResponse,
-) -> ResolvedTableLinkVersion {
+fn restricted_link_version(response: GetTableDataResponse) -> ResolvedTableLinkVersion {
     let row_display_columns = response.row_display_columns;
     let display_columns = row_display_columns.iter().cloned().collect::<HashSet<_>>();
     let data = response
@@ -1097,12 +1092,12 @@ fn restricted_link_version(
         .filter(|(column, _)| display_columns.contains(column))
         .collect();
     ResolvedTableLinkVersion {
-        version,
         revision: 0,
         data,
         row_display_values: response.row_display_values,
         row_display_columns,
         links: HashMap::new(),
+        live: false,
     }
 }
 
@@ -1140,16 +1135,15 @@ mod tests {
             row_display_values: vec!["ACME".to_string(), "12345678".to_string()],
             row_display_columns: vec!["name".to_string(), "ico".to_string()],
             resolved_links: HashMap::new(),
-            row_version: 3,
             module_records: Vec::new(),
             navigation: None,
             value_overrides: Vec::new(),
             lookups_suspended: false,
         };
 
-        let restricted = restricted_link_version(2, response);
+        let restricted = restricted_link_version(response);
 
-        assert_eq!(restricted.version, 2);
+        assert_eq!(restricted.revision, 0);
         assert_eq!(restricted.row_display_columns, ["name", "ico"]);
         assert_eq!(restricted.row_display_values, ["ACME", "12345678"]);
         assert_eq!(restricted.data.len(), 2);

@@ -11,7 +11,7 @@ use crate::catalog::shared::table_source::{self, TableSource};
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::{row_batch::TransactionScope, row_lifecycle};
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
-use super::format::{Format, Severity};
+use super::format::Format;
 use super::protocol::Protocol;
 use super::submission::Submission;
 use super::{channel_not_found, format_not_found};
@@ -21,45 +21,21 @@ pub(crate) async fn save_format(
     format: &Format,
 ) -> Result<(), Status> {
     let namespaces = serde_json::to_value(&format.namespaces).map_err(crate::error::internal)?;
-    let id: i64 = sqlx::query_scalar!(
-        "INSERT INTO einvoicing_formats (name, description, root_element, namespaces, deadline_path, deadline_days)
-         VALUES ($1, $2, $3, $4, $5, $6)
+    sqlx::query!(
+        "INSERT INTO einvoicing_formats (name, description, root_element, namespaces)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT ((lower(name))) DO UPDATE SET
              name = EXCLUDED.name, description = EXCLUDED.description,
              root_element = EXCLUDED.root_element, namespaces = EXCLUDED.namespaces,
-             deadline_path = EXCLUDED.deadline_path, deadline_days = EXCLUDED.deadline_days,
-             updated_at = CURRENT_TIMESTAMP
-         RETURNING id",
+             updated_at = CURRENT_TIMESTAMP",
         &format.name,
         &format.description,
         format.root.to_string(),
         namespaces,
-        &format.deadline_path,
-        format.deadline_days,
     )
-    .fetch_one(&mut *connection)
+    .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    sqlx::query!("DELETE FROM einvoicing_rules WHERE format_id = $1", id)
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-    for (ordinal, rule) in format.rules.iter().enumerate() {
-        sqlx::query!(
-            "INSERT INTO einvoicing_rules (format_id, ordinal, path, required, allowed_values, severity, message)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            id,
-            ordinal as i32,
-            &rule.path,
-            rule.required,
-            rule.allowed_values.as_slice(),
-            rule.severity.as_str(),
-            &rule.message,
-        )
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-    }
     Ok(())
 }
 
@@ -69,7 +45,7 @@ pub(crate) async fn load_format(
     name: &str,
 ) -> Result<(i64, Format), Status> {
     let row = sqlx::query!(
-        "SELECT id, name, description, root_element, namespaces, deadline_path, deadline_days
+        "SELECT id, name, description, root_element, namespaces
          FROM einvoicing_formats WHERE lower(name) = lower($1)",
         name.trim(),
     )
@@ -80,25 +56,6 @@ pub(crate) async fn load_format(
     let id: i64 = row.id;
     let namespaces: Vec<(String, String)> =
         serde_json::from_value(row.namespaces).map_err(crate::error::internal)?;
-    let rules = sqlx::query!(
-        "SELECT path, required, allowed_values, severity, message
-         FROM einvoicing_rules WHERE format_id = $1 ORDER BY ordinal",
-        id,
-    )
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?
-    .into_iter()
-    .map(|rule| {
-        Ok(api::Rule {
-            path: rule.path,
-            required: rule.required,
-            allowed_values: rule.allowed_values,
-            severity: Severity::parse(&rule.severity)?.to_proto() as i32,
-            message: rule.message,
-        })
-    })
-    .collect::<Result<Vec<_>, Status>>()?;
     let format = Format::from_proto(&api::Format {
         name: row.name,
         description: row.description,
@@ -107,9 +64,6 @@ pub(crate) async fn load_format(
             .into_iter()
             .map(|(prefix, uri)| api::Namespace { prefix, uri })
             .collect(),
-        rules,
-        deadline_path: row.deadline_path,
-        deadline_days: row.deadline_days,
     })?;
     Ok((id, format))
 }

@@ -649,7 +649,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         .unwrap()
         .into_inner();
     assert_eq!(current.data["label"], "updated product");
-    assert!(current.row_version > saved.row_revision);
+    assert!(current.data["row_revision"].parse::<i64>().unwrap() > saved.row_revision);
 }
 
 #[tokio::test]
@@ -1480,7 +1480,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         update: Some(PutTableDataRequest {
             profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
             expected_revision: middle.row_revision, data: value_writes([(
-                "leaf".into(), common::cell_input::accepted_link_value(leaf.inserted_id, current_leaf.row_version).unwrap(),
+                "leaf".into(), common::cell_input::accepted_link_value(leaf.inserted_id, current_leaf.data["row_revision"].parse().unwrap()).unwrap(),
             )]),
         }),
         owner_move: Some(Default::default()), ..Default::default()

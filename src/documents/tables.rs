@@ -83,10 +83,10 @@ pub(crate) async fn require_issued_link(
 
 pub(crate) fn global_declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::global("doc_templates")
+        ExposedTable::shared("doc_templates").in_global_scope()
             .columns(["template_name", "format", "input_table_name", "created_by"])
             .display_by("template_name"),
-        ExposedTable::global("doc_versions")
+        ExposedTable::shared("doc_versions").in_global_scope()
             .columns([
                 "template_id",
                 "version_number",

@@ -1,3 +1,4 @@
+use common::proto::kompress::common::Empty;
 use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use common::proto::kompress::document_data::*;
 use sqlx::PgPool;
@@ -8,7 +9,7 @@ use super::{repo, templates};
 use crate::auth::{jwt::Claims, rbac};
 
 pub struct DocumentDataServiceImpl {
-    pub db_pool: PgPool,
+    pub db_pool: crate::db::DatabaseContext,
 }
 
 fn actor<T>(request: &Request<T>) -> Option<uuid::Uuid> {
@@ -64,8 +65,70 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .await
         .map_err(repo::status)?;
         Ok(Response::new(RegisterDocumentTemplateResponse {
-            template_version: Some(template_version_to_proto(version)?),
+            template_version: Some(template_version_to_proto(version, None)?),
         }))
+    }
+
+    async fn save_profile_document_template(
+        &self,
+        request: Request<SaveProfileDocumentTemplateRequest>,
+    ) -> Result<Response<RegisterDocumentTemplateResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let saved = templates::save_profile(&self.db_pool, &role, actor, request.into_inner()).await?;
+        Ok(Response::new(RegisterDocumentTemplateResponse {
+            template_version: Some(template_version_to_proto(saved, Some(actor))?),
+        }))
+    }
+
+    async fn delete_profile_document_template(
+        &self,
+        request: Request<DeleteProfileDocumentTemplateRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
+        let request = request.into_inner();
+        templates::remove(&self.db_pool, &role, actor, Some(&request.profile_name), request.expected_template_version_id,
+            Some(ReviewDocumentTemplateDeletionResponse {
+                deletion_tables: Vec::new(),
+                retained_tables: request.expected_retained_tables,
+                preview_snapshot_ids: request.expected_preview_snapshot_ids,
+            }),
+        ).await?;
+        Ok(Response::new(Empty {}))
+    }
+
+    async fn review_document_template_deletion(
+        &self,
+        request: Request<ReviewDocumentTemplateDeletionRequest>,
+    ) -> Result<Response<ReviewDocumentTemplateDeletionResponse>, Status> {
+        let profile = request.get_ref().profile_name.as_deref();
+        if profile.is_none() {
+            rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        }
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let review = templates::remove(
+            &self.db_pool, &role, actor(&request), profile, request.get_ref().expected_template_version_id, None,
+        ).await?;
+        Ok(Response::new(review))
+    }
+
+    async fn delete_document_template(
+        &self,
+        request: Request<DeleteDocumentTemplateRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let actor = actor(&request);
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        templates::remove(&self.db_pool, &role, actor, None, request.expected_template_version_id,
+            Some(ReviewDocumentTemplateDeletionResponse {
+                deletion_tables: request.expected_deletion_tables,
+                retained_tables: request.expected_retained_tables,
+                preview_snapshot_ids: Vec::new(),
+            }),
+        ).await?;
+        Ok(Response::new(Empty {}))
     }
 
     async fn list_document_templates(
@@ -90,7 +153,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(ListDocumentTemplatesResponse {
             templates: versions
                 .into_iter()
-                .map(template_version_to_proto)
+                .map(|v| template_version_to_proto(v, None))
                 .collect::<Result<_, _>>()?,
         }))
     }
@@ -100,6 +163,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<ListEnabledDocumentTemplatesRequest>,
     ) -> Result<Response<ListDocumentTemplatesResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
         let request = request.into_inner();
         let versions =
             templates::list_enabled_document_templates(&self.db_pool, &request.profile_name)
@@ -150,7 +214,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 }
             }
             if !readable {
-                if attachment.is_some() {
+                if attachment.is_some() && version.profile_id.is_none() {
                     // Keep the record button so opening it can explain the denial.
                     visible.push(DocumentTemplateVersion {
                         id: version.id, template_name: version.template_name,
@@ -160,7 +224,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 }
                 continue;
             }
-            let mut version = template_version_to_proto(version)?;
+            let mut version = template_version_to_proto(version, actor)?;
             version.lost_fields = version.field_paths.iter()
                 .filter(|path| match bindings.iter().find(|binding| binding.field_path == **path) {
                     Some(binding) => binding.broken,
@@ -434,6 +498,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<GetDocumentTemplateVersionRequest>,
     ) -> Result<Response<GetDocumentTemplateVersionResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
         let request = request.into_inner();
         let snapshot = repo::get_snapshot_version_for_run(
             &self.db_pool,
@@ -458,7 +523,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 )
                 .await
                 .map_err(repo::status)?
-                .map(template_version_to_proto)
+                .map(|v| template_version_to_proto(v, actor))
                 .transpose()?;
             }
         }
@@ -628,6 +693,7 @@ fn snapshot_to_document(
 
 pub(crate) fn template_version_to_proto(
     version: templates::DocumentTemplateVersionRow,
+    actor: Option<uuid::Uuid>,
 ) -> Result<DocumentTemplateVersion, Status> {
     let field_paths = version.format.fields(&version.source_code)?;
     Ok(DocumentTemplateVersion {
@@ -635,6 +701,9 @@ pub(crate) fn template_version_to_proto(
         lost_fields: Vec::new(),
         id: version.id,
         template_id: version.template_id,
+        profile_local: version.profile_id.is_some(),
+        owned_by_me: version.profile_id.is_some() && actor.is_some() && version.owner == actor,
+        has_issued_documents: version.has_issued_documents,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,

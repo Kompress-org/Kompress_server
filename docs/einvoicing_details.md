@@ -89,10 +89,9 @@ to `einvoice_references` with **Purpose** set to `advance`.
 Under **To send**, choose the invoice and use **Attach file** before **Check**.
 The picker takes a PDF, PNG, JPEG, CSV, XLSX or ODS file and an optional
 description. Give each file a distinct name. Repeat for additional files.
-The provider's 5 MB limit counts the finished XML with all its files, where
-an encoded file takes a third more space. **Check** reports an invoice that
-is too large. The [local validator](peppol_validation.md) and the digital
-postman check the files again.
+Encoding a file in XML increases its size by about a third. The digital
+postman applies its own size and line limits when validating the invoice
+during **Send**.
 
 The attachment rows are in `einvoice_attachments`.
 Each has a parent link and **Document ID**. The picker supplies **File name**,

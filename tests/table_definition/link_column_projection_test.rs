@@ -551,7 +551,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             .saved
             .as_ref()
             .unwrap()
-            .version,
+            .revision,
         3
     );
     assert_eq!(
@@ -559,7 +559,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             .saved
             .as_ref()
             .unwrap()
-            .version,
+            .revision,
         1
     );
 
@@ -976,7 +976,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     assert_eq!(read_copy.data["partner_name"], "Original partner");
     assert_eq!(read_copy.data["partner_lookup_name"], "Original partner");
     assert_eq!(read_copy.data["copied_lookup_name"], "Original partner");
-    assert_eq!(read_copy.resolved_links["partner_lookup"].saved.as_ref().unwrap().version, 1);
+    assert_eq!(read_copy.resolved_links["partner_lookup"].saved.as_ref().unwrap().revision, 1);
     let virtual_storage: Vec<(String, Option<String>, bool, Option<bool>)> = sqlx::query_as(
         "SELECT output.physical_name, link.version_column_name,
                 EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = $1 AND c.table_name = 'copies' AND c.column_name = output.physical_name),
@@ -998,7 +998,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
             .saved
             .as_ref()
             .unwrap()
-            .version,
+            .revision,
         1
     );
     assert_eq!(
@@ -1175,7 +1175,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
             .saved
             .as_ref()
             .unwrap()
-            .version,
+            .revision,
         1
     );
     let cleared = reviewed_update(
@@ -1468,11 +1468,11 @@ async fn link_mode_controls_values_resolution_and_labels(
     let saved = resolved.saved.as_ref().unwrap();
     assert_eq!(saved.data["name"], expected);
     assert_eq!(saved.row_display_values, vec![expected]);
-    assert_eq!(saved.version, if mode == LinkMode::Lookup { 2 } else { 1 });
+    assert_eq!(saved.revision, if mode == LinkMode::Lookup { 2 } else { 1 });
     let baseline = resolved.baseline.as_ref().unwrap();
-    assert_eq!(baseline.version, 1);
+    assert_eq!(baseline.revision, 1);
     assert_eq!(baseline.data["name"], "Old name");
-    assert_eq!(resolved.newer.as_ref().unwrap().version, 2);
+    assert_eq!(resolved.newer.as_ref().unwrap().revision, 2);
     assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
     let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
         profile_name: profile,
@@ -1975,7 +1975,6 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
             profile_name: profile.clone(), table_name: "balances".into(), id: balance.inserted_id,
         }).await.unwrap();
         assert_eq!(linked.data["balance"], target.data["stock"]);
-        assert_eq!(target.row_version, target.data["row_revision"].parse::<i64>().unwrap());
         assert_eq!(linked.data["balance"].parse::<f64>().unwrap(), if amount == "3" { 3.0 } else { 10.0 });
         for (table, id, field) in [
             ("direct_copy", product.inserted_id, "stock"),
@@ -1994,7 +1993,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
         }).await.unwrap();
         assert_eq!(copy.data["value"], amount);
         let saved = copy.resolved_links["target"].saved.as_ref().unwrap();
-        assert_eq!(saved.version, saved.revision);
+        assert_eq!(saved.revision.to_string(), saved.data["row_revision"]);
         assert_eq!(saved.data[field], amount);
     }
     let table = details.tables.iter().find(|table| table.name == "direct_copy").unwrap();

@@ -141,7 +141,7 @@ pub async fn run_server(
         database_mode,
     )?;
     let document_data_service = DocumentDataServiceImpl {
-        db_pool: db_pool.clone(),
+        db_pool: database.clone(),
     };
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),

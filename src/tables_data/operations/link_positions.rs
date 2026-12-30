@@ -54,7 +54,8 @@ impl CapturedCell {
     pub(crate) fn read(
         &self, column: &crate::catalog::shared::column_mapping::TableColumnMapping,
     ) -> Result<crate::catalog::shared::cell::Cell, Status> {
-        if column.id != self.id || super::record_fields::public_type(&column.field_type)
+        if column.id != self.id { return Ok(crate::catalog::shared::cell::Cell::Empty) }
+        if super::record_fields::public_type(&column.field_type)
             != super::record_fields::public_type(&self.field_type)
         {
             return Err(crate::error::data_loss("Captured field identity or kind has changed"));
@@ -296,6 +297,20 @@ pub(super) async fn include_refreshed_links(
         }
     }
     Ok(())
+}
+
+/// Module setup and blueprint imports can write the physical row directly.
+/// Give these rows the same accepted links as ordinary inserts.
+pub(crate) async fn after_module_insert(
+    conn: &mut PgConnection,
+    schema: i64,
+    name: &str,
+    row: i64,
+) -> Result<(), Status> {
+    let table = crate::catalog::repo::tables::id_in_schema(&mut *conn, schema, name)
+        .await.and_then(crate::catalog::repo::required).map_err(internal)?;
+    let source = table_source::load(&mut *conn, table).await?;
+    after_write(conn, table, &source, row, None).await
 }
 
 /// Run while the new/edited row is locked, before its ledger effects are

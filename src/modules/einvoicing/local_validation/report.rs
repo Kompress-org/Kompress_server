@@ -233,7 +233,6 @@ mod tests {
         };
         let mut checked = Checked {
             issues: Vec::new(),
-            due_date: None,
             requires_provider: true,
             official: None,
         };

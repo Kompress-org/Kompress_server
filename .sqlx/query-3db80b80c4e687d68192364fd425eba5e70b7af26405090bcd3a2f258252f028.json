@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO einvoicing_formats (name, description, root_element, namespaces)\n         VALUES ($1, $2, $3, $4)\n         ON CONFLICT ((lower(name))) DO UPDATE SET\n             name = EXCLUDED.name, description = EXCLUDED.description,\n             root_element = EXCLUDED.root_element, namespaces = EXCLUDED.namespaces,\n             updated_at = CURRENT_TIMESTAMP",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3db80b80c4e687d68192364fd425eba5e70b7af26405090bcd3a2f258252f028"
+}

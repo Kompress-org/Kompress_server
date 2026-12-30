@@ -937,6 +937,7 @@ async fn refused_circle_across_unneeded_column() {
         link: link.into(),
         version_column_name: format!("{link}_version"),
         source: source.into(),
+        source_id: 1,
         target_id,
         field_type: common::field_type::FieldType::Text,
         mode: LinkMode::Lookup,

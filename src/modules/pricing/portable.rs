@@ -697,10 +697,7 @@ pub(super) async fn apply(
         let id: i64 = sqlx::query_scalar!("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id",
             schema, &list.name, sources[&list.source], from as _, until as _)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        let table = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, tables::LISTS)
-            .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
-        let storage = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-        crate::tables_data::operations::link_positions::after_write(tx, table, &storage, id, None).await?;
+        crate::tables_data::operations::link_positions::after_module_insert(tx, schema, tables::LISTS, id).await?;
         lists.insert(list.key, id);
     }
     for binding in &configuration.bindings {
@@ -718,10 +715,7 @@ pub(super) async fn apply(
             columns.get(&BindingRole::CustomerLink), columns.get(&BindingRole::Customer), columns.get(&BindingRole::DateLink), columns[&BindingRole::Date], binding.enabled,
         )
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        let table = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, tables::BINDINGS)
-            .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
-        let storage = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-        crate::tables_data::operations::link_positions::after_write(tx, table, &storage, id, None).await?;
+        crate::tables_data::operations::link_positions::after_module_insert(tx, schema, tables::BINDINGS, id).await?;
         binding::Binding::load(&mut **tx, schema, id).await?;
     }
     Ok(())

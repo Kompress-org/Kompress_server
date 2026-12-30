@@ -1,5 +1,5 @@
 use super::{
-    CREDIT_NOTE_MAPPING, MAPPING, PROFILE, build_preset, credit_note_format, date,
+    CREDIT_NOTE_MAPPING, MAPPING, PROFILE, build_preset, credit_note_format,
     expected_credit_note, fill_credit_note, peppol_format, setup, type_over,
 };
 use crate::modules::einvoicing::format::Format;
@@ -48,7 +48,6 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let [id, _, note, _] = fill_credit_note(&db).await;
-    let today = date(2027, 1, 10);
     let invoice = xml::template(&db, PROFILE, MAPPING).await.unwrap();
     let format = Format::from_proto(&peppol_format()).unwrap();
     type_over(&db, "einvoices", id, &[("Type code", "383")]).await;
@@ -57,7 +56,7 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
     ]).await;
     let doc = xml::export(&db, PROFILE, &invoice, id).await.unwrap();
     assert!(doc.contains("<cbc:InvoiceTypeCode>383</cbc:InvoiceTypeCode>"));
-    assert!(format.check(&parse(&doc).unwrap(), today).can_send());
+    assert!(format.check(&parse(&doc).unwrap()).can_send());
 
     for (table, record, mapping, code, format) in [
         ("einvoices", id, MAPPING, "393", peppol_format()),
@@ -93,33 +92,27 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
         assert!(doc.contains(r#"<cbc:CompanyID schemeID="0060">456</cbc:CompanyID>"#));
         let checked = Format::from_proto(&format)
             .unwrap()
-            .check(&parse(&doc).unwrap(), today);
+            .check(&parse(&doc).unwrap());
         assert!(checked.can_send(), "{:?}", checked.issues);
     }
 }
 
 #[test]
-fn a_buyer_reference_does_not_replace_a_credit_notes_preceding_invoice() {
+fn credit_note_references_are_not_a_format_gate() {
     let format = Format::from_proto(&credit_note_format()).unwrap();
     let source = expected_credit_note();
     let start = source.find("<cac:BillingReference>").unwrap();
     let end = source.find("</cac:BillingReference>").unwrap() + "</cac:BillingReference>".len();
     for code in ["381", "396"] {
-        for reference in ["", "<cac:BillingReference/>"] {
+        for reference in [
+            "",
+            "<cac:BillingReference/>",
+            "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>",
+        ] {
             let mut xml = source.clone();
             xml.replace_range(start..end, reference);
             let doc = parse(&xml.replace(">381<", &format!(">{code}<"))).unwrap();
-            let checked = format.check(&doc, date(2027, 2, 4));
-            assert!(
-                checked
-                    .issues
-                    .iter()
-                    .any(|issue| issue.path.starts_with("cac:BillingReference"))
-            );
+            assert!(format.check(&doc).issues.is_empty());
         }
     }
-    let mut missing_id = source;
-    missing_id.replace_range(start..end,
-        "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>");
-    assert!(format.check(&parse(&missing_id).unwrap(), date(2027, 2, 4)).can_send());
 }

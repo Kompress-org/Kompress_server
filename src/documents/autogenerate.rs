@@ -976,6 +976,9 @@ mod tests {
         let template = DocumentTemplateVersionRow {
             id: 1,
             template_id: 1,
+            profile_id: None,
+            owner: None,
+            has_issued_documents: false,
             template_name: "Invoice".into(),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,

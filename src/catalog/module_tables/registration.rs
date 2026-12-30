@@ -85,7 +85,7 @@ pub(crate) async fn register_global_exposed(
     .map_err(crate::error::internal)?;
     let spec = exposure.resolve(&mut **tx, profile, &control).await?;
     if spec.storage.catalog_managed()
-        || !matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
+        || (exposure.profile_scoped() && !exposure.registers_in_global_scope())
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
