@@ -6,7 +6,7 @@ use crate::catalog::shared::{
     row_data::{ColumnNames, PhysicalRow},
 };
 use crate::db::DatabaseContext;
-use crate::modules::einvoicing::{presets::DocumentType, received::{CAC, CBC}};
+use crate::modules::einvoicing::{presets::DocumentType, received::{CAC, CBC}, ubl::Node};
 use crate::modules::xml::service::{Element, Value};
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::{
@@ -96,10 +96,25 @@ fn unavailable() -> Status {
     )
 }
 
+fn domestic_party(root: Node<'_>, party: &'static str) -> bool {
+    let Ok(party) = root.one(CAC, party).and_then(|node| node.one(CAC, "Party")) else {
+        return false;
+    };
+    if let Some(id) = party.children(CAC, "PartyTaxScheme").find_map(|scheme| {
+        let tax = scheme.one(CAC, "TaxScheme").ok()?.value("ID").ok()?;
+        (tax == "VAT").then(|| scheme.value("CompanyID").ok()).flatten()
+    }) {
+        return id.starts_with("SK");
+    }
+    party.one(CAC, "PostalAddress")
+        .and_then(|address| address.one(CAC, "Country"))
+        .and_then(|country| country.value("IdentificationCode"))
+        .ok() == Some("SK")
+}
+
 pub(in crate::modules::einvoicing) fn choices(
     document: &xml::XmlElement,
 ) -> Vec<(api::DraftKind, &'static str)> {
-    use crate::modules::einvoicing::{format::tax::domestic_party, ubl::Node};
     use DocumentType as D;
     use api::DraftKind::{Correction, CreditNote};
     let Some(kind) = DocumentType::of(document) else {

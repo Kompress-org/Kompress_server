@@ -1,8 +1,7 @@
 //! Structured document exchange (eFaktúra, Peppol and the like).
 //!
 //! Three generic pieces, none of which knows a particular format:
-//! - a format: the root element a document must have and rules on places in
-//!   it (required, allowed values), plus an optional sending deadline;
+//! - a format: the XML root element and its namespaces;
 //! - a channel: one profile's XML mapping, sent in a format to an endpoint
 //!   through a Digital Postman provider;
 //! - deliveries: what each send returned; received documents: what came in.

@@ -659,42 +659,6 @@ fn inference_keeps_the_namespace_of_an_attribute_in_the_default_namespace() {
     assert_eq!(paths, ["b/@p:id", "b"]);
 }
 
-#[test]
-fn queries_match_every_sibling_unless_indexed() {
-    use super::path::Namespaces;
-    use super::query::Query;
-    let namespaces = Namespaces::new(&[
-        ("".to_string(), "urn:inv".to_string()),
-        ("cbc".to_string(), "urn:cbc".to_string()),
-        ("cac".to_string(), "urn:cac".to_string()),
-    ])
-    .unwrap();
-    let document = parse(INVOICE_XML).unwrap();
-    let query = |path: &str| Query::parse(path, &namespaces).unwrap();
-    assert_eq!(
-        query("cac:Line/cbc:ID").values(&document),
-        ["Item A", "Item <B> & co"]
-    );
-    assert_eq!(
-        query("cac:Line[2]/cbc:ID").values(&document),
-        ["Item <B> & co"]
-    );
-    assert_eq!(
-        query("cac:Line/cbc:Quantity/@unitCode").values(&document),
-        ["C62", "KGM"]
-    );
-    assert_eq!(query("cac:Line[cbc:ID='Item A']/cbc:Quantity/@unitCode").values(&document), ["C62"]);
-    assert!(query("cac:Line[cbc:ID='Other']/cbc:Quantity/@unitCode").values(&document).is_empty());
-    // Required checks look at every parent: each line, the root once.
-    let per_line = query("cac:Line/cbc:Note").find(&document);
-    assert_eq!(per_line.len(), 2);
-    assert!(per_line.iter().all(|found| !found.present));
-    assert_eq!(query("cbc:Missing").find(&document).len(), 1);
-    // A container counts as present through its children.
-    assert!(query("cac:Line").find(&document)[0].present);
-    assert!(Query::parse("x:ID", &namespaces).is_err());
-}
-
 pub(crate) mod database {
     use common::proto::kompress::table_definition::{
         ColumnDefinition, ModuleScope, PostTableDefinitionRequest, SetModuleConfigurationRequest,

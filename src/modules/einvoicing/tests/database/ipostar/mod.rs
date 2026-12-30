@@ -483,12 +483,12 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
         if code == "380" {
             for extra in [" ".repeat(5_000_000), "<cac:InvoiceLine/>".repeat(5_000)] {
                 let xml = doc.check.xml.replace("</Invoice>", &format!("{extra}</Invoice>"));
-                let (_, checked) = crate::modules::einvoicing::review::validate(&channel, &format, &xml, date, &Default::default()).unwrap();
-                assert!(!checked.can_send());
-                assert!(checked.issues.iter().any(|issue| issue.message.contains(&xml.len().to_string())));
+                assert_eq!(xml.len(), doc.check.xml.len() + extra.len());
+                let (_, checked) = crate::modules::einvoicing::review::validate(&channel, &format, &xml, &Default::default()).unwrap();
+                assert!(checked.can_send(), "{:?}", checked.issues);
+                assert!(checked.requires_provider);
             }
         }
-        assert_eq!(doc.check.due_date.is_empty(), matches!(code, "381" | "383" | "384" | "396" | "80" | "84" | "527" | "261"));
         let request = api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
             xml_sha256: doc.check.xml_sha256, ..Default::default()

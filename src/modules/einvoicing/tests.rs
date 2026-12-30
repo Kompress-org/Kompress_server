@@ -1,18 +1,7 @@
 use common::proto::kompress::einvoicing as api;
-use jiff::civil::date;
 
 use super::format::{Format, Severity};
 use crate::modules::xml::parse;
-
-fn rule(path: &str, required: bool, allowed: &[&str], severity: api::Severity) -> api::Rule {
-    api::Rule {
-        path: path.into(),
-        required,
-        allowed_values: allowed.iter().map(|value| value.to_string()).collect(),
-        severity: severity as i32,
-        message: String::new(),
-    }
-}
 
 #[test]
 fn postman_advice_keeps_the_diagnostic_and_its_translation() {
@@ -47,88 +36,21 @@ fn small_format() -> api::Format {
                 uri: "urn:cbc".into(),
             },
         ],
-        rules: vec![
-            rule("cbc:ID", true, &[], api::Severity::Error),
-            rule("Line", true, &[], api::Severity::Error),
-            rule("Line/cbc:Name", true, &[], api::Severity::Error),
-            rule("Line/cbc:Tax", false, &["S", "Z"], api::Severity::Error),
-            rule("cbc:Reference", true, &[], api::Severity::Warning),
-        ],
-        deadline_path: "cbc:Delivered".into(),
-        deadline_days: 15,
     }
 }
 
-const DOCUMENT: &str = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc">
-  <cbc:ID>1</cbc:ID>
-  <cbc:Delivered>2027-01-05</cbc:Delivered>
-  <Line><cbc:Name>A</cbc:Name><cbc:Tax>S</cbc:Tax></Line>
-  <Line><cbc:Tax>X</cbc:Tax></Line>
-</Invoice>"#;
-
-fn issues(format: &Format, xml: &str, today: jiff::civil::Date) -> Vec<(Severity, String)> {
-    format
-        .check(&parse(xml).unwrap(), today)
-        .issues
-        .into_iter()
-        .map(|issue| (issue.severity, issue.path))
-        .collect()
-}
-
 #[test]
-fn rules_check_every_occurrence_and_the_deadline() {
-    let format = Format::from_proto(&small_format()).unwrap();
-    let checked = format.check(&parse(DOCUMENT).unwrap(), date(2027, 1, 20));
-    assert_eq!(checked.due_date, Some(date(2027, 1, 20)));
-    assert!(!checked.can_send());
-    assert_eq!(
-        issues(&format, DOCUMENT, date(2027, 1, 20)),
-        [
-            (Severity::Error, "Line/cbc:Name".to_string()),
-            (Severity::Error, "Line/cbc:Tax".to_string()),
-            (Severity::Warning, "cbc:Reference".to_string()),
-        ]
-    );
-    let late = issues(&format, DOCUMENT, date(2027, 1, 21));
-    assert_eq!(
-        late.last().unwrap(),
-        &(Severity::Warning, "cbc:Delivered".to_string())
-    );
-
-    let empty = r#"<Invoice xmlns="urn:inv"/>"#;
-    assert_eq!(
-        issues(&format, empty, date(2027, 1, 1)),
-        [
-            (Severity::Error, "cbc:ID".to_string()),
-            (Severity::Error, "Line".to_string()),
-            (Severity::Warning, "cbc:Reference".to_string()),
-        ]
-    );
-    let other = r#"<CreditNote xmlns="urn:inv"/>"#;
-    assert_eq!(issues(&format, other, date(2027, 1, 1)).len(), 1);
-}
-
-#[test]
-fn formats_that_cannot_check_anything_are_rejected() {
-    let mut useless = small_format();
-    useless
-        .rules
-        .push(rule("cbc:Note", false, &[], api::Severity::Error));
-    let mut no_severity = small_format();
-    no_severity
-        .rules
-        .push(rule("cbc:Note", true, &[], api::Severity::Unspecified));
-    let mut undeclared = small_format();
-    undeclared
-        .rules
-        .push(rule("x:Note", true, &[], api::Severity::Error));
-    let mut negative = small_format();
-    negative.deadline_days = -1;
-    for format in [useless, no_severity, undeclared, negative] {
-        assert!(Format::from_proto(&format).is_err());
-    }
+fn formats_match_only_the_declared_root_and_namespace() {
     let format = Format::from_proto(&small_format()).unwrap();
     assert_eq!(format.to_proto(), small_format());
+    let check = |xml: &str| format.check(&parse(xml).unwrap());
+    assert!(check(r#"<Invoice xmlns="urn:inv"/>"#).issues.is_empty());
+    assert!(!check(r#"<CreditNote xmlns="urn:inv"/>"#).can_send());
+    assert!(!check(r#"<Invoice xmlns="urn:other"/>"#).can_send());
+
+    let mut undeclared = small_format();
+    undeclared.root_element = "x:Invoice".into();
+    assert!(Format::from_proto(&undeclared).is_err());
 }
 
 pub(super) mod database {
@@ -163,26 +85,7 @@ pub(super) mod database {
     const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)";
     const CREDIT_NOTE_MAPPING: &str = "Peppol credit note";
 
-
     pub(in crate::modules::einvoicing) fn peppol_format() -> api::Format {
-        use api::Severity::{Error, Warning};
-        let mut rules = vec![super::rule(
-            "cbc:CustomizationID",
-            true,
-            &["urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"],
-            Error,
-        )];
-        for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-            rules.push(api::Rule {
-                message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
-                ..super::rule(
-                    &format!("cac:{party}/cac:Party[cac:PostalAddress/cac:Country/cbc:IdentificationCode='SK']/cbc:EndpointID/@schemeID"),
-                    false,
-                    &["0245"],
-                    Warning,
-                )
-            });
-        }
         api::Format {
             name: FORMAT.into(),
             description: "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra.".into(),
@@ -194,10 +97,6 @@ pub(super) mod database {
                     uri: uri.into(),
                 })
                 .collect(),
-            rules,
-            // § 85o(6): issue and send within 15 days of the supply.
-            deadline_path: "cac:Delivery/cbc:ActualDeliveryDate".into(),
-            deadline_days: 15,
         }
     }
 
@@ -207,14 +106,6 @@ pub(super) mod database {
         format.description = format.description.replace("3.0 invoice", "3.0 credit note");
         format.root_element = "CreditNote".into();
         format.namespaces[0].uri = UBL_CREDIT_NOTE.into();
-        format.rules.push(api::Rule {
-            message: "A credit note must name the original invoice (§ 71(2) of the VAT Act)".into(),
-            ..super::rule("cac:BillingReference", true, &[], api::Severity::Error)
-        });
-        // § 85o(6)(c): due 15 days after the end of the month in which the
-        // reason arose, and the document does not say when that was.
-        format.deadline_path = String::new();
-        format.deadline_days = 0;
         format
     }
 
@@ -879,29 +770,6 @@ pub(super) mod database {
 </Invoice>"#;
 
     #[test]
-    fn advance_invoices_count_from_payment_or_the_same_day_issue_date() {
-        let format = super::Format::from_proto(&peppol_format()).unwrap();
-        let check = |xml: &str| format.check(&super::parse(xml).unwrap(), date(2027, 1, 21));
-        let change_kind = |code: &str| EXPECTED.replace(">380<", &format!(">{code}<"));
-        let advance = change_kind("388");
-        let same_day = check(&advance);
-        assert!(same_day.can_send());
-        assert_eq!(same_day.due_date, Some(date(2027, 1, 20)));
-        assert!(same_day.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
-            && issue.severity == super::Severity::Warning));
-        let with_payment = |date: &str| advance.replace(
-            "<cbc:DocumentCurrencyCode>",
-            &format!("<cbc:TaxPointDate>{date}</cbc:TaxPointDate><cbc:DocumentCurrencyCode>"),
-        );
-        assert_eq!(check(&with_payment("2027-01-05")).due_date, same_day.due_date);
-        let result = check(&with_payment("2027-01-03"));
-        assert!(result.can_send());
-        assert_eq!(result.due_date, Some(date(2027, 1, 18)));
-        assert!(result.issues.iter().any(|issue| issue.path == "cbc:TaxPointDate"
-            && issue.severity == super::Severity::Warning));
-    }
-
-    #[test]
     fn corrections_follow_the_vat_country_before_the_postal_address() {
         let offers = |xml: &str| service::draft::choices(&super::parse(xml).unwrap())
             .iter().any(|(kind, _)| *kind == api::DraftKind::Correction);
@@ -912,25 +780,18 @@ pub(super) mod database {
     }
 
     #[test]
-    fn peppol_checks_are_delegated_but_explicit_profile_rules_still_apply() {
-        let today = date(2027, 1, 10);
-        let mut preset = peppol_format();
-        let format = super::Format::from_proto(&preset).unwrap();
-        let missing = EXPECTED.replace("<cbc:BuyerReference>PO-77</cbc:BuyerReference>", "");
+    fn peppol_field_checks_are_left_to_the_validator() {
+        let format = super::Format::from_proto(&peppol_format()).unwrap();
         for xml in [
-            missing.clone(),
+            EXPECTED.replace("<cbc:BuyerReference>PO-77</cbc:BuyerReference>", ""),
             EXPECTED.replace("<cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>", ""),
             EXPECTED.replace(">S<", ">OTHER<"),
+            EXPECTED.replace("poacc:billing:3.0", "poacc:billing:3.0#extension"),
+            EXPECTED.replace(r#"schemeID="0245""#, r#"schemeID="9950""#),
         ] {
             assert_ne!(xml, EXPECTED);
-            assert!(format.check(&super::parse(&xml).unwrap(), today).issues.is_empty());
+            assert!(format.check(&super::parse(&xml).unwrap()).issues.is_empty());
         }
-        preset.rules.push(super::rule("cbc:BuyerReference", true, &[], api::Severity::Error));
-        let customer = super::Format::from_proto(&preset).unwrap();
-        assert_eq!(customer.to_proto(), preset);
-        assert_eq!(super::issues(&customer, &missing, today), [
-            (super::Severity::Error, "cbc:BuyerReference".to_string()),
-        ]);
     }
 
     /// One chair returned from the invoice `EXPECTED` renders, in the order of
@@ -1071,7 +932,37 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn a_credit_note_needs_a_preceding_invoice_reference_before_send(pool: sqlx::PgPool) {
+    async fn reusing_lines_from_an_unissued_original_still_blocks_review(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let mut mapping = xml::get_mapping(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+        mapping.nodes.extend([
+            xml_api::XmlMappingNode {
+                path: "cac:BillingReference/cac:BillingReferenceLine".into(),
+                repeat_table: "einvoice_lines".into(), column: "Invoice".into(),
+                via_column: "Original invoice".into(), ..Default::default()
+            },
+            xml_api::XmlMappingNode {
+                path: "cac:BillingReference/cac:BillingReferenceLine/cbc:ID".into(),
+                column: "Line ID".into(), ..Default::default()
+            },
+        ]);
+        xml::put_mapping(&db, mapping).await.unwrap();
+        let channel = outgoing_sapi_channel("https://sender.invalid/sapi".into());
+        service::put_channel(&db, channel).await.unwrap();
+        let [.., note, _] = fill_credit_note(&db).await;
+        let review = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: note,
+        }, None, date(2027, 2, 4)).await.unwrap();
+        assert!(review.xml.contains("<cac:BillingReferenceLine>"));
+        assert!(!review.can_send);
+        assert_eq!(review.freeze_state(), RowFreezeState::Open);
+        assert!(review.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-original-required")));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_credit_note_preserves_its_reference_through_delivery(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
@@ -1081,17 +972,6 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: note, ..Default::default()
         };
         let today = date(2027, 2, 28);
-        type_over(&db, "einvoice_references", 1, &[
-            ("Original invoice number", ""), ("Original issue date", ""),
-        ]).await;
-        let refused = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: note,
-        }, None, today).await.unwrap();
-        assert_eq!(refused.freeze_state(), RowFreezeState::Open);
-        assert_eq!(refused.issues.iter().map(|issue| issue.path.as_str()).collect::<Vec<_>>(), ["cac:BillingReference"]);
-        type_over(&db, "einvoice_references", 1, &[
-            ("Original invoice number", "FA-2027-0001"), ("Original issue date", "2027-01-05"),
-        ]).await;
         check_for_send(&db, CHANNEL, note).await;
         let sent = send_current(&db, &send, None, today).await.unwrap();
         assert!(sent.check.unwrap().issues.is_empty());
@@ -1268,7 +1148,7 @@ pub(super) mod database {
             if code != "EUR" {
                 let xml = xml::export(&db, profile, &template, invoice).await.unwrap();
                 let format = super::Format::from_proto(&peppol_format()).unwrap();
-                assert!(format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
+                assert!(format.check(&super::parse(&xml).unwrap()).can_send());
                 try_type_over(&db, profile, "einvoices", invoice, &[
                     ("VAT currency code", "EUR"), ("VAT in EUR", "1.25"),
                 ]).await.unwrap();
@@ -1281,7 +1161,7 @@ pub(super) mod database {
                 assert!(document.contains(r#"<cbc:TaxAmount currencyID="EUR">1.25</cbc:TaxAmount>"#));
                 assert_eq!(document.matches("<cac:TaxTotal>").count(), 2);
                 let format = super::Format::from_proto(&peppol_format()).unwrap();
-                assert!(format.check(&super::parse(&document).unwrap(), date(2027, 1, 5)).can_send());
+                assert!(format.check(&super::parse(&document).unwrap()).can_send());
             }
             assert!(document.contains(&format!("<cbc:DocumentCurrencyCode>{code}</cbc:DocumentCurrencyCode>")));
             assert_eq!(document.matches(&format!(r#"currencyID="{code}""#)).count(), EXPECTED.matches("currencyID=").count());

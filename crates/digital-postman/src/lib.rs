@@ -29,14 +29,7 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct DocumentLimits {
-    pub bytes: usize,
-    pub lines: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
-    pub document_limits: Option<DocumentLimits>,
     pub acknowledgement: bool,
     pub durable_cursor: bool,
     pub outgoing_status: bool,
@@ -58,7 +51,6 @@ impl Kind {
     pub const fn capabilities(self) -> Capabilities {
         match self {
             Self::SapiSk => Capabilities {
-                document_limits: None,
                 acknowledgement: true,
                 durable_cursor: false,
                 outgoing_status: false,
@@ -74,7 +66,6 @@ impl Kind {
                 idempotency_window: SignedDuration::from_hours(24),
             },
             Self::Ipostar => Capabilities {
-                document_limits: Some(ipostar::LIMITS),
                 acknowledgement: false,
                 durable_cursor: true,
                 outgoing_status: true,

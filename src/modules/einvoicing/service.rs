@@ -407,11 +407,6 @@ impl Prepared {
                 .iter()
                 .map(|issue| issue.to_proto())
                 .collect(),
-            due_date: self
-                .checked
-                .due_date
-                .map(|date| date.to_string())
-                .unwrap_or_default(),
             freeze_state: RowFreezeState::from(self.freeze_state).into(),
             can_send: self.can_send(),
             already_sent: self.already_sent,
@@ -480,7 +475,7 @@ async fn prepare(
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml::service::ExportedRecord { xml, table_id, linked_repeats }, books) =
         super::prepared::export_for_review(tx, schema_id, &template, record_id, None).await?;
-    let (document, mut checked) = review::validate(&channel, &format, &xml, today, &books)?;
+    let (document, mut checked) = review::validate(&channel, &format, &xml, &books)?;
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
