@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT linked_table_id AS \"id!\", 'table link'::text AS \"kind!\" FROM table_definition_links WHERE source_table_id = $1\n           UNION\n           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1\n           UNION\n           -- General tables are exported only when something leads to them. The\n           -- one posting into a ledger links to it, so the ledger leads back.\n           SELECT poster.id, 'ledger posting'::text\n           FROM table_definition_ledger_postings posting\n           JOIN table_definition_columns target ON target.id = posting.target_column_id\n           JOIN table_definition_columns source ON source.id = posting.source_column_id\n           JOIN active_table_definitions poster ON poster.id = source.table_definition_id\n           WHERE target.table_definition_id = $1 AND poster.is_global",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "6fe3772e530da455a21a87cbe5a6b959af7e699ad24210335294cdac22c5187c"
+}
