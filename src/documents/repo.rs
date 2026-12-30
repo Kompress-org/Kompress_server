@@ -1055,8 +1055,8 @@ pub(super) async fn lost_column(connection: &mut sqlx::PgConnection, version: i6
 // blueprints need the current public names, never another profile's IDs.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct StoredList {
-    collection_path: String,
-    link_column_id: i64,
+    pub(super) collection_path: String,
+    pub(super) link_column_id: i64,
 }
 
 pub(super) async fn stored_lists(
@@ -1307,6 +1307,7 @@ pub(crate) async fn ensure_enabled_template(
     input_table_name: &str,
     root_table_id: i64,
     existing_tables: Option<&TextTemplateAttachment>,
+    created_tables: &[i64],
 ) -> Result<(), Status> {
     let existing = sqlx::query!(
         "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
@@ -1332,12 +1333,25 @@ pub(crate) async fn ensure_enabled_template(
         Some(tables) => Some(stored_lists(tx, schema_id, tables).await?),
         None => None,
     };
+    // Family membership alone is not proof of ownership. A blueprint can reuse
+    // a pre-existing table, and a partial copy can omit some family members.
+    let generated = if existing_tables.is_none() && created_tables.contains(&root_table_id) {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1
+               AND (id = $2 OR root_table_definition_id = $2) AND id = ANY($3) ORDER BY id",
+        ).bind(schema_id).bind(root_table_id).bind(created_tables)
+            .fetch_all(&mut **tx).await.map_err(crate::error::database)?
+    } else {
+        Vec::new()
+    };
     sqlx::query(
         "INSERT INTO active_templates
-           (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id, existing_tables)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+           (template_id, applied_template_version_id, template_name, input_table_name,
+            root_table_definition_id, schema_id, existing_tables, generated_table_ids)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name)
         .bind(root_table_id).bind(schema_id).bind(links)
+        .bind(generated)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

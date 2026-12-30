@@ -1,3 +1,4 @@
+use common::proto::kompress::common::Empty;
 use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use common::proto::kompress::document_data::*;
 use sqlx::PgPool;
@@ -8,7 +9,7 @@ use super::{repo, templates};
 use crate::auth::{jwt::Claims, rbac};
 
 pub struct DocumentDataServiceImpl {
-    pub db_pool: PgPool,
+    pub db_pool: crate::db::DatabaseContext,
 }
 
 fn actor<T>(request: &Request<T>) -> Option<uuid::Uuid> {
@@ -66,6 +67,38 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(RegisterDocumentTemplateResponse {
             template_version: Some(template_version_to_proto(version)?),
         }))
+    }
+
+    async fn review_document_template_deletion(
+        &self,
+        request: Request<ReviewDocumentTemplateDeletionRequest>,
+    ) -> Result<Response<ReviewDocumentTemplateDeletionResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        if request.get_ref().profile_name.is_some() {
+            return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb"));
+        }
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let review = templates::remove(
+            &self.db_pool, &role, actor(&request), request.get_ref().expected_template_version_id, None,
+        ).await?;
+        Ok(Response::new(review))
+    }
+
+    async fn delete_document_template(
+        &self,
+        request: Request<DeleteDocumentTemplateRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let actor = actor(&request);
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        templates::remove(&self.db_pool, &role, actor, request.expected_template_version_id,
+            Some(ReviewDocumentTemplateDeletionResponse {
+                deletion_tables: request.expected_deletion_tables,
+                retained_tables: request.expected_retained_tables,
+            }),
+        ).await?;
+        Ok(Response::new(Empty {}))
     }
 
     async fn list_document_templates(

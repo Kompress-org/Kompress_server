@@ -1063,7 +1063,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     let decisions = details.tables.iter().find(|table| table.name == "decisions").unwrap();
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
-    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
     for (number, state, after) in [("A", "f", "fs"), ("B", "k", "k")] {
         let id = f.insert(YEAR, "orders", &[("Number", text(number))]).await;
         let posting = f.insert(YEAR, "decisions", &[
@@ -1169,7 +1169,7 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
     let draft = crate::documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(other), 2)
         .await.unwrap().pop().unwrap();
     delete(&f, "orders", other).await.unwrap();
-    let service = crate::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let service = crate::documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
     let viewed = service.get_document_version(request(actor, docs::GetDocumentVersionRequest {
         profile_name: YEAR.into(), document_id: draft.document_run_id, version_number: draft.version_number,
     })).await.unwrap().into_inner().document.unwrap();
@@ -1200,7 +1200,7 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     let (indexer, _rx) = tokio::sync::mpsc::channel(128);
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let db = f.api.db.pool();
-    let service = documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
     let order = f.insert(YEAR, "orders", &[("Number", text("1508"))]).await;
     let posting = f.insert(YEAR, "decisions", &[
         ("Order", link(order)), ("Value", text("k")), ("Day", Cell::Temporal("2027-01-03".into())),

@@ -192,6 +192,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             tx,
             context.target_schema_id,
             context.target_profile_name,
+            context.created_tables,
             &contract,
             &mut operations,
             self.0,
@@ -219,6 +220,7 @@ pub(crate) enum DocumentOperation {
         format: DocumentFormat,
         template: TemplateContract,
         enabled: EnabledTemplateContract,
+        created: Vec<String>,
     },
     Bind {
         format: DocumentFormat,
@@ -331,12 +333,16 @@ impl BlueprintOperation for DocumentOperation {
                 format,
                 template,
                 enabled,
+                created,
             } => {
                 let ids = resolve_template_ids(tx, *format, template).await?;
+                let created = created.iter().map(|name| table_id(context.table_ids, false, name))
+                    .collect::<Result<Vec<_>, _>>()?;
                 apply_enabled_templates(
                     tx,
                     context.target_schema_id,
                     std::slice::from_ref(enabled),
+                    &created,
                     context.table_ids,
                     &ids,
                 )
@@ -1097,6 +1103,7 @@ async fn plan_document_configuration(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: Option<i64>,
     target: &str,
+    created_tables: &[&TableDeclaration],
     blueprint: &DocumentContract,
     operations: &mut Vec<BlueprintStep<DocumentOperation>>,
     format: DocumentFormat,
@@ -1173,6 +1180,9 @@ async fn plan_document_configuration(
                 format,
                 template: template(&enabled.template_name, &enabled.template_source_sha256)?,
                 enabled: enabled.clone(),
+                created: created_tables.iter().filter(|table| !table.global && (
+                    table.name == enabled.root_table || table.root_table.as_ref() == Some(&enabled.root_table)
+                )).map(|table| table.name.clone()).collect(),
             }));
         }
     }
@@ -1273,6 +1283,7 @@ async fn apply_enabled_templates(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     enabled_templates: &[EnabledTemplateContract],
+    created: &[i64],
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
@@ -1320,6 +1331,7 @@ async fn apply_enabled_templates(
             &enabled.input_table_name,
             root_id,
             enabled.existing_tables.as_ref(),
+            created,
         )
         .await?;
         if let Some(rule) = &enabled.issue_closure {

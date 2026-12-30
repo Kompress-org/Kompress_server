@@ -33,6 +33,20 @@ history, the frozen input preserves the values used.
    shared library. Identical source, renderer and layout reuse a revision.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
+   The library lists designs without checking deletion eligibility.
+   `ReviewDocumentTemplateDeletion` attempts the removal and rolls it back.
+   It returns the blocker or the generated tables to drop and attached tables
+   to keep. Existing rows cannot establish whether the layout was used. Warn
+   the user to keep it if they used it. `DeleteDocumentTemplate` repeats the
+   operation and commits only if the revision and both reviewed lists still
+   match, including row presence. Standalone detach keeps the library entry.
+
+   Only complete families recorded at creation qualify. Copied tables get
+   new IDs. Reused blueprint tables cannot acquire ownership. Records including
+   soft-deleted rows, saved history, drafts, issues, releases, closing rules
+   and outside readers block deletion. A hard deletion outside the application
+   can leave no history. Attached and linked sources keep their records and
+   user columns. Automatic backlinks disappear with their outgoing links.
 2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
    The bindings are the data contract. A template shows any subset of them.
    Supplying empty tables and bindings switches an existing installation to

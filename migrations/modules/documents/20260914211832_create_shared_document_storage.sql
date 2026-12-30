@@ -8,6 +8,8 @@ CREATE TABLE active_templates (
     root_table_definition_id BIGINT NOT NULL,
     -- For existing tables, keep each list's path and parent link column ID.
     existing_tables JSONB,
+    -- Sorted catalog IDs created for this installation. Empty means no proven ownership.
+    generated_table_ids BIGINT[] NOT NULL DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
     -- Only an attached template can have a shared main table, see the trigger.
@@ -42,7 +44,10 @@ DECLARE
     root_table_name TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.existing_tables IS NOT NULL THEN
+        IF OLD.existing_tables IS NOT NULL OR (
+            OLD.root_table_definition_id = ANY(OLD.generated_table_ids)
+            AND current_setting('kompress.removing_template', TRUE) = OLD.template_id::TEXT
+        ) THEN
             RETURN OLD;
         END IF;
         RAISE EXCEPTION 'Enabled document templates cannot be deleted directly';
@@ -76,6 +81,7 @@ BEGIN
         NEW.input_table_name,
         NEW.root_table_definition_id,
         NEW.existing_tables IS NULL,
+        NEW.generated_table_ids,
         NEW.deleted,
         NEW.created_at
     ) IS DISTINCT FROM ROW(
@@ -86,6 +92,7 @@ BEGIN
         OLD.input_table_name,
         OLD.root_table_definition_id,
         OLD.existing_tables IS NULL,
+        OLD.generated_table_ids,
         OLD.deleted,
         OLD.created_at
     ) THEN
@@ -167,6 +174,7 @@ CREATE TABLE doc_snapshots (
 -- The documents of one record, whichever profile issued them.
 CREATE INDEX doc_snapshots_record ON doc_snapshots
     (((source_records->0->>'table_def_id')::bigint), ((source_records->0->>'record_id')::bigint));
+CREATE INDEX doc_snapshots_by_template ON doc_snapshots (template_version_id);
 
 CREATE FUNCTION reject_document_snapshot_mutation()
 RETURNS TRIGGER

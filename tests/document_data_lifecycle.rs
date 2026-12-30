@@ -2100,7 +2100,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
     }
     rbac::reload(&pool).await.unwrap();
     let service = DocumentDataServiceImpl {
-        db_pool: pool.pool().clone(),
+        db_pool: pool.clone(),
     };
     let unarchived = vec![(None, String::new()); 3];
 
@@ -2262,7 +2262,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         )
         .await;
         let service = server::documents::grpc::DocumentDataServiceImpl {
-            db_pool: pool.pool().clone(),
+            db_pool: pool.clone(),
         };
         let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
             profile_name: profile.clone(),
@@ -2897,7 +2897,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert!(finalize_document(&pool, revision(1)).await.is_err());
 
     use common::proto::kompress::document_data::{PrepareDocumentRequest, document_data_service_server::DocumentDataService};
-    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: pool.pool().clone() };
+    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: pool.clone() };
     let lookup = || test_support::superadmin_request(PrepareDocumentRequest {
         profile_name: profile.clone(),
         template_name: template.template_name.clone(),
@@ -3490,7 +3490,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         let invoice = insert_source_row(&db, &profile, "invoices", &[
             ("Number", Kind::Text("1508".into())), ("Order", link(order.record_id)),
         ]).await;
-        let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
+        let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
         let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
             profile_name: profile.clone(),
             template_name: template.template_name,
@@ -3763,7 +3763,7 @@ async fn template_design_changes_keep_the_bound_data() {
             snapshot_id: issued.id, template_version_id: full.id,
             template_source: &full.source_code, data_json: &issued.data.to_string(),
         }.rendered_pdf(b"%PDF-1.7\n%%EOF\n".to_vec(), full.renderer_version.clone()));
-        let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
+        let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
         documents.finalize_document(as_writer(writer, FinalizeDocumentRequest {
             expected_closure: None,
             revision: Some(revision(&issued)), pdf: issue_pdf,
@@ -4047,7 +4047,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
             amount: "10.5".into(), currency: "EUR".into(),
         })),
     ]).await;
-    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    let service = DocumentDataServiceImpl { db_pool: db.clone() };
     let request = PrepareDocumentRequest {
         profile_name: profile.clone(),
         template_name: template.template_name.clone(),
@@ -4586,6 +4586,18 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         ).await.is_err());
     }
 
+    use common::proto::kompress::document_data::{ReviewDocumentTemplateDeletionRequest, document_data_service_server::DocumentDataService};
+    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let review = service.review_document_template_deletion(test_support::superadmin_request(
+        ReviewDocumentTemplateDeletionRequest { expected_template_version_id: template.id, profile_name: None },
+    )).await.unwrap().into_inner();
+    assert_eq!(review.deletion_tables.len(), 6);
+    for target in [&profile, &copied, &imported] {
+        for name in ["invoices", "items"] {
+            assert!(review.deletion_tables.iter().any(|t| t.profile_name == *target
+                && t.table_name == name && t.applied_template_version_id == template.id));
+        }
+    }
     let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
     let second = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("B".into()))]).await;
     let link = |id| Kind::Link(LinkValue { id, version: None });

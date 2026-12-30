@@ -1,6 +1,8 @@
 use anyhow::Result;
+use common::proto::kompress::document_data::ReviewDocumentTemplateDeletionResponse as Review;
 use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool};
+use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::DocumentFormat;
@@ -77,6 +79,13 @@ pub async fn register_document_template_version(
     }).await.map_err(Into::into)
 }
 
+async fn lock_template(connection: &mut PgConnection, format: DocumentFormat, name: &str) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("{}:{}", format.module_id(), common::alias::canonical_table_name(name)))
+        .execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
 pub(crate) async fn register_on(
     connection: &mut PgConnection,
     input: &DocumentTemplateVersionInput,
@@ -100,14 +109,7 @@ pub(crate) async fn register_on(
         &input.input_table_name,
         crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Template input table" },
     )?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!(
-            "{}:{}",
-            input.format.module_id(),
-            common::alias::canonical_table_name(name)
-        ))
-        .execute(&mut *connection)
-        .await?;
+    lock_template(connection, input.format, name).await?;
     let existing = sqlx::query!(
         "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
         name,
@@ -149,6 +151,91 @@ pub(crate) async fn register_on(
     get_on(connection, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted template version was not found"))
+}
+
+/// Both RPCs execute the same transaction. Only a confirmation with the exact
+/// current review can commit, including when both table lists are empty.
+pub(super) async fn remove(
+    db: &crate::db::DatabaseContext,
+    role: &str,
+    actor: Option<Uuid>,
+    expected: i64,
+    mut reviewed: Option<Review>,
+) -> Result<Review, Status> {
+    if expected <= 0 {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
+    }
+    if let Some(review) = &mut reviewed {
+        review.deletion_tables.sort_by_key(|t| t.table_definition_id);
+        review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
+    }
+    write_transaction::retry(|| async {
+        let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
+        let mut tx = db.begin().await.map_err(crate::error::database)?;
+        let result = async {
+            // See rows committed by a writer while waiting for the table locks.
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                .execute(&mut *tx).await.map_err(crate::error::database)?;
+            crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+            let id = lock_library_revision(&mut tx, expected).await?;
+            let actual = super::lifecycle::remove(&mut tx, id, role).await?;
+            if reviewed.as_ref().is_some_and(|approved| approved != &actual) {
+                return Err(changed());
+            }
+            let profiles = actual.deletion_tables.iter().map(|t| t.profile_name.as_str())
+                .chain(actual.retained_tables.iter().map(|t| t.attachment_profile_name.as_str()));
+            for profile in profiles.collect::<std::collections::BTreeSet<_>>() {
+                super::tables::reindex_configuration(&mut tx, profile).await?;
+            }
+            // Settle before forcing deferred constraints, including on rollback.
+            crate::tables_data::operations::live_results::settle(&mut tx, actor).await?;
+            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *tx).await.map_err(deletion_error)?;
+            Ok(actual)
+        }.await;
+        if reviewed.is_some() && result.is_ok() {
+            gate.commit(tx).await.map_err(deletion_error)?;
+        } else {
+            tx.rollback().await.map_err(crate::error::database)?;
+        }
+        result
+    }).await
+}
+
+async fn lock_library_revision(tx: &mut PgConnection, expected: i64) -> Result<i64, Status> {
+    let (id, name, format) = sqlx::query_as::<_, (i64, String, DocumentFormat)>(
+        "SELECT t.id, t.template_name, t.format FROM doc_templates t
+         JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
+    ).bind(expected).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-d35ccdf171cb"))?;
+    require_available(tx, format).await.map_err(super::repo::status)?;
+    lock_template(tx, format, &name).await?;
+    // Imports can have no explicit selection. Use the same fallback as the library.
+    let current = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(head.revision_id, (
+             SELECT id FROM doc_versions WHERE template_id = t.id ORDER BY version DESC LIMIT 1
+         ))
+         FROM doc_templates t LEFT JOIN doc_template_heads head ON head.template_id = t.id
+         WHERE t.id = $1 FOR UPDATE OF t",
+    ).bind(id).fetch_optional(tx).await.map_err(crate::error::database)?;
+    if current != Some(expected) {
+        return Err(changed());
+    }
+    Ok(id)
+}
+
+pub(super) fn changed() -> Status {
+    crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-document-template-changed"))
+}
+
+pub(super) fn deletion_error(error: sqlx::Error) -> Status {
+    if let Some(db) = error.as_database_error().filter(|db| db.is_foreign_key_violation()) {
+        let table = db.table().or_else(|| db.constraint()).unwrap_or("doc_templates");
+        let schema = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>().and_then(|pg| pg.schema());
+        let target = schema.map_or_else(|| table.to_owned(), |name| format!("{name}.{table}"));
+        return crate::i18n::status_args(Code::FailedPrecondition, "server-document-delete-reference",
+            &[("table", target)]);
+    }
+    crate::error::database(error)
 }
 
 /// Serialize first use across profiles. An unused edit never consumes a number.
