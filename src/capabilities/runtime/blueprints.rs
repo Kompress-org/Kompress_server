@@ -414,6 +414,25 @@ impl ModuleBlueprint {
         }
     }
 
+    async fn full_export_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        match self {
+            Self::Accounting(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::ExchangeRates(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::Pricing(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::ConnectTables(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::Xml(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::Einvoicing(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::Sales(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::DocumentsTypst(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::DocumentsText(module) => module.full_export_dependencies(tx, schema_id).await,
+            Self::SingleEntryAccounting(module) => module.full_export_dependencies(tx, schema_id).await,
+        }
+    }
+
     pub(crate) async fn table_dependencies(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -850,6 +869,18 @@ impl CapabilityRegistry {
             pairs.extend(provider.export_companions(tx, schema_id).await?);
         }
         Ok(pairs)
+    }
+
+    pub(crate) async fn blueprint_full_export_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        let mut dependencies = Vec::new();
+        for provider in self.blueprints() {
+            dependencies.extend(provider.full_export_dependencies(tx, schema_id).await?);
+        }
+        Ok(dependencies)
     }
 
     pub(crate) async fn blueprint_table_dependencies(

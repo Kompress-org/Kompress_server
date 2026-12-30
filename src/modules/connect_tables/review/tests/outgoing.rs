@@ -912,6 +912,25 @@ async fn exercise(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
 #[serial_test::serial]
+async fn warehouse_year_export_keeps_the_invoice_register_and_payments(pool: PgPool) {
+    use common::proto::kompress::table_definition::ExportProfileBlueprintRequest;
+
+    let f = fixture::warehouse(&pool).await;
+    let export = crate::table_definition::export_profile_blueprint(&f.api.db, ExportProfileBlueprintRequest {
+        profile_name: YEAR.into(),
+        table_names: Vec::new(),
+    }).await.unwrap();
+    let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+    assert!(file["profile"].get("table_connections").is_none());
+    let tables = file["tables"].as_array().unwrap();
+    for name in ["Evidencia_faktur", "Uhrada"] {
+        assert!(tables.iter().any(|t| t["global"] == true && t["name"] == name), "{name}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires CONNECT_ERP2 pointing to sklad_a_predaj2.kompress-profile.json"]
+#[serial_test::serial]
 async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_account(pool: PgPool) {
     let f = fixture::warehouse(&pool).await;
     let company = async |name: &str| {

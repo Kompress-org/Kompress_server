@@ -143,6 +143,25 @@ impl ProfileBlueprint for ConnectionsBlueprint {
         decode(settings).map(|_| ())
     }
 
+    async fn full_export_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        sqlx::query_as(
+            "SELECT t.id, min(c.name)
+             FROM table_connections c
+             JOIN table_connection_tables r ON r.connection_id = c.id
+             JOIN active_table_definitions t ON t.id = r.table_id
+             WHERE c.schema_id = $1 AND t.is_global
+             GROUP BY t.id ORDER BY t.id",
+        )
+        .bind(schema)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)
+    }
+
     // Existing blueprints can supply connections. New exports carry only the module selection.
     async fn export(
         &self,

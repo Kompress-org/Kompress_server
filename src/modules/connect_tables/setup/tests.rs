@@ -68,7 +68,7 @@ pub(in crate::modules::connect_tables) async fn import_connections(
 }
 
 #[sqlx::test(migrations = false)]
-async fn blueprint_exports_keep_the_module_without_connections_or_their_dependencies(pool: PgPool) {
+async fn blueprint_exports_keep_the_module_without_embedding_connections(pool: PgPool) {
     let (db, writer) = database::setup(&pool, &[]).await;
     import(&db, "original", include_str!("../review/tests/parcels.json").into(), writer.actor).await;
     let mut conn = pool.acquire().await.unwrap();
@@ -104,6 +104,39 @@ async fn blueprint_exports_keep_the_module_without_connections_or_their_dependen
     let rebound = load(&mut conn, restored, "Labels").await.unwrap();
     assert_ne!(saved.source, rebound.source);
     assert_eq!(blueprint::portable(saved).unwrap(), blueprint::portable(rebound).unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_full_exports_include_shared_tables_reached_through_connections(pool: PgPool) {
+    let (db, writer) = database::setup(&pool, &[]).await;
+    let mut profile: serde_json::Value = serde_json::from_str(include_str!("../review/tests/parcels.json")).unwrap();
+    let rules = profile["profile"]["table_connections"].as_array_mut().unwrap();
+    rules.retain(|rule| rule["name"] == "Labels");
+    rules[0]["groups"][0]["targets"][0]["table"]["global"] = true.into();
+    profile["tables"] = serde_json::json!([
+        {"name": "issues", "columns": [{"name": "Customer", "field_type": "text"}]},
+        {"name": "labels", "global": true, "columns": [
+            {"name": "Customer", "field_type": "text"},
+            {"name": "Partner", "field_type": "link(partners)"}
+        ]},
+        {"name": "partners", "global": true, "columns": [{"name": "Name", "field_type": "text"}]},
+        {"name": "unrelated", "global": true, "columns": [{"name": "Name", "field_type": "text"}]}
+    ]);
+    import(&db, "original", profile.to_string(), writer.actor).await;
+
+    for full in [false, true] {
+        let export = td::export_profile_blueprint(&db, proto::ExportProfileBlueprintRequest {
+            profile_name: "original".into(),
+            table_names: if full { Vec::new() } else { vec!["issues".into()] },
+        }).await.unwrap();
+        let file: serde_json::Value = serde_json::from_str(&export.blueprint_json).unwrap();
+        assert!(file["profile"].get("table_connections").is_none());
+        let tables = file["tables"].as_array().unwrap();
+        let shared = |name: &str| tables.iter().any(|t| t["global"] == true && t["name"] == name);
+        assert_eq!(shared("labels"), full);
+        assert_eq!(shared("partners"), full);
+        assert!(!shared("unrelated"));
+    }
 }
 
 fn memory(def: &api::Connection) -> &api::Remember {
