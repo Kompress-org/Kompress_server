@@ -45,7 +45,7 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
     }
 
     // A connected save drains live changes before returning to the protected writer.
-    pub(super) fn recalculation(&self) -> Option<Recalculation> {
+    pub(crate) fn recalculation(&self) -> Option<Recalculation> {
         match self {
             Self::Recalculating(_, pass) => Some(pass.clone()),
             Self::Batch(batch) => batch.recalculation.clone(),

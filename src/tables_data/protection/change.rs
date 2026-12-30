@@ -94,7 +94,24 @@ impl Pass {
         id: i64,
     ) -> Result<(), Status> {
         self.inserted.set((table, id)).map_err(|_| refused())?;
+        self.hold_inserted(db, source, table, id, None).await
+    }
+
+    pub(crate) async fn hold_inserted(
+        &self,
+        db: &mut PgConnection,
+        source: &TableSource,
+        table: i64,
+        id: i64,
+        owners: Option<&row_locks::OwnerChain>,
+    ) -> Result<(), Status> {
         for reason in &self.review.reasons {
+            if let Some(owners) = owners && !owners.levels.iter().any(|level| {
+                level.table_id == reason.lock.table_definition_id
+                    && level.rows.iter().any(|row| row.id == reason.lock.row_id)
+            }) {
+                continue;
+            }
             let hold = match reason.owner {
                 Owner::Sales => row_locks::LookupHold::Sales {
                     table: reason.lock.table_definition_id,

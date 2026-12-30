@@ -299,45 +299,128 @@ impl Case {
     }
 }
 
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn confirmed_line_and_new_connected_part_refresh_sibling_vat_and_order(pool: sqlx::PgPool) {
-    use crate::catalog::shared::cell::Cell;
-    let case = Case::with_year(&pool, include_str!("vat.json")).await;
-    let db = &case.db;
-    let order = insert(db, YEAR, "orders", &[("Number", "A")]).await;
-    let rate = insert(db, YEAR, "rates", &[("Order", &order.to_string())]).await;
-    let line = insert(db, YEAR, "lines", &[
-        ("Order", &order.to_string()), ("Rate", &rate.to_string()), ("Quantity", "2"),
-    ]).await;
-    let totals = async |expected: &str| {
-        assert_eq!(values(db, YEAR, "rates", rate, &["Subtotal"]).await, [expected]);
-        assert_eq!(values(db, YEAR, "orders", order, &["Total"]).await, [expected]);
-    };
-    totals("2").await;
+async fn vat_order(pool: &sqlx::PgPool, quantities: &[&str]) -> (Case, i64, Vec<i64>) {
+    let case = Case::with_year(pool, include_str!("vat.json")).await;
+    let order = insert(&case.db, YEAR, "orders", &[("Number", "A")]).await;
+    let mut lines = Vec::new();
+    for &quantity in quantities {
+        lines.push(insert(&case.db, YEAR, "lines", &[
+            ("Order", &order.to_string()), ("Rate", "23"), ("Quantity", quantity),
+        ]).await);
+    }
     crate::tables_data::operations::freeze_row(
-        db, YEAR, "orders", order, case.revision("orders", order).await, Some(case.actor), "",
+        &case.db, YEAR, "orders", order, case.revision("orders", order).await, Some(case.actor), "",
     ).await.unwrap();
-    let service = case.tables();
-    let save = case.correction("lines", line, "Quantity", Cell::Integer(3)).await;
-    service.preview_protected_change(case.asks(case.actor, save.clone())).await.unwrap();
-    totals("2").await;
-    service.apply_protected_change(case.asks(case.actor, save)).await.unwrap();
-    totals("3").await;
+    (case, order, lines)
+}
+
+async fn vat_totals(case: &Case, order: i64, rates: &[[&str; 2]], total: &str) {
+    use crate::catalog::shared::{table_resolution::resolve_visible_table, table_source};
+    let table = resolve_visible_table(&case.db, YEAR, "rates").await.unwrap().table_definition_id;
+    let source = table_source::load(&case.db, table).await.unwrap();
+    let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE NOT deleted ORDER BY id", source.physical_relation(),
+    ))).fetch_all(&*case.db).await.unwrap();
+    assert_eq!(rows.len(), rates.len());
+    for (row, expected) in rows.into_iter().zip(rates) {
+        assert_eq!(values(&case.db, YEAR, "rates", row, &["Rate", "Subtotal"]).await, *expected);
+    }
+    assert_eq!(values(&case.db, YEAR, "orders", order, &["Total"]).await, [total]);
+}
+
+async fn add_line(case: &Case, order: i64, rate: i64) -> i64 {
+    use crate::catalog::shared::cell::Cell;
     let owner = case.protection("orders", order, &[], true).await;
-    let link = |id| Cell::Link { id, version: None }.to_proto().into();
     let add = wire::ProtectedChangeRequest {
         confirmation: owner.confirmation,
         change: Some(wire::protected_change_request::Change::Insert(wire::PostTableDataRequest {
             profile_name: YEAR.into(), table_name: "lines".into(),
             data: [
-                ("Order".into(), link(order)), ("Rate".into(), link(rate)),
+                ("Order".into(), Cell::Link { id: order, version: None }.to_proto().into()),
+                ("Rate".into(), Cell::Integer(rate).to_proto().into()),
                 ("Quantity".into(), Cell::Integer(4).to_proto().into()),
             ].into(),
         })),
     };
-    service.apply_protected_change(case.asks(case.actor, add)).await.unwrap();
-    totals("7").await;
+    let Some(wire::protected_change_response::Result::Inserted(row)) =
+        case.tables().apply_protected_change(case.asks(case.actor, add)).await.unwrap().into_inner().result
+    else { panic!() };
+    row.inserted_id
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn confirmed_line_and_new_connected_part_refresh_sibling_vat_and_order(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let (case, order, lines) = vat_order(&pool, &["2"]).await;
+    let service = case.tables();
+    let save = case.correction("lines", lines[0], "Quantity", Cell::Integer(3)).await;
+    service.preview_protected_change(case.asks(case.actor, save.clone())).await.unwrap();
+    vat_totals(&case, order, &[["23", "2"]], "2").await;
+    service.apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    vat_totals(&case, order, &[["23", "3"]], "3").await;
+    add_line(&case, order, 23).await;
+    vat_totals(&case, order, &[["23", "7"]], "7").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn confirmed_line_creates_and_holds_a_new_vat_rate(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let (case, order, _) = vat_order(&pool, &["2"]).await;
+    let added = add_line(&case, order, 5).await;
+    vat_totals(&case, order, &[["23", "2"], ["5", "4"]], "6").await;
+    let held = async || sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT s.lookup_values FROM table_row_lookup_suspensions s
+         JOIN table_definitions t ON t.id = s.table_definition_id
+         WHERE t.table_name = 'rates' ORDER BY s.row_id",
+    ).fetch_all(&pool).await.unwrap();
+    let captured = held().await;
+    assert_eq!(captured.len(), 2);
+    let save = case.correction("orders", order, "Number", Cell::Text("B".into())).await;
+    case.tables().apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    assert_eq!(held().await, captured);
+    let events: Vec<i64> = sqlx::query_scalar(
+        "SELECT row_id FROM row_audit_events WHERE event_kind = 'protected_change' ORDER BY id",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(events, [added, order]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn confirmed_deletes_and_rate_changes_hand_over_then_remove_vat_rows(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let (case, order, lines) = vat_order(&pool, &["1", "2", "4", "8"]).await;
+    let delete = async |id| {
+        let review = case.protection("lines", id, &[], false).await;
+        case.tables().apply_protected_change(case.asks(case.actor, wire::ProtectedChangeRequest {
+            confirmation: review.confirmation,
+            change: Some(wire::protected_change_request::Change::Delete(wire::DeleteTableDataRequest {
+                profile_name: YEAR.into(), table_name: "lines".into(), record_id: id,
+                expected_revision: case.revision("lines", id).await,
+            })),
+        })).await.unwrap();
+    };
+    let change = async |id, rate| {
+        let save = case.correction("lines", id, "Rate", Cell::Integer(rate)).await;
+        case.tables().apply_protected_change(case.asks(case.actor, save)).await.unwrap();
+    };
+    delete(lines[1]).await;
+    vat_totals(&case, order, &[["23", "13"]], "13").await;
+    delete(lines[0]).await;
+    vat_totals(&case, order, &[["23", "12"]], "12").await;
+    change(lines[2], 5).await;
+    vat_totals(&case, order, &[["23", "8"], ["5", "4"]], "12").await;
+    change(lines[3], 5).await;
+    vat_totals(&case, order, &[["5", "12"]], "12").await;
+    change(lines[2], 19).await;
+    vat_totals(&case, order, &[["5", "8"], ["19", "4"]], "12").await;
+    delete(lines[3]).await;
+    vat_totals(&case, order, &[["19", "4"]], "4").await;
+    let events: Vec<i64> = sqlx::query_scalar(
+        "SELECT row_id FROM row_audit_events WHERE event_kind = 'protected_change' ORDER BY id",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(events, [lines[1], lines[0], lines[2], lines[3], lines[2], lines[3]]);
 }
 
 #[sqlx::test(migrations = false)]

@@ -403,6 +403,7 @@ async fn prepare_put(
     }
     let (validated, owners) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
+        recalculation.as_deref().filter(|_| matches!(purpose, UpdatePurpose::Mapped(..))),
     ).await?;
     let data = validated.changes();
     if validated.moves_owner() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {

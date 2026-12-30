@@ -241,7 +241,7 @@ impl Row {
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
         let evaluated = schema.settled(tx, original, actor, effective, changes).await?;
-        let (validated, _) = evaluated.validate(tx, context, actor, None).await?;
+        let (validated, _) = evaluated.validate(tx, context, actor, None, None).await?;
         super::hooks::run(
             tx,
             &RowContext {

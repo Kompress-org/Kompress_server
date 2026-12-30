@@ -1426,6 +1426,7 @@ pub(crate) async fn guard_write_owners(
     previous: Option<&PhysicalRow<Cell>>,
     changes: &PhysicalRow<Cell>,
     pass: Option<&Pass>,
+    connected: Option<&Pass>,
 ) -> Result<Option<OwnerChain>, Status> {
     let Some(column) = &policy.owner_link_column else { return Ok(None) };
     let old = previous.and_then(|row| row.get(column));
@@ -1435,9 +1436,14 @@ pub(crate) async fn guard_write_owners(
         ids.insert(id);
     }
     let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-    if let Some(pass) = pass {
+    let pass = if let Some(pass) = pass {
         pass.check_owner(tx, parent, &ids, previous.is_none()).await?;
-    }
+        Some(pass)
+    } else if ids.len() == 1 {
+        Pass::for_owner(tx, connected, (parent, next)).await?
+    } else {
+        None
+    };
     match lock_owners(tx, parent, ids, OwnerAccess::Change, pass).await {
         Err(status) if previous.is_none() && common::grpc_error::protected_record(&status).is_some() => {
             Err(protection::at_row(tx, parent, next, status).await)

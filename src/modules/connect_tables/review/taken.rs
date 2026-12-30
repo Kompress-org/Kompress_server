@@ -15,7 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
-use crate::tables_data::{operations::row_lifecycle, protection::LockOwner};
+use crate::tables_data::{operations::row_lifecycle, protection::{LockOwner, Pass}};
 use api::value::Kind;
 use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
@@ -1186,6 +1186,7 @@ async fn sync(
     direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
+    let recalculation = transaction.recalculation();
     let tx = transaction.as_mut();
     let preferences = preferences(tx, &mut actor).await?;
     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
@@ -1229,7 +1230,8 @@ async fn sync(
         let target = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
         row_locks::guard_row_mutation(tx, target.schema_id, table, row, &[], row_locks::RowMutationKind::Delete).await?;
         let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table).await?;
-        row_locks::guard_stored_owners(tx, &target, table, &policy, row).await?;
+        let owner_pass = Pass::for_owner(tx, recalculation.as_deref(), (table, row)).await?;
+        row_locks::guard_saved_owners(tx, &target, table, &policy, row, owner_pass).await?;
         owner.created.insert((key.clone(), row));
         for line in owner.rows.iter_mut().filter(|l| l.targets.get(key) == Some(&row)) {
             line.locked.extend(locks);

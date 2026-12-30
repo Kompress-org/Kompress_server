@@ -58,6 +58,7 @@ async fn delete_table_data_attempt(
 
 pub(crate) enum DeletePurpose {
     Protected(std::sync::Arc<crate::tables_data::protection::Pass>),
+    Connected,
     Ordinary,
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
@@ -182,13 +183,20 @@ pub(crate) async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
+    let owner_pass = match purpose {
+        DeletePurpose::Connected | DeletePurpose::IfUnused => crate::tables_data::protection::Pass::for_owner(
+            tx, recalculation.as_deref(), (resolved.table_definition_id, request.record_id),
+        ).await?,
+        _ => pass.as_deref(),
+    };
+    let keep_lookups = owner_pass.is_some();
     crate::tables_data::row_locks::guard_saved_owners(
         &mut tx,
         &source,
         resolved.table_definition_id,
         &lifecycle,
         request.record_id,
-        pass.as_deref(),
+        owner_pass,
     )
     .await.map_err(|status| {
         if common::grpc_error::protected_record(&status).is_some() {
@@ -391,7 +399,7 @@ pub(crate) async fn delete_table_data_attempt_with_transaction(
     .bind(resolved.schema_id)
     .bind(resolved.table_definition_id)
     .bind(request.record_id)
-    .bind(pass.is_none())
+    .bind(!keep_lookups)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

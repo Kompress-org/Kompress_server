@@ -350,7 +350,18 @@ impl Pass {
     pub(crate) fn includes(&self, table: i64, row: i64) -> bool {
         self.review.rows.contains(&(table, row)) || self.inserted.get() == Some(&(table, row))
     }
-    // Only the result engine may follow the pass down another branch of the document.
+    // A connected write can pass the owner guard, never the target's own locks.
+    pub(crate) async fn for_owner<'a>(
+        tx: &mut Transaction<'_, Postgres>,
+        pass: Option<&'a Self>,
+        row: Key,
+    ) -> Result<Option<&'a Self>, Status> {
+        if let Some(pass) = pass && pass.recalculates(tx, row).await? {
+            return Ok(Some(pass));
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn recalculates(
         &self,
         tx: &mut Transaction<'_, Postgres>,

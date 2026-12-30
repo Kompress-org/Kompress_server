@@ -358,6 +358,7 @@ async fn prepare_post(
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let site = input.site();
+    let connected = recalculation.as_deref().filter(|_| matches!(input, IncomingRow::Connected(_)));
     let mut parsed = match input {
         IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
             reference_match = mode;
@@ -560,8 +561,8 @@ async fn prepare_post(
         sqlx::query("SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    let (validated, _) = evaluated.validate(
-        tx, capability_table, selected_by_user_id, capability_values,
+    let (validated, owners) = evaluated.validate(
+        tx, capability_table, selected_by_user_id, capability_values, connected,
     ).await?;
 
     let bound = validated.bind(tx, user_timezone, Some(&inherited_instants)).await?;
@@ -578,6 +579,8 @@ async fn prepare_post(
 
     if let Some(pass) = &table_def.pass {
         pass.inserted(tx, &table_def.source, table_def.id, inserted_id).await?;
+    } else if let (Some(pass), Some(owners)) = (connected, &owners) {
+        pass.hold_inserted(tx, &table_def.source, table_def.id, inserted_id, Some(owners)).await?;
     }
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;

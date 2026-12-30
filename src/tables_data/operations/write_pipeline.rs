@@ -685,6 +685,7 @@ impl<'a> EvaluatedRow<'a> {
         table: TableContext<'_>,
         actor: Option<Uuid>,
         options: Option<&ModuleRowOptions>,
+        connected: Option<&crate::tables_data::protection::Pass>,
     ) -> Result<(ValidatedRow<'a>, Option<OwnerChain>), Status> {
         let row = self.row;
         let schema = row.schema;
@@ -696,7 +697,9 @@ impl<'a> EvaluatedRow<'a> {
             row.module_rules(tx, table, actor, options).await?;
         }
         let owners =
-            match row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes, schema.pass.as_deref()).await {
+            match row_locks::guard_write_owners(
+                tx, schema.id, &schema.lifecycle, previous, &row.changes, schema.pass.as_deref(), connected,
+            ).await {
                 Err(status) if common::grpc_error::protected_record(&status).is_some() => {
                     if let Some(stored) = row.existing {
                         return Err(crate::tables_data::protection::refusal(status, &schema.source, stored.id));

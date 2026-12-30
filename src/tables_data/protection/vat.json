@@ -13,13 +13,26 @@
       "follow": true,
       "groups": [{
         "key": "vat", "main": "part",
-        "targets": [{
-          "key": "part", "table": {"name": "parts"}, "can_create": true,
-          "pairs": [
-            {"column": {"name": "Line"}, "value": {"kind": {"ThisRecord": {}}}},
-            {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Rate"}}}}
-          ]
-        }]
+        "targets": [
+          {
+            "key": "rate", "table": {"name": "rates"}, "can_create": true,
+            "find": [{"pairs": [
+              {"column": {"name": "Order"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Order"}}}},
+              {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Rate"}}}}
+            ]}],
+            "pairs": [
+              {"column": {"name": "Order"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Order"}}}},
+              {"column": {"name": "Rate"}, "value": {"kind": {"Source": {"table": {"name": "lines"}, "name": "Rate"}}}}
+            ]
+          },
+          {
+            "key": "part", "table": {"name": "parts"}, "can_create": true,
+            "pairs": [
+              {"column": {"name": "Line"}, "value": {"kind": {"ThisRecord": {}}}},
+              {"column": {"name": "Rate"}, "value": {"kind": {"Row": "rate"}}}
+            ]
+          }
+        ]
       }]
     }]
   },
@@ -34,6 +47,8 @@
       "lifecycle_policy": {"owner_link_column": "Order"},
       "columns": [
         {"name": "Order", "field_type": "link(orders)", "required": true},
+        {"name": "Rate", "field_type": "int", "required": true},
+        {"name": "Number", "linked_value": {"link_column": "Order", "source_column": "Number"}},
         {"name": "Subtotal", "field_type": "int"}
       ],
       "scripts": [{"column": "Subtotal", "script": "(steel_related_aggregate \"sum\" \"parts\" \"Quantity\" \"parts\")"}]
@@ -43,7 +58,7 @@
       "lifecycle_policy": {"owner_link_column": "Order"},
       "columns": [
         {"name": "Order", "field_type": "link(orders)", "required": true},
-        {"name": "Rate", "field_type": "link(rates)", "required": true},
+        {"name": "Rate", "field_type": "int", "required": true},
         {"name": "Quantity", "field_type": "int"}
       ]
     },
