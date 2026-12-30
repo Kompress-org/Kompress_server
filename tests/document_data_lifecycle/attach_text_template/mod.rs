@@ -1180,6 +1180,59 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
 
 #[tokio::test]
 #[serial_test::serial]
+async fn importing_reuses_the_library_design_with_a_different_suggested_root() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let template = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
+    let exported = server::table_definition::export_profile_blueprint(&f.db, td::ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: vec![],
+    }).await.unwrap();
+    let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    blueprint["profile"]["documents"]["templates"][0]["input_table_name"] = json!("Suggested");
+    let imported = unique_profile_name();
+    for target in [&f.profile, &imported] {
+        let plan = server::table_definition::plan_profile_blueprint_import(&f.db, td::PlanProfileBlueprintImportRequest {
+            target_profile_name: target.clone(), blueprint_json: blueprint.to_string(), keep_existing_tables: vec![],
+        }).await.unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        if target == &imported {
+            server::table_definition::import_profile_blueprint(&f.db, td::ImportProfileBlueprintRequest {
+                target_profile_name: imported.clone(), blueprint_json: blueprint.to_string(),
+                expected_plan_sha256: plan.plan_sha256, keep_existing_tables: vec![],
+            }, f.writer).await.unwrap();
+        }
+    }
+    let enabled = list_enabled_document_templates(&f.db, &imported).await.unwrap();
+    assert_eq!(enabled[0].id, template.template_version_id);
+    assert_eq!(enabled[0].input_table_name, "Zakazka");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn reverting_an_attachment_preserves_each_revisions_binding_order() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text), ("Name", Text), ("Note", Text)]).await;
+    let mut first = f.template("invoice", "{{a}} {{b}}", vec![]).await;
+    first.field_bindings = vec![regular_binding("a", "", "Number"), regular_binding("b", "", "Name")];
+    apply_invoice_template_table(&f.db, first.clone()).await.unwrap();
+    let mut second = f.template("invoice", "{{c}} {{a}} {{b}}", vec![]).await;
+    second.field_bindings = vec![regular_binding("c", "", "Note")];
+    second.field_bindings.extend(first.field_bindings.clone());
+    apply_invoice_template_table(&f.db, second.clone()).await.unwrap();
+    for (revision, expected) in [(first, vec!["a", "b"]), (second, vec!["c", "a", "b"])] {
+        apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+            existing_tables: None, field_bindings: vec![], ..revision.clone()
+        }).await.unwrap();
+        let bindings = server::documents::list_document_template_field_bindings(
+            &f.db, &f.profile, revision.template_version_id,
+        ).await.unwrap();
+        assert_eq!(bindings.iter().map(|b| b.field_path.as_str()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_the_plan() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;

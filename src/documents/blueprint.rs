@@ -155,14 +155,14 @@ impl ProfileBlueprint for DocumentBlueprint {
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<DocumentOperation>>, Status> {
-        let contract = self.decode(settings)?;
+        let mut contract = self.decode(settings)?;
         let installed: bool =
             sqlx::query_scalar("SELECT to_regclass('doc_templates') IS NOT NULL")
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(internal("Failed to inspect document storage"))?;
         let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize)];
-        plan_templates(tx, &contract, &mut operations, installed).await?;
+        plan_templates(tx, &mut contract, &mut operations, installed).await?;
         // The columns are checked once the tables exist. A table missing from the
         // file is already a conflict in the review.
         for enabled in &contract.enabled_templates {
@@ -1018,11 +1018,11 @@ async fn load_template_contracts(
 
 async fn plan_templates(
     tx: &mut Transaction<'_, Postgres>,
-    blueprint: &DocumentContract,
+    blueprint: &mut DocumentContract,
     operations: &mut Vec<BlueprintStep<DocumentOperation>>,
     installed: bool,
 ) -> Result<(), Status> {
-    for template in &blueprint.templates {
+    for template in &mut blueprint.templates {
         let existing = if installed {
             sqlx::query_as::<_, (i64, String)>(
                 "SELECT id, input_table_name FROM doc_templates
@@ -1037,7 +1037,10 @@ async fn plan_templates(
                 template_id, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
             )
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
-            if let Some(version_id) = version_id.filter(|_| input_table_name == template.input_table_name) {
+            if let Some(version_id) = version_id {
+                // Reuse the library's suggestion when verifying the imported design.
+                // Each installation retains its own reviewed root and bindings.
+                template.input_table_name = input_table_name;
                 TemplateResolution::Reuse {
                     template_id,
                     version_id,
@@ -1045,7 +1048,7 @@ async fn plan_templates(
             } else {
                 operations.push(BlueprintStep::Conflict {
                     resource: format!("template/{}", template.name),
-                    detail: "input-table contract or tested source version differs".into(),
+                    detail: crate::i18n::text("server-document-setup-differs"),
                 });
                 continue;
             }

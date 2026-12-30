@@ -254,9 +254,15 @@ async fn copy_layout_bindings(
     template: &TemplateVersion,
     fields: &[String],
 ) -> Result<(), Status> {
+    // On a revert the destination already has its own field order and bindings.
+    // Copying newly introduced fields into it would also change old drafts.
+    let restored: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
+    ).bind(schema).bind(template.version_id).fetch_one(&mut **tx).await.map_err(crate::error::database)?;
     let bound: Vec<String> = sqlx::query_scalar(
         "SELECT field_path FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
-    ).bind(schema).bind(previous).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    ).bind(schema).bind(if restored { template.version_id } else { previous })
+        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let missing = fields.iter().filter(|path| !bound.contains(path)).cloned().collect::<Vec<_>>();
     if !missing.is_empty() {
         return Err(crate::i18n::status_args(
@@ -265,14 +271,16 @@ async fn copy_layout_bindings(
             &[("fields", missing.join(", "))],
         ));
     }
+    if restored {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO doc_bindings
              (schema_id, template_version_id, field_path, ordinal, table_definition_id,
               column_definition_id, source_table_definition_id, source_column_definition_id, later_column_ids, module_role)
          SELECT schema_id, $3, field_path, ordinal, table_definition_id,
                 column_definition_id, source_table_definition_id, source_column_definition_id, later_column_ids, module_role
-         FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
-         ON CONFLICT (schema_id, template_version_id, field_path) DO NOTHING",
+         FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
     ).bind(schema).bind(previous).bind(template.version_id)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
