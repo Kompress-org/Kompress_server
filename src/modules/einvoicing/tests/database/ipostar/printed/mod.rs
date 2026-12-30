@@ -16,6 +16,8 @@ use common::proto::kompress::{
 use tonic::{Code, Request, Status};
 
 mod warehouse;
+#[path = "../../../../../../tables_data/protection/invoice_tests.rs"]
+mod invoice_copy;
 
 const YEAR: &str = "rok_2027";
 const NEXT: &str = "rok_2028";
@@ -926,7 +928,7 @@ async fn today_only_initializes_the_invoice_and_the_date_uses_normal_edit_rights
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_source(pool: sqlx::PgPool) {
+async fn manual_issue_without_a_posting_preserves_the_order_state_and_freezes_the_source(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     // Keep on_seal, seal_date and seal_source as in the older order setup.
@@ -940,6 +942,14 @@ async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_
     let issued = case.issue(actor, &request).await.unwrap();
     case.archive(order.invoice, &issued, &seen.xml, &[]).await;
     case.closed(order, "k").await;
+    use common::proto::kompress::tables_data::{RowFreezeState, tables_data_server::TablesData};
+    let service = crate::tables_data::grpc::TablesDataService {
+        db_pool: db.clone(), indexer_tx: case.service.indexer_tx.clone(),
+    };
+    let status = service.get_record_status(case.asks(actor, GetTableDataRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order.id,
+    })).await.unwrap().into_inner();
+    assert_eq!(status.freeze_state(), RowFreezeState::Frozen);
     case.mark_sent(actor, issued.id).await.unwrap();
     assert_eq!(case.state(order).await, "k");
     assert_eq!(values(db, YEAR, "postings", order.posting, &["Day", "row_revision"]).await, before);

@@ -269,6 +269,8 @@ mod tests {
             RowAuditEventKind::PeriodClosed,
             RowAuditEventKind::PeriodReopened,
             RowAuditEventKind::ProfileApproved,
+            RowAuditEventKind::ProtectedChange,
+            RowAuditEventKind::IssuedCopied,
         ] {
             assert_eq!(RowAuditEventKind::parse(kind.as_str()).unwrap(), kind);
         }
