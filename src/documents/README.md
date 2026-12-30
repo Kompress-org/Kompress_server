@@ -89,6 +89,35 @@ versions, table definitions, and field bindings. Shared source tables remain
 shared. Business rows, document drafts, revisions, and archives are not copied.
 Blueprint import rejects an incompatible document provider in the destination.
 
+## Templates in one profile
+
+The single `create_delete` grant on `templates:<profile>` is off by default.
+It lets a data role create a local template and delete only its own unused
+templates. Only table administrators can edit a design or remove another
+creator's unused design. An edit keeps the original owner.
+
+`SaveProfileDocumentTemplate` creates a text or Typst design from existing
+tables in the profile. A create request cannot overwrite a name. An administrator
+supplies the active revision ID for an edit. Every source requires read access,
+including linked fields in shared tables. The grant cannot change tables,
+publish to the library or configure a closing rule.
+
+`ListEnabledDocumentTemplates` returns `profile_local`, `owned_by_me` and,
+for local designs, `has_issued_documents`. Issuing any document on any revision
+protects the entire design, even after an edit or a new draft. An administrator
+can detach an issued local design with `ApplyInvoiceTemplateTable`. This keeps
+the revisions, issued outputs and later drafts.
+
+Opening a record can save an automatic preview. For a never-issued local design
+the deletion review returns the latest snapshot ID of each affected preview in
+`preview_snapshot_ids`. Confirm the loss of those previews and echo the IDs in
+`expected_preview_snapshot_ids`. A new or refreshed preview requires a fresh
+review. A saved user adjustment blocks removal. Deletion keeps all source tables,
+columns, links and records. Library deletion continues to protect every draft.
+
+Ordinary document access still depends on the sources. Local designs stay out
+of automatic invoice delivery, profile copies and blueprints.
+
 ## Catalog access
 
 Activation registers `active_templates`, `doc_runs`, `doc_snapshots`, and
