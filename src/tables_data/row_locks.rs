@@ -814,9 +814,13 @@ pub async fn guard_row_mutation(
             RowMutationKind::SaveVersion => continue,
             RowMutationKind::Delete => None,
             RowMutationKind::Update => {
-                let Some(column) = changed_physical_columns.iter().find(|c| lock.locked_columns.contains(c)) else {
+                let mut changed = changed_physical_columns.iter().filter(|c| lock.locked_columns.contains(c));
+                let Some(column) = changed.next() else { continue };
+                if changed.all(|other| other == column)
+                    && crate::modules::connect_tables::editable_issue_date(tx, lock, column).await?
+                {
                     continue;
-                };
+                }
                 Some(column)
             }
         };

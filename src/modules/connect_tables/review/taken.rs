@@ -17,6 +17,7 @@ use crate::{
 };
 use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
+use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
@@ -109,7 +110,17 @@ impl Line {
         {
             return Ok(None);
         }
-        let relation = eval.store.relation(need(&target.table)?.id).await?;
+        let table = need(&target.table)?.id;
+        let relation = eval.store.relation(table).await?;
+        // The invoice owns its issue date after creation. Resolve the header
+        // from the installed mapping, independent of the displayed column name.
+        let issue_date = if scope.definition.groups.first().is_some_and(|root| root.main == target.key)
+            && relation.columns.iter().any(|c| c.field_type == FieldType::Date)
+        {
+            crate::modules::einvoicing::issue_date_column(eval.store.db, table).await?
+        } else {
+            None
+        };
         let mut values = Values::new();
         let mut sources = Vec::new();
         if let Some(back) = back {
@@ -121,6 +132,11 @@ impl Line {
         for pair in &target.pairs {
             let column = need(&pair.column)?;
             let expr = need(&pair.value)?;
+            let initial_date = issue_date == Some(column.id)
+                && relation.column(column.id)?.field_type == FieldType::Date;
+            if initial_date && old.is_some() {
+                continue;
+            }
             // A suggestion belongs to the selected row. Keep edits until that row changes,
             // then also clear a stale suggestion when the new row has no value.
             let mut reset = match &expr.kind {
@@ -142,7 +158,7 @@ impl Line {
                 _ => eval.value_with_kind(expr, Some(column)).await?,
             };
             // A check can need an unchanged blank that is omitted from the write.
-            if blank(&value) {
+            if !initial_date && blank(&value) {
                 sources.extend(eval.blank_sources(expr, column).await?);
             }
             let supplied = match kind {
@@ -172,7 +188,7 @@ impl Line {
                 continue;
             }
             let value = fit(value, relation.column(column.id)?)?;
-            let locked = supplied && (pair.lock_empty || !value.is_empty());
+            let locked = !initial_date && supplied && (pair.lock_empty || !value.is_empty());
             if locked {
                 self.locked.insert(column.id);
             }

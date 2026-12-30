@@ -830,6 +830,54 @@ async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn today_only_initializes_the_invoice_and_the_date_uses_normal_edit_rights(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    use common::proto::kompress::tables_data::{PutTableDataRequest, tables_data_server::TablesData};
+
+    let case = Case::new(&pool).await;
+    let db = &case.db;
+    sqlx::query("UPDATE table_connections SET definition = jsonb_set(definition, '{groups,0,targets,0,pairs,2,value,kind}', $1)")
+        .bind(serde_json::json!({"Today": {}})).execute(&pool).await.unwrap();
+    let order = case.order(YEAR, "F-TODAY").await;
+    let initial = values(db, PROFILE, "einvoices", order.invoice, &["Issue date", "row_revision"]).await;
+    assert!(!initial[0].is_empty());
+    let chosen = if initial[0] == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
+    // A connection can predate the installation of the invoice mapping.
+    let locked = sqlx::query(
+        "UPDATE table_row_locks l SET locked_columns = array_append(l.locked_columns, c.physical_name)
+         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE t.table_name = 'einvoices' AND c.display_name = 'Issue date'
+           AND l.table_definition_id = t.id AND l.owner_module = $1 AND l.row_id = $2
+           AND NOT (c.physical_name = ANY(l.locked_columns))",
+    ).bind(crate::modules::connect_tables::ID).bind(order.invoice).execute(&pool).await.unwrap();
+    assert_eq!(locked.rows_affected(), 1);
+    let rows = crate::tables_data::grpc::TablesDataService {
+        db_pool: db.clone(), indexer_tx: case.service.indexer_tx.clone(),
+    };
+    let change = PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "einvoices".into(), id: order.invoice,
+        expected_revision: initial[1].parse().unwrap(),
+        data: [("Issue date".into(), Cell::Temporal(chosen.into()).to_proto().into())].into(),
+    };
+    let reader = person(db, "invoice_reader", &[("data:*", "read")]).await;
+    assert_eq!(rows.put_table_data(case.asks(reader, change.clone())).await.unwrap_err().code(), Code::PermissionDenied);
+    let mut both = change.clone();
+    both.data.insert("Number".into(), Cell::Text("X".into()).to_proto().into());
+    assert!(rows.put_table_data(case.asks(case.actor, both)).await.is_err());
+    rows.put_table_data(case.asks(case.actor, change)).await.unwrap();
+    try_type_over(db, YEAR, "orders", order.id, &[("Number", "F-EDIT")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Number", "Issue date"]).await, ["F-EDIT", chosen]);
+    let seen = case.preview(case.actor, order.invoice, None).await.unwrap();
+    assert_eq!(seen.issue_date, chosen);
+    let mut request = reviewed(order.invoice, &seen, &[]);
+    request.confirm_missing_file = true;
+    let issued = case.issue(case.actor, &request).await.unwrap();
+    assert_eq!(issued.invoice.unwrap().issue_date, chosen);
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_source(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
