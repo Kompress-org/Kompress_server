@@ -623,6 +623,7 @@ server-document-mapping-changed = Táto šablóna používa polia bez priradenia
 server-document-field-path-overlap = Cesta poľa „{ $field }“ sa prekrýva s iným naviazaným poľom
 server-document-edit-record = Ak chcete zmeniť údaje dokumentu, upravte zdrojový záznam.
 server-document-review-again = Zdrojové údaje sa zmenili. Pred vystavením skontrolujte aktualizovaný návrh.
+server-document-renderer-busy = Vytváranie PDF je dočasne nedostupné. Skúste to prosím znova.
 server-document-link-draft = Pred prepojením vytvorte dokument. Na koncept sa nedá odkazovať.
 server-document-finalize-first = Pred exportom alebo archiváciou dokument uzavrite.
 server-eaf7a715ee6a = Dokument sa zmenil; pred pokračovaním načítajte najnovšiu verziu

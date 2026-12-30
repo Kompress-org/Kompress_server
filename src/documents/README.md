@@ -221,6 +221,10 @@ Host fonts, local files and downloaded packages are unavailable. Compilation
 produces the PDF and physical page count in one pass.
 
 At most two renders run concurrently, with one available to previews.
+If the renderer is busy, the server retries up to three times, waiting
+up to 0.5, 1.5 and 3 seconds. A free worker wakes the request early.
+If the renderer remains busy, the caller can retry manually. This does not
+count as a missing invoice PDF or trigger another issuance attempt.
 The worker has a 15 second deadline and a 32 MiB PDF limit. Linux also
 limits each worker to 12 CPU seconds and 1.5 GiB of address space.
 Finalization renders the reviewed snapshot outside the write transaction

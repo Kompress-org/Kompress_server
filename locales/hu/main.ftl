@@ -623,6 +623,7 @@ server-document-mapping-changed = Ez a sablon hozzárendelés nélküli mezőket
 server-document-field-path-overlap = A(z) „{ $field }” mezőútvonal átfedésben van egy másik kötött mezővel
 server-document-edit-record = A dokumentum adatainak módosításához szerkessze a forrásrekordot.
 server-document-review-again = A forrásadatok megváltoztak. Kiállítás előtt ellenőrizze a frissített piszkozatot.
+server-document-renderer-busy = A PDF létrehozása átmenetileg nem érhető el. Kérjük, próbálja újra.
 server-document-link-draft = A hivatkozás előtt hozza létre a dokumentumot. Piszkozatra nem lehet hivatkozni.
 server-document-finalize-first = Exportálás vagy archiválás előtt véglegesítse a dokumentumot.
 server-eaf7a715ee6a = A dokumentum megváltozott; folytatás előtt töltse be a legújabb verziót

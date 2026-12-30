@@ -12,7 +12,7 @@ use common::text_pdf::{Orientation, Paper, TextPdfLayout};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 use tonic::Status;
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
@@ -281,48 +281,65 @@ async fn worker(job: Job) -> Result<DocumentPdf, Status> {
     Ok(pdf)
 }
 
-async fn permit(slots: &Semaphore) -> Result<tokio::sync::SemaphorePermit<'_>, Status> {
-    timeout(Duration::from_secs(5), slots.acquire()).await
-        .ok().and_then(Result::ok).ok_or_else(|| Status::resource_exhausted("Document renderer is busy"))
-}
-
 pub(crate) enum Purpose {
     Preview,
     Issue,
 }
 
+async fn permits<'a>(
+    purpose: Purpose, slots: &'a Semaphore, previews: &'a Semaphore,
+) -> Result<(Option<SemaphorePermit<'a>>, SemaphorePermit<'a>), Status> {
+    // Try immediately, then give both permits one shared five-second budget.
+    // Each retry can proceed as soon as a worker is free.
+    for millis in [0, 500, 1500, 3000] {
+        let acquire = async {
+            let preview = match purpose {
+                Purpose::Preview => Some(previews.acquire().await?),
+                Purpose::Issue => None,
+            };
+            Ok::<_, tokio::sync::AcquireError>((preview, slots.acquire().await?))
+        };
+        match timeout(Duration::from_millis(millis), acquire).await {
+            Ok(Ok(permits)) => return Ok(permits),
+            Ok(Err(_)) => break,
+            Err(_) => continue,
+        }
+    }
+    let mut status = crate::i18n::status(tonic::Code::ResourceExhausted, "server-document-renderer-busy");
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::DOCUMENT_RENDERER_BUSY_REASON),
+    );
+    Err(status)
+}
+
 pub(super) async fn frozen(
     input: Input<'_>, invoice_date: &str, purpose: Purpose,
 ) -> Result<DocumentPdf, Status> {
-    let _preview = match purpose {
-        Purpose::Preview => Some(permit(&PREVIEWS).await?),
-        Purpose::Issue => None,
-    };
-    run(input, Some(invoice_date)).await
+    run(input, Some(invoice_date), purpose).await
 }
 
 pub(super) async fn render(input: Input<'_>) -> Result<DocumentPdf, Status> {
-    run(input, None).await
+    run(input, None, Purpose::Issue).await
 }
 
-async fn run(input: Input<'_>, invoice_date: Option<&str>) -> Result<DocumentPdf, Status> {
-    let _slot = permit(&SLOTS).await?;
+async fn run(input: Input<'_>, invoice_date: Option<&str>, purpose: Purpose) -> Result<DocumentPdf, Status> {
     let mut job = prepare(input)?;
     job.invoice_date = invoice_date.map(str::to_owned);
+    let _permits = permits(purpose, &SLOTS, &PREVIEWS).await?;
     timeout(Duration::from_secs(15), worker(job)).await
         .map_err(|_| Status::deadline_exceeded("Document rendering timed out"))?
 }
 
 pub(super) async fn preview(request: RenderDocumentPreviewRequest) -> Result<DocumentPdf, Status> {
-    let _preview = permit(&PREVIEWS).await?;
     match request.source {
         Some(Source::Text(text)) if request.data_json.is_empty() => {
             let layout = request.pdf_layout.map(TextPdfLayout::try_from).transpose()
                 .map_err(super::templates::pdf_layout_status)?.unwrap_or_default();
-            render(Input::Text(&text, &layout)).await
+            run(Input::Text(&text, &layout), None, Purpose::Preview).await
         }
         Some(Source::TemplateSource(source)) if request.pdf_layout.is_none() => {
-            render(Input::Typst(&source, &request.data_json)).await
+            run(Input::Typst(&source, &request.data_json), None, Purpose::Preview).await
         }
         _ => Err(Status::invalid_argument("Specify literal text with a layout or a Typst template with JSON data")),
     }
@@ -415,14 +432,48 @@ mod tests {
         assert!(matches!(world.file(package), Err(FileError::AccessDenied)));
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
+    #[tokio::test(start_paused = true)]
     async fn previews_leave_capacity_for_issuance() {
-        let _preview = permit(&PREVIEWS).await.unwrap();
-        let _rendering = permit(&SLOTS).await.unwrap();
-        assert!(PREVIEWS.try_acquire().is_err());
-        let _issuing = SLOTS.try_acquire().unwrap();
-        assert!(SLOTS.try_acquire().is_err());
+        let slots = Semaphore::new(2);
+        let previews = Semaphore::new(1);
+        let _preview = permits(Purpose::Preview, &slots, &previews).await.unwrap();
+        let busy = permits(Purpose::Preview, &slots, &previews).await.unwrap_err();
+        assert_eq!(busy.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+            common::grpc_error::DOCUMENT_RENDERER_BUSY_REASON);
+        let _issuing = permits(Purpose::Issue, &slots, &previews).await.unwrap();
+        assert!(slots.try_acquire().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_renderer_wakes_during_the_last_retry() {
+        let slots = Semaphore::new(1);
+        let previews = Semaphore::new(1);
+        let worker = slots.acquire().await.unwrap();
+        let start = tokio::time::Instant::now();
+        let (reserved, ()) = tokio::join!(permits(Purpose::Preview, &slots, &previews), async {
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            drop(worker);
+        });
+        let _reserved = reserved.unwrap();
+        assert!((2300..2400).contains(&start.elapsed().as_millis()));
+        assert_eq!(slots.available_permits(), 0);
+        assert_eq!(previews.available_permits(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_renderer_returns_a_distinct_reason_after_one_shared_wait_budget() {
+        let slots = Semaphore::new(0);
+        let previews = Semaphore::new(1);
+        for purpose in [Purpose::Preview, Purpose::Issue] {
+            let start = tokio::time::Instant::now();
+            let busy = permits(purpose, &slots, &previews).await.unwrap_err();
+            assert!((5000..5100).contains(&start.elapsed().as_millis()));
+            assert_eq!(busy.code(), tonic::Code::ResourceExhausted);
+            assert_eq!(busy.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+                common::grpc_error::DOCUMENT_RENDERER_BUSY_REASON);
+            assert_eq!(busy.metadata().get("kompress-message-key").unwrap(), "server-document-renderer-busy");
+            assert_eq!(previews.available_permits(), 1);
+        }
     }
 
     #[tokio::test]

@@ -623,6 +623,7 @@ server-document-mapping-changed = This template uses fields without a mapping: {
 server-document-field-path-overlap = Field path '{ $field }' overlaps another bound field
 server-document-edit-record = Edit the source record to change document data.
 server-document-review-again = Source data changed. Review the refreshed draft before issuing.
+server-document-renderer-busy = PDF generation is temporarily unavailable. Please try again.
 server-document-link-draft = Create the document before linking to it. Drafts cannot be referenced.
 server-document-finalize-first = Finalize the document before exporting or archiving it.
 server-eaf7a715ee6a = The document changed; reload the latest version before continuing

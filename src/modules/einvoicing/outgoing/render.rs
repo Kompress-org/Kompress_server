@@ -91,6 +91,12 @@ pub(super) async fn template(
 }
 
 pub(in crate::modules::einvoicing) fn missing_pdf(error: &Status) -> bool {
+    use common::grpc_error::{DOCUMENT_RENDERER_BUSY_REASON, ERROR_REASON_METADATA_KEY};
+
+    // Busy is a retry of the same review, never a choice to omit the PDF.
+    if error.metadata().get(ERROR_REASON_METADATA_KEY).is_some_and(|reason| reason == DOCUMENT_RENDERER_BUSY_REASON) {
+        return false;
+    }
     super::unavailable(error) || error.code() == Code::DeadlineExceeded
 }
 
