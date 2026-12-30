@@ -511,6 +511,21 @@ Spolu 45.60 EUR
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_reviewed_pdf_can_be_issued_without_buyer_details(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    attach(&case.db, YEAR, "Faktúra", TEXT).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+    try_type_over(&case.db, YEAR, "orders", order.id, &[("Customer", "")])
+        .await
+        .unwrap();
+    let template = case.offered(order).await.templates.remove(0);
+    let review = case.check(case.actor, order, &template).await.unwrap();
+    assert!(review.can_issue && review.issues.is_empty());
+    case.issue(case.actor, order, &review.revision.unwrap()).await.unwrap();
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
@@ -533,33 +548,6 @@ async fn only_the_pdf_closes_the_invoice_and_its_order_without_an_account(pool: 
         may_use: true,
     };
     assert_eq!(offered.templates, [template.clone()]);
-
-    // What the law asks for is missing.
-    try_type_over(db, YEAR, "orders", order.id, &[("Customer", "")])
-        .await
-        .unwrap();
-    let incomplete = case.check(actor, order, &template).await.unwrap();
-    assert!(!incomplete.can_issue);
-    assert!(
-        incomplete
-            .issues
-            .iter()
-            .any(|issue| issue.message == crate::i18n::text("server-printed-buyer"))
-    );
-    let error = case
-        .issue(actor, order, &incomplete.revision.unwrap())
-        .await
-        .unwrap_err();
-    assert_eq!(key(&error), "server-printed-errors");
-    try_type_over(
-        db,
-        YEAR,
-        "orders",
-        order.id,
-        &[("Customer", &case.customer.to_string())],
-    )
-    .await
-    .unwrap();
 
     // The order changes between Check and Issue. The person looks at it again.
     let old = case.check(actor, order, &template).await.unwrap();

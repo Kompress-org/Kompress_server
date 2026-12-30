@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use uuid::Uuid;
 
 fn review(local: LocalCheck) -> Checked {
-    let mut checked = Checked { issues: Vec::new(), due_date: None, requires_provider: true, official: None };
+    let mut checked = Checked { issues: Vec::new(), requires_provider: true, official: None };
     checked.apply_local_report(&local);
     checked
 }
