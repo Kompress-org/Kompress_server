@@ -207,7 +207,7 @@ pub(crate) async fn load_table_data_with_resolved(
                     }
                     None => None,
                 };
-                saved.resolve(id, visible, baseline)
+                saved.resolve(id, visible, baseline, Review::Reference)
             } else {
                 ResolvedTableLink {
                     id,
@@ -569,10 +569,16 @@ fn plan_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid table read metadata: {error}"))
 }
 
+enum Review {
+    Reference,
+    RegistryOffer,
+}
+
 /// One current row, used to display a LOOKUP or compare an accepted copy.
 pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
     ledger_columns: std::sync::Arc<HashSet<String>>,
+    formula_inputs: std::sync::Arc<Vec<(String, String)>>,
     pub(crate) current_revision: i64,
     pub(crate) current_deleted: bool,
     pub(crate) current_retired: bool,
@@ -587,7 +593,7 @@ impl BatchedLinkRow {
         let mut accepted = self.saved.clone();
         apply_position(db_pool, profile, &mut accepted, position, plan, InstantText::Canonical).await?;
         let saved = link_version(accepted, position.revision);
-        Ok(self.resolve(position.id, saved.clone(), Some(saved)))
+        Ok(self.resolve(position.id, saved.clone(), Some(saved), Review::RegistryOffer))
     }
 
     fn resolve(
@@ -595,30 +601,61 @@ impl BatchedLinkRow {
         id: i64,
         saved: ResolvedTableLinkVersion,
         baseline: Option<ResolvedTableLinkVersion>,
+        review: Review,
     ) -> ResolvedTableLink {
         let current = &self.saved;
         let accepted = baseline.as_ref().unwrap_or(&saved);
         let changed_fields = changed_link_fields(&accepted.data, &current.data);
+        let offer = |fields| Some(ResolvedTableLinkUpdate {
+            revision: self.current_revision,
+            data: current.data.clone(),
+            row_display_values: current.row_display_values.clone(),
+            changed_fields: fields,
+        });
         let (status, newer) = if self.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
-        } else if (baseline.is_some() || self.current_revision == accepted.revision)
-            && accepted.row_display_values == current.row_display_values
-            // Balance movements have their own review and do not supersede a link.
-            && changed_fields.iter().all(|name| self.ledger_columns.contains(name))
+        } else if matches!(review, Review::RegistryOffer) && self.current_revision != accepted.revision {
+            // The provider may have returned to accepted facts after an
+            // intervening change. Its new generation is still reviewable.
+            (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
+        } else if baseline.is_some() && self.only_movements(accepted, &changed_fields) {
+            // Leave an explicit acceptance available without prompting for it.
+            (ResolvedTableLinkStatus::Current, offer(Vec::new()))
+        } else if changed_fields.is_empty() && accepted.row_display_values == current.row_display_values
+            && (baseline.is_some() || self.current_revision == accepted.revision)
         {
             (ResolvedTableLinkStatus::Current, None)
         } else {
-            (
-                ResolvedTableLinkStatus::Superseded,
-                Some(ResolvedTableLinkUpdate {
-                    revision: self.current_revision,
-                    data: current.data.clone(),
-                    row_display_values: current.row_display_values.clone(),
-                    changed_fields,
-                }),
-            )
+            (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
         };
         ResolvedTableLink { id, saved: Some(saved), status: status as i32, newer, baseline }
+    }
+
+    fn only_movements(&self, accepted: &ResolvedTableLinkVersion, changed: &[String]) -> bool {
+        let mut moved = changed.iter().filter(|name| self.ledger_columns.contains(*name))
+            .cloned().collect::<HashSet<_>>();
+        if moved.is_empty() {
+            return false;
+        }
+        // Only a changed ledger column can start this walk. A price change,
+        // manual override or unrelated calculation still requires review.
+        loop {
+            let count = moved.len();
+            for (input, output) in self.formula_inputs.iter() {
+                if moved.contains(input) && changed.contains(output) {
+                    moved.insert(output.clone());
+                }
+            }
+            if moved.len() == count {
+                break;
+            }
+        }
+        moved.len() == changed.len()
+            && accepted.row_display_columns == self.saved.row_display_columns
+            && accepted.row_display_values.len() == self.saved.row_display_values.len()
+            && accepted.row_display_values.iter().zip(&self.saved.row_display_values)
+                .enumerate().all(|(index, (old, new))| old == new
+                    || accepted.row_display_columns.get(index).is_some_and(|name| moved.contains(name)))
     }
 }
 
@@ -713,6 +750,26 @@ pub(crate) async fn load_link_rows_batch(
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
         })?;
+    // Script edits do not invalidate cached table read plans. Read the
+    // dependency edges once per batch of reviewable ledger references.
+    let formula_inputs = std::sync::Arc::new(if include_full_data && !plan.ledger_columns.is_empty() {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT input.display_name, output.display_name
+             FROM table_scripts script JOIN script_dependencies dep ON dep.script_id = script.id
+             JOIN table_definition_columns input
+               ON input.table_definition_id = $1 AND input.physical_name = dep.context_info->>'column'
+             JOIN table_definition_columns output
+               ON output.table_definition_id = $1 AND output.physical_name = script.target_column
+             WHERE script.table_definitions_id = $1 AND script.enforcement = $2
+               AND NOT EXISTS (
+                   SELECT 1 FROM script_dependencies other WHERE other.script_id = script.id
+                     AND (other.link_column_id IS NOT NULL OR other.dependency_type <> 'column_access')
+               )",
+        ).bind(plan.resolved.table_definition_id).bind(common::blueprint::ScriptEnforcement::Strict.as_db())
+            .fetch_all(db_pool).await.map_err(crate::error::database)?
+    } else {
+        Vec::new()
+    });
     let mut loaded = HashMap::new();
     for row in rows {
         let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
@@ -754,6 +811,7 @@ pub(crate) async fn load_link_rows_batch(
             BatchedLinkRow {
                 saved,
                 ledger_columns: plan.ledger_columns.clone(),
+                formula_inputs: formula_inputs.clone(),
                 current_revision,
                 current_deleted,
                 current_retired,

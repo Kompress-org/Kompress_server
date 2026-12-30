@@ -913,6 +913,21 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     service.apply_company_updates(apply(offered.iter().map(approval).collect())).await.unwrap();
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    // Two changes between approvals can restore every visible value.
+    for name in ["Intermediate", "Changed again"] {
+        sqlx::query("UPDATE sk_registry SET name = $1 WHERE rpo_id = 42").bind(name).execute(&pool).await.unwrap();
+        service.sync_directory().await.unwrap();
+    }
+    let repeated = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(repeated.len(), 2);
+    for change in &repeated {
+        let link = change.link.as_ref().unwrap();
+        assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
+        assert!(link.newer.as_ref().unwrap().changed_fields.is_empty());
+        assert_eq!(link.newer.as_ref().unwrap().revision, 7);
+    }
+    let accepted = service.apply_company_updates(apply(repeated.iter().map(approval).collect())).await.unwrap().into_inner();
+    assert!(accepted.results.iter().all(|result| result.outcome() == CompanyApplyOutcome::Applied));
     sqlx::query("UPDATE sk_registry SET parse_error = 'incomplete data' WHERE rpo_id = 42").execute(&pool).await.unwrap();
     service.sync_directory().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
@@ -952,7 +967,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     assert!(offline.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
     let version: i64 = sqlx::query_scalar("SELECT registry_details_revision FROM company_directory WHERE id = $1")
         .bind(original.id).fetch_one(&pool).await.unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 7);
 }
 
 #[sqlx::test(migrations = false)]
