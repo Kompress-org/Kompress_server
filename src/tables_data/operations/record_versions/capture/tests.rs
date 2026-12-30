@@ -455,6 +455,48 @@ async fn version_captures_related_steel_inputs_and_ledger_movements_only_for_the
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_deleted_copied_posting_target_keeps_its_accepted_balance_and_assignment(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool);
+    let cards = define(&db, "cards", vec![
+        column("name", "text"),
+        ColumnDefinition { quantity_ledger: true, ..column("balance", "int") },
+    ]).await;
+    let receipts = define(&db, "receipts", vec![
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("card", "link(cards)") },
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "card".into(), target_column: "balance".into(),
+                direction: LedgerPostingDirection::Add.into(), ..Default::default()
+            }],
+            ..column("units", "int")
+        },
+    ]).await;
+    let card = write(&db, "cards", None, &[("name", Kind::Text("Blue pen".into()))]).await;
+    write(&db, "receipts", None, &[("card", link(card)), ("units", Kind::Integer(7))]).await;
+    let earlier = capture(&db, &cards, card).await.members[0].movements[0].entry_id.unwrap();
+    let receipt = write(&db, "receipts", None, &[("card", link(card)), ("units", Kind::Integer(5))]).await;
+    let expected_revision = capture(&db, &cards, card).await.members[0].row_revision;
+    let (indexer, _rx) = tokio::sync::mpsc::channel(16);
+    crate::tables_data::delete_table_data(db.pool(), wire::DeleteTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "cards".into(), record_id: card, expected_revision,
+    }, &indexer, None).await.unwrap();
+    let saved = capture(&db, &receipts, receipt).await;
+    assert_eq!(saved.members.len(), 2);
+    let source = &saved.members[0];
+    assert_eq!(source.postings.len(), 1);
+    assert_eq!(source.postings[0].target_id, Some(card));
+    assert_eq!(source.postings[0].value.as_ref().unwrap().kind, Some(Kind::Integer(5)));
+    let accepted = &saved.members[1];
+    assert!(accepted.baseline);
+    assert_eq!(value(accepted, "name"), Kind::Text("Blue pen".into()));
+    assert_eq!(value(accepted, "balance"), Kind::Integer(7));
+    assert_eq!(accepted.movements[0].entry_id, Some(earlier));
+    assert!(source.relations.iter().any(|r| r.baseline && r.member_index == 1));
+    assert!(source.relations.iter().any(|r| !r.baseline && r.member_index == 1));
+}
+
+#[sqlx::test(migrations = false)]
 async fn version_keeps_boolean_assignments_and_dated_enum_postings(pool: sqlx::PgPool) {
     use common::proto::kompress::table_definition::BooleanLedgerOperator;
     crate::db::migrate(&pool).await.unwrap();

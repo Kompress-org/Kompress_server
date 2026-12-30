@@ -10,7 +10,7 @@ use tonic::Status;
 use super::{MAX_MEMBERS, Membership, Row, Traversal, oversized};
 use crate::catalog::shared::{
     schema_qualifier::qualified_table_name,
-    table_source::{self, quote},
+    table_source::quote,
 };
 use crate::error::{data_loss, database};
 
@@ -245,19 +245,11 @@ impl ModuleLinks {
                 .ok_or_else(|| data_loss("Unknown module reference"))?;
             // Corrections and reversals remain in the journal even if the
             // originating business record has since been deleted.
-            if rule.may_be_deleted && source == row.table {
-                let storage = table_source::load(&mut *conn, target).await?;
-                let present = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {} src WHERE src.id = $1 AND NOT src.deleted)",
-                    storage.read_sql(),
-                )))
-                .bind(target_row)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(database)?;
-                if !present {
-                    continue;
-                }
+            if rule.may_be_deleted && source == row.table && !super::present(conn, target, target_row).await? {
+                continue;
+            }
+            if reverse && (target, target_row) == (row.table, row.id) {
+                traversal.direct.insert(Row { table: source, id: source_row });
             }
             let from = traversal.live(source, source_row)?;
             let to = traversal.live(target, target_row)?;

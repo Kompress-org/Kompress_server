@@ -65,7 +65,7 @@ fn oversized() -> Status {
     crate::i18n::status(Code::ResourceExhausted, "server-link-history-limit")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Row {
     table: i64,
     id: i64,
@@ -83,7 +83,7 @@ struct Traversal {
     connections_enabled: bool,
     excluded: BTreeSet<i64>,
     accepted: HashMap<(u32, u32, String, bool), jiff::Timestamp>,
-    main: HashSet<Row>,
+    main: BTreeSet<Row>,
     direct: HashSet<Row>,
     // A row can have several different copies even at the same revision.
     indices: HashMap<(Row, Option<[u8; 32]>), u32>,
@@ -227,6 +227,14 @@ pub(crate) async fn issued(
     materialize(tx, scope, None, traversal).await
 }
 
+async fn present(conn: &mut PgConnection, table: i64, row: i64) -> Result<bool, Status> {
+    let source = crate::catalog::shared::table_source::load(&mut *conn, table).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} src WHERE src.id = $1 AND NOT src.deleted)", source.read_sql(),
+    )))
+    .bind(row).fetch_one(conn).await.map_err(database)
+}
+
 async fn materialize(
     tx: &mut Transaction<'_, Postgres>,
     scope: i64,
@@ -236,6 +244,12 @@ async fn materialize(
     let modules = module_links::ModuleLinks::load(tx, scope, &traversal.excluded).await?;
     let mut tables = HashMap::<i64, Arc<Table>>::new();
     let mut graph = wire::RecordVersionGraph::default();
+    // Module keys and ledger assignments can point to the main group
+    // without a catalog link. Give them their final role before expansion.
+    for row in traversal.main.clone() {
+        modules.follow(tx, &mut traversal, row, Membership::Main).await?;
+    }
+    ledger::contributors(tx, scope, &mut traversal).await?;
     let now = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
         .fetch_one(&mut **tx)
         .await
@@ -317,10 +331,12 @@ async fn materialize(
             if traversal.connections_enabled && membership != Membership::Main {
                 traversal.shared_references(tx, scope, key, index).await?;
             }
-            modules.follow(tx, &mut traversal, key, membership).await?;
+            if membership != Membership::Main {
+                modules.follow(tx, &mut traversal, key, membership).await?;
+            }
             if membership != Membership::Reference {
                 member.postings = table
-                    .postings(tx, scope, &mut traversal, index, key.id, membership)
+                    .postings(tx, scope, &mut traversal, index, key.id, &live.fields)
                     .await?;
             }
             member.calculations = table

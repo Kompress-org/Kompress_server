@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use common::field_type::FieldType;
+use common::proto::kompress::table_definition::LinkMode;
 use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{
-    MAX_MEMBERS, Membership, Table, Traversal, oversized, record_fields::Field,
+    MAX_MEMBERS, Row, Table, Traversal, oversized, record_fields::Field,
     wire,
 };
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
@@ -18,8 +19,6 @@ use crate::tables_data::ledger_position::movement;
 // replace or remove assignments and do not have a historical stream.
 #[derive(sqlx::FromRow)]
 struct Posting {
-    source_table: i64,
-    source_row: i64,
     target_table: i64,
     target_row: i64,
     table_name: String,
@@ -45,6 +44,8 @@ impl Posting {
                 let field_type = FieldType::parse(&self.field_type).map_err(data_loss)?;
                 if field_type.is_money() {
                     Cell::Money(money_from_decimal(amount.0, &unit).map_err(data_loss)?)
+                } else if field_type.is_integer() {
+                    Cell::Integer(i64::try_from(amount.0).map_err(data_loss)?)
                 } else {
                     Cell::Decimal(amount.0)
                 }
@@ -61,6 +62,44 @@ impl Posting {
             effective_on: self.effective_on.map(|day| day.to_jiff().into()),
         })
     }
+}
+
+pub(super) async fn contributors(
+    conn: &mut PgConnection,
+    scope: i64,
+    traversal: &mut Traversal,
+) -> Result<(), Status> {
+    if traversal.main.is_empty() {
+        return Ok(());
+    }
+    let (tables, rows): (Vec<_>, Vec<_>) = traversal.main.iter().map(|r| (r.table, r.id)).unzip();
+    let sources = sqlx::query_as::<_, (i64, i64)>(
+        "WITH roots AS (SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS ids(target_table_definition_id, target_row_id)),
+              sources AS (
+                  SELECT source_table_definition_id, source_row_id FROM quantity_ledger_contributions
+                  JOIN roots USING (target_table_definition_id, target_row_id)
+                  UNION
+                  SELECT source_table_definition_id, source_row_id FROM boolean_ledger_contributions
+                  JOIN roots USING (target_table_definition_id, target_row_id)
+                  UNION
+                  SELECT source_table_definition_id, source_row_id FROM enum_ledger_contributions
+                  JOIN roots USING (target_table_definition_id, target_row_id)
+              )
+         SELECT d.id, s.source_row_id FROM sources s JOIN active_table_definitions d ON d.id = s.source_table_definition_id
+         WHERE d.schema_id = $3 OR d.is_global ORDER BY d.id, s.source_row_id LIMIT $4",
+    )
+    .bind(tables).bind(rows).bind(scope).bind(MAX_MEMBERS as i64 + 1)
+    .fetch_all(conn).await.map_err(database)?;
+    if sources.len() > MAX_MEMBERS {
+        return Err(oversized());
+    }
+    for (table, id) in sources {
+        if !traversal.excluded.contains(&table) {
+            traversal.direct.insert(Row { table, id });
+            traversal.live(table, id)?;
+        }
+    }
+    Ok(())
 }
 
 impl Table {
@@ -97,7 +136,7 @@ impl Table {
         traversal: &mut Traversal,
         index: u32,
         row: i64,
-        membership: Membership,
+        fields: &[Field],
     ) -> Result<Vec<wire::DuplicateMovement>, Status> {
         // Keep individual effects even when multiple postings share a
         // destination. The traversal separately deduplicates their edges.
@@ -118,26 +157,22 @@ impl Table {
                         NULL, NULL, NULL, value, effective_on
                  FROM enum_ledger_contributions
              )
-             SELECT src.id AS source_table, p.source_row_id AS source_row, dst.id AS target_table,
+             SELECT dst.id AS target_table,
                     p.target_row_id AS target_row, dst.table_name, c.display_name, c.field_type,
                     p.signed_amount, p.unit, p.flag, p.option_value, p.effective_on
              FROM postings p
-             JOIN active_table_definitions src ON src.id = p.source_table_definition_id
              JOIN active_table_definitions dst ON dst.id = p.target_table_definition_id
              JOIN table_definition_columns c ON c.table_definition_id = dst.id AND c.physical_name = p.target_physical_column
-             WHERE ((p.source_table_definition_id = $1 AND p.source_row_id = $2)
-                 OR ($5 AND p.target_table_definition_id = $1 AND p.target_row_id = $2))
-               AND (src.schema_id = $3 OR src.is_global)
+             WHERE p.source_table_definition_id = $1 AND p.source_row_id = $2
                AND (dst.schema_id = $3 OR dst.is_global)
-             ORDER BY src.id, p.source_row_id, dst.id, p.target_row_id, c.id, p.script_id, p.posting_column_id, p.effect_index
+             ORDER BY dst.id, p.target_row_id, c.id, p.script_id, p.posting_column_id, p.effect_index
              LIMIT $4",
         )
         .bind(self.target.table_definition_id)
         .bind(row)
         .bind(scope)
         .bind(MAX_MEMBERS as i64 + 1)
-        .bind(membership == Membership::Main)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(database)?;
         if postings.len() > MAX_MEMBERS {
@@ -145,17 +180,20 @@ impl Table {
         }
         let mut assignments = Vec::new();
         for posting in postings {
-            if traversal.excluded.contains(&posting.source_table)
-                || traversal.excluded.contains(&posting.target_table)
-            {
+            if traversal.excluded.contains(&posting.target_table) {
                 continue;
             }
-            let from = traversal.live(posting.source_table, posting.source_row)?;
-            let to = traversal.live(posting.target_table, posting.target_row)?;
-            traversal.connect(from, to, &posting.display_name, false);
-            if from == index {
-                assignments.push(posting.movement()?);
+            // A COPIED-only target can legitimately have been deleted. Its
+            // accepted member is already linked, and the posting still counts.
+            let copied = self.outgoing.iter().any(|edge| {
+                edge.mode == LinkMode::Copied && edge.target == posting.target_table
+                    && fields.iter().any(|f| f.physical == edge.column && f.value.link_id() == Some(posting.target_row))
+            });
+            if !copied || super::present(conn, posting.target_table, posting.target_row).await? {
+                let to = traversal.live(posting.target_table, posting.target_row)?;
+                traversal.connect(index, to, &posting.display_name, false);
             }
+            assignments.push(posting.movement()?);
         }
         Ok(assignments)
     }
