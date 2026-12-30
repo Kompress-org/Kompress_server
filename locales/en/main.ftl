@@ -2765,7 +2765,6 @@ server-table-deletion-source = table { $table }: column { $column } reads it
 server-table-deletion-script = table { $table }: the script for "{ $column }" reads it
 server-table-deletion-ledger = table { $table }: a ledger posting for "{ $column }" uses it
 server-table-deletion-carried = table { $table } is carried from it
-server-table-deletion-physical-dependency = A database object depends on this table.
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
