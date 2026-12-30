@@ -8,15 +8,20 @@ use tonic::{Code, Status};
 
 use super::super::prepared::addresses;
 use crate::auth::rbac;
+use crate::documents::autogenerate::frozen;
 use crate::modules::xml::{self, service::{Element, Record, Template, Value}};
 
 type Row = BTreeMap<String, String>;
+type Rows = BTreeMap<i64, BTreeMap<i64, Row>>;
 type Ids = BTreeSet<i64>;
 type Guards = BTreeSet<(i64, Option<i64>)>;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Snapshot {
-    pub(super) tables: BTreeMap<i64, BTreeMap<i64, Row>>,
+    pub(super) tables: Rows,
+    // XML defaults are presentation values. Keep them separate so supplying
+    // an attribute default cannot create a missing quantity in the XML.
+    defaults: Rows,
     revisions: BTreeMap<i64, BTreeMap<i64, i64>>,
     // Looking up a parent and finding no rows is different from never
     // reading that collection. A table can also occur under several links.
@@ -33,10 +38,12 @@ struct Collection {
 
 #[derive(Serialize, Deserialize)]
 struct Party {
+    owner: (i64, i64),
+    link: String,
     table: i64,
-    id: i64,
-    number: String,
-    outputs: Vec<String>,
+    // Address-book field -> invoice field. A copied value may have an
+    // invoice-specific override, even when both parties use the same row.
+    projected: BTreeMap<String, String>,
 }
 
 fn unavailable() -> Status {
@@ -49,6 +56,7 @@ fn unavailable() -> Status {
 struct Fields<'a> {
     values: BTreeSet<&'a str>,
     linked: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    defaults: Vec<(&'a str, &'a str, Option<&'a str>)>,
 }
 
 fn fields(template: &Template) -> Vec<Fields<'_>> {
@@ -59,10 +67,21 @@ fn fields(template: &Template) -> Vec<Fields<'_>> {
             None if node.parent_value => template.scopes[scope].parent.expect("parent field in a repeat"),
             None => scope,
         };
-        let slots = std::iter::once(&node.text).chain(node.attributes.iter().map(|attribute| &attribute.slot));
-        for value in slots.filter_map(|slot| slot.export.as_ref()) {
+        let text_column = match node.text.export.as_ref() {
+            Some(Value::Column { physical, .. }) => Some(physical.as_str()),
+            _ => None,
+        };
+        let slots = std::iter::once((&node.text, None))
+            .chain(node.attributes.iter().map(|attribute| (&attribute.slot, text_column)));
+        for (slot, needs_text) in slots {
+            let Some(value) = slot.export.as_ref() else { continue };
             match value {
-                Value::Column { physical, .. } => { fields[scope].values.insert(physical); }
+                Value::Column { physical, default } => {
+                    fields[scope].values.insert(physical);
+                    if let Some(default) = default {
+                        fields[scope].defaults.push((physical, default, needs_text));
+                    }
+                }
                 Value::Linked { via, physical, .. } => {
                     fields[scope].linked.entry(via).or_default().insert(physical);
                 }
@@ -183,20 +202,70 @@ impl Capture<'_> {
         Ok(())
     }
 
-    async fn parties(&mut self, table: i64, record: i64) -> Result<(), Status> {
+    async fn parties(&mut self, table: i64, record: i64, mapping: Option<&Template>) -> Result<(), Status> {
         for source in addresses::tax_sources(self.tx, table).await? {
+            if !source.is_party(mapping) { continue; }
             let Some(id) = self.data.tables[&table][&record].get(&source.link)
                 .and_then(|value| value.parse::<i64>().ok()) else { continue };
-            let fields = BTreeSet::from([source.column_name.as_str()]);
+            let projected = source.inputs.iter().cloned().zip(source.outputs.iter().cloned())
+                .collect::<BTreeMap<_, _>>();
+            let fields = std::iter::once(source.column_name.as_str()).chain(source.bank.as_deref())
+                .filter(|column| !projected.contains_key(*column)).collect();
             // Just as in the live export, an unreadable address book
             // cannot supply a missing address.
             if let Err(error) = self.linked(source.table_id, &Ids::from([id]), &fields).await {
                 if error.code() == Code::PermissionDenied { continue; }
                 return Err(error);
             }
+            let number = match projected.get(&source.column_name) {
+                Some(output) => self.data.tables[&table][&record].get(output),
+                None => self.data.tables[&source.table_id].get(&id).and_then(|row| row.get(&source.column_name)),
+            };
+            if let Some(number) = number {
+                let mut header = Record {
+                    values: self.data.tables[&table][&record].clone().into_iter().collect(),
+                    ..Default::default()
+                };
+                source.complete(mapping, &mut header, number);
+                self.data.tables.get_mut(&table).unwrap().insert(record, header.values.into_iter().collect());
+            }
             self.data.parties.push(Party {
-                table: source.table_id, id, number: source.column_name, outputs: source.outputs,
+                owner: (table, record), link: source.link, table: source.table_id, projected,
             });
+        }
+        Ok(())
+    }
+
+    /// The plan can explicitly reference a non-owned collection or linked
+    /// value. Capture only that route from the rows in this scope. Owned
+    /// lists and columns already present in the invoice are reused.
+    async fn text(&mut self, plan: &frozen::Template, record: i64) -> Result<(), Status> {
+        let mut scopes = BTreeMap::<String, Ids>::new();
+        for (path, scope) in &plan.scopes {
+            let ids = if let Some(link) = &scope.link {
+                let columns = scope.fields.iter().map(|field| field.column.as_str())
+                    .chain(std::iter::once(link.as_str())).collect();
+                let parent = &plan.scopes[&scope.parent];
+                self.children(parent.table, &scopes[&scope.parent], scope.table, link, Some(&columns)).await?
+            } else {
+                Ids::from([record])
+            };
+            for field in scope.fields.iter().filter(|field| !field.source.is_empty()) {
+                let mut table = scope.table;
+                let mut via = &field.column;
+                let mut parents = ids.clone();
+                for (target, column) in &field.source {
+                    let next = parents.iter().filter_map(|id| {
+                        self.data.tables[&table].get(id)?.get(via)?.parse::<i64>().ok()
+                    }).collect::<Ids>();
+                    let fields = self.data.linked_fields(table, &parents, via, *target, [column.as_str()]);
+                    self.linked(*target, &next, &fields).await?;
+                    table = *target;
+                    via = column;
+                    parents = next;
+                }
+            }
+            scopes.insert(path.clone(), ids);
         }
         Ok(())
     }
@@ -229,7 +298,9 @@ impl Capture<'_> {
                 let ids = scopes[index].iter().filter_map(|id| {
                     self.data.tables[&scope.table_id][id].get(via)?.parse::<i64>().ok()
                 }).collect();
-                self.linked(target.id, &ids, &fields[index].linked[via.as_str()]).await?;
+                let columns = self.data.linked_fields(scope.table_id, &scopes[index], via, target.id,
+                    fields[index].linked[via.as_str()].iter().copied());
+                self.linked(target.id, &ids, &columns).await?;
             }
         }
         Ok(())
@@ -237,15 +308,10 @@ impl Capture<'_> {
 }
 
 pub(super) async fn capture(
-    tx: &mut Transaction<'_, Postgres>, role: &str, table: i64, record: i64, mapping: Option<&Template>,
+    tx: &mut Transaction<'_, Postgres>, role: &str, table: i64, record: i64,
 ) -> Result<Snapshot, Status> {
     let mut capture = Capture { tx, role, data: Snapshot::default() };
     capture.owned(table, record).await?;
-    capture.parties(table, record).await?;
-    if let Some(mapping) = mapping {
-        if mapping.scopes[0].table_id != table { return Err(unavailable()); }
-        capture.export(mapping, record).await?;
-    }
     Ok(capture.data)
 }
 
@@ -255,20 +321,106 @@ fn select(row: &Row, columns: &BTreeSet<&str>) -> Result<HashMap<String, String>
     }).collect()
 }
 
+impl frozen::Rows for Snapshot {
+    fn value(&self, mut table: i64, mut id: i64, field: &frozen::Binding) -> Result<&str, Status> {
+        let mut via = &field.column;
+        let mut value = self.tables.get(&table).and_then(|rows| rows.get(&id))
+            .and_then(|row| row.get(via)).ok_or_else(unavailable)?.as_str();
+        for (target, column) in &field.source {
+            if value.is_empty() { break; }
+            let linked = value.parse::<i64>().map_err(|_| unavailable())?;
+            value = self.linked_value((table, id), via, (*target, linked), column)?;
+            table = *target;
+            id = linked;
+            via = column;
+        }
+        if value.is_empty() && field.source.is_empty() {
+            return Ok(self.defaults.get(&table).and_then(|rows| rows.get(&id))
+                .and_then(|row| row.get(via)).map_or(value, String::as_str));
+        }
+        Ok(value)
+    }
+
+    fn children(&self, parent: i64, id: i64, table: i64, link: &str) -> Result<&[i64], Status> {
+        self.members(parent, id, table, link)
+    }
+}
+
 impl Snapshot {
+    pub(super) async fn with_layouts(
+        self, tx: &mut Transaction<'_, Postgres>, role: &str, table: i64, record: i64,
+        mapping: Option<&Template>, print: Option<&frozen::Template>,
+    ) -> Result<Self, Status> {
+        let mut capture = Capture { tx, role, data: self };
+        capture.parties(table, record, mapping).await?;
+        if let Some(mapping) = mapping {
+            if mapping.scopes[0].table_id != table { return Err(unavailable()); }
+            capture.export(mapping, record).await?;
+        }
+        if let Some(plan) = print {
+            capture.text(plan, record).await?;
+        }
+        Ok(capture.data)
+    }
+
+    fn projection(&self, owner: (i64, i64), via: &str, table: i64, column: &str) -> Option<&String> {
+        self.parties.iter().find(|party| {
+            party.owner == owner && party.link == via && party.table == table
+        })?.projected.get(column)
+    }
+
+    fn linked_fields<'a>(
+        &self, table: i64, ids: &Ids, via: &str, target: i64, columns: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<&'a str> {
+        columns.into_iter().filter(|column| ids.iter().any(|&id| {
+            self.projection((table, id), via, target, column).is_none()
+        })).collect()
+    }
+
+    fn linked_value(
+        &self, owner: (i64, i64), via: &str, target: (i64, i64), column: &str,
+    ) -> Result<&str, Status> {
+        let ((table, id), key) = match self.projection(owner, via, target.0, column) {
+            Some(projected) => (owner, projected.as_str()),
+            None => (target, column),
+        };
+        self.tables.get(&table).and_then(|rows| rows.get(&id))
+            .and_then(|row| row.get(key)).map(String::as_str).ok_or_else(unavailable)
+    }
+
+    fn members(&self, parent: i64, id: i64, table: i64, link: &str) -> Result<&[i64], Status> {
+        self.children.get(&table).and_then(|links| links.get(link))
+            .filter(|collection| collection.parent_table == parent)
+            .and_then(|collection| collection.rows.get(&id)).map(Vec::as_slice).ok_or_else(unavailable)
+    }
+
     fn record(
         &self, template: &Template, fields: &[Fields<'_>], scope: usize, id: i64, guards: &mut Guards,
+        defaults: &mut Rows,
     ) -> Result<Record, Status> {
         let source = &template.scopes[scope];
         let row = self.tables.get(&source.table_id).and_then(|rows| rows.get(&id)).ok_or_else(unavailable)?;
         let mut record = Record { values: select(row, &fields[scope].values)?, ..Default::default() };
+        // Resolve defaults for the same rows the selected XML layout uses.
+        // A unit attribute is meaningful only on a quantity that was supplied.
+        for &(column, default, needs_text) in &fields[scope].defaults {
+            if row[column].is_empty() && needs_text.is_none_or(|text| !row[text].is_empty()) {
+                defaults.entry(source.table_id).or_default().entry(id).or_default()
+                    .insert(column.to_owned(), default.to_owned());
+            }
+        }
         for (via, target) in &source.linked {
             let key = &record.values[via];
             if key.is_empty() { continue; }
-            let id = key.parse::<i64>().map_err(|_| unavailable())?;
-            if let Some(row) = self.tables.get(&target.id).and_then(|rows| rows.get(&id)) {
-                record.linked.insert(via.clone(), select(row, &fields[scope].linked[via.as_str()])?);
-            } else if !self.missing_links.get(&target.id).is_some_and(|ids| ids.contains(&id)) {
+            let linked = key.parse::<i64>().map_err(|_| unavailable())?;
+            if self.tables.get(&target.id).is_some_and(|rows| rows.contains_key(&linked)) {
+                let mut values = HashMap::new();
+                for &column in &fields[scope].linked[via.as_str()] {
+                    let value = self.linked_value((source.table_id, id), via, (target.id, linked), column)?;
+                    values.insert(column.to_owned(), value.to_owned());
+                }
+                record.linked.insert(via.clone(), values);
+            } else if !self.missing_links.get(&target.id).is_some_and(|ids| ids.contains(&linked)) {
                 return Err(unavailable());
             }
         }
@@ -284,12 +436,10 @@ impl Snapshot {
                 (source.table_id, id)
             };
             let link = child.link.as_deref().ok_or_else(unavailable)?;
-            let ids = self.children.get(&child.table_id).and_then(|links| links.get(link))
-                .filter(|collection| collection.parent_table == owner)
-                .and_then(|collection| collection.rows.get(&key)).ok_or_else(unavailable)?;
+            let ids = self.members(owner, key, child.table_id, link)?;
             let mut rows = Vec::with_capacity(ids.len());
             for &id in ids {
-                rows.push(self.record(template, fields, index, id, guards)?);
+                rows.push(self.record(template, fields, index, id, guards, defaults)?);
             }
             record.children.insert(index, rows);
         }
@@ -298,20 +448,20 @@ impl Snapshot {
 }
 
 pub(super) fn tree(
-    data: &Snapshot, table: i64, record: i64, mapping: &Template,
+    data: &mut Snapshot, table: i64, record: i64, mapping: &Template,
 ) -> Result<(Record, Guards), Status> {
     if mapping.scopes[0].table_id != table { return Err(unavailable()); }
     let mut guards = Guards::new();
-    let mut root = data.record(mapping, &fields(mapping), 0, record, &mut guards)?;
-    addresses::complete_frozen(mapping, &mut root, |address| {
-        let party = data.parties.iter().find(|p| p.outputs.iter().any(|column| column == address))?;
-        data.tables.get(&party.table)?.get(&party.id)?.get(&party.number).map(String::as_str)
-    });
+    let mut defaults = Rows::new();
+    let root = data.record(mapping, &fields(mapping), 0, record, &mut guards, &mut defaults)?;
+    // At issue these choices become part of the archive. When both files
+    // are derived later, they share the new layout's defaults in memory.
+    data.defaults = defaults;
     Ok((root, guards))
 }
 
 pub(super) fn render(
-    data: &Snapshot, table: i64, record: i64, mapping: &Template,
+    data: &mut Snapshot, table: i64, record: i64, mapping: &Template,
 ) -> Result<(String, Guards), Status> {
     let (root, guards) = tree(data, table, record, mapping)?;
     Ok((xml::service::render(mapping, &root)?, guards))
@@ -324,6 +474,13 @@ mod tests {
     use crate::db::DatabaseContext;
     use crate::modules::xml::{service, tests::database::{PROFILE, create_table, insert, setup}};
     use crate::table_definition::lifecycle_policy::{TableLifecyclePolicy, set_table_lifecycle_policy};
+
+    async fn capture(
+        tx: &mut Transaction<'_, Postgres>, role: &str, table: i64, record: i64, mapping: Option<&Template>,
+    ) -> Result<Snapshot, Status> {
+        super::capture(tx, role, table, record).await?
+            .with_layouts(tx, role, table, record, mapping, None).await
+    }
 
     fn field(path: &str, column: &str) -> Node {
         Node { path: path.into(), column: column.into(), ..Default::default() }
@@ -341,6 +498,41 @@ mod tests {
         if rbac::init_rbac(pool).await.is_err() {
             rbac::reload(pool).await.unwrap();
         }
+    }
+
+    #[test]
+    fn text_repeats_use_exactly_the_captured_parent_link_and_order() {
+        let mut data = Snapshot::default();
+        data.children.entry(7).or_default().insert("invoice".into(), Collection {
+            parent_table: 3,
+            rows: BTreeMap::from([(1, vec![28, 12]), (2, Vec::new())]),
+        });
+        let rows = |owner, id, link: &str| frozen::Rows::children(&data, owner, id, 7, link);
+        assert_eq!(rows(3, 1, "invoice").unwrap(), &[28, 12]);
+        assert!(rows(3, 2, "invoice").unwrap().is_empty());
+        for missing in [rows(3, 3, "invoice"), rows(3, 1, "other"), rows(4, 1, "invoice")] {
+            assert_eq!(missing.unwrap_err().code(), Code::FailedPrecondition);
+        }
+    }
+
+    #[test]
+    fn direct_and_linked_party_bindings_use_the_same_invoice_override() {
+        let mut data = Snapshot::default();
+        data.tables.entry(1).or_default().insert(8, Row::from([
+            ("seller_name".into(), "Supplier on the invoice".into()),
+            ("buyer_name".into(), "Customer on the invoice".into()),
+        ]));
+        data.tables.entry(2).or_default().insert(9, Row::from([("bank".into(), "Bank A".into())]));
+        for link in ["seller", "buyer"] {
+            data.parties.push(Party {
+                owner: (1, 8), link: link.into(), table: 2,
+                projected: BTreeMap::from([("name".into(), format!("{link}_name"))]),
+            });
+            assert_eq!(data.linked_value((1, 8), link, (2, 9), "name").unwrap(),
+                data.tables[&1][&8][&format!("{link}_name")]);
+        }
+        assert_eq!(data.linked_value((1, 8), "seller", (2, 9), "bank").unwrap(), "Bank A");
+        assert!(data.linked_value((1, 8), "seller", (2, 9), "private").is_err());
     }
 
     #[sqlx::test(migrations = false)]
@@ -393,7 +585,8 @@ mod tests {
         assert!(original.find("<Name>Z</Name>").unwrap() < original.find("<Name>A</Name>").unwrap());
         insert(&db, "serials", &[("Item", &last.to_string()), ("Code", "Late")]).await;
         assert_ne!(service::export(&db, PROFILE, &layout, id).await.unwrap(), original);
-        assert_eq!(render(&saved, table, id, &layout).unwrap(), (original, Guards::new()));
+        assert_eq!(render(&mut saved, table, id, &layout).unwrap(), (original, Guards::new()));
+        assert!(saved.defaults[&table][&id].values().any(|value| value == "No note"));
 
         // The last item had an empty group. Without that lookup even an
         // otherwise present serials table cannot prove the group was empty.
@@ -401,7 +594,7 @@ mod tests {
         let link = serials.link.as_ref().unwrap();
         let group = saved.children.get_mut(&serials.table_id).unwrap().get_mut(link).unwrap();
         assert!(group.rows.remove(&last).unwrap().is_empty());
-        assert_eq!(render(&saved, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&mut saved, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
     }
 
     #[sqlx::test(migrations = false)]
@@ -429,27 +622,27 @@ mod tests {
             .bind(rbac::table_object(PROFILE, "invoices")).execute(&pool).await.unwrap();
         allow_read(&pool).await;
         let mut tx = db.begin().await.unwrap();
-        let header = capture(&mut tx, "header_reader", table, id, None).await.unwrap();
+        let mut header = capture(&mut tx, "header_reader", table, id, None).await.unwrap();
         assert_eq!(header.tables.len(), 1);
-        assert_eq!(render(&header, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&mut header, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
         let denied = capture(&mut tx, "header_reader", table, id, Some(&layout)).await.err().unwrap();
         assert_eq!(denied.code(), Code::PermissionDenied);
-        let saved = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
-        let empty = capture(&mut tx, rbac::SUPERADMIN, table, blank, Some(&layout)).await.unwrap();
+        let mut saved = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
+        let mut empty = capture(&mut tx, rbac::SUPERADMIN, table, blank, Some(&layout)).await.unwrap();
         tx.rollback().await.unwrap();
         assert_eq!(saved.tables[&target][&original].len(), 1);
-        assert_eq!(render(&empty, table, blank, &layout).unwrap().1, Guards::from([(target, None)]));
+        assert_eq!(render(&mut empty, table, blank, &layout).unwrap().1, Guards::from([(target, None)]));
         let xml = service::export(&db, PROFILE, &layout, id).await.unwrap();
         assert!(xml.contains("<Name>Consulting</Name>"));
-        assert_eq!(render(&saved, table, id, &layout).unwrap(), (xml, Guards::from([(target, Some(original))])));
+        assert_eq!(render(&mut saved, table, id, &layout).unwrap(), (xml, Guards::from([(target, Some(original))])));
 
         nodes[0].path = "RevisedRef".into();
         let revised = template(&db, nodes.clone()).await;
-        assert!(render(&saved, table, id, &revised).unwrap().0.contains("<RevisedRef>F1</RevisedRef>"));
+        assert!(render(&mut saved, table, id, &revised).unwrap().0.contains("<RevisedRef>F1</RevisedRef>"));
         nodes[0].column = "Private".into();
         nodes[0].value = "Fallback".into();
         let missing = template(&db, nodes).await;
-        assert_eq!(render(&saved, table, id, &missing).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&mut saved, table, id, &missing).unwrap_err().code(), Code::FailedPrecondition);
     }
 
     #[sqlx::test(migrations = false)]
@@ -468,6 +661,8 @@ mod tests {
             table_name: "einvoice_adresar".into(),
             data: HashMap::from([
                 ("DIC".into(), CellWrite::manual(Cell::Text("2020123456".into()).to_proto())),
+                ("Banka".into(), Cell::Text("Bank A".into()).to_proto().into()),
+                ("Ucet".into(), Cell::Text("Other account".into()).to_proto().into()),
                 ("Currency code".into(), Cell::Text("EUR".into()).to_proto().into()),
             ]),
         }, &indexer).await.unwrap().inserted_id;
@@ -477,11 +672,22 @@ mod tests {
         let layout = service::template(&db, PROFILE, "Peppol invoice").await.unwrap();
         let table = layout.scopes[0].table_id;
         let mut tx = db.begin().await.unwrap();
-        let saved = capture(&mut tx, rbac::SUPERADMIN, table, id, None).await.unwrap();
+        let mut saved = capture(&mut tx, rbac::SUPERADMIN, table, id, None).await.unwrap();
+        let with_xml = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
+        assert_eq!(saved.tables, with_xml.tables);
+        let source = addresses::tax_sources(&mut tx, table).await.unwrap().into_iter()
+            .find(|source| source.bank.is_some()).unwrap();
+        let row = &saved.tables[&source.table_id][&seller];
+        assert_eq!(row[&source.bank.unwrap()], "Bank A");
+        assert_eq!(row[&source.column_name], "2020123456");
+        assert!(!row.values().any(|value| value == "Other account"));
+        let header = &saved.tables[&table][&id];
+        assert!(header.values().any(|value| value == "0245"));
+        assert!(header.values().any(|value| value == "2020123456"));
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         let live = prepared::export(&mut tx, schema, &layout, id, Some(rbac::SUPERADMIN)).await.unwrap();
         tx.rollback().await.unwrap();
         assert!(live.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
-        assert_eq!(render(&saved, table, id, &layout).unwrap().0, live.xml);
+        assert_eq!(render(&mut saved, table, id, &layout).unwrap().0, live.xml);
     }
 }

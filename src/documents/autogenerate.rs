@@ -20,8 +20,7 @@ use crate::tables_data::row_locks;
 
 use super::{repo, templates};
 
-mod frozen;
-pub(crate) use frozen::{FrozenText, TextInput, render_frozen};
+pub(crate) mod frozen;
 
 struct Binding {
     scope: String,
@@ -488,8 +487,6 @@ struct SourceIdentity {
 
 #[derive(Default)]
 pub(super) struct DocumentSources {
-    // An external snapshot owns the values, with no draft or version links.
-    values_only: bool,
     pub(super) records: Vec<SourceRecord>,
     seen: HashMap<SourceIdentity, u32>,
     // A nested column need not be part of a link label or projection. Protect
@@ -783,7 +780,6 @@ async fn read_row(
     record: i64,
     columns: &[TableColumnMapping],
     version: Option<i64>,
-    values_only: bool,
 ) -> Result<(PgRow, ReadVersion)> {
     let source = load(&mut **tx, table).await?;
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
@@ -797,12 +793,11 @@ async fn read_row(
         let at_version = link_paths::join_at_version(&source, table, "live", "$2::bigint", "current_row");
         let relation = source.physical_relation();
         let scope = source.scope_predicate();
-        let hold = if values_only { "" } else { " FOR SHARE" };
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT current_row.*{currencies}, current_row_saved_version.version_number AS __saved_version,
                     CASE WHEN current_row_saved_version.id IS NULL THEN {held} -> '$links'
                          ELSE current_row_saved_version.snapshot -> '$suspended_lookups' -> '$links' END AS __lookup_versions
-             FROM (SELECT * FROM {relation} WHERE id = $1 AND {scope}{hold}) live {at_version}
+             FROM (SELECT * FROM {relation} WHERE id = $1 AND {scope} FOR SHARE) live {at_version}
              WHERE current_row.id IS NOT NULL AND (live.deleted = FALSE OR current_row_saved_version.id IS NOT NULL)"
         ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
     } else {
@@ -888,7 +883,7 @@ fn hydrate<'a>(
         let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
-        let (row, _) = read_row(tx, scope.table, record, &columns, None, sources.values_only).await?;
+        let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
         let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
@@ -944,7 +939,7 @@ fn hydrate<'a>(
                 table = source.target.table;
                 current = id;
                 linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                let (resolved, read) = read_row(tx, table, current, &linked_columns, version, sources.values_only).await?;
+                let (resolved, read) = read_row(tx, table, current, &linked_columns, version).await?;
                 linked_row = Some(resolved);
                 let saved = match read {
                     ReadVersion::Saved(version) => Some(version),
