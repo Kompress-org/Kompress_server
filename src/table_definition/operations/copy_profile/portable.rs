@@ -4149,7 +4149,7 @@ mod tests {
             tonic::Code::InvalidArgument
         );
         original.module_tables.pop();
-        original.module_tables[0].module = "documents_text".into();
+        original.module_tables[0].module = "documents".into();
         assert_eq!(
             validate_contract(&original).unwrap_err().code(),
             tonic::Code::InvalidArgument
@@ -4462,9 +4462,9 @@ mod tests {
     fn blueprint_rejects_malformed_typst_contract_even_with_valid_checksum() {
         let source = "#let something_else = (\"number\",)";
         let mut blueprint = blueprint(Vec::new());
-        blueprint.modules.push("documents_typst".into());
-        blueprint.profile.settings.insert("documents_typst".into(), serde_json::json!({
-            "templates": [{"name": "invoice", "input_table_name": "invoices", "source_code": source,
+        blueprint.modules.push("documents".into());
+        blueprint.profile.settings.insert("documents".into(), serde_json::json!({
+            "templates": [{"name": "invoice", "format": "typst", "input_table_name": "invoices", "source_code": source,
                 "source_sha256": sha256_hex(source.as_bytes()), "renderer_version": "test"}],
             "enabled_templates": [], "invoice_bindings": [],
         }));

@@ -999,7 +999,7 @@ fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data
         let source = format!("{name} {{{{number}}}}");
         let digest = crate::digest::sha256_hex(source.as_bytes());
         settings["templates"].as_array_mut().unwrap().push(json!({
-            "name": name, "input_table_name": "orders", "source_code": source,
+            "name": name, "format": "plain_text", "input_table_name": "orders", "source_code": source,
             "source_sha256": digest, "renderer_version": common::text_template::VERSION
         }));
         settings["enabled_templates"].as_array_mut().unwrap().push(json!({
@@ -1015,7 +1015,7 @@ fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data
             "ordinal": 0, "table": "orders", "column": "Number", "source_global": false
         }));
     }
-    profile["profile"]["documents_text"] = settings;
+    profile["profile"]["documents"] = settings;
     (profile, rule)
 }
 
@@ -1028,9 +1028,9 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let (mut profile, rule) = issue_profile();
-    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["modules"] = serde_json::json!(["documents"]);
     profile["profile"].as_object_mut().unwrap().remove("table_connections");
-    profile["profile"]["documents_text"] = serde_json::json!({
+    profile["profile"]["documents"] = serde_json::json!({
         "templates": [], "enabled_templates": [], "invoice_bindings": []
     });
     setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
@@ -1105,7 +1105,7 @@ async fn partial_export_includes_the_posting_table_for_issuing_a_document(pool: 
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let (mut profile, _) = issue_profile();
-    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["modules"] = serde_json::json!(["documents"]);
     profile["profile"].as_object_mut().unwrap().remove("table_connections");
     setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
 
@@ -1134,7 +1134,7 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
     let (mut profile, rule) = issue_profile();
-    profile["modules"] = serde_json::json!(["documents_text"]);
+    profile["modules"] = serde_json::json!(["documents"]);
     profile["profile"].as_object_mut().unwrap().remove("table_connections");
     setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
     let actor = fixture::reviewer(&db).await;

@@ -7,8 +7,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::company_directory::CompanyDirectoryCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents::DocumentsCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
@@ -25,8 +24,7 @@ use crate::modules::xml::XmlCapability;
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),
     ExchangeRates(<ExchangeRatesCapability as Capability>::IndexProjection),
-    DocumentsTypst(<TypstCapability as Capability>::IndexProjection),
-    DocumentsText(<TextCapability as Capability>::IndexProjection),
+    Documents(<DocumentsCapability as Capability>::IndexProjection),
     FinancialReports(<ReportsCapability as Capability>::IndexProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::IndexProjection),
     CarryManual(<CarryManualCapability as Capability>::IndexProjection),
@@ -59,8 +57,7 @@ impl IndexProjection for ModuleIndexProjection {
         match self {
             Self::Accounting(module) => module.apply(row_id, row),
             Self::ExchangeRates(module) => IndexProjection::apply(module, row_id, row),
-            Self::DocumentsTypst(module) => IndexProjection::apply(module, row_id, row),
-            Self::DocumentsText(module) => IndexProjection::apply(module, row_id, row),
+            Self::Documents(module) => IndexProjection::apply(module, row_id, row),
             Self::FinancialReports(module) => IndexProjection::apply(module, row_id, row),
             Self::PostingTemplates(module) => IndexProjection::apply(module, row_id, row),
             Self::CarryManual(module) => IndexProjection::apply(module, row_id, row),
@@ -82,8 +79,7 @@ impl IndexProjection for ModuleIndexProjection {
 pub(crate) enum ModulePublicProjection {
     Accounting(<AccountingCapability as Capability>::PublicProjection),
     ExchangeRates(<ExchangeRatesCapability as Capability>::PublicProjection),
-    DocumentsTypst(<TypstCapability as Capability>::PublicProjection),
-    DocumentsText(<TextCapability as Capability>::PublicProjection),
+    Documents(<DocumentsCapability as Capability>::PublicProjection),
     FinancialReports(<ReportsCapability as Capability>::PublicProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::PublicProjection),
     CarryManual(<CarryManualCapability as Capability>::PublicProjection),
@@ -105,8 +101,7 @@ impl PublicProjection for ModulePublicProjection {
         match self {
             Self::Accounting(module) => module.apply(row_id, output),
             Self::ExchangeRates(module) => PublicProjection::apply(module, row_id, output),
-            Self::DocumentsTypst(module) => PublicProjection::apply(module, row_id, output),
-            Self::DocumentsText(module) => PublicProjection::apply(module, row_id, output),
+            Self::Documents(module) => PublicProjection::apply(module, row_id, output),
             Self::FinancialReports(module) => PublicProjection::apply(module, row_id, output),
             Self::PostingTemplates(module) => PublicProjection::apply(module, row_id, output),
             Self::CarryManual(module) => PublicProjection::apply(module, row_id, output),
@@ -127,8 +122,7 @@ impl PublicProjection for ModulePublicProjection {
         match self {
             Self::Accounting(module) => module.row_display_columns(columns),
             Self::ExchangeRates(module) => module.row_display_columns(columns),
-            Self::DocumentsTypst(module) => module.row_display_columns(columns),
-            Self::DocumentsText(module) => module.row_display_columns(columns),
+            Self::Documents(module) => module.row_display_columns(columns),
             Self::FinancialReports(module) => module.row_display_columns(columns),
             Self::PostingTemplates(module) => module.row_display_columns(columns),
             Self::CarryManual(module) => module.row_display_columns(columns),

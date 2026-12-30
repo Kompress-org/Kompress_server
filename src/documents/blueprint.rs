@@ -17,11 +17,11 @@ use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-pub(crate) struct DocumentBlueprint(pub DocumentFormat);
+pub(crate) struct DocumentBlueprint;
 
 impl DocumentBlueprint {
     fn decode(&self, settings: &BlueprintSettings) -> Result<DocumentContract, Status> {
-        let value = settings.get(self.0.module_id()).ok_or_else(|| {
+        let value = settings.get(super::ID).ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-2c34b174b6c2")
         })?;
         serde_json::from_value(value.clone()).map_err(|error| {
@@ -37,10 +37,7 @@ impl DocumentBlueprint {
 impl ProfileBlueprint for DocumentBlueprint {
     type ImportOperation = DocumentOperation;
     fn fields(&self) -> &'static [&'static str] {
-        match self.0 {
-            DocumentFormat::Typst => &["documents_typst"],
-            DocumentFormat::PlainText => &["documents_text"],
-        }
+        &[super::ID]
     }
 
     fn template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
@@ -50,9 +47,9 @@ impl ProfileBlueprint for DocumentBlueprint {
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
         let contract = self.decode(settings)?;
         for template in &contract.templates {
-            self.0.fields(&template.source_code)?;
-            self.0.validate_renderer(&template.renderer_version)?;
-            super::templates::validate_pdf_layout(self.0, template.pdf_layout.as_ref())?;
+            template.format.fields(&template.source_code)?;
+            template.format.validate_renderer(&template.renderer_version)?;
+            super::templates::validate_pdf_layout(template.format, template.pdf_layout.as_ref())?;
             if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -69,7 +66,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         tables: &[TableDeclaration],
         created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
-        validate_contract(&self.decode(settings)?, tables, created, self.0)
+        validate_contract(&self.decode(settings)?, tables, created)
     }
 
     async fn export(
@@ -82,7 +79,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(internal("Failed to resolve exported document profile"))?;
-        self.0.require_on(&mut **tx, &profile).await?;
+        super::format::require_on(&mut **tx, &profile).await?;
         // A template on shared tables belongs to the profile, not to one of its tables.
         let whole: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM table_definitions
@@ -90,7 +87,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         ).bind(schema_id).bind(table_ids).fetch_one(&mut **tx).await
             .map_err(internal("Failed to inspect exported tables"))?;
         let (templates, enabled_templates, invoice_bindings) =
-            load_template_contracts(tx, schema_id, &table_ids.iter().copied().collect(), whole, self.0)
+            load_template_contracts(tx, schema_id, &table_ids.iter().copied().collect(), whole)
                 .await?;
         let value = serde_json::to_value(DocumentContract {
             templates,
@@ -99,7 +96,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         })
         .map_err(|error| crate::error::internal(error.to_string()))?;
         Ok(BlueprintSettings::from([(
-            self.0.module_id().into(),
+            super::ID.into(),
             value,
         )]))
     }
@@ -115,15 +112,15 @@ impl ProfileBlueprint for DocumentBlueprint {
              JOIN doc_templates template ON template.id = active.template_id
              JOIN doc_issue_rules rule ON rule.enabled_id = active.id
              JOIN table_definition_columns writer ON writer.id = rule.posting_column_id
-             WHERE active.schema_id = $1 AND template.format = $2 AND template.schema_id = doc_library_schema_id()
+             WHERE active.schema_id = $1 AND template.schema_id = doc_library_schema_id()
              UNION
              SELECT active.root_table_definition_id, link.table_definition_id
              FROM active_templates active
              JOIN doc_templates template ON template.id = active.template_id
              CROSS JOIN LATERAL jsonb_to_recordset(active.existing_tables) AS list(link_column_id BIGINT)
              JOIN table_definition_columns link ON link.id = list.link_column_id
-             WHERE active.schema_id = $1 AND template.format = $2 AND template.schema_id = doc_library_schema_id()",
-        ).bind(schema_id).bind(self.0).fetch_all(&mut **tx).await
+             WHERE active.schema_id = $1 AND template.schema_id = doc_library_schema_id()",
+        ).bind(schema_id).fetch_all(&mut **tx).await
             .map_err(internal("Failed to load document posting and list tables"))
     }
 
@@ -164,10 +161,8 @@ impl ProfileBlueprint for DocumentBlueprint {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(internal("Failed to inspect document storage"))?;
-        let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize {
-            format: self.0,
-        })];
-        plan_templates(tx, &contract, &mut operations, self.0, installed).await?;
+        let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize)];
+        plan_templates(tx, &contract, &mut operations, installed).await?;
         // The columns are checked once the tables exist. A table missing from the
         // file is already a conflict in the review.
         for enabled in &contract.enabled_templates {
@@ -195,41 +190,31 @@ impl ProfileBlueprint for DocumentBlueprint {
             context.created_tables,
             &contract,
             &mut operations,
-            self.0,
         )
         .await?;
-        operations.push(BlueprintStep::Execute(DocumentOperation::Verify {
-            format: self.0,
-            contract,
-        }));
+        operations.push(BlueprintStep::Execute(DocumentOperation::Verify { contract }));
         Ok(operations)
     }
 }
 
 #[derive(Serialize)]
 pub(crate) enum DocumentOperation {
-    Initialize {
-        format: DocumentFormat,
-    },
+    Initialize,
     Template {
-        format: DocumentFormat,
         template: TemplateContract,
         resolution: TemplateResolution,
     },
     Enable {
-        format: DocumentFormat,
         template: TemplateContract,
         enabled: EnabledTemplateContract,
         created: Vec<String>,
     },
     Bind {
-        format: DocumentFormat,
         template: TemplateContract,
         binding: InvoiceBindingContract,
         attached: bool,
     },
     Verify {
-        format: DocumentFormat,
         contract: DocumentContract,
     },
 }
@@ -243,22 +228,21 @@ pub(crate) enum TemplateResolution {
 impl BlueprintOperation for DocumentOperation {
     fn phase(&self) -> BlueprintImportPhase {
         match self {
-            Self::Initialize { .. } => BlueprintImportPhase::BeforeTables,
+            Self::Initialize => BlueprintImportPhase::BeforeTables,
             _ => BlueprintImportPhase::AfterTables,
         }
     }
 
     fn action(&self) -> ActionRecord {
         match self {
-            Self::Initialize { format } => action(
+            Self::Initialize => action(
                 BlueprintActionKind::Add,
-                format!("profile/{}/configuration-tables", format.module_id()),
+                format!("profile/{}/configuration-tables", super::ID),
                 "ensure document configuration tables",
             ),
             Self::Template {
                 template,
                 resolution,
-                ..
             } => action(
                 match resolution {
                     TemplateResolution::Create => BlueprintActionKind::Create,
@@ -283,9 +267,9 @@ impl BlueprintOperation for DocumentOperation {
                 ),
                 format!("bind '{}.{}'", binding.table, binding.column),
             ),
-            Self::Verify { format, .. } => action(
+            Self::Verify { .. } => action(
                 BlueprintActionKind::Reuse,
-                format!("profile/{}/verification", format.module_id()),
+                format!("profile/{}/verification", super::ID),
                 "verify imported document configuration",
             ),
         }
@@ -297,7 +281,7 @@ impl BlueprintOperation for DocumentOperation {
         context: &BlueprintImportContext<'_>,
     ) -> Result<BlueprintApplyResult, Status> {
         match self {
-            Self::Initialize { format } => {
+            Self::Initialize => {
                 crate::capabilities::runtime::configuration::activate_module(
                     tx,
                     crate::capabilities::contracts::ModuleContext {
@@ -305,7 +289,7 @@ impl BlueprintOperation for DocumentOperation {
                         profile_name: context.target_profile_name,
                         global: false,
                     },
-                    format.module_id(),
+                    super::ID,
                 )
                 .await?;
                 let rows = sqlx::query!(
@@ -314,7 +298,7 @@ impl BlueprintOperation for DocumentOperation {
                      WHERE definition.deleted = FALSE
                        AND definition.schema_id = $1 AND binding.owner_module = $2"#,
                     context.target_schema_id,
-                    format.module_id(),
+                    super::ID,
                 ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
                 return Ok(BlueprintApplyResult {
                     table_ids: rows
@@ -325,17 +309,15 @@ impl BlueprintOperation for DocumentOperation {
                 });
             }
             Self::Template {
-                format,
                 template,
                 resolution,
-            } => return execute_template(tx, *format, template, resolution).await,
+            } => return execute_template(tx, template, resolution).await,
             Self::Enable {
-                format,
                 template,
                 enabled,
                 created,
             } => {
-                let ids = resolve_template_ids(tx, *format, template).await?;
+                let ids = resolve_template_ids(tx, template).await?;
                 let created = created.iter().map(|name| table_id(context.table_ids, false, name))
                     .collect::<Result<Vec<_>, _>>()?;
                 apply_enabled_templates(
@@ -349,12 +331,11 @@ impl BlueprintOperation for DocumentOperation {
                 .await?;
             }
             Self::Bind {
-                format,
                 template,
                 binding,
                 attached,
             } => {
-                let ids = resolve_template_ids(tx, *format, template).await?;
+                let ids = resolve_template_ids(tx, template).await?;
                 apply_invoice_bindings(
                     tx,
                     context.target_schema_id,
@@ -365,7 +346,7 @@ impl BlueprintOperation for DocumentOperation {
                 )
                 .await?;
             }
-            Self::Verify { format, contract } => {
+            Self::Verify { contract } => {
                 super::tables::reindex_configuration(tx, context.target_profile_name).await?;
                 let create_ids = context
                     .tables
@@ -374,7 +355,7 @@ impl BlueprintOperation for DocumentOperation {
                     .map(|table| context.table_id(table))
                     .collect::<Result<HashSet<_>, _>>()?;
                 let (mut templates, mut enabled_templates, mut invoice_bindings) =
-                    load_template_contracts(tx, context.target_schema_id, &create_ids, true, *format)
+                    load_template_contracts(tx, context.target_schema_id, &create_ids, true)
                         .await?;
                 // The profile can have its own templates on the same tables.
                 let imported = |name: &str| contract.templates.iter().any(|template| template.name == name);
@@ -433,6 +414,7 @@ pub(crate) struct DocumentContract {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TemplateContract {
+    format: DocumentFormat,
     name: String,
     input_table_name: String,
     source_code: String,
@@ -490,7 +472,6 @@ fn validate_contract(
     blueprint: &DocumentContract,
     tables: &[TableDeclaration],
     created: &crate::capabilities::CreatedTables,
-    format: DocumentFormat,
 ) -> Result<(), Status> {
     let mut template_versions = HashSet::new();
     let mut template_fields = HashMap::new();
@@ -523,9 +504,9 @@ fn validate_contract(
                 "server-f7ca67248a79",
             ));
         }
-        let fields = format.fields(&template.source_code)?;
-        format.validate_renderer(&template.renderer_version)?;
-        super::templates::validate_pdf_layout(format, template.pdf_layout.as_ref())?;
+        let fields = template.format.fields(&template.source_code)?;
+        template.format.validate_renderer(&template.renderer_version)?;
+        super::templates::validate_pdf_layout(template.format, template.pdf_layout.as_ref())?;
         if !template_versions.insert((
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
@@ -705,8 +686,7 @@ fn validate_contract(
     if blueprint.enabled_templates.is_empty() && binding_paths.is_empty() {
         return Ok(());
     }
-    // Policies are restored before document families become system_editable.
-    // Check declared links against the actual columns before that promotion.
+    // Check declared parent links against the actual columns.
     let mut owners = HashMap::new();
     for table in tables.iter().filter(|table| !table.global && table.create) {
         let Some(alias) = &table.lifecycle_policy.owner_link_column else { continue };
@@ -718,7 +698,7 @@ fn validate_contract(
             common::alias::canonical_table_name(parent),
         );
     }
-    let mut enabled_names = HashSet::new();
+    let mut enabled_names = HashMap::new();
     for enabled in &blueprint.enabled_templates {
         validate_table_identifier(
             &enabled.root_table,
@@ -736,25 +716,11 @@ fn validate_contract(
             common::alias::canonical_table_name(&enabled.template_name),
             enabled.template_source_sha256.clone(),
         );
-        let template = blueprint
-            .templates
-            .iter()
-            .find(|template| {
-                common::alias::canonical_table_name(&template.name) == key.0
-                    && template.source_sha256 == key.1
-            })
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-88cede8029ac",
-                    &[("v0", format!("{}", enabled.template_name))],
-                )
-            })?;
-        if template.input_table_name != enabled.input_table_name {
+        if !template_fields.contains_key(&key) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
-                "server-template-139fbbf17c24",
-                &[("v0", format!("{}", enabled.template_name))],
+                "server-template-88cede8029ac",
+                &[("v0", enabled.template_name.clone())],
             ));
         }
         let root = tables
@@ -809,7 +775,7 @@ fn validate_contract(
                 return Err(super::issue::invalid());
             }
         }
-        if !enabled_names.insert(key.clone()) {
+        if enabled_names.insert(key.0.clone(), key.1.clone()).is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-e971e060b650",
@@ -818,7 +784,7 @@ fn validate_contract(
         }
         let root_name = common::alias::canonical_table_name(main);
         if let Some(attachment) = &enabled.existing_tables {
-            if format != DocumentFormat::PlainText || attachment.root_table != *main {
+            if attachment.root_table != *main {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
             }
             // These links need not be lifecycle owners. Each list only has to
@@ -916,7 +882,7 @@ fn validate_contract(
     }
     if binding_paths
         .iter()
-        .any(|(key, _)| !enabled_names.contains(key))
+        .any(|(key, _)| enabled_names.get(&key.0) != Some(&key.1))
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -930,7 +896,6 @@ async fn load_template_contracts(
     schema_id: i64,
     create_ids: &HashSet<i64>,
     shared: bool,
-    format: DocumentFormat,
 ) -> Result<
     (
         Vec<TemplateContract>,
@@ -948,19 +913,18 @@ async fn load_template_contracts(
     if !has_enabled_table {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let query = r#"SELECT enabled.template_id, template.template_name, template.input_table_name, version.source_code,
+    let query = r#"SELECT enabled.template_id, template.template_name, template.input_table_name, template.format, version.source_code,
                   version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name, root.is_global,
                   enabled.applied_template_version_id
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
            JOIN table_definitions root ON root.id = enabled.root_table_definition_id AND root.deleted = FALSE
-           WHERE enabled.schema_id = $3 AND (enabled.root_table_definition_id = ANY($1) OR (root.is_global AND $4))
-             AND template.format = $2 AND template.schema_id = doc_library_schema_id()
+           WHERE enabled.schema_id = $2 AND (enabled.root_table_definition_id = ANY($1) OR (root.is_global AND $3))
+             AND template.schema_id = doc_library_schema_id()
            ORDER BY template.canonical_template_name"#;
     let rows = sqlx::query(query)
         .bind(&create_ids.iter().copied().collect::<Vec<_>>())
-        .bind(format)
         .bind(schema_id)
         .bind(shared)
         .fetch_all(&mut **tx)
@@ -970,6 +934,7 @@ async fn load_template_contracts(
     let mut enabled = Vec::new();
     for row in rows {
         let template = TemplateContract {
+            format: row.get("format"),
             name: row.get("template_name"),
             input_table_name: row.get("input_table_name"),
             source_code: row.get("source_code"),
@@ -983,7 +948,7 @@ async fn load_template_contracts(
             template_source_sha256: template.source_sha256.clone(),
             root_table: row.get("table_name"),
             root_global: row.get("is_global"),
-            input_table_name: template.input_table_name.clone(),
+            input_table_name: row.get("table_name"),
             existing_tables: repo::attachment(tx, schema_id, row.get("applied_template_version_id")).await?,
         });
         if !templates.iter().any(|existing: &TemplateContract| {
@@ -1031,12 +996,11 @@ async fn load_template_contracts(
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $1 AND template.format = $3
+           WHERE binding.schema_id = $1 AND template.schema_id = doc_library_schema_id()
              AND (binding.table_definition_id = ANY($2::bigint[]) OR target_table.is_global)
            ORDER BY template.canonical_template_name, binding.ordinal"#,
         schema_id,
         binding_table_ids.as_slice(),
-        format as _,
     )
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
         .into_iter().filter(|row| exported(&row.template_name)).map(|row| InvoiceBindingContract {
@@ -1056,7 +1020,6 @@ async fn plan_templates(
     tx: &mut Transaction<'_, Postgres>,
     blueprint: &DocumentContract,
     operations: &mut Vec<BlueprintStep<DocumentOperation>>,
-    format: DocumentFormat,
     installed: bool,
 ) -> Result<(), Status> {
     for template in &blueprint.templates {
@@ -1064,7 +1027,7 @@ async fn plan_templates(
             sqlx::query_as::<_, (i64, String)>(
                 "SELECT id, input_table_name FROM doc_templates
                  WHERE schema_id = doc_library_schema_id() AND canonical_template_name = lower(btrim($1)) AND format = $2",
-            ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
+            ).bind(&template.name).bind(template.format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
         } else {
             None
         };
@@ -1090,7 +1053,6 @@ async fn plan_templates(
             TemplateResolution::Create
         };
         operations.push(BlueprintStep::Execute(DocumentOperation::Template {
-            format,
             template: template.clone(),
             resolution,
         }));
@@ -1105,7 +1067,6 @@ async fn plan_document_configuration(
     created_tables: &[&TableDeclaration],
     blueprint: &DocumentContract,
     operations: &mut Vec<BlueprintStep<DocumentOperation>>,
-    format: DocumentFormat,
 ) -> Result<(), Status> {
     let (templates, enabled_templates, existing_bindings) = if let Some(schema_id) = schema_id {
         let table_ids = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema_id)
@@ -1116,7 +1077,6 @@ async fn plan_document_configuration(
             schema_id,
             &table_ids.into_iter().collect(),
             true,
-            format,
         )
         .await?
     } else {
@@ -1188,10 +1148,9 @@ async fn plan_document_configuration(
             );
         } else {
             operations.push(BlueprintStep::Execute(DocumentOperation::Enable {
-                format,
                 template: template(&enabled.template_name, &enabled.template_source_sha256)?,
                 enabled: enabled.clone(),
-                created: created_tables.iter().filter(|table| !table.global && (
+                created: created_tables.iter().filter(|table| enabled.existing_tables.is_none() && !table.global && (
                     table.name == enabled.root_table || table.root_table.as_ref() == Some(&enabled.root_table)
                 )).map(|table| table.name.clone()).collect(),
             }));
@@ -1208,7 +1167,6 @@ async fn plan_document_configuration(
             });
         } else {
             operations.push(BlueprintStep::Execute(DocumentOperation::Bind {
-                format,
                 template: template(&binding.template_name, &binding.template_source_sha256)?,
                 binding: binding.clone(),
                 attached: blueprint.enabled_templates.iter().any(|enabled| enabled.existing_tables.is_some()
@@ -1221,7 +1179,6 @@ async fn plan_document_configuration(
 
 async fn execute_template(
     tx: &mut Transaction<'_, Postgres>,
-    format: DocumentFormat,
     template: &TemplateContract,
     resolution: &TemplateResolution,
 ) -> Result<BlueprintApplyResult, Status> {
@@ -1251,7 +1208,7 @@ async fn execute_template(
                 "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
                 &template.name,
                 &template.input_table_name,
-                format as _,
+                template.format as _,
             ).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
             sqlx::query!(
                 "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, 1, $2, $3, $4, NULL, $5)",
@@ -1268,7 +1225,6 @@ async fn execute_template(
 
 async fn resolve_template_ids(
     tx: &mut Transaction<'_, Postgres>,
-    format: DocumentFormat,
     template: &TemplateContract,
 ) -> Result<HashMap<(String, String), (i64, i64)>, Status> {
     let ids = sqlx::query_as::<_, (i64, i64)>(
@@ -1279,7 +1235,7 @@ async fn resolve_template_ids(
            AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5 AND version.pdf_layout IS NOT DISTINCT FROM $6
          ORDER BY version.version LIMIT 1",
     )
-    .bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code)
+    .bind(&template.name).bind(template.format).bind(&template.source_sha256).bind(&template.source_code)
     .bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
@@ -1324,17 +1280,6 @@ async fn apply_enabled_templates(
         } else {
             table_id(table_ids, false, &enabled.root_table)?
         };
-        if enabled.existing_tables.is_none() {
-            sqlx::query!(
-                "UPDATE table_definitions SET table_kind = 'system_editable'
-             WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
-                schema_id,
-                root_id,
-            )
-            .execute(&mut **tx)
-            .await
-            .map_err(internal("Failed to mark enabled template table as system editable"))?;
-        }
         repo::ensure_enabled_template(
             tx,
             schema_id,
@@ -1640,6 +1585,7 @@ mod operation_tests {
     #[test]
     fn reused_template_version_identity_is_part_of_the_serialized_operation() {
         let template = TemplateContract {
+            format: DocumentFormat::PlainText,
             name: "Invoice".into(),
             input_table_name: "invoice".into(),
             source_code: "Invoice".into(),
@@ -1649,7 +1595,6 @@ mod operation_tests {
         };
         let operation = |version_id| {
             BlueprintStep::Execute(DocumentOperation::Template {
-                format: DocumentFormat::PlainText,
                 template: template.clone(),
                 resolution: TemplateResolution::Reuse {
                     template_id: 10,
@@ -1668,19 +1613,54 @@ mod operation_tests {
             serde_json::to_value(replacement).unwrap()
         );
         let create = DocumentOperation::Template {
-            format: DocumentFormat::PlainText,
             template,
             resolution: TemplateResolution::Create,
         };
         assert_eq!(create.action().action, BlueprintActionKind::Create);
         assert!(create.phase() == BlueprintImportPhase::AfterTables);
-        assert!(
-            DocumentOperation::Initialize {
-                format: DocumentFormat::PlainText
-            }
-            .phase()
-                == BlueprintImportPhase::BeforeTables
-        );
+        assert!(DocumentOperation::Initialize.phase() == BlueprintImportPhase::BeforeTables);
+    }
+
+    #[test]
+    fn both_formats_share_a_root_with_independent_field_mappings() {
+        let mut contract = DocumentContract {
+            templates: Vec::new(), enabled_templates: Vec::new(), invoice_bindings: Vec::new(),
+        };
+        let tables: Vec<TableDeclaration> = serde_json::from_value(serde_json::json!([
+            {"name": "Orders", "columns": [{"name": "Number", "field_type": "text"}]}
+        ])).unwrap();
+        let mut created = crate::capabilities::CreatedTables::default();
+        created.insert(&tables[0], vec![crate::capabilities::CreatedColumn {
+            name: "Number".into(), field_type: common::field_type::FieldType::Text, required: false, currency: None,
+        }]);
+        for (format, name, source, renderer) in [
+            (DocumentFormat::PlainText, "Ticket", "{{number}}", common::text_template::VERSION),
+            (DocumentFormat::Typst, "Invoice", r#"#let kompress_fields = ("number",)"#, "0.14.0"),
+        ] {
+            let hash = sha256_hex(source.as_bytes());
+            contract.templates.push(TemplateContract {
+                format, name: name.into(), input_table_name: "Suggested".into(), source_code: source.into(),
+                source_sha256: hash.clone(), renderer_version: renderer.into(), pdf_layout: None,
+            });
+            contract.enabled_templates.push(EnabledTemplateContract {
+                issue_closure: None, template_name: name.into(), template_source_sha256: hash.clone(),
+                root_table: "Orders".into(), root_global: false, input_table_name: "Orders".into(),
+                existing_tables: Some(common::proto::kompress::document_data::TextTemplateAttachment {
+                    root_table: "Orders".into(), lists: Vec::new(),
+                }),
+            });
+            contract.invoice_bindings.push(InvoiceBindingContract {
+                template_name: name.into(), template_source_sha256: hash, field_path: "number".into(),
+                ordinal: 0, table: "Orders".into(), table_global: false, column: "Number".into(),
+                source_table: None, source_column: None, source_global: false, later_columns: Vec::new(), module_role: None,
+            });
+        }
+        let settings = BlueprintSettings::from([(super::super::ID.into(), serde_json::to_value(&contract).unwrap())]);
+        assert_eq!(DocumentBlueprint.decode(&settings).unwrap(), contract);
+        DocumentBlueprint.validate(&settings).unwrap();
+        DocumentBlueprint.validate_tables(&settings, &tables, &created).unwrap();
+        contract.templates[0].format = DocumentFormat::Typst;
+        assert!(validate_contract(&contract, &tables, &created).is_err());
     }
 
     #[test]
@@ -1688,11 +1668,12 @@ mod operation_tests {
         let source = "{{customer}}";
         let mut contract = DocumentContract {
             templates: vec![TemplateContract {
+                format: DocumentFormat::PlainText,
                 name: "Invoice".into(),
                 input_table_name: "Invoices".into(),
                 source_code: source.into(),
                 source_sha256: sha256_hex(source.as_bytes()),
-                renderer_version: crate::modules::documents_text::template::VERSION.into(),
+                renderer_version: crate::modules::documents::template::VERSION.into(),
                 pdf_layout: None,
             }],
             enabled_templates: vec![EnabledTemplateContract {
@@ -1733,12 +1714,12 @@ mod operation_tests {
             created
         };
         let created = created_from(&tables);
-        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_ok());
+        assert!(validate_contract(&contract, &tables, &created).is_ok());
         contract.invoice_bindings[0].column = "17".into();
-        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
+        assert!(validate_contract(&contract, &tables, &created).is_err());
         contract.invoice_bindings[0].column = "Client reference".into();
         contract.invoice_bindings[0].source_column = Some("Unknown".into());
-        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
+        assert!(validate_contract(&contract, &tables, &created).is_err());
         contract.invoice_bindings[0].source_column = Some("Customer name".into());
         let mut expected = contract.clone();
         expected.invoice_bindings[0].column = "CLIENT REFERENCE".into();
@@ -1751,17 +1732,17 @@ mod operation_tests {
         extra.field_path = "customer_name".into();
         extra.ordinal = 1;
         contract.invoice_bindings.push(extra);
-        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_ok());
+        assert!(validate_contract(&contract, &tables, &created).is_ok());
         contract.invoice_bindings[1].field_path = "customer.name".into();
-        let overlap = validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).unwrap_err();
+        let overlap = validate_contract(&contract, &tables, &created).unwrap_err();
         assert_eq!(overlap.metadata().get("kompress-message-key").unwrap(), "server-document-field-path-overlap");
         contract.invoice_bindings[1].field_path = "customer_name".into();
         let shown = contract.invoice_bindings.remove(0);
-        let missing = validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).unwrap_err();
+        let missing = validate_contract(&contract, &tables, &created).unwrap_err();
         assert_eq!(missing.metadata().get("kompress-message-key").unwrap(), "server-template-af794fb6a8bb");
         contract.invoice_bindings = vec![shown];
         tables[0].columns[0].field_type = Some(common::field_type::FieldType::Link("Other".into()));
         let created = created_from(&tables);
-        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
+        assert!(validate_contract(&contract, &tables, &created).is_err());
     }
 }

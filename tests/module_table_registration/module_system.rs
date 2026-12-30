@@ -56,7 +56,7 @@ async fn data_grants_do_not_authorize_module_configuration(pool: PgPool) {
     );
     assert_eq!(
         configuration(&db, admin, "first").await.effective_modules,
-        ["documents_text"]
+        ["documents"]
     );
 }
 
@@ -92,17 +92,17 @@ async fn invalid_configuration_requests_preserve_both_profiles(pool: PgPool) {
         ),
         (
             module_scope("first"),
-            vec!["documents_text", "documents_text"],
+            vec!["documents", "documents"],
             Code::InvalidArgument,
         ),
         (
             module_scope("first"),
-            vec!["documents_text", "documents_typst"],
+            vec!["documents_typst"],
             Code::FailedPrecondition,
         ),
         (
             module_scope("global"),
-            vec!["documents_text", "documents_typst"],
+            vec!["documents_typst"],
             Code::FailedPrecondition,
         ),
         (module_scope("missing"), vec![], Code::NotFound),
@@ -205,9 +205,8 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(core_tables, ["quantity_ledger"]);
     for modules in [
-        &["documents_text"][..],
-        &["documents_text"][..],
-        &["documents_typst"][..],
+        &["documents"][..],
+        &["documents"][..],
     ] {
         configure(&db, admin, "first", modules).await.unwrap();
         assert_eq!(registered_ids(&db, "first").await, first_ids);
@@ -261,7 +260,7 @@ async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(poo
         profile_snapshot(&db, "first").await,
         profile_snapshot(&db, "second").await,
     ];
-    for modules in [&[][..], &["documents_typst"][..], &["exchange_rates"][..]] {
+    for modules in [&[][..], &["exchange_rates"][..]] {
         assert_eq!(
             configure(&db, admin, "first", modules)
                 .await
@@ -271,7 +270,7 @@ async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(poo
         );
         assert_eq!(
             configuration(&db, admin, "first").await.effective_modules,
-            ["documents_text"]
+            ["documents"]
         );
         assert_eq!(profile_snapshot(&db, "first").await, before[0]);
         assert_eq!(profile_snapshot(&db, "second").await, before[1]);
@@ -283,12 +282,12 @@ async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(poo
 async fn defaults_are_copied_once_and_new_profiles_can_disable_them(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     server::app::install_exchange_rate_sources().unwrap();
-    configure(&db, admin, "global", &["exchange_rates", "documents_typst"])
+    configure(&db, admin, "global", &["exchange_rates", "documents"])
         .await
         .unwrap();
     let first = configure(&db, admin, "first", &[]).await.unwrap();
     assert!(first.effective_modules.is_empty());
-    configure(&db, admin, "second", &["documents_text", "exchange_rates"])
+    configure(&db, admin, "second", &["documents", "exchange_rates"])
         .await
         .unwrap();
     server::table_definition::post_table_definition(
@@ -324,13 +323,13 @@ async fn defaults_are_copied_once_and_new_profiles_can_disable_them(pool: PgPool
     );
     assert_eq!(
         configuration(&db, admin, "second").await.effective_modules,
-        ["exchange_rates", "documents_text"]
+        ["exchange_rates", "documents"]
     );
     assert_eq!(
         configuration(&db, admin, "future").await.effective_modules,
-        ["exchange_rates", "documents_typst"]
+        ["exchange_rates", "documents"]
     );
-    configure(&db, admin, "global", &["exchange_rates", "documents_typst"])
+    configure(&db, admin, "global", &["exchange_rates", "documents"])
         .await
         .unwrap();
     configure(&db, admin, "future", &[]).await.unwrap();
@@ -399,7 +398,7 @@ async fn changing_defaults_does_not_touch_existing_profiles_even_with_conflictin
     for (index, profile) in ["first", "second"].into_iter().enumerate() {
         assert_eq!(
             configuration(&db, admin, profile).await.effective_modules,
-            ["documents_text"]
+            ["documents"]
         );
         assert_eq!(profile_snapshot(&db, profile).await, before[index]);
     }
@@ -444,9 +443,9 @@ async fn registration_rejects_disabled_owners_and_mismatched_profiles_without_si
         profile_snapshot(&db, "second").await,
     ];
     for (owner, id, profile, code) in [
-        ("documents_text", first, "first", Code::FailedPrecondition),
+        ("documents", first, "first", Code::FailedPrecondition),
         ("unknown_module", second, "second", Code::InvalidArgument),
-        ("documents_text", first, "second", Code::InvalidArgument),
+        ("documents", first, "second", Code::InvalidArgument),
     ] {
         let mut tx = db.begin().await.unwrap();
         let error = registration::register_exposed(&mut tx, owner, id, profile, &exposure)

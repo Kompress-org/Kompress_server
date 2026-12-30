@@ -453,8 +453,8 @@ impl CapabilityRegistry {
         if !self.contains(crate::modules::connect_tables::ID) {
             self.entries.push(Module::ConnectTables(crate::modules::connect_tables::ConnectTablesCapability));
         }
-        if !self.contains(crate::documents::DocumentFormat::PlainText.module_id()) {
-            self.entries.push(Module::DocumentsText(crate::modules::documents_text::TextCapability));
+        if !self.contains(crate::documents::ID) {
+            self.entries.push(Module::Documents(crate::modules::documents::DocumentsCapability));
         }
     }
 

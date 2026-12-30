@@ -34,7 +34,7 @@ async fn document_draft(f: &Fixture) -> crate::documents::FinalizeDocumentInput 
         ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition,
     };
 
-    f.enable(&["documents_text"]).await;
+    f.enable(&["documents"]).await;
     let first = register_layout(f, "{{number}}").await;
     apply_invoice_template_table(
         &f.pool,

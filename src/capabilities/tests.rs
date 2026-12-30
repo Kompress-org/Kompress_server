@@ -143,7 +143,7 @@ fn selected_registry_outlives_source_and_keeps_registration_order() {
     );
     assert_eq!(
         selected
-            .selected(&["documents_text".into()])
+            .selected(&["documents".into()])
             .err()
             .unwrap()
             .code(),
@@ -173,8 +173,7 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
                 "foreign_currency_sources",
                 "foreign_currency_defaults"
             ][..],
-            &["documents_typst"][..],
-            &["documents_text"][..],
+            &["documents"][..],
             &["table_connections"][..],
             &["xml_mappings"][..],
             &["einvoicing"][..],
@@ -472,32 +471,14 @@ fn hidden_display_columns_remove_their_values_without_shifting_visible_values() 
 }
 
 #[test]
-fn document_providers_are_independent_alternatives_with_shared_migrations() {
+fn documents_is_one_capability_with_shared_storage() {
     let registry = registry();
-    let typst = registry.selected(&["documents_typst".into()]).unwrap();
-    let text = registry.selected(&["documents_text".into()]).unwrap();
-    assert_eq!(
-        typst.document_format().unwrap(),
-        Some(crate::documents::DocumentFormat::Typst)
-    );
-    assert_eq!(
-        text.document_format().unwrap(),
-        Some(crate::documents::DocumentFormat::PlainText)
-    );
-    assert_eq!(typst.migrations().next().unwrap().0, "documents");
-    assert_eq!(text.migrations().next().unwrap().0, "documents");
-    assert_eq!(
-        registry
-            .selected(&["documents_typst".into(), "documents_text".into()])
-            .err()
-            .unwrap()
-            .code(),
-        Code::FailedPrecondition
-    );
-    assert_eq!(
-        registry.selected(&[]).unwrap().document_format().unwrap(),
-        None
-    );
+    let documents = registry.selected(&["documents".into()]).unwrap();
+    assert_eq!(documents.ids(), ["documents"]);
+    assert_eq!(documents.migrations().next().unwrap().0, "documents");
+    for old in ["documents_typst", "documents_text"] {
+        assert!(registry.selected(&[old.into()]).is_err());
+    }
 }
 
 #[test]

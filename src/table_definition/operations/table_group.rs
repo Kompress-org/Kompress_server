@@ -115,7 +115,7 @@ mod tests {
             origin(4, None, None),
             origin(5, None, Some("core")),
             origin(6, None, Some("documents")),
-            origin(7, None, Some("documents_text")),
+            origin(7, None, Some("documents")),
         ];
 
         let groups = groups(&origins, &tables);

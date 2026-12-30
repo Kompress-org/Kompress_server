@@ -5,14 +5,14 @@ use crate::capabilities::contracts::{
     Capability, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
     ProfileCopyPhase, RowContext, RowPhase, TableGroup,
 };
-use crate::documents::{DocumentFormat, lifecycle};
+use crate::documents::{ID, lifecycle};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 #[derive(Clone, Copy)]
-pub(crate) struct TextCapability;
+pub(crate) struct DocumentsCapability;
 
-impl Capability for TextCapability {
+impl Capability for DocumentsCapability {
     type DefinitionState = ();
     type WriteState = ();
     type WriteOutput = ();
@@ -23,7 +23,7 @@ impl Capability for TextCapability {
     type ProfileBlueprint = crate::documents::blueprint::DocumentBlueprint;
 
     fn id(&self) -> &'static str {
-        DocumentFormat::PlainText.module_id()
+        ID
     }
 
     fn table_group(&self) -> TableGroup {
@@ -42,16 +42,14 @@ impl Capability for TextCapability {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
-        Some(crate::documents::blueprint::DocumentBlueprint(
-            DocumentFormat::PlainText,
-        ))
+        Some(crate::documents::blueprint::DocumentBlueprint)
     }
     async fn activate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        lifecycle::activate(tx, context, DocumentFormat::PlainText).await
+        lifecycle::activate(tx, context).await
     }
     async fn bootstrap(
         &self,
@@ -99,7 +97,7 @@ impl Capability for TextCapability {
         phase: ProfileCopyPhase,
         context: &ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
-        lifecycle::copy(tx, phase, context, DocumentFormat::PlainText).await
+        lifecycle::copy(tx, phase, context).await
     }
     async fn reserved_postings(
         &self,
