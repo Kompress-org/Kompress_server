@@ -285,6 +285,16 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
     copy_profile(&pool, CopyProfileRequest {
         source_profile_name: source.clone(), target_profile_name: copied.clone(), table_names: Vec::new(),
     }).await.unwrap();
+    let single = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+        profile_name: source.clone(), table_names: vec![shared.clone()],
+    }).await.unwrap();
+    let single: common::blueprint::Blueprint = serde_json::from_str(&single.blueprint_json).unwrap();
+    assert_eq!(single.source_profile, source);
+    assert!(single.tables.iter().any(|table| table.global && table.name == shared));
+    assert_eq!(single.version_actions.len(), 1);
+    assert!(single.version_actions[0].global);
+    assert_eq!(single.version_actions[0].table, shared);
+    assert_eq!(single.version_actions[0].script, shared_rule);
     let exported = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
         profile_name: source, table_names: Vec::new(),
     }).await.unwrap();

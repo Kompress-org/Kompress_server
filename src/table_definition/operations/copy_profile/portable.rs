@@ -1131,16 +1131,31 @@ async fn build_blueprint(
             &[("v0", format!("{}", profile_name))],
         )
     })?;
-    let source_tables = load_source_tables(tx, schema_id).await?;
-    let initially_selected = select_source_tables(source_tables.clone(), selected_names)?;
-    let all_local = source_tables
-        .into_iter()
+    let mut source_tables = load_source_tables(tx, schema_id).await?;
+    let all_local = source_tables.iter().cloned()
         .map(|table| (table.id, table))
         .collect::<HashMap<_, _>>();
-    let mut create_ids = initially_selected
-        .iter()
-        .map(|table| table.id)
-        .collect::<HashSet<_>>();
+    // A single shared table is exported in the initiating workspace so its
+    // profile-specific actions travel with its global declaration.
+    if profile_name != GLOBAL_SCHEMA_NAME {
+        for name in selected_names {
+            if source_tables.iter().any(|t| canonical_table_name(&t.table_name) == canonical_table_name(name)) {
+                continue;
+            }
+            if let Some(id) = find_global_table(tx, name).await? {
+                source_tables.push(load_source_table_by_id(tx, id).await?);
+            }
+        }
+    }
+    let mut globals = HashSet::new();
+    let mut create_ids = HashSet::new();
+    for table in select_source_tables(source_tables, selected_names)? {
+        if table.global && profile_name != GLOBAL_SCHEMA_NAME {
+            globals.extend(family_ids(tx, &table).await?);
+        } else {
+            create_ids.insert(table.id);
+        }
+    }
     let selected = crate::capabilities::for_schema_on(&mut **tx, schema_id).await?;
     let companions = if selected_names.is_empty() {
         Vec::new()
@@ -1150,7 +1165,6 @@ async fn build_blueprint(
     expand_families(&all_local, &mut create_ids, &companions);
 
     let mut required_local = HashSet::new();
-    let mut globals = HashSet::new();
     let module_tables =
         crate::catalog::module_tables::processing::export_customizations(tx, schema_id).await?;
     let module_ids = sqlx::query!(
@@ -1180,8 +1194,8 @@ async fn build_blueprint(
             globals.insert(root);
             globals.extend(family_ids(tx, &table).await?);
         }
-        queue.extend(globals.iter().copied());
     }
+    queue.extend(globals.iter().copied());
     let mut visited = HashSet::new();
     while let Some(source_id) = queue.pop() {
         if !visited.insert(source_id) {
@@ -1379,9 +1393,10 @@ async fn build_blueprint(
         "SELECT d.table_name, d.is_global, h.manual, h.buttons, h.script
          FROM record_version_hooks h JOIN active_table_definitions d ON d.id = h.table_id
          WHERE h.schema_id = $1 AND (h.manual OR cardinality(h.buttons) > 0 OR h.script <> '')
-           AND (d.id = ANY($2) OR EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id))
+           AND (d.id = ANY($2) OR ($3 AND EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = d.id)))
          ORDER BY d.is_global, d.table_name",
-    ).bind(schema_id).bind(&included).fetch_all(&mut **tx).await.map_err(crate::error::database)?
+    ).bind(schema_id).bind(&included).bind(selected_names.is_empty())
+        .fetch_all(&mut **tx).await.map_err(crate::error::database)?
         .into_iter().map(|(table, global, manual, buttons, script)| {
             common::blueprint::VersionActions { table, global, manual, buttons, script }
         }).collect();
