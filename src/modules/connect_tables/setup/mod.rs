@@ -1,7 +1,6 @@
 pub(super) mod blueprint;
 pub(super) mod button;
 mod catalog;
-pub(super) mod files;
 mod provision;
 mod references;
 mod storage;
@@ -66,15 +65,6 @@ fn require<T>(item: &Option<T>) -> Result<&T, Status> {
 async fn enabled(conn: &mut PgConnection, profile: &str) -> Result<i64, Status> {
     require_enabled_on(conn, profile, super::ID).await?;
     require_data_scope(conn, profile).await
-}
-
-async fn file_snapshot(db: &DatabaseContext) -> Result<Transaction<'static, Postgres>, Status> {
-    let mut tx = db.begin().await.map_err(database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    Ok(tx)
 }
 
 pub(super) async fn load(
@@ -165,40 +155,6 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         })
         .await?;
         Ok(Response::new(saved))
-    }
-
-    async fn export_connections(
-        &self,
-        request: Request<api::ExportConnectionsRequest>,
-    ) -> Result<Response<api::ConnectionsFile>, Status> {
-        rbac::authorize_area(&self.db, &request, rbac::area::TABLE).await?;
-        let mut tx = file_snapshot(&self.db).await?;
-        files::export(&mut tx, request.get_ref()).await.map(Response::new)
-    }
-
-    async fn plan_connections_import(
-        &self,
-        request: Request<api::ConnectionsImportRequest>,
-    ) -> Result<Response<api::ConnectionsImportPlan>, Status> {
-        rbac::authorize_area(&self.db, &request, rbac::area::TABLE).await?;
-        let mut tx = file_snapshot(&self.db).await?;
-        files::plan(&mut tx, request.get_ref()).await.map(Response::new)
-    }
-
-    async fn import_connections(
-        &self,
-        request: Request<api::ApplyConnectionsImportRequest>,
-    ) -> Result<Response<api::ImportConnectionsResponse>, Status> {
-        rbac::authorize_area(&self.db, &request, rbac::area::TABLE).await?;
-        let request = request.into_inner();
-        write_transaction::retry(|| async {
-            let change = begin_schema_change(&self.db).await;
-            let mut tx = write_transaction::begin(&self.db).await?;
-            files::apply(&mut tx, &request).await?;
-            write_transaction::commit_schema(tx, None, change).await
-        })
-        .await?;
-        Ok(Response::new(api::ImportConnectionsResponse {}))
     }
 
     async fn delete_connection(

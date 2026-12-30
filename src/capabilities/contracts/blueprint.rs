@@ -280,15 +280,6 @@ pub(crate) trait ProfileBlueprint {
         Ok(Vec::new())
     }
 
-    /// Schema dependencies of the whole profile, independent of any one local table.
-    async fn full_export_dependencies(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        _schema_id: i64,
-    ) -> Result<Vec<(i64, String)>, Status> {
-        Ok(Vec::new())
-    }
-
     async fn table_dependencies(
         &self,
         _tx: &mut Transaction<'_, Postgres>,

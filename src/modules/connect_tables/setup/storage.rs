@@ -47,7 +47,7 @@ fn same_path(a: &api::Group, b: &api::Group) -> bool {
         && super::super::row_path(a).map(|c| c.id).eq(super::super::row_path(b).map(|c| c.id))
 }
 
-pub(super) fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
+fn keeps_drafts(saved: &api::Connection, next: &api::Connection) -> bool {
     fn created(group: &api::Group) -> BTreeSet<(&str, Option<i64>, Option<i64>)> {
         group.targets.iter().filter(|t| t.can_create)
             .map(|t| (t.key.as_str(), t.table.as_ref().map(|t| t.id), t.reached_by.as_ref().map(|c| c.id)))
@@ -86,14 +86,6 @@ pub(super) async fn protect_links(
             .bind(id).execute(conn).await.map_err(database)?;
         return Ok(());
     }
-    check_back_links(conn, saved, replacement).await
-}
-
-pub(super) async fn check_back_links(
-    conn: &mut PgConnection,
-    saved: &api::Connection,
-    replacement: Option<&api::Connection>,
-) -> Result<(), Status> {
     for group in &saved.groups {
         let Some(back) = &group.link_back else { continue };
         if let Some(next) = replacement
@@ -128,48 +120,19 @@ pub(super) async fn delete(
     Ok(())
 }
 
-enum Selection<'a> {
-    All,
-    Named(&'a str),
-    Export(&'a [String]),
-}
-
 pub(super) async fn read(
     conn: &mut PgConnection,
     schema: i64,
     name: Option<&str>,
 ) -> Result<Vec<api::Connection>, Status> {
-    read_selected(conn, schema, name.map_or(Selection::All, Selection::Named)).await
-}
-
-pub(super) async fn read_for_export(
-    conn: &mut PgConnection,
-    schema: i64,
-    names: &[String],
-) -> Result<Vec<api::Connection>, Status> {
-    read_selected(conn, schema, Selection::Export(names)).await
-}
-
-async fn read_selected(
-    conn: &mut PgConnection,
-    schema: i64,
-    selection: Selection<'_>,
-) -> Result<Vec<api::Connection>, Status> {
-    let (name, export) = match selection {
-        Selection::All => (None, None),
-        Selection::Named(name) => (Some(name), None),
-        Selection::Export(names) => (None, Some(names)),
-    };
     let rows: Vec<(String, String, i64, Json<api::Connection>)> = sqlx::query_as(
         "SELECT s.name, c.name, c.revision, c.definition
          FROM table_connections c JOIN schemas s ON s.id = c.schema_id
          WHERE c.schema_id = $1 AND ($2::text IS NULL OR lower(c.name) = lower($2))
-           AND ($3::text[] IS NULL OR c.name = ANY($3))
          ORDER BY lower(c.name)",
     )
     .bind(schema)
     .bind(name)
-    .bind(export)
     .fetch_all(&mut *conn)
     .await
     .map_err(database)?;
@@ -181,10 +144,8 @@ async fn read_selected(
         let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;
         // A structural edit can add a required column. Keep the definition
         // editable, but do not let it run until the new requirement is met.
-        match selection {
-            Selection::All => {}
-            Selection::Named(_) => { validate::check(&def, &catalog)?; }
-            Selection::Export(_) => validate::check_file(&def, &catalog)?,
+        if name.is_some() {
+            validate::check(&def, &catalog)?;
         }
         connections.push(def);
     }

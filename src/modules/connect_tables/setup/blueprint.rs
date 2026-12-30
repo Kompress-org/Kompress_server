@@ -18,13 +18,14 @@ use super::{
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintStep,
-    ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
+    ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase, TableContract,
 };
+use crate::error::internal;
 
 const FIELD: &str = "table_connections";
 
 // Clear identities before comparing, copying or exporting a definition.
-pub(super) fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
+fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
     def.profile.clear();
     def.revision = 0;
     references::visit(&mut def, &mut |mut reference, _| {
@@ -37,7 +38,7 @@ pub(super) fn portable(mut def: api::Connection) -> Result<api::Connection, Stat
     Ok(def)
 }
 
-pub(super) fn omit_defaults(value: &mut Value) {
+fn omit_defaults(value: &mut Value) {
     match value {
         Value::Array(values) => values.iter_mut().for_each(omit_defaults),
         Value::Object(object) => {
@@ -96,7 +97,8 @@ async fn install(
     Ok(())
 }
 
-// Copy a connection only when all its local tables are copied. Global tables stay shared.
+// For partial exports a connection travels with the local tables it uses.
+// Global references are shared, even when the profile is copied.
 fn included(def: &mut api::Connection, selected: &[i64]) -> Result<bool, Status> {
     let mut included = true;
     references::visit(def, &mut |mut reference, _| {
@@ -143,33 +145,45 @@ impl ProfileBlueprint for ConnectionsBlueprint {
         decode(settings).map(|_| ())
     }
 
-    async fn full_export_dependencies(
+    async fn table_dependencies(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema: i64,
+        table: &TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
+        if table.global {
+            return Ok(Vec::new());
+        }
         sqlx::query_as(
-            "SELECT t.id, min(c.name)
-             FROM table_connections c
-             JOIN table_connection_tables r ON r.connection_id = c.id
-             JOIN active_table_definitions t ON t.id = r.table_id
-             WHERE c.schema_id = $1 AND t.is_global
-             GROUP BY t.id ORDER BY t.id",
-        )
-        .bind(schema)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(crate::error::internal)
+            "SELECT DISTINCT other.table_id, c.name
+             FROM active_table_definitions t
+             JOIN table_connection_tables own ON own.table_id = t.id
+             JOIN table_connections c ON c.id = own.connection_id AND c.schema_id = $1
+             JOIN table_connection_tables other ON other.connection_id = c.id AND other.table_id <> t.id
+             WHERE t.schema_id = $1 AND t.canonical_table_name = $2
+             ORDER BY other.table_id, c.name",
+        ).bind(schema).bind(canonical_table_name(&table.name)).fetch_all(&mut **tx).await.map_err(internal)
     }
 
-    // Existing blueprints can supply connections. New exports carry only the module selection.
     async fn export(
         &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        _schema: i64,
-        _table_ids: &[i64],
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
-        Ok(BlueprintSettings::new())
+        let mut definitions = Vec::new();
+        for mut def in storage::read(tx, schema, None).await? {
+            if included(&mut def, table_ids)? {
+                definitions.push(portable(def)?);
+            }
+        }
+        let mut settings = BlueprintSettings::new();
+        if !definitions.is_empty() {
+            let mut value = serde_json::to_value(definitions).map_err(internal)?;
+            omit_defaults(&mut value);
+            settings.insert(FIELD.into(), value);
+        }
+        Ok(settings)
     }
 
     async fn plan(

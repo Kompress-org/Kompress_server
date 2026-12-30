@@ -1165,24 +1165,19 @@ async fn build_blueprint(
     .into_iter()
     .map(|row| (row.id, row.table_name))
     .collect::<HashMap<_, _>>();
-    let mut queue = create_ids.iter()
-        .chain(module_ids.keys())
-        .copied()
-        .map(Some)
-        .collect::<Vec<_>>();
-    if selected_names.is_empty() {
-        // The profile itself can depend on shared tables even when it has no local tables.
-        queue.push(None);
-    }
+    let mut queue = create_ids.iter().copied().collect::<Vec<_>>();
+    queue.extend(module_ids.keys().copied());
     let mut visited = HashSet::new();
     while let Some(source_id) = queue.pop() {
-        let module_name = source_id.and_then(|id| module_ids.get(&id));
-        let source = match source_id {
-            Some(id) if !visited.insert(id) => continue,
-            Some(id) if module_name.is_none() => Some(load_table_contract(tx, id, false).await?),
-            _ => None,
+        if !visited.insert(source_id) {
+            continue;
+        }
+        let source = if module_ids.contains_key(&source_id) {
+            None
+        } else {
+            Some(load_table_contract(tx, source_id, false).await?)
         };
-        let (source_name, source_global, scripts) = match (&source, module_name) {
+        let (source_name, source_global, scripts) = match (&source, module_ids.get(&source_id)) {
             (Some(source), _) => (
                 source.name.as_str(),
                 source.global,
@@ -1201,13 +1196,14 @@ async fn build_blueprint(
                     .flat_map(|table| table.scripts.iter().map(|script| script.script.as_str()))
                     .collect(),
             ),
-            (None, None) => (profile_name, false, Vec::new()),
+            _ => {
+                return Err(crate::error::internal(
+                    "Module table export configuration is missing",
+                ));
+            }
         };
-        let mut dependencies = match source_id {
-            Some(id) => outgoing_dependencies(tx, id).await?,
-            None => selected.blueprint_full_export_dependencies(tx, schema_id).await?,
-        };
-        if let Some(source_id) = source_id.filter(|_| !scripts.is_empty()) {
+        let mut dependencies = outgoing_dependencies(tx, source_id).await?;
+        if !scripts.is_empty() {
             let source_schema_id = if source_global {
                 get_schema_id(tx, GLOBAL_SCHEMA_NAME)
                     .await?
@@ -1313,14 +1309,14 @@ async fn build_blueprint(
             let target = load_source_table_by_id(tx, target_id).await?;
             if target_schema == profile_name {
                 if !create_ids.contains(&target_id) && required_local.insert(target_id) {
-                    queue.push(Some(target_id));
+                    queue.push(target_id);
                 }
             } else if target.global && target_schema == GLOBAL_SCHEMA_NAME {
                 if globals.insert(target_id) {
-                    queue.push(Some(target_id));
+                    queue.push(target_id);
                     for family_id in family_ids(tx, &target).await? {
                         if globals.insert(family_id) {
-                            queue.push(Some(family_id));
+                            queue.push(family_id);
                         }
                     }
                 }
