@@ -940,7 +940,7 @@ impl TablesData for TablesDataService {
         let table = rbac::guard::authorize_table_read_for_role(
             &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
         ).await?;
-        record_versions::list(&self.db_pool, table.table_definition_id, request.into_inner())
+        record_versions::list(&self.db_pool, &role, table.table_definition_id, request.into_inner())
             .await.map(Response::new)
     }
 

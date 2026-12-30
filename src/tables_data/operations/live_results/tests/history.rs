@@ -469,7 +469,7 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
     let conflict = CreateRecordVersionRequest { name: "Other".into(), ..request.clone() };
     assert!(record_versions::manual(&f.pool, actor, "accountant", conflict).await.is_err());
     let stale = CreateRecordVersionRequest {
-        operation_id: Uuid::new_v4().to_string(), expected_revision: i64::MAX, ..request
+        operation_id: Uuid::new_v4().to_string(), expected_revision: i64::MAX, ..request.clone()
     };
     assert!(record_versions::manual(&f.pool, actor, "accountant", stale).await.is_err());
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'read'")
@@ -477,6 +477,12 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
         .bind(rbac::table_object(PROFILE, "orders")).execute(&f.pool).await.unwrap();
     rbac::reload(&f.pool).await.unwrap();
+    let listed = record_versions::list(&f.pool, "accountant", table, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
+    }).await.unwrap();
+    assert!(listed.versions.is_empty());
+    let replay = record_versions::manual(&f.pool, actor, "accountant", request).await.unwrap_err();
+    assert_eq!(replay.code(), Code::PermissionDenied);
     let error = record_versions::open(&f.pool, "accountant", table, read).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied);
 }

@@ -47,12 +47,13 @@ async fn actions(
 
 pub(crate) async fn list(
     db: &PgPool,
+    role: &str,
     table: i64,
     input: wire::GetTableDataRequest,
 ) -> Result<wire::RecordVersionList, Status> {
     let scope = require_data_scope(db, &input.profile_name).await?;
-    let rows = sqlx::query_as::<_, (i64, String, jiff_sqlx::Timestamp, String)>(
-        "SELECT number, name, created_at, actor_name FROM record_versions
+    let rows = sqlx::query_as::<_, (i64, String, jiff_sqlx::Timestamp, String, Vec<i64>)>(
+        "SELECT number, name, created_at, actor_name, member_tables FROM record_versions
          WHERE schema_id = $1 AND table_id = $2 AND row_id = $3 ORDER BY number DESC",
     )
     .bind(scope)
@@ -62,11 +63,15 @@ pub(crate) async fn list(
     .await
     .map_err(database)?;
     let mut conn = db.acquire().await.map_err(database)?;
+    let tables = rows.iter().flat_map(|row| row.4.iter().copied()).collect::<BTreeSet<_>>();
+    let tables = Vec::from_iter(tables);
+    let allowed = rbac::guard::readable_table_definitions(&mut *conn, role, &tables).await?;
     let (manual, buttons) = actions(&mut conn, table, scope).await?;
     Ok(wire::RecordVersionList {
         versions: rows
             .into_iter()
-            .map(|(n, s, t, a)| info(n, s, t, a))
+            .filter(|row| row.4.iter().all(|id| allowed.contains(id)))
+            .map(|(n, s, t, a, _)| info(n, s, t, a))
             .collect(),
         buttons,
         manual,
@@ -108,6 +113,7 @@ struct PriorRequest {
     table_id: i64,
     row_id: i64,
     source_revision: i64,
+    member_tables: Vec<i64>,
 }
 
 pub(crate) async fn manual(
@@ -129,7 +135,7 @@ pub(crate) async fn manual(
             &mut tx, role, target.table_definition_id, rbac::action::UPDATE,
         ).await?;
         let previous = sqlx::query_as::<_, PriorRequest>(
-            "SELECT number, name, created_at, actor_name, schema_id, table_id, row_id, source_revision
+            "SELECT number, name, created_at, actor_name, schema_id, table_id, row_id, source_revision, member_tables
              FROM record_versions WHERE actor = $1 AND operation_id = $2",
         )
         .bind(actor)
@@ -143,6 +149,9 @@ pub(crate) async fn manual(
                 || prior.name != name
             {
                 return Err(stale());
+            }
+            for id in prior.member_tables {
+                rbac::guard::authorize_catalogue_read_on(&mut tx, role, id).await?;
             }
             return Ok(info(prior.number, prior.name, prior.created_at, prior.actor_name));
         }
