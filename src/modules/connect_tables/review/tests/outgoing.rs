@@ -538,6 +538,16 @@ async fn exercise(pool: PgPool) {
     assert_eq!(draft.rows[1].targets["vat"], draft.rows[2].targets["vat"]);
     let line = draft.rows[1].targets["line"];
     let line2 = draft.rows[2].targets["line"];
+    // Reusing a generated invoice on later saves preserves its origin, as
+    // well as the account created for it and the lines from the order.
+    let origin = saved.source.as_ref().unwrap().id;
+    for (table, id) in [
+        ("einvoices", invoice), ("einvoice_accounts", draft.rows[0].targets["account"]),
+        ("einvoice_lines", line), ("einvoice_lines", line2),
+    ] {
+        let links = version_edges(&f, YEAR, table, id, true).await;
+        assert!(links.iter().any(|e| (e.table, e.row) == (origin, source) && e.main && e.incoming));
+    }
     let data = get(&f, "einvoice_lines", line).await.data;
     assert_eq!(data["Unit"], "H87");
     assert_eq!(data["Order line reference"], "1508");
@@ -737,6 +747,7 @@ async fn exercise(pool: PgPool) {
     letter("s").await.unwrap();
     assert!(gone(next).await);
     assert!(no_draft(source).await);
+    assert!(version_edges(&f, YEAR, "einvoices", next, true).await.is_empty());
     assert_eq!(get(&f, fields["line"], first).await.data[fields["state"]], "s");
     assert_eq!(get(&f, fields["posting"], posting).await.data[fields["date"]], "2026-12-01");
 
@@ -976,8 +987,15 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     choose("Odberatel", first).await;
     choose("Dodavatel", seller).await;
     expect(seller, first, "A", iban).await;
+    let orders = crate::catalog::shared::table_resolution::resolve_visible_table(&f.api.db, YEAR, "Zakazka")
+        .await.unwrap().table_definition_id;
+    for (table, id) in [("einvoices", invoice), ("einvoice_accounts", account)] {
+        let links = version_edges(&f, YEAR, table, id, true).await;
+        assert!(links.iter().any(|e| (e.table, e.row) == (orders, order) && e.main && e.incoming));
+    }
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());
+    assert!(version_edges(&f, YEAR, "einvoices", invoice, true).await.is_empty());
     for id in [seller, other, first, buyer] {
         assert!(!get(&f, "adresar", id).await.data["Kontakt"].is_empty());
     }

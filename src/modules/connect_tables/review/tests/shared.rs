@@ -494,6 +494,12 @@ async fn changing_a_key_transfers_the_old_row(pool: PgPool) {
     let changed = review(&f, a).await;
     let new = changed.rows[0].targets["firm"];
     assert_ne!(old, new);
+    for (source, firm) in [(a, new), (b, old)] {
+        let references = version_edges(&f, YEAR, "review_items", source, false).await;
+        assert_eq!(references.len(), 1);
+        assert_eq!((references[0].table, references[0].row), (table, firm));
+        assert!(version_edges(&f, YEAR, "review_firms", firm, true).await.is_empty());
+    }
     assert!(!changed.created.contains(&("firm".into(), old)));
     assert_eq!(lock_sources(&f, table, old).await, [b]);
     assert_eq!(lock_sources(&f, table, new).await, [a]);
