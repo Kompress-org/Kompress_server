@@ -19,16 +19,21 @@
   "items[].line_total",
 )
 
-#let value(data, key) = data.at(key, default: "")
+#let value(data, key) = {
+  if data == none { return "" }
+  let cell = data.at(key, default: none)
+  if cell == none { return "" }
+  if type(cell) == dictionary { return [#cell.amount #cell.currency] }
+  cell
+}
 
 #let kompress_render(data) = {
   let invoice = data.at("invoice", default: (:))
   let customer = data.at("customer", default: (:))
   let items = data.at("items", default: ())
-  let currency = value(invoice, "currency")
 
   set page(paper: "a4", margin: (x: 18mm, y: 16mm))
-  set text(font: "Libertinus Sans", size: 9pt)
+  set text(font: "DejaVu Sans", size: 9pt)
   set par(leading: 0.65em)
 
   [
@@ -78,9 +83,9 @@
       ..items.map(item => (
         [#value(item, "description")],
         [#value(item, "quantity") #value(item, "unit")],
-        [#value(item, "unit_price") #currency],
+        [#value(item, "unit_price")],
         [#value(item, "tax_rate")%],
-        [#value(item, "line_total") #currency],
+        [#value(item, "line_total")],
       )).flatten(),
     )
 
@@ -90,9 +95,9 @@
         columns: (auto, auto),
         inset: 5pt,
         stroke: none,
-        [Subtotal:], [#value(invoice, "subtotal") #currency],
-        [VAT:], [#value(invoice, "tax_total") #currency],
-        [*Amount due:*], [*#value(invoice, "total") #currency*],
+        [Subtotal:], [#value(invoice, "subtotal")],
+        [VAT:], [#value(invoice, "tax_total")],
+        [*Amount due:*], [*#value(invoice, "total")*],
       )
     ]
 

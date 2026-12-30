@@ -199,32 +199,34 @@ native text. The legal archive stores the native output of both formats.
 ## Server PDF rendering
 
 Typst templates declare `kompress_fields` and export `kompress_render(data)`.
-`GetDocumentRenderer` reports the server compiler. `RenderDocumentPreview`
-accepts Typst source with a JSON object or literal text with a page layout.
-Preview output is temporary. Finalization accepts only a reviewed revision
-and the expected closing action. The server renders the saved snapshot again.
-The template's renderer version records the authoring environment. After a
-compiler upgrade, restart the server. New issues record the actual compiler
-version in `pdf_renderer_version`. Existing issues retain their original bytes.
+Money arrives as a dictionary such as `{"amount":"19.90","currency":"EUR"}`.
+A missing optional link gives `null` in JSON and `none` in Typst. Before
+issuing an older design, update any direct printing of money or checks for
+empty strings and preview it with a real record. For example, render a price
+with `#if price != none [#price.amount #price.currency]`. Importing a blueprint
+preserves the original template source.
 
-PDF rendering requires Linux with unprivileged user namespaces and the tools
-`typst`, `bwrap`, `prlimit` and `ldd`. The server uses
-`../libexec/kompress-documents` relative to its executable, then the service
-`PATH`. Set `KOMPRESS_TYPST` for a custom trusted executable. Fonts come from
-the runtime's `fonts` directory or `/usr/share/fonts/truetype/dejavu`.
-`KOMPRESS_DOCUMENT_FONTS` overrides the directory. Include `DejaVuSans.ttf`
-and `DejaVuSansMono.ttf`. The Nix development shell and server package supply
-the tools and fonts. The combined Debian AppImage bundles the tools except
-the host's `ldd`. An unsupported host fails PDF requests without running an
-unconfined compiler.
+`RenderDocumentPreview` accepts a saved revision from a reader who can see
+the document and its sources. The server loads the revision's template and
+values. Only table administrators or users with `create_delete` permission on
+`templates:<profile>` can preview new Typst source or literal text in that
+profile. The shared library requires a table administrator. An issued text
+document can be printed with a different layout using its stored text.
 
-The compiler runs with a cleared environment, private network, private devices
-and a read-only workspace. Only the executable, its loader and libraries,
-configured fonts and request inputs are mounted from the host. Package downloads
-and host font discovery are unavailable. At most two jobs run concurrently.
-Each compiler invocation has a 15 second deadline, 12 CPU seconds, a 1.5 GiB
-address-space limit and a 32 MiB file limit. PDF compilation and page counting
-share a creation timestamp.
+The server embeds Typst and the fonts, including DejaVu Sans and DejaVu
+Sans Mono. `GetDocumentRenderer` reports the compiler version. Run
+`server --document-font-license` to see the DejaVu license. Each PDF job
+starts the same executable in worker mode with a bounded input and output
+pipe. The compiler can read only the supplied in-memory sources and data.
+Host fonts, local files and downloaded packages are unavailable. Compilation
+produces the PDF and physical page count in one pass.
+
+At most two renders run concurrently, with one available to previews.
+The worker has a 15 second deadline and a 32 MiB PDF limit. Linux also
+limits each worker to 12 CPU seconds and 1.5 GiB of address space.
+Finalization renders the reviewed snapshot outside the write transaction
+and records the actual compiler version in `pdf_renderer_version`.
+Existing issues retain their original bytes after upgrades.
 
 ## Verification
 
@@ -242,8 +244,8 @@ The relevant Rust coverage is `tests/module_table_registration.rs`,
 the modified SQL-generation tests in `steel::snapshot::tests`,
 `common::text_template::tests`, `documents::table_definition::tests`,
 `capabilities::configuration_tests::documents_is_opt_in_per_profile_with_shared_migrations`,
-and `documents::rendering::tests`. PDF scenarios require the server tools
-and fonts described above.
+and `documents::rendering::tests`. PDF scenarios use the server executable
+as the render worker.
 
 With the usual disposable PostgreSQL test environment and the cached `full`
 configuration, run:

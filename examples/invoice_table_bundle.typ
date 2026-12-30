@@ -35,7 +35,7 @@
     (
       name: "Example Product",
       requested_quantity: 2,
-      unit_price: 19.90,
+      unit_price: (amount: "19.90", currency: "EUR"),
       allocations: (
         (location: "Main warehouse", quantity: 2),
       ),
@@ -60,7 +60,7 @@ Customer: #invoice.customer
   ..invoice.products.map(product => (
     [#product.name],
     [#product.requested_quantity],
-    [#product.unit_price],
+    [#product.unit_price.amount #product.unit_price.currency],
   )).flatten(),
 )
 
