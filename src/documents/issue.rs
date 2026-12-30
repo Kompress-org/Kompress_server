@@ -237,7 +237,7 @@ pub(super) async fn action(
     // page is still a copy, and a template without a rule never closes anything.
     if issuing && current == rule.final_state
         && row_locks::list_row_locks(tx, draft.schema_id, p.root_id, root.record_id)
-            .await?.iter().any(|lock| matches!(lock.lock_level, RowLockLevel::Frozen | RowLockLevel::Sealed)
+            .await?.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed
                 && lock.owner_module == super::ID)
     {
         return Err(closed());

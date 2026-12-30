@@ -135,20 +135,16 @@ pub(in crate::tables_data) async fn copy(
         let selected = resolve_visible_table(&mut *tx, profile, &record.table_name).await?;
         rbac::authorize_catalogue_on(&mut tx, &role, selected.table_definition_id, action::READ)
             .await?;
-        let mut review = Review::load(
+        let review = Review::load(
             &mut tx,
             &role,
             (selected.table_definition_id, record.id),
-            Intent::Fields,
             true,
         )
         .await?;
         review.verify(actor, profile, &confirmation)?;
         if input.expected_revision != review.revision {
             return Err(stale());
-        }
-        if review.decide(&[]) != Outcome::CreateCopy {
-            return Err(refused());
         }
         let (table, id) = review.invoice().ok_or_else(refused)?;
         for permission in [action::READ, action::INSERT] {

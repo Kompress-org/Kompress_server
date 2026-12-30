@@ -73,54 +73,6 @@ pub(super) fn changes(before: &Values, after: &Values) -> Vec<DuplicateValueChan
         .collect()
 }
 
-pub(super) async fn record(
-    tx: &mut Transaction<'_, Postgres>,
-    table: &ResolvedTable,
-    row: i64,
-    revision: i64,
-    actor: Uuid,
-    pass: &Pass,
-    changes: Vec<DuplicateValueChange>,
-) -> Result<(), Status> {
-    let mut reasons = Vec::new();
-    for reason in &pass.review.reasons {
-        if !reason.public.columns.is_empty()
-            && pass.inserted.get().is_none()
-            && !changes
-                .iter()
-                .any(|c| reason.public.columns.contains(&c.column))
-        {
-            continue;
-        }
-        let mut detail = json!({"cause":reason.owner.policy().0.as_str_name()});
-        if let Some((id, row)) = reason.owner.source() {
-            let source = table_source::load(&mut **tx, id).await?;
-            detail["source"] = json!({"table_definition_id":id,"profile_name":source.schema,"table_name":source.relation,"id":row});
-        }
-        reasons.push(detail);
-    }
-    let changes = changes
-        .iter()
-        .map(|c| json!({"column":c.column,"before":c.before,"after":c.after}))
-        .collect::<Vec<_>>();
-    record_row_audit_event(
-        tx,
-        RowAuditEventSpec {
-            schema_id: table.schema_id,
-            table_definition_id: Some(table.table_definition_id),
-            row_id: Some(row),
-            actor_id: Some(actor),
-            event_kind: RowAuditEventKind::ProtectedChange,
-            row_revision: Some(revision),
-            version_number: None,
-            reason: String::new(),
-            details: json!({"reasons":reasons,"changes":changes}),
-        },
-    )
-    .await?;
-    Ok(())
-}
-
 pub(in crate::tables_data) async fn disclose(
     db: &mut PgConnection,
     role: &str,
@@ -130,7 +82,7 @@ pub(in crate::tables_data) async fn disclose(
         let event = &mut record.event;
         if !matches!(
             event.event_kind,
-            RowAuditEventKind::ProtectedChange | RowAuditEventKind::IssuedCopied
+            RowAuditEventKind::RecordUnlocked | RowAuditEventKind::UnlockedChange | RowAuditEventKind::IssuedCopied
         ) {
             continue;
         }

@@ -347,16 +347,7 @@ pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    settle_with_pass(tx, actor, None).await
-}
-
-pub(crate) async fn settle_with_pass(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: Option<Uuid>,
-    pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
-) -> Result<(), Status> {
-    let mut review = Review { pass, ..Default::default() };
-    follow(tx, Vec::new(), TouchedTargets::default(), actor, None, &mut review).await.map(|_| ())
+    follow(tx, Vec::new(), TouchedTargets::default(), actor, None, &mut Review::default()).await.map(|_| ())
 }
 
 pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data::row_locks::OwnerChain>) -> TouchedTarget {
@@ -370,7 +361,6 @@ pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data:
 /// first snapshots through the last round.
 #[derive(Default)]
 pub(crate) struct Review<'a> {
-    pub pass: Option<std::sync::Arc<crate::tables_data::protection::Pass>>,
     pub document: Option<TouchedTarget>,
     pub(super) results: Option<&'a mut Results>,
     pub(super) effects: Option<&'a mut super::ledger_review::Effects>,

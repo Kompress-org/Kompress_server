@@ -675,7 +675,6 @@ async fn apply_delta(
         target.table_definition_id,
         target.row_id,
         std::slice::from_ref(&target.physical_column),
-        touched.pass.as_deref(),
     )
     .await?;
     touched.rows.insert((target.table_definition_id, target.row_id));

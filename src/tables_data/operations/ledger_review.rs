@@ -34,7 +34,7 @@ pub(super) async fn can_post(
         .fetch_one(&mut **tx).await.map_err(internal)
 }
 
-pub(crate) struct Effects {
+pub(super) struct Effects {
     pub(super) role: String,
     // Source revisions are captured before any posting changes them.
     pub(super) references: Vec<(i64, i64, i64)>,

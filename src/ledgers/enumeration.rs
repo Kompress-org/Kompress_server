@@ -488,7 +488,6 @@ async fn project_target(
         target.table_definition_id,
         target.row_id,
         &target.physical_column,
-        touched.pass.as_deref(),
     )
     .await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(update))

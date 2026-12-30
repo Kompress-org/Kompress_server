@@ -15,7 +15,7 @@ use crate::column_types::storage::Storage;
 use crate::column_types::temporal::TemporalKind;
 use crate::error::internal;
 
-pub(crate) struct Field {
+pub(super) struct Field {
     pub id: i64,
     pub physical: String,
     pub name: String,
@@ -96,12 +96,12 @@ fn describe(
     Ok(fields)
 }
 
-pub(crate) struct Live {
+pub(super) struct Live {
     pub revision: i64,
     pub fields: Vec<Field>,
 }
 
-pub(crate) async fn live_fields(
+pub(super) async fn live_fields(
     conn: &mut PgConnection,
     table: &ResolvedTable,
     source: &TableSource,

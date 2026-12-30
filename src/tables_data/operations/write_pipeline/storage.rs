@@ -597,7 +597,7 @@ impl StoredRow<'_> {
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
     ) -> Result<TouchedTargets, Status> {
-        let mut touched = TouchedTargets { pass: self.row.schema.pass.clone(), ..Default::default() };
+        let mut touched = TouchedTargets::default();
         let table = self.row.schema.id;
         let effective = &self.row.effective;
         for (script, effects) in &self.row.effects {
@@ -821,7 +821,6 @@ impl ImportChanges {
                 link_projections::verify_import_assertions(tx, &row.links.projections, pending.linked).await?;
                 let revision = StoredRow::read_revision(tx, &read, id).await?;
                 live_results::run_callbacks(tx, &RowContext {
-                    pass: None,
                     table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,
                 }, &mut Default::default()).await?;

@@ -1100,7 +1100,6 @@ mod tests {
             .bind(table).bind(schema).bind(serde_json::to_value(&workflow).unwrap()).bind(actor).execute(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
         let context = RowContext {
-            pass: None,
             table: TableContext { schema_id: schema, profile_name: "correction_books", table_definition_id: table,
                 table_name: "source", qualified_table: "correction_books.source" },
             result_refresh: false,

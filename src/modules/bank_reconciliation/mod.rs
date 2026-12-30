@@ -54,16 +54,10 @@ async fn guard_matched_record(
         return Ok(());
     }
     let locked = || {
-        let status = crate::i18n::status(
+        crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-bank-matched-record-locked",
-        );
-        let Some(id) = context.record_id else { return status };
-        common::grpc_error::with_protected_record(status, &common::proto::kompress::tables_data::ProtectedRecord {
-            profile_name: context.table.profile_name.to_owned(),
-            table_name: context.table.table_name.to_owned(),
-            id,
-        })
+        )
     };
     if context.mutation == RowMutation::Delete {
         return Err(locked());

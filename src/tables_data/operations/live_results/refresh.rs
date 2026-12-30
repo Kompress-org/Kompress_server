@@ -105,22 +105,18 @@ pub(super) async fn open(
     };
     let table = &schema.table;
     let source = &schema.source;
-    let pass = schema.pass.as_deref();
-    let guard = row_locks::guard_result_refresh(tx, table.schema_id, schema.id, id, &schema.lifecycle, pass).await;
-    let owners = if pass.is_some() {
-        guard?
-    } else if let Some(owners) = allowed(guard)? {
-        owners
-    } else {
+    let Some(owners) = allowed(row_locks::guard_result_refresh(
+        tx, table.schema_id, schema.id, id, &schema.lifecycle,
+    ).await)? else {
         return Ok(None);
     };
-    if pass.is_none() && !editing
+    if !editing
         && !capabilities::registry().held_rows(tx, &context(schema, &source.read_sql()), &[id]).await?.is_empty()
     {
         return Ok(None);
     }
-    let document = pass.map(|p| p.root()).unwrap_or_else(|| super::document(schema.id, id, owners.as_ref()));
-    let held = row_locks::held_for_save(tx, table.schema_id, schema.id, id, pass).await?;
+    let document = super::document(schema.id, id, owners.as_ref());
+    let held = row_locks::held_columns(tx, table.schema_id, schema.id, id).await?;
     let manual = super::super::value_overrides::overridden_columns(&mut **tx, schema.id, id).await?;
     Ok(Some(Row { document, before, revision, held, manual, changed: BTreeSet::new() }))
 }
@@ -140,7 +136,7 @@ impl Row {
     ) -> Result<(TouchedTargets, BTreeSet<String>), Status> {
         let table = &schema.table;
         let source = &schema.source;
-        let mut ledgers = TouchedTargets { pass: schema.pass.clone(), ..Default::default() };
+        let mut ledgers = TouchedTargets::default();
         let Some((before, revision)) = read(tx, schema, id).await? else {
             return Ok((ledgers, BTreeSet::new()));
         };
@@ -187,12 +183,10 @@ impl Row {
             if schema.lifecycle.owner_link_column.as_ref().is_some_and(|name| changed.contains(name)) {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-refresh"));
             }
-            let guard = row_locks::guard_change(
-                tx, table.schema_id, schema.id, id, &changed, RowMutationKind::Update, schema.pass.as_deref(),
+            let guard = row_locks::guard_row_mutation(
+                tx, table.schema_id, schema.id, id, &changed, RowMutationKind::Update,
             ).await;
-            if schema.pass.is_some() {
-                guard?;
-            } else if allowed(guard)?.is_none() {
+            if allowed(guard)?.is_none() {
                 return Ok((ledgers, BTreeSet::new()));
             }
             if saving.is_none() && let Some(effects) = effects.as_deref_mut() {
@@ -241,11 +235,10 @@ impl Row {
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
         let evaluated = schema.settled(tx, original, actor, effective, changes).await?;
-        let (validated, _) = evaluated.validate(tx, context, actor, None, None).await?;
+        let (validated, _) = evaluated.validate(tx, context, actor, None).await?;
         super::hooks::run(
             tx,
             &RowContext {
-                pass: schema.pass.as_deref(),
                 result_refresh: true,
                 table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
                 actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,

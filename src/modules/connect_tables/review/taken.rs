@@ -15,7 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
-use crate::tables_data::{operations::row_lifecycle, protection::{LockOwner, Pass}};
+use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
 use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
@@ -456,37 +456,11 @@ pub(super) fn change_source(table: &api::Table) -> Status {
     )
 }
 
-pub(crate) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }
     parse_owner(&lock.owner_ref)
-}
-
-pub(crate) async fn protection(
-    db: &mut PgConnection,
-    lock: &RowLockRecord,
-    connection: i64,
-    source: i64,
-) -> Result<Option<LockOwner>> {
-    let saved: Option<(Json<api::Connection>, i64, i64, Json<Taken>)> = sqlx::query_as(
-        "SELECT c.definition, r.target_table, r.target_id, r.taken FROM table_connection_reviews r
-         JOIN table_connections c ON c.id = r.connection_id
-         WHERE r.connection_id = $1 AND r.source_id = $2",
-    ).bind(connection).bind(source).fetch_optional(&mut *db).await.map_err(database)?;
-    let Some((Json(def), table, target, Json(taken))) = saved else { return Ok(None) };
-    let key = (lock.table_definition_id, lock.row_id);
-    let made = def.groups.iter().flat_map(|group| &group.targets).any(|t| {
-        t.table.as_ref().is_some_and(|table| table.id == key.0)
-            && taken.created.contains(&(t.key.clone(), key.1))
-    });
-    if !made {
-        return Ok(Some(LockOwner::Taken((table, target))));
-    }
-    let follows = def.follow && !taken.sealed;
-    let immediate = follows && super::super::starts(&def).any(|t| t.id == key.0)
-        && taken.includes_source(&mut Store::new(db, crate::auth::rbac::SUPERADMIN), &def, key).await?;
-    Ok(Some(LockOwner::Filled { source: (need(&def.source)?.id, source), follows, immediate }))
 }
 
 pub(super) fn parse_owner(owner: &str) -> Option<(i64, i64)> {
@@ -725,55 +699,6 @@ fn child_changed(
     Ok(false)
 }
 
-type RecordKey = (i64, i64);
-
-// A setup change can discard the review. The issue lock on the source survives it.
-async fn already_issued(
-    store: &mut Store<'_>,
-    source: RecordKey,
-    def: &api::Connection,
-    issued: &[(RecordKey, RecordKey)],
-) -> Result<bool> {
-    let group = def.groups.first().ok_or_else(invalid)?;
-    let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
-    let table = need(&main.table)?.id;
-    if issued.iter().any(|&(from, target)| from == source && target.0 == table) {
-        return Ok(true);
-    }
-    let schema = store.relation(source.0).await?.source.schema_id;
-    for lock in row_locks::list_row_locks(store.db, schema, source.0, source.1).await? {
-        if lock.lock_level == RowLockLevel::Frozen
-            && let LockOwner::Connected(target) = LockOwner::parse(store.db, &lock).await?
-            && target.0 == table
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-// A second connection can fill a posting that the issued document now holds.
-async fn held_by_issued(
-    store: &mut Store<'_>,
-    source: RecordKey,
-    target: RecordKey,
-    issued: &[(RecordKey, RecordKey)],
-) -> Result<bool> {
-    if !issued.iter().any(|&(from, _)| from == source) {
-        return Ok(false);
-    }
-    let schema = store.relation(target.0).await?.source.schema_id;
-    for lock in row_locks::list_row_locks(store.db, schema, target.0, target.1).await? {
-        if lock_owner(&lock).is_some()
-            && let LockOwner::Taken(document) = LockOwner::parse(store.db, &lock).await?
-            && issued.contains(&(source, document))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 // Split the rare seal path out of the hot saved-row future so
 // its stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
@@ -793,7 +718,6 @@ pub(in crate::modules::connect_tables) fn record_event(
         return futures::future::Either::Right(Box::pin(seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
-        let issued_sources = transaction.recalculation().map_or_else(Vec::new, |pass| pass.issued_sources());
         match *mutation {
             RowMutation::Delete => made::remove_links(&mut **transaction.as_mut(), table, row).await?,
             RowMutation::Update if previous.is_some_and(|old| old.values().any(|v| v.link_id().is_some())) => {
@@ -883,8 +807,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let tx = transaction.as_mut();
                 let taken = {
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                    let from = (need(&def.source)?.id, source);
-                    store.lock(from.0, source).await?;
+                    store.lock(need(&def.source)?.id, source).await?;
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
                          WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
@@ -900,12 +823,6 @@ pub(in crate::modules::connect_tables) fn record_event(
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
                     if let Some((target, id, Json(saved))) = saved {
-                        if issued_sources.contains(&(from, (target, id)))
-                            || held_by_issued(&mut store, from, (target, id), &issued_sources).await?
-                        {
-                            relations = store.into_relations();
-                            continue;
-                        }
                         // The seal records its targets before their postings raise this event.
                         if saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
@@ -970,9 +887,6 @@ pub(in crate::modules::connect_tables) fn record_event(
                                 taken = Some(saved);
                             }
                         }
-                    } else if already_issued(&mut store, from, &def, &issued_sources).await? {
-                        relations = store.into_relations();
-                        continue;
                     }
                     // Only the seal writes its values, also while the source has no document.
                     if taken.is_some() && let Some((posting, record)) = posted_by {
@@ -1187,7 +1101,6 @@ async fn sync(
     direct: bool,
     relations: HashMap<i64, Arc<Relation>>,
 ) -> Result<HashMap<i64, Arc<Relation>>> {
-    let recalculation = transaction.recalculation();
     let tx = transaction.as_mut();
     let preferences = preferences(tx, &mut actor).await?;
     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
@@ -1231,8 +1144,7 @@ async fn sync(
         let target = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
         row_locks::guard_row_mutation(tx, target.schema_id, table, row, &[], row_locks::RowMutationKind::Delete).await?;
         let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table).await?;
-        let owner_pass = Pass::for_owner(tx, recalculation.as_deref(), (table, row)).await?;
-        row_locks::guard_saved_owners(tx, &target, table, &policy, row, owner_pass).await?;
+        row_locks::guard_stored_owners(tx, &target, table, &policy, row).await?;
         owner.created.insert((key.clone(), row));
         for line in owner.rows.iter_mut().filter(|l| l.targets.get(key) == Some(&row)) {
             line.locked.extend(locks);

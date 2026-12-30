@@ -24,7 +24,6 @@ mod tables;
 pub(crate) use capability::{PricingCapability, review_inputs};
 pub(crate) use configuration::ensure_conversion_links;
 pub(crate) use options::SaveOptions;
-pub(crate) use record_api::options as save_options;
 
 #[cfg(test)]
 mod tests;

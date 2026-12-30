@@ -3744,9 +3744,3 @@ server-version-stale = Záznam alebo nastavenia verzií sa zmenili. Obnovte úda
 server-version-limit = Súvisiace záznamy presahujú limit veľkosti verzie. Verzia nebola uložená.
 server-version-column-used = Pred odstránením stĺpca ho odoberte z udalosti verzie.
 server-version-disabled = Tlačidlo verzie je vypnuté. Zapnite ho v interakciách.
-
-server-protection-stale = Tento kód už nezodpovedá záznamu. Skontrolujte ho znova.
-server-protection-refused = Záznam je chránený. Túto zmenu nemožno vykonať.
-server-protection-new-line-columns = Pri pridávaní riadka nechajte zoznam polí prázdny.
-server-protection-period = { $start } až { $end }
-server-protection-priced-delete = Pri odstraňovaní riadka nemožno vybrať cenu.

@@ -39,7 +39,6 @@ pub(crate) enum RowPhase {
 }
 
 pub(crate) struct RowContext<'a, O> {
-    pub pass: Option<&'a crate::tables_data::protection::Pass>,
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
     /// The after-write hook is saving results reached from another row.
@@ -71,7 +70,6 @@ impl<T> RowContext<'_, T> {
         options: Option<&'a O>,
     ) -> RowContext<'a, O> {
         RowContext {
-            pass: self.pass,
             table: self.table,
             mutation: self.mutation,
             result_refresh: self.result_refresh,

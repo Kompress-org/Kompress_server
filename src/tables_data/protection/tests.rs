@@ -4,10 +4,10 @@ use super::*;
 fn every_owner_has_a_cause_and_outcome() {
     use Outcome::*;
     for (owner, cause, outcome) in [
-        (Owner::Manual, Cause::ManualLock, EditOnce),
+        (Owner::Manual, Cause::ManualLock, Unlock),
         (Owner::Retired, Cause::Retired, ResolveFirst),
-        (Owner::Sales, Cause::SalesDocument, EditOnce),
-        (Owner::Taken((1, 2)), Cause::TakenByRecord, EditOnce),
+        (Owner::Sales, Cause::SalesDocument, Unlock),
+        (Owner::Taken((1, 2)), Cause::TakenByRecord, Unlock),
         (
             Owner::Filled {
                 source: (1, 2),
@@ -15,7 +15,7 @@ fn every_owner_has_a_cause_and_outcome() {
                 immediate: false,
             },
             Cause::FilledFromRecord,
-            EditOnce,
+            Unlock,
         ),
         (
             Owner::Filled {
@@ -29,9 +29,9 @@ fn every_owner_has_a_cause_and_outcome() {
         (
             Owner::Connected((1, 2)),
             Cause::ConnectedDocumentIssued,
-            EditOnce,
+            Unlock,
         ),
-        (Owner::Document, Cause::DocumentIssued, EditOnce),
+        (Owner::Document, Cause::DocumentIssued, Unlock),
         (Owner::Invoice, Cause::InvoiceIssued, CreateCopy),
         (
             Owner::InvoicePosting((1, 2)),
@@ -57,8 +57,7 @@ fn every_owner_has_a_cause_and_outcome() {
     assert_eq!(Owner::SingleEntry(7).period_id(), Some(7));
     assert!(strength(CreateCopy) > strength(Final));
     assert!(strength(Final) > strength(ResolveFirst));
-    assert!(strength(ResolveFirst) > strength(EditOnce));
-    assert!(strength(EditOnce) > strength(Open));
+    assert!(strength(ResolveFirst) > strength(Unlock));
 }
 
 #[test]

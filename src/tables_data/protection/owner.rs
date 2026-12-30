@@ -32,16 +32,16 @@ impl Owner {
     pub(super) fn policy(self) -> (Cause, Outcome) {
         use Outcome::*;
         match self {
-            Self::Manual => (Cause::ManualLock, EditOnce),
+            Self::Manual => (Cause::ManualLock, Unlock),
             Self::Retired => (Cause::Retired, ResolveFirst),
-            Self::Sales => (Cause::SalesDocument, EditOnce),
-            Self::Taken(_) => (Cause::TakenByRecord, EditOnce),
+            Self::Sales => (Cause::SalesDocument, Unlock),
+            Self::Taken(_) => (Cause::TakenByRecord, Unlock),
             Self::Filled { immediate, .. } => (
                 Cause::FilledFromRecord,
-                if immediate { ResolveFirst } else { EditOnce },
+                if immediate { ResolveFirst } else { Unlock },
             ),
-            Self::Connected(_) => (Cause::ConnectedDocumentIssued, EditOnce),
-            Self::Document => (Cause::DocumentIssued, EditOnce),
+            Self::Connected(_) => (Cause::ConnectedDocumentIssued, Unlock),
+            Self::Document => (Cause::DocumentIssued, Unlock),
             Self::Invoice | Self::InvoicePosting(_) => (Cause::InvoiceIssued, CreateCopy),
             Self::Pending => (Cause::DeliveryPending, ResolveFirst),
             Self::Period(_) => (Cause::PeriodClosed, ResolveFirst),

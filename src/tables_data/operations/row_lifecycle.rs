@@ -228,14 +228,9 @@ async fn retirement_state(
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
-    let locks = row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?;
-    row_locks::reject_sealed(&locks)?;
-    use crate::tables_data::protection::LockOwner;
-    for lock in locks.iter().filter(|lock| lock.lock_level == RowLockLevel::Frozen) {
-        if matches!(LockOwner::parse(tx, lock).await?, LockOwner::Connected(_) | LockOwner::Document) {
-            return Err(row_locks::sealed(&lock.reason));
-        }
-    }
+    row_locks::reject_sealed(
+        &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
+    )?;
     Ok(state)
 }
 
@@ -486,18 +481,13 @@ pub(crate) async fn seal_after_posting(
     actor: Uuid,
 ) -> Result<(), Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-    let lock_level = crate::tables_data::protection::issue_level(tx, table, owner).await?;
     row_locks::acquire_row_lock(tx, &source, source.schema_id, table, row, RowLockSpec {
         owner_module: owner.to_owned(),
         owner_ref: reference,
-        lock_level,
+        lock_level: RowLockLevel::Sealed,
         locked_columns: Vec::new(),
         locked_by: (!actor.is_nil()).then_some(actor),
         reason: crate::i18n::text("server-record-closed"),
     }).await?;
-    if lock_level == RowLockLevel::Frozen {
-        let event = audit_event(&source, table, row, RowAuditEventKind::RowFrozen, Some(actor), "");
-        return record_change(tx, &source, row, event).await.map(|_| ());
-    }
     record_seal(tx, &source, table, row).await
 }

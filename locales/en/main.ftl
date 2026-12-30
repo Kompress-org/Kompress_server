@@ -3744,9 +3744,3 @@ server-version-stale = The record or version settings changed. Reload and try ag
 server-version-limit = The related records exceed the version size limit. No version was saved.
 server-version-column-used = Remove the column from the version event before deleting it.
 server-version-disabled = This version button is disabled. Enable it in Interactions.
-
-server-protection-stale = This code no longer matches the record. Review it again.
-server-protection-refused = The record is protected. This change is not allowed.
-server-protection-new-line-columns = Leave the list of fields empty when adding a line.
-server-protection-period = { $start } to { $end }
-server-protection-priced-delete = You cannot choose a price when deleting a line.

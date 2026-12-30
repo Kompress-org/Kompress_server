@@ -1,4 +1,4 @@
-use common::grpc_error::{ERROR_REASON_METADATA_KEY, PROTECTION_STALE_REASON, ROW_STALE_REASON};
+use common::grpc_error::{ERROR_REASON_METADATA_KEY, ROW_STALE_REASON};
 
 pub(crate) const TRANSACTION_MAX_ATTEMPTS: usize = 10;
 
@@ -8,7 +8,7 @@ pub(crate) fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
         && status
             .metadata()
             .get(ERROR_REASON_METADATA_KEY)
-            .is_none_or(|reason| reason != ROW_STALE_REASON && reason != PROTECTION_STALE_REASON)
+            .is_none_or(|reason| reason != ROW_STALE_REASON)
 }
 
 /// Only somebody else's work was in the way, a conflict or a wait that took too

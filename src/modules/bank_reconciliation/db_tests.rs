@@ -384,7 +384,6 @@ async fn harmless_edits_keep_a_match_and_money_edits_or_deletes_are_refused(pool
 
     let locked = bank.edit(invoice, "amount", "150").await.unwrap_err();
     assert_eq!(locked.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(common::grpc_error::protected_record(&locked).unwrap().id, invoice);
     let locked = bank.delete(invoice).await.unwrap_err();
     assert_eq!(locked.code(), tonic::Code::FailedPrecondition);
     // An update cannot delete either: deletion only goes through the delete
@@ -447,7 +446,6 @@ async fn an_edit_never_commits_over_a_confirmation_it_did_not_see(pool: PgPool) 
         let previous = PhysicalRow::from_storage(HashMap::from([(amount.clone(), crate::catalog::shared::cell::Cell::Money(common::iso_money::money_from_decimal(rust_decimal::Decimal::from(100), "EUR").unwrap()))]));
         let changes = PhysicalRow::from_storage(HashMap::from([(amount.clone(), crate::catalog::shared::cell::Cell::Money(common::iso_money::money_from_decimal(rust_decimal::Decimal::from(150), "EUR").unwrap()))]));
         let context = RowContext {
-            pass: None,
             table: crate::capabilities::TableContext {
                 schema_id: bank.schema,
                 profile_name: PROFILE,

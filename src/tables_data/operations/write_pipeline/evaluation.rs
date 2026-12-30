@@ -68,7 +68,7 @@ impl<'a> ResolvedRow<'a> {
         let mut linked = std::mem::take(&mut self.linked);
         let held = match self.row.existing {
             Some(stored) if schema.rate.is_some() || !schema.scripts.is_empty() => {
-                row_locks::held_for_save(tx, schema.table.schema_id, schema.id, stored.id, schema.pass.as_deref()).await?
+                row_locks::held_columns(tx, schema.table.schema_id, schema.id, stored.id).await?
             }
             _ => HashSet::new(),
         };
@@ -98,8 +98,7 @@ impl<'a> ResolvedRow<'a> {
             {
                 continue;
             }
-            if (held.contains(&script.target_column)
-                || (schema.pass.is_some() && evaluation == Evaluation::Save))
+            if held.contains(&script.target_column)
                 && (evaluation != Evaluation::Save || self.keeps_held_result(&script.target_column))
             {
                 continue;
