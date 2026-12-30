@@ -131,6 +131,9 @@ fn entry(
     member.field_metadata.clear();
     member.overrides.clear();
     member.captured_at = None;
+    // The stream head is immutable evidence. Which streams are expanded
+    // depends on this table's role in the named snapshot.
+    member.include_movements = false;
     for field in &mut member.fields {
         *field = wire::VersionField { key: field.key, ..Default::default() };
     }
@@ -196,6 +199,8 @@ impl Snapshot {
             }
         }
         let fingerprints = identities(&local);
+        let expanded = self.graph.members.iter().filter(|m| m.include_movements)
+            .map(|m| m.table_id).collect::<BTreeSet<_>>();
         let mut versions = BTreeMap::new();
         let mut created = BTreeSet::new();
         for (&id, name) in &self.tables {
@@ -220,8 +225,10 @@ impl Snapshot {
             };
             versions.insert(id, version);
             sqlx::query(
-                "INSERT INTO record_version_tables_map (snapshot_id, table_id, table_version_id) VALUES ($1, $2, $3)",
-            ).bind(snapshot).bind(id).bind(version).execute(&mut *conn).await.map_err(database)?;
+                "INSERT INTO record_version_tables_map (snapshot_id, table_id, table_version_id, include_movements)
+                 VALUES ($1, $2, $3, $4)",
+            ).bind(snapshot).bind(id).bind(version).bind(expanded.contains(&id))
+                .execute(&mut *conn).await.map_err(database)?;
         }
         if created.is_empty() { return Ok(()) }
         for start in batches {

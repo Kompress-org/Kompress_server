@@ -178,6 +178,7 @@ CREATE TABLE record_version_tables_map (
     snapshot_id BIGINT NOT NULL REFERENCES record_versions(id),
     table_id BIGINT NOT NULL,
     table_version_id BIGINT NOT NULL REFERENCES record_table_versions(id),
+    include_movements BOOLEAN NOT NULL,
     PRIMARY KEY (snapshot_id, table_id)
 );
 

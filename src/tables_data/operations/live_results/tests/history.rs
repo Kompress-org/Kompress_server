@@ -498,6 +498,16 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
     assert!(listed.versions.is_empty());
     let replay = record_versions::manual(&f.pool, actor, "accountant", request).await.unwrap_err();
     assert_eq!(replay.code(), Code::PermissionDenied);
+    let table_version_id = graph.members[0].table_version_id;
+    let context = GetRecordVersionRequest { id: 0, ..read.clone() };
+    let page = record_versions::page(&f.pool, "accountant", table, common::proto::kompress::tables_data::GetVersionRowsRequest {
+        version: Some(context.clone()), table_version_id, ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(page.code(), Code::PermissionDenied);
+    let row = record_versions::row(&f.pool, "accountant", table, common::proto::kompress::tables_data::GetVersionRowRequest {
+        version: Some(context), table_version_id, row_id: order,
+    }).await.unwrap_err();
+    assert_eq!(row.code(), Code::PermissionDenied);
     let error = record_versions::open(&f.pool, "accountant", table, read).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied);
 }
@@ -942,6 +952,17 @@ async fn complete_table_versions_rebind_all_orders_and_retain_unreferenced_custo
     assert_ne!(snapshot(first).await.1, v2);
     f.update("customers", peter, vec![("city", text("Brno"))]).await;
     assert_eq!(snapshot(first).await.1, v2);
+    f.delete("orders", first).await;
+    f.delete("orders", second).await;
+    let history = record_versions::list(&f.pool, "accountant", orders, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: 0,
+    }).await.unwrap();
+    assert!(history.versions.iter().any(|entry| entry.snapshot_id == a));
+    let reopened = record_versions::open(&f.pool, "accountant", orders, GetRecordVersionRequest {
+        id: 0, ..request(a)
+    }).await.unwrap();
+    assert_eq!(reopened.members[0].row_id, first);
+    assert_eq!(field(&reopened.members[0], "number"), Some(Kind::Integer(101)));
 }
 
 #[sqlx::test(migrations = false)]

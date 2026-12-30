@@ -13,6 +13,7 @@ use crate::tables_data::operations::link_positions;
 struct View {
     header: Header,
     selected: Option<i64>,
+    expanded: HashSet<i64>,
     tables: Vec<wire::VersionTable>,
 }
 
@@ -37,18 +38,19 @@ impl View {
         ).bind(scope).bind(table).bind(selected).bind(input.snapshot_id)
             .fetch_optional(&mut *conn).await.map_err(database)?.ok_or_else(missing)?;
         header.authorize(conn, role).await?;
-        let rows = sqlx::query_as::<_, (i64, String, i64, i64, i64)>(
-            "SELECT v.table_id, v.table_name, v.id, v.number, v.row_count
+        let rows = sqlx::query_as::<_, (i64, String, i64, i64, i64, bool)>(
+            "SELECT v.table_id, v.table_name, v.id, v.number, v.row_count, t.include_movements
              FROM record_version_tables_map t JOIN record_table_versions v ON v.id = t.table_version_id
              WHERE t.snapshot_id = $1 AND v.schema_id = $2 AND v.table_id = t.table_id ORDER BY v.table_id",
         ).bind(header.id).bind(scope).fetch_all(conn).await.map_err(database)?;
         if !rows.iter().map(|r| r.0).eq(header.member_tables.iter().copied()) {
             return Err(data_loss("Incomplete table version selection"));
         }
-        let tables = rows.into_iter().map(|(table_id, table_name, table_version_id, number, row_count)| {
+        let expanded = rows.iter().filter(|r| r.5).map(|r| r.0).collect();
+        let tables = rows.into_iter().map(|(table_id, table_name, table_version_id, number, row_count, _)| {
             wire::VersionTable { table_id, table_name, table_version_id, number, row_count }
         }).collect();
-        Ok(Self { header, selected, tables })
+        Ok(Self { header, selected, expanded, tables })
     }
 
     fn version(&self, table: i64) -> Result<i64, Status> {
@@ -97,7 +99,7 @@ impl Stored {
         member.calculations = details.calculations;
         member.movements = details.movements;
         member.postings = details.postings;
-        member.include_movements = details.include_movements;
+        member.include_movements = !member.baseline && view.expanded.contains(&member.table_id);
         Ok((member, self.targets.0))
     }
 }
