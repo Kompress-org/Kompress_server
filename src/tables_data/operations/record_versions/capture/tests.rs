@@ -1132,8 +1132,8 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         wire::VersionHook {
             profile_name: PROFILE.into(),
             table_name: "orders".into(),
-            script: "(create-version)".into(),
-            revision: 0,
+            manual: true,
+            ..Default::default()
         },
         true,
     )

@@ -464,7 +464,7 @@ async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_v
 }
 
 #[tokio::test]
-#[parallel(db)]
+#[serial_test::serial(db)]
 async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     use common::proto::kompress::tables_data::{
         GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
@@ -505,6 +505,10 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
     assert_eq!(expected.resolved_links[LINK_ALIAS].id, parent_id);
 
+    let version = crate::tables_data::lifecycle_policy_test::save_named(
+        &context.pool, &context.profile_name, CHILD_TABLE, read.id, inserted.row_revision,
+    ).await.unwrap();
+
     for allowed in [true, false] {
         macro_rules! request {
             ($message:expr) => {{
@@ -544,14 +548,17 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         );
         check!(
             service
-                .get_table_data_version(request!(GetTableDataVersionRequest {
+                .get_record_version(request!(GetTableDataVersionRequest {
                     profile_name: read.profile_name.clone(),
                     table_name: read.table_name.clone(),
                     id: read.id,
-                    version: expected.row_version,
+                    version,
                 }))
                 .await,
-            check_row
+            |graph: common::proto::kompress::tables_data::RecordVersionGraph| {
+                assert_eq!(graph.members[0].row_id, read.id);
+                assert_eq!(crate::tables_data::lifecycle_policy_test::field(&graph.members[0], "label"), text("product name"));
+            }
         );
         check!(
             service
@@ -605,18 +612,6 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         );
     }
 
-    let archived = server::tables_data::save_row_version(
-        &context.pool,
-        common::proto::kompress::tables_data::SaveRowVersionRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            id: read.id,
-            expected_revision: inserted.row_revision,
-        },
-        actor_id,
-    )
-    .await
-    .unwrap();
     server::tables_data::put_table_data(
         &context.pool,
         common::proto::kompress::tables_data::PutTableDataRequest {
@@ -624,33 +619,37 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             table_name: read.table_name.clone(),
             id: read.id,
             data: value_writes([("label".to_string(), text("updated product"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: inserted.row_revision,
         },
         &service.indexer_tx,
     )
     .await
     .unwrap();
     let old = service
-        .get_table_data_version(import_request(
+        .get_record_version(import_request(
             actor_id,
             GetTableDataVersionRequest {
                 profile_name: read.profile_name.clone(),
                 table_name: read.table_name.clone(),
                 id: read.id,
-                version: expected.row_version,
+                version,
             },
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(old, expected);
+    let saved = &old.members[0];
+    assert_eq!(crate::tables_data::lifecycle_policy_test::field(saved, "label"), text("product name"));
+    let target = crate::tables_data::lifecycle_policy_test::linked(&old, saved, LINK_ALIAS, false);
+    assert_eq!(target.row_id, parent_id);
+    assert_eq!(crate::tables_data::lifecycle_policy_test::field(target, "name"), text("category name"));
     let current = service
         .get_table_data(import_request(actor_id, read))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(current.data["label"], "updated product");
-    assert!(current.row_version > old.row_version);
+    assert!(current.row_version > saved.row_revision);
 }
 
 #[tokio::test]
