@@ -1,5 +1,5 @@
-use super::{Channel, changed, connect, problem::Problem, provider_failed, service, storage};
-use crate::{auth::rbac, db::DatabaseContext, modules::xml};
+use super::{Channel, changed, connect, service, storage};
+use crate::db::DatabaseContext;
 use common::proto::kompress::einvoicing as api;
 use digital_postman::Provider;
 use tonic::Status;
@@ -20,7 +20,7 @@ impl Current {
         let (schema, channel) =
             service::load_channel(db, &target.profile_name, &target.channel).await?;
         if channel.id != target.channel_id
-            || !super::capabilities(channel.protocol).contains(&(capability as i32))
+            || !super::provider_capabilities(channel.protocol).contains(&capability)
         {
             return Err(changed());
         }
@@ -49,12 +49,15 @@ impl Current {
     }
 
     // Render the configured layout without checking, freezing or reserving a send.
+    #[cfg(test)]
     pub(in crate::modules::einvoicing) async fn issued(
         &self,
         db: &DatabaseContext,
         role: &str,
         id: i64,
     ) -> Result<String, Status> {
+        use crate::{auth::rbac, modules::xml};
+
         let mut tx = db.begin().await.map_err(crate::error::database)?;
         storage::lock_receiver(&mut tx, self.schema, &self.channel).await?;
         rbac::authorize_catalogue_read_on(&mut tx, role, self.channel.table_id).await?;
@@ -76,10 +79,13 @@ impl Current {
     }
 }
 
+#[cfg(test)]
 pub(in crate::modules::einvoicing) async fn lookup(
     db: &DatabaseContext,
     input: &api::LookupParticipantRequest,
 ) -> Result<api::Participant, Status> {
+    use super::{problem::Problem, provider_failed};
+
     let current = Current::load(
         db,
         input.account.as_ref(),

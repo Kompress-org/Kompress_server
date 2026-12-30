@@ -1,13 +1,9 @@
-//! The company's own PDF of an invoice, from a text template that a profile
-//! attached to the invoice table. It is issued with an accepted eFaktúra, or
-//! alone, and then it closes the invoice and its source by itself.
+//! Invoice table ownership, available text templates and earlier printed issues.
 
-mod issue;
 mod list;
 mod suggestion;
 
-pub(super) use issue::{after_acceptance, check, issue, remember};
-pub(super) use list::{complete, page, source};
+pub(super) use list::{closed, closed_sql, page, source};
 pub(super) use suggestion::of as suggestion;
 
 use std::collections::BTreeMap;
@@ -18,12 +14,7 @@ use tonic::{Code, Status};
 
 use super::storage;
 use crate::auth::rbac::{self, action};
-use crate::db::DatabaseContext;
-use crate::documents::attached::{self, Attached, Issued};
-
-fn refused(key: &'static str) -> Status {
-    crate::i18n::status(Code::FailedPrecondition, key)
-}
+use crate::documents::attached::{self, Attached};
 
 /// The tables the invoices of this server live in: the main tables of the
 /// channels' XML mappings and the tables repeated below them.
@@ -59,16 +50,6 @@ pub(super) async fn tables(
     Ok(tables)
 }
 
-fn printed(issued: Issued) -> api::PrintedInvoice {
-    api::PrintedInvoice {
-        profile_name: issued.profile,
-        document_id: issued.run,
-        version_number: issued.revision,
-        template_name: issued.template,
-        issued_at: issued.at.to_jiff().to_string(),
-    }
-}
-
 /// Where an invoice comes from and what it can be printed with.
 #[derive(Clone, Default)]
 pub(super) struct Offer {
@@ -76,14 +57,12 @@ pub(super) struct Offer {
     pub templates: Vec<api::InvoiceTemplate>,
 }
 
-/// An invoice that follows a record belongs to the profile of that record, so
-/// a second year with the same invoice table offers only its own templates.
-pub(super) async fn offers(
+/// Current template choices. Historical invoices use the year saved at issue.
+pub(super) async fn templates(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     table: i64,
-    records: &[i64],
-) -> Result<BTreeMap<i64, Offer>, Status> {
+) -> Result<Vec<api::InvoiceTemplate>, Status> {
     let mut templates = Vec::new();
     for attached in attached::attached_to(tx, table).await? {
         let may_use = attached::may_use(tx, role, &attached, table).await?;
@@ -100,6 +79,18 @@ pub(super) async fn offers(
             may_use,
         });
     }
+    Ok(templates)
+}
+
+/// An invoice that follows a record belongs to the profile of that record, so
+/// a second year with the same invoice table offers only its own templates.
+pub(super) async fn offers(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    table: i64,
+    records: &[i64],
+) -> Result<BTreeMap<i64, Offer>, Status> {
+    let templates = templates(tx, role, table).await?;
     let made = crate::capabilities::registry()
         .made_rows(tx, table, records)
         .await?
@@ -136,69 +127,8 @@ pub(super) async fn offers(
     Ok(records.iter().map(offer).collect())
 }
 
-/// The template the person named, or the only one they can use.
-async fn choose(
-    tx: &mut Transaction<'_, Postgres>,
-    role: &str,
-    table: i64,
-    record: i64,
-    named: Option<&api::InvoiceTemplate>,
-) -> Result<Option<api::InvoiceTemplate>, Status> {
-    let offer = offers(tx, role, table, &[record])
-        .await?
-        .remove(&record)
-        .unwrap_or_default();
-    let mut usable = offer
-        .templates
-        .into_iter()
-        .filter(|template| template.may_use);
-    if let Some(named) = named {
-        let same = |template: &api::InvoiceTemplate| {
-            (
-                &template.profile_name,
-                &template.template_name,
-                template.template_version_id,
-            ) == (
-                &named.profile_name,
-                &named.template_name,
-                named.template_version_id,
-            )
-        };
-        return usable
-            .find(same)
-            .map(Some)
-            .ok_or_else(|| refused("server-printed-template"));
-    }
-    let first = usable.next();
-    if usable.next().is_some() {
-        return Err(refused("server-printed-choose-template"));
-    }
-    Ok(first)
-}
-
-/// Settles before a send which template the PDF will be issued with.
-pub(super) async fn for_sending(
-    db: &DatabaseContext,
-    role: &str,
-    request: &api::SendDocumentRequest,
-) -> Result<Option<api::InvoiceTemplate>, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema = super::service::require_enabled(&mut tx, &request.profile_name).await?;
-    let channel = storage::load_channel(&mut tx, schema, &request.channel).await?;
-    let chosen = choose(
-        &mut tx,
-        role,
-        channel.table_id,
-        request.record_id,
-        request.template.as_ref(),
-    )
-    .await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(chosen)
-}
-
-/// The rights that sending and issuing ask for: changing the invoice and
-/// reading everything any of its layouts takes.
+/// The issue operation checks rights against the actual snapshot as well.
+/// A broken optional layout must not prevent a data-only issue.
 pub(super) async fn may_act(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
@@ -209,7 +139,11 @@ pub(super) async fn may_act(
     for mapping in std::iter::once(&channel.mapping)
         .chain(channel.layouts.iter().map(|layout| &layout.mapping))
     {
-        let (_, template) = crate::modules::xml::service::mapping_on(tx, schema, mapping).await?;
+        let template = match crate::modules::xml::service::mapping_on(tx, schema, mapping).await {
+            Ok((_, template)) => template,
+            Err(error) if super::outgoing::unavailable(&error) => continue,
+            Err(error) => return Err(error),
+        };
         for scope in &template.scopes {
             wanted.push((scope.table_id, action::READ));
             wanted.extend(

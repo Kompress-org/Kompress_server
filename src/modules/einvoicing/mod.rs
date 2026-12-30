@@ -16,7 +16,9 @@ mod capability;
 mod checklist;
 mod format;
 pub mod grpc;
+mod issuance;
 mod local_validation;
+mod outgoing;
 mod postman;
 pub(crate) use postman::spawn_tracking;
 mod presets;
@@ -40,7 +42,7 @@ mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 use local_validation::LocalValidators;
-pub(crate) use storage::{DeliveryHold, delivery_hold, record_delivery};
+pub(crate) use storage::{DeliveryHold, delivery_hold, issue_date_column, record_delivery};
 
 pub(crate) const ID: &str = "einvoicing";
 
@@ -153,7 +155,10 @@ fn provider_status(failure: digital_postman::Failure) -> tonic::Status {
 }
 
 #[cfg(test)]
-pub(crate) use {service::reserve_for_test, storage::{DeliveryStatus, FinishDelivery, finish_delivery}};
+pub(crate) use {
+    service::{check_document as check_document_for_test, reserve_for_test},
+    storage::{DeliveryStatus, FinishDelivery, finish_delivery},
+};
 
 #[cfg(test)]
 mod tests;

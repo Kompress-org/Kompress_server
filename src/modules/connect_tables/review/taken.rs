@@ -17,6 +17,7 @@ use crate::{
 };
 use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
+use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
@@ -109,7 +110,17 @@ impl Line {
         {
             return Ok(None);
         }
-        let relation = eval.store.relation(need(&target.table)?.id).await?;
+        let table = need(&target.table)?.id;
+        let relation = eval.store.relation(table).await?;
+        // The invoice owns its issue date after creation. Resolve the header
+        // from the installed mapping, independent of the displayed column name.
+        let issue_date = if scope.definition.groups.first().is_some_and(|root| root.main == target.key)
+            && relation.columns.iter().any(|c| c.field_type == FieldType::Date)
+        {
+            crate::modules::einvoicing::issue_date_column(eval.store.db, table).await?
+        } else {
+            None
+        };
         let mut values = Values::new();
         let mut sources = Vec::new();
         if let Some(back) = back {
@@ -121,6 +132,11 @@ impl Line {
         for pair in &target.pairs {
             let column = need(&pair.column)?;
             let expr = need(&pair.value)?;
+            let initial_date = issue_date == Some(column.id)
+                && relation.column(column.id)?.field_type == FieldType::Date;
+            if initial_date && old.is_some() {
+                continue;
+            }
             // A suggestion belongs to the selected row. Keep edits until that row changes,
             // then also clear a stale suggestion when the new row has no value.
             let mut reset = match &expr.kind {
@@ -142,7 +158,7 @@ impl Line {
                 _ => eval.value_with_kind(expr, Some(column)).await?,
             };
             // A check can need an unchanged blank that is omitted from the write.
-            if blank(&value) {
+            if !initial_date && blank(&value) {
                 sources.extend(eval.blank_sources(expr, column).await?);
             }
             let supplied = match kind {
@@ -172,7 +188,7 @@ impl Line {
                 continue;
             }
             let value = fit(value, relation.column(column.id)?)?;
-            let locked = supplied && (pair.lock_empty || !value.is_empty());
+            let locked = !initial_date && supplied && (pair.lock_empty || !value.is_empty());
             if locked {
                 self.locked.insert(column.id);
             }
@@ -293,7 +309,7 @@ impl Taken {
                 for target in &group.targets {
                     let sealed = self.sealed
                         && !target.can_create
-                        && (!target.on_seal.is_empty() || target.seal_date.is_some());
+                        && (!target.on_seal.is_empty() || !target.on_issue.is_empty() || target.seal_date.is_some());
                     if !target.can_create && !sealed {
                         continue;
                     }
@@ -781,7 +797,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                     .map_err(database)?;
                     let mut taken = Some(Taken::default());
                     let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
-                        (!t.on_seal.is_empty() || t.seal_date.is_some())
+                        (!t.on_seal.is_empty() || !t.on_issue.is_empty() || t.seal_date.is_some())
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
                     if let Some((target, id, Json(saved))) = saved {
@@ -852,7 +868,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                     }
                     // Only the seal writes its values, also while the source has no document.
                     if taken.is_some() && let Some((posting, record)) = posted_by {
-                        for target in postings.filter(|t| !t.on_seal.is_empty()) {
+                        for target in postings.filter(|t| !t.on_seal.is_empty() || !t.on_issue.is_empty()) {
                             let filter = Filter { id: Some(record), ..Default::default() };
                             let Some(posted) = store.rows(posting, filter).await?.pop() else { continue };
                             let relation = store.relation(posting).await?;
@@ -976,21 +992,18 @@ async fn prepare_or_seal(
             let mut earlier = std::collections::HashMap::new();
             let mut document = Document::default();
             let mut accepted = Vec::new();
+            let mut posting = false;
             for group in &scope.definition.groups {
-                for target in group.targets.iter().filter(|t| !t.on_seal.is_empty() || t.seal_date.is_some()) {
+                for target in &group.targets {
+                    // Issuing may seal the source without changing its status or posting date.
+                    let pairs = match by {
+                        SealedBy::Delivery if !target.on_seal.is_empty() || target.seal_date.is_some() => &target.on_seal,
+                        SealedBy::Document if !target.on_issue.is_empty() => &target.on_issue,
+                        _ => continue,
+                    };
+                    posting = true;
                     let table = need(&target.table)?;
                     let relation = store.relation(table.id).await?;
-                    let pairs = match by {
-                        SealedBy::Delivery => &target.on_seal,
-                        // Saying "sent" about a document that was only printed could never be corrected.
-                        SealedBy::Document if target.on_issue.is_empty() && !target.on_seal.is_empty() => {
-                            return Err(crate::i18n::status_args(
-                                Code::FailedPrecondition, "server-connect-issue-missing",
-                                &[("name", name.clone()), ("table", table.name.clone())],
-                            ));
-                        }
-                        SealedBy::Document => &target.on_issue,
-                    };
                     let stored = seal_values(pairs, &relation)?;
                     let mut values = public_names(&mut store, table.id, &relation, stored.clone()).await?;
                     if let Some(c) = &target.seal_date {
@@ -1045,7 +1058,7 @@ async fn prepare_or_seal(
                     earlier.extend(line.targets.iter().map(|(key, &id)| (key.clone(), link(id))));
                 }
             }
-            if scope.definition.seal_source && plan.edits.is_empty() {
+            if posting && scope.definition.seal_source && plan.edits.is_empty() {
                 return Err(missing());
             }
             let mut relations = store.into_relations();

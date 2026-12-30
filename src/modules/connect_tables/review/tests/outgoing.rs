@@ -101,28 +101,19 @@ pub(super) async fn delete(f: &Fixture, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn check(
-    f: &Fixture,
-    invoice: i64,
-) -> common::proto::kompress::einvoicing::CheckDocumentResponse {
-    use common::proto::kompress::einvoicing::{
-        CheckDocumentRequest, einvoicing_server::Einvoicing,
-    };
-    crate::modules::einvoicing::grpc::EinvoicingService {
-        db_pool: f.api.db.clone(),
-        indexer_tx: f.api.indexer.clone(),
-    }
-    .check_document(request(
-        f.actor,
-        CheckDocumentRequest {
+async fn check(f: &Fixture, invoice: i64) {
+    einvoicing::check_document_for_test(
+        &f.api.db,
+        &common::proto::kompress::einvoicing::CheckDocumentRequest {
             profile_name: "global".into(),
             channel: POSTMAN.into(),
             record_id: invoice,
         },
-    ))
+        Some(f.actor),
+        jiff::Zoned::now().date(),
+    )
     .await
-    .unwrap()
-    .into_inner()
+    .unwrap();
 }
 
 #[sqlx::test(migrations = false)]
@@ -430,6 +421,11 @@ async fn exercise(pool: PgPool) {
     let initial = get(&f, "einvoices", invoice).await;
     assert_eq!(initial.data["Number"], "2601");
     assert_eq!(initial.data["Delivery date"], "2026-12-01");
+    assert!(!initial.data["Issue date"].is_empty());
+    let chosen = if initial.data["Issue date"] == "2026-12-10" { "2026-12-11" } else { "2026-12-10" };
+    let date_input = Cell::Temporal(chosen.into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", date_input.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Delivery date", date_input.into())]).await.is_err());
     assert!(
         f.preview(&api::ReviewRequest {
             profile: YEAR.into(),
@@ -591,6 +587,7 @@ async fn exercise(pool: PgPool) {
     assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
     assert_eq!(get(&f, "einvoice_lines", line2).await.data["Line ID"], "2");
     let header = get(&f, "einvoices", invoice).await.data;
+    assert_eq!(header["Issue date"], chosen);
     assert_eq!(header["Due date"], "2027-01-02");
     assert_eq!(header["Tax inclusive total"], "9.84");
     assert_eq!(header["Payable amount"], "9.84");
@@ -605,6 +602,7 @@ async fn exercise(pool: PgPool) {
         "4.92"
     );
     check(&f, invoice).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], chosen);
 
     assert_eq!(letter("fs").await.unwrap_err().message(), document_message("server-connect-after-send"));
     assert_eq!(tracked(source).await.rows[0].targets["invoice"], invoice);
@@ -957,6 +955,13 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         assert_eq!(get(&f, "einvoice_accounts", account).await.data["IBAN"], bank);
     };
     expect(seller, buyer, "A", iban).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-03");
+    let chosen = Cell::Temporal("2027-01-05".into()).to_proto();
+    edit(&f, "einvoices", invoice, &[("Issue date", chosen.clone().into())]).await.unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Due date", chosen.into())]).await.is_err());
+    assert_eq!(get(&f, "Zakazka", order).await.data["Datum_vystavenia"], "2027-01-03");
+    edit(&f, "Zakazka", order, &[("Datum_vystavenia", Cell::Temporal("2027-01-06".into()).to_proto().into())])
+        .await.unwrap();
     let choose = async |column: &str, contact: i64| {
         let request = rows::PutTableDataRequest {
             profile_name: YEAR.into(), table_name: "Zakazka".into(), id: order,
@@ -976,6 +981,8 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     choose("Odberatel", first).await;
     choose("Dodavatel", seller).await;
     expect(seller, first, "A", iban).await;
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-05");
+    assert_eq!(get(&f, "Fakturacia", posting).await.data["Datum_vystavenia"], "2027-01-06");
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());
     for id in [seller, other, first, buyer] {

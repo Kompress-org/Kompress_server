@@ -183,7 +183,7 @@ pub(super) async fn store_received(
 
 /// Keep through the end of the tenth year after the latest relevant UBL date.
 /// Ignore dates in references to other invoices. Never set a past deadline.
-fn retention_date(xml: &str, today: Date) -> Date {
+pub(super) fn retention_date(xml: &str, today: Date) -> Date {
     use super::received::{CAC, CBC};
     use super::ubl::Node;
 

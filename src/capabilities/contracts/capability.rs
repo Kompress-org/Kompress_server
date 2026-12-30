@@ -501,7 +501,7 @@ pub(crate) trait Capability {
         Ok(super::MadeRows::default())
     }
 
-    /// The tables whose records this module issues as documents.
+    /// Shared tables that this module makes available for template attachments.
     async fn issued_tables(&self, _connection: &mut PgConnection) -> Result<super::IssuedTables, Status> {
         Ok(super::IssuedTables::default())
     }

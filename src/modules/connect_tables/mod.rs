@@ -14,6 +14,29 @@ pub(crate) use setup::SetupService;
 
 pub(crate) const ID: &str = "connect_tables";
 
+// A draft may already have column locks when its invoice mapping is installed.
+// Only its own following connection can release the mapped header date.
+pub(crate) async fn editable_issue_date(
+    db: &mut sqlx::PgConnection,
+    lock: &crate::tables_data::row_locks::RowLockRecord,
+    column: &str,
+) -> Result<bool, tonic::Status> {
+    let Some((connection, source)) = review::lock_owner(lock) else { return Ok(false) };
+    let table = lock.table_definition_id;
+    let Some(id) = crate::modules::einvoicing::issue_date_column(db, table).await? else { return Ok(false) };
+    let Some(field) = crate::catalog::repo::columns::by_id(&mut *db, id).await? else { return Ok(false) };
+    if field.field_type != common::field_type::FieldType::Date || field.physical_name != column {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_connection_reviews
+         WHERE connection_id = $1 AND source_id = $2 AND target_table = $3 AND target_id = $4
+           AND taken->>'sealed' = 'false')",
+    )
+    .bind(connection).bind(source).bind(table).bind(lock.row_id)
+    .fetch_one(db).await.map_err(crate::error::database)
+}
+
 fn row_path(group: &api::Group) -> impl DoubleEndedIterator<Item = &api::Column> {
     group.each.iter().chain(&group.through)
 }

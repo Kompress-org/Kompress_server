@@ -16,16 +16,29 @@ pub(super) mod inbox;
 pub(super) mod problem;
 pub(super) mod routing;
 pub(super) mod pdf;
+#[cfg(test)]
 pub(super) mod sandbox;
 mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 pub(super) use tracking::poll::Backoff;
 
 #[cfg(test)]
-pub(super) use tracking::{apply_test_transfer, poll::poll, sync};
-pub(super) use tracking::{Asked, Summary, decode, evidence, initial, record, verify_submission};
+pub(super) use tracking::{apply_test_transfer, initial, poll::poll, record, sync};
+pub(super) use tracking::{Asked, Summary, decode, evidence, verify_submission};
 
+pub(super) fn outgoing_disabled() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-postman-unsupported")
+}
+
+/// Advertise only operations available through this server.
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
+    use api::ProviderCapability::*;
+    provider_capabilities(protocol).into_iter()
+        .filter(|operation| !matches!(operation, Send | Validate | ParticipantLookup | SandboxInbox))
+        .map(i32::from).collect()
+}
+
+fn provider_capabilities(protocol: Protocol) -> Vec<api::ProviderCapability> {
     use api::ProviderCapability::*;
     let capabilities = protocol.postman().capabilities();
     let mut supported = vec![Send, Receive, Validate];
@@ -59,7 +72,7 @@ pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     if capabilities.evidence {
         supported.extend([Evidence, Receipt]);
     }
-    supported.into_iter().map(i32::from).collect()
+    supported
 }
 
 pub(super) fn endpoint(protocol: Protocol, input: &api::Channel) -> Result<&str, Status> {
@@ -347,7 +360,14 @@ mod tests {
     #[test]
     fn providers_advertise_only_supported_operations() {
         use api::ProviderCapability::*;
-        for feature in [InvoiceWarnings, Pdf, DownloadHistory, ParticipantLookup, Credit, SandboxInbox, ReceivedEnvelope, InvoiceAnswers] {
+        for protocol in [Protocol::SapiSk, Protocol::Ipostar] {
+            let advertised = capabilities(protocol);
+            assert!(advertised.contains(&(Receive as i32)));
+            for feature in [Send, Validate, ParticipantLookup, SandboxInbox] {
+                assert!(!advertised.contains(&(feature as i32)));
+            }
+        }
+        for feature in [InvoiceWarnings, Pdf, DownloadHistory, Credit, ReceivedEnvelope, InvoiceAnswers, Evidence, Receipt] {
             assert!(capabilities(Protocol::Ipostar).contains(&(feature as i32)));
             assert!(!capabilities(Protocol::SapiSk).contains(&(feature as i32)));
         }

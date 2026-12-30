@@ -2,7 +2,7 @@
 
 In **E-invoicing → Digital Postman**, choose the access point that serves the
 company. Every year uses the same current postman in **global**. Give each
-connection a name you will recognize in **Received** and **To send → Deliveries**.
+connection a name you will recognize in **Received** and the delivery history.
 Use the name filter in either list to see invoices from a particular postman.
 
 **Switch postman** checks the new account and collects waiting invoices from
@@ -12,69 +12,67 @@ then **Refresh** under **Received**. A failed connection leaves the current acco
 
 Open **Previous postmen** to see earlier invoices or to use an account again.
 Old deliveries still get status updates, proof of delivery and archive entries.
-If several accounts were active, choose one with **Use again** before sending
-or receiving. Kompress never picks an account based on its name.
+If several accounts were active, choose one with **Use again** before receiving
+invoices. Kompress never picks an account based on its name.
 
 | Channel | Credentials | Receive | Delivery tracking |
 |---|---|---|---|
 | [iPoštár](https://ipostar.app/vyvojari) | Company REST API key | Changes since the saved cursor, including pending and rejected documents | Transfer status, MLS, evidence JSON and available AS4 receipt XML |
 | [SAPI-SK](https://www.sapi-sk.sk) | OAuth `client_id` and `client_secret` | Waiting documents with explicit acknowledgement | Submission status and provider document ID |
 
-Both digital postmen must validate the exact XML before submission.
+## Issue an outgoing invoice manually
 
-## Check, unlock and send
+**Outgoing invoices** works with the invoice tables and layouts in the profile.
+You can use the Slovak preset without connecting a postman. The same steps
+apply to invoices entered by hand, imported records and invoices from orders.
 
-Restore retired records before checking or sending them. For Peppol Billing,
-**Check** runs the [optional local validator](peppol_validation.md) if enabled.
-Errors in a current report keep the draft editable. If the configured validator
-cannot return a usable report, **Check** shows a warning. Warnings allow the
-record to lock, including its lines, VAT and firm details.
+1. Select the draft. Check **Issue date** and edit it on the invoice if needed.
+   A connected order can set the initial date. Subsequent changes to the order
+   preserve your choice. Choose a PDF template if several are available.
+   Preview or download the PDF and XML. Preview creates no Documents draft,
+   takes no issue lock and contacts no postman.
+2. Choose **Mark as issued** and review the confirmation. An unavailable file has a
+   reason. Confirm explicitly to issue with only XML, only PDF or the invoice
+   data alone. Errors from [local validation](peppol_validation.md) require
+   a separate confirmation. A changed invoice, source, layout or report
+   requires another review.
+3. Issuance freezes the data and archives it together with the original files
+   that were available. The issued record, its source closure and the archive
+   entries commit together. A connection with `seal_source` seals the order.
+   Only a configured `on_issue` posting changes its status or posting date.
+   A failed closure leaves the order open and creates no issue.
+4. Send the invoice outside Kompress. After doing so, choose **Mark as sent**.
+   Kompress records who marked it and when. Repeating the action preserves
+   the first declaration. The provider delivery history is unchanged.
 
-With no local validator or with checks disabled, **Check** can still lock the
-record. Self-Billing skips local validation. **Send** always asks the digital
-postman to validate the XML before submission.
+### Other documents on the same invoice
 
-An invoice made from an order stays open after **Check** and keeps following
-the order. **Send** takes its final version and locks it. If the order changed
-after the check, nothing is sent and you look at the new version first.
+A profile can use an attached template to issue a delivery note or another
+document from the same invoice rows, before or after invoice issue. Each
+document keeps its own output. These actions leave the invoice status, order,
+archived originals and provider history unchanged.
 
-To change a checked record, use **Unlock**, review the old and new values
-and confirm. Check it again before sending. **Send** is a separate action
-and sends only the XML from your last check. If the record has changed,
-nothing is sent and you have to check it again.
+Earlier PDF-only invoices remain in their own history through the original
+document reference. A template choice on an old provider submission does
+not identify an issued PDF. Look up independent copies in Documents.
 
-While the provider's answer is pending or uncertain, the record cannot be
-unlocked. Reconcile the submission or retry the same XML when eligible.
-Acceptance seals the record permanently. Use a linked correction or credit
-note for later changes. A refusal leaves the record locked. Review the
-reason and use **Unlock** to correct it and send it again with the same
-number. Approval of the books also seals records permanently. You can
-still send an unsent record sealed this way, but cannot unlock it.
+### Download an issued invoice
 
-Use **New correction** on an accepted invoice to copy the invoice with its
-lines, VAT, references, accounts and attachments into an editable 384 draft.
-Review the changes before sending. Kompress does not compare the two documents.
+An existing original always downloads byte for byte from Legal Archive.
+If the PDF was missing, attach a suitable text template later and select
+it on the issued invoice. A newly available XML mapping can also render
+a missing XML file. These copies use only the saved invoice data. If a
+layout needs a field that the snapshot lacks, choose another layout.
+Producing a later copy leaves the original files and issue history intact.
 
-### Your own PDF, with or without sending
+An earlier delivery that is pending or uncertain still protects the record
+against duplicate issuance. Check the original provider's result before
+reconciling it. Kompress continues to receive invoices and track previous
+deliveries. A later provider acceptance never issues a PDF automatically.
 
-Attach a text template to the invoice table in the profile of the year. When a
-postman accepts an invoice, its PDF is issued from the same locked data. If that
-fails, the acceptance stands and the PDF can be issued later from the delivery.
-
-An invoice that is never sent can be issued as PDF alone, also without any
-postman account. The check asks for what the VAT Act needs, not for a Peppol ID.
-The document, the seal on the invoice and the final state of the source record
-are saved in one step or not at all. Such an invoice can no longer be sent, and a
-sent one can no longer be issued as PDF alone. In a connection `on_seal` holds
-the final values after sending and `on_issue` those after the PDF alone.
-
-See [Invoice details](einvoicing_details.md) for additional billing fields.
-See [Document types and channels](einvoicing_billing_types.md) for debit notes,
-factoring, Self-Billing and profiles that already use an earlier preset.
-
-If the server stops after saving the provider’s answer, a background task
-retries the lock change and any missing archive entry about once a minute.
-Check, Send, Receive and Reconcile also retry these steps in the profile.
+See [Invoice details](einvoicing_details.md) for additional billing fields and
+[Document types and channels](einvoicing_billing_types.md) for debit notes,
+factoring, Self-Billing and corrections.
 
 ## Set up iPoštár
 
@@ -92,22 +90,15 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
    access. The test sends no invoice and does not establish that the
    account can send.
 4. Verify the company, Peppol ID and **Sandbox** or **Production** badge.
-   Production sends real invoices. Received invoices
-   [arrive by themselves](receiving_invoices.md). Use **To send** to check and send.
+   Received invoices [arrive by themselves](receiving_invoices.md).
+   Outgoing invoices stay manual in either environment.
 
 Use **Rename** to update the name throughout both lists. The iPoštár
 address is fixed at `https://ipostar.app/api/v1`.
 
-Start with a sandbox account and synthetic invoices. The
-[iPoštár sandbox](https://ipostar.app/vyvojari) simulates transfer to your
-own participant or `0245:9999999999`. Test a transfer failure with
-`0245:9999999998` or a negative MLS with `0245:9999999997`. Sandbox
-receipts are unsigned samples. Keep production and sandbox on separate
-channels.
+### Preview an invoice for two chairs
 
-### Send an invoice for two chairs to your own sandbox inbox
-
-Connect the sandbox account as above and confirm **Sandbox**.
+Use a test profile with the Slovak preset and synthetic data.
 You can also [enable local checks](peppol_validation.md#set-up-and-test-in-kompress).
 Use **Record → New row** and **Save** in this order. The link picker uses
 saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO
@@ -116,7 +107,7 @@ and invoice number in their own fields.
 | Table | Enter these values | UBL result |
 |---|---|---|
 | 1. `einvoice_adresar` | Create two rows with **Nazov**, **Ulica**, **Mesto**, **PSC**, **Stat**. Set **Currency code** to EUR on both rows for this example. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
-| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **DIC** and **Electronic address**. Set **Electronic address scheme** to `0245`, **ICO** (test IČO) to `12345679`, **Registration ID scheme** to `0158` and **IC DPH** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
+| Both party rows | Use the ten digits of a sample DIČ in both **DIC** and **Electronic address**. Set **Electronic address scheme** to `0245`, **ICO** (test IČO) to `12345679`, **Registration ID scheme** to `0158` and **IC DPH** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
 | 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Keep the seller’s default currency for this example. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`. | Invoice `ID`, parties and dates |
 | `einvoice_accounts` | Link **Invoice** to the saved invoice. Enter **Payment means** `10`. | `PaymentMeansCode` |
 | 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`, **Taxable amount** 20.00 EUR, **Tax amount** 4.60 EUR. | One `TaxSubtotal` |
@@ -138,13 +129,11 @@ lines. Each invoice uses one currency throughout. Its line amounts, VAT and tota
 round to that currency’s precision, including whole yen for JPY.
 Credit notes start in the original invoice's currency. Import keeps
 the document currency and amounts. Link each imported line to its
-VAT row before sending that invoice.
+VAT row before issuing that invoice.
 
-In **E-invoicing → To send**, choose the invoice from the list of prepared
-invoices. **Check** builds and displays the XML locally. Verify the two matching endpoints and the **24.60 EUR** payable.
-**Send** transmits the XML to iPoštár for validation and submission.
-After simulated delivery, choose **Received → Refresh** and then
-**Open record** or **Original XML**. The invoice and its lines appear in the received tables.
+Open **Outgoing invoices** and preview the XML. Verify the two matching
+endpoints and the **24.60 EUR** payable. Preview leaves the draft editable.
+It does not put a copy in the postman's inbox.
 
 To generate this XML locally without an API key, use a SQLx test database
 and set `IPOSTAR_SANDBOX_XML_PATH` to a file that does not yet exist.
@@ -155,7 +144,10 @@ entry with the exact XML and a link to the invoice even after a duplicate arriva
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
 ```
 
-### Test everything against the sandbox
+### Developer tools for testing the sandbox
+
+The optional integration suite sends sample documents to a real sandbox.
+These test-only operations are unavailable in the desktop and production server.
 
 [Register a sandbox account](https://ipostar.app/zona/register?sandbox=1).
 Copy the Peppol ID from the account overview and generate a REST API key
@@ -203,9 +195,9 @@ account and all its invoices keep the **Sandbox** label.
 
 ### Activate a sandbox account
 
-iPoštár can activate a sandbox account for real sending. Kompress notices it
-with the next question to that account, sends nothing and says so. **Digital
-Postman** then offers **Connect for real sending** with a name you can change.
+iPoštár can activate a sandbox account for production. Kompress notices it
+the next time it contacts the account. **Digital Postman** then offers
+**Connect production account** with a name you can change.
 It connects the same account with the saved key as a new postman, so sandbox
 and real invoices never share a connection. The sandbox connection stays in
 the history. Its invoices that iPoštár confirmed as sandbox ones and that were
@@ -213,7 +205,7 @@ still on their way are let go, because they issued nothing, and their orders
 are free again. An invoice whose answer was lost, or that came just when the
 account was activated, may be a real one. It stays uncertain until a person
 looks at iPoštár and records the result. Kompress compares the document. A real
-invoice moves to the connection for real sending. One that was only a try ends
+invoice moves to the production connection. One that was only a try ends
 as tested, and its order is free again.
 
 ## Set up SAPI-SK
@@ -221,8 +213,7 @@ as tested, and its order is free again.
 Select a listed SAPI-SK access point or **Other SAPI-SK provider**. Check
 the provider's HTTPS base URL and enter the OAuth client credentials and
 your Peppol ID. Select **Connect**. Kompress requests a
-fresh token and, with a participant ID, checks the inbox. Confirm support
-for validation without dispatch before enabling delivery. Leave transport
+fresh token and, with a participant ID, checks the inbox. Leave transport
 headers such as `Authorization`, `Content-Type`, `Idempotency-Key` and
 `X-Peppol-Participant-Id` to Kompress.
 
@@ -231,39 +222,25 @@ for each company and use the [integration guide](https://test.ap.mrp.sk/manual/i
 and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
 The SAPI-SK test service fills public demo credentials. Use only sample data.
 
-## Provider validation before sending
+## Outgoing API
 
-Kompress exports the supplied invoice amounts and checks the XML root,
-namespace and routing details. **Send** skips the local validator and asks
-the digital postman to validate the exact XML before submission.
-`CheckDocument` indicates when a provider check is required. Only **Send**
-transmits the full XML to the provider, even if the validation result blocks
-submission. Validation uses the same credentials as submission, consumes no
-delivery key and creates no pending delivery. Neither adapter follows redirects.
-
-- **iPoštár** receives the exact UTF-8 XML at `POST /validate`. The report
-  must explicitly confirm validity, with zero errors and no fatal findings.
-  The provider may repeat warnings in two lists. Kompress displays those
-  warnings once. Submission uses `POST /invoices?attachPdf=false` to prevent
-  the provider from adding a PDF to the saved XML.
-- **SAPI-SK** receives the XML at `POST /document/validate` under the same
-  participant as `POST /document/send`. A successful report requires
-  `valid: true`. Entries in `errors` and errors in `warnings` block
-  submission, including [MRP's SK CIUS findings](https://test.ap.mrp.sk/manual/integrators/send.html).
-  The send envelope contains the original XML, SHA-256 and routing taken
-  from the UBL document.
-
-Both adapters require HTTP 200 and a readable validation report within
-30 seconds and 1 MiB. Contradictory decisions and malformed findings block
-submission. The server releases its transaction during validation, then
-rechecks the XML, channel, credentials, source records and eligibility
-under lock before reserving the send. Every retry passes validation again.
-
-The result shows up to 100 provider findings, errors first.
-`provider_findings_omitted` counts additional findings. Truncation only
-affects display. Every finding contributes to the decision.
+- `ListPreparedInvoices` with an empty channel lists unissued records.
+  `PreviewOutgoingInvoice` returns the XML, PDF rendering inputs, local
+  findings and a review hash. The desktop renders the PDF locally.
+- `IssueOutgoingInvoice` checks the hash again and takes the exact reviewed
+  PDF bytes. The authenticated request may include a PDF up to 32 MiB.
+  `confirm_missing_file` and `accept_validation_errors` are independent.
+- `ListIssuedInvoices` and `GetIssuedInvoice` use the invoice and source
+  table permissions. A separate Legal Archive grant is unnecessary.
+  `MarkInvoiceSent` additionally requires update access to the invoice table.
+- The server refuses legacy check, send and PDF issue calls, remote customer
+  lookups and sandbox invoice uploads. It does not submit outgoing XML to a
+  provider for validation.
 
 ## Read the delivery status
+
+These statuses apply to existing provider submissions. Manual issues and
+manual send declarations have a separate history.
 
 When iPoštár returns a matching document ID, environment and transfer in a
 successful response, Kompress keeps the invoice locked as **Submitted**.
@@ -325,7 +302,7 @@ Create one VAT row for each original VAT row that is affected. The rate is
 the one from the original invoice, as section 25(7) of the VAT Act requires.
 
 For a later discount, type the difference as the **Unit price**.
-Check and send with the current postman. The
+Review and issue the credit note manually. The
 original invoice number is mandatory. Send the credit note within
 **15 days after the end of the calendar month** in which the reason arose.
 For goods returned on 3 February that is 15 March. Track the deadline and
@@ -334,67 +311,22 @@ check the quantity against the original sale yourself.
 ## Correcting a Slovak invoice
 
 For a nonfinancial correction, use a full [type 384 document](einvoicing_details.md#correct-nonfinancial-details)
-with a new number and issue date. Check and send on the same channel.
+with a new number and issue date. Review and issue the correction manually.
 
-## Recovering an outgoing submission
+## Reconcile a previous submission
 
-The server saves the XML and attempt before transmission, then records the
-provider response before archiving. Correct issued invoices with a credit
-note or a 384 correction using a new number.
+A lost answer may mean the provider received the invoice. The server
+keeps the original XML and reservation and does not retry the submission.
+For an uncertain attempt, check the original provider's records before
+using **Record provider confirmation**. Supply the provider document ID for
+an acceptance and record the supporting reference. For iPoštár, Kompress
+also compares the original XML and routing before applying the verified
+transfer result. A duplicate number alone cannot confirm a match.
 
-Statuses 400, 402, 403, 422, 429 and 503 mean that iPoštár accepted nothing.
-Such an invoice is **not sent** and you can send it again, after the full
-waiting time from `Retry-After` when the provider names one. It reads the
-same whether the account check, the validation or the submission was refused.
-While Kompress itself keeps a pause that iPoštár asked for, it says until when.
-The next attempt gets a new key. If the provider reports a
-duplicate pointing to a refusal or test tracked by iPoštár on the same
-record and channel, assign a new number. A manual decision alone leaves
-the duplicate unconfirmed. The server retries incomplete settlement
-automatically using the saved XML without sending the invoice again.
-
-A lost answer and `IDEMPOTENCY_IN_PROGRESS` are uncertain. A broken connection,
-a timeout and statuses 500, 502 and 504 count as a lost answer. Kompress then sends
-the same bytes with the same key, which can never deliver the invoice twice.
-It asks once by itself and later when you choose **Send**.
-
-**Send** finishes on the server even if you close the desktop. If the server
-stops in the middle, nobody works on the submission any more. For iPoštár that
-counts as a lost answer too. The invoice returns to **To send** and the next
-**Send** repeats the same bytes and key. Nothing is repeated without that click.
-A submission that is still running stays protected from a second one.
-
-No new key is made for an invoice that was handed over, is uncertain or was accepted. An
-invoice tested in the sandbox needs a new number before it goes there again. The full 10 minute submission timeout must fit
-inside the original 30 day window. A retry has its own history row and never
-extends that window. SAPI-SK sends require reconciliation.
-
-For `DUPLICATE_INVOICE_REF` Kompress downloads the document with the returned ID.
-The same XML means it is this sent invoice. A different one means that the number
-is already used. For an unconfirmed attempt, check the original provider's records before
-using **Record provider confirmation**. A duplicate invoice reference
-alone cannot confirm that the original XML matches. Supply the provider
-document ID for an acceptance and record the supporting reference. For
-iPoštár, Kompress also retrieves and matches the original XML and routing
-before applying the verified transfer result. SAPI-SK has no safe repeat, so
-an interrupted SAPI-SK submission waits for a person. It becomes eligible for
-verification after 15 minutes. Time alone never releases it. The same goes for
-an uncertain iPoštár submission once the 30 days of its key are over.
-
-Submitted invoices stay locked until verification. You cannot record a
-result for them by hand.
-
-Desktop receives delivery changes through the record change stream.
-The invoice shows a delivery badge next to the lock button. A warning
-explains what to do if delivery fails, the receiver refuses the invoice
-or the outcome is unknown. A refusal by the provider refers to the last
-attempt. Check omits it if the XML changed. Only readers of every
-original source table can see the reason.
-
-Reconciliation requires read access to every original source and update
-access to the source root. The server records the editor, timestamp, prior
-status and evidence. Only a verified refusal releases the reservation for
-a new send. An accepted record remains protected across channels.
+Submitted invoices stay locked until verification. Reconciliation requires
+read access to every original source and update access to the source root.
+The server records the editor, timestamp, prior status and evidence.
+An accepted record remains protected across channels.
 
 ## Implementation and provider limits
 
@@ -416,8 +348,8 @@ channel and, except for a rename, the connection test.
 `ListChannels` pairs each channel with its account ID and environment.
 Anyone who can list the postmen can request previous account totals with
 `include_history`. The current account reports whether the caller can read
-the credit of a submission, set the credit warning and look up a participant. Both operations check these
-permissions again when used.
+the credit of a submission or set the credit warning. Both operations check
+these permissions again when used.
 An empty channel filter lists history across all postmen. Start
 `ListDeliveries` with `before_id` zero, then pass each nonzero
 `next_before_id` as `before_id`. `GetDeliveryXml` checks source permissions
