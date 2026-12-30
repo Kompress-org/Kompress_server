@@ -25,7 +25,7 @@ use crate::tables_data::operations::get_last_table_data::{
 use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
 use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
 use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
-use crate::tables_data::operations::{owned_history, row_versioning};
+use crate::tables_data::operations::{owned_history, record_versions, row_versioning};
 use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_for_actor_timezone,
@@ -33,6 +33,7 @@ use crate::tables_data::operations::{
 };
 use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row};
 use common::proto::kompress::common::CountResponse;
+use common::proto::kompress::tables_data as wire;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
 use common::proto::kompress::tables_data::{
@@ -280,23 +281,19 @@ async fn readable_link_targets(
     role: &str,
     source_table_id: i64,
 ) -> Result<HashSet<i64>, Status> {
-    let targets = sqlx::query_scalar!(
-        r#"SELECT DISTINCT target.id AS "target_table_id!"
-           FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
-        source_table_id,
+    let targets = sqlx::query_scalar::<_, i64>(
+        "WITH RECURSIVE targets(id) AS (
+             SELECT $1::bigint
+             UNION
+             SELECT l.linked_table_id FROM targets t JOIN table_definition_links l ON l.source_table_id = t.id
+         )
+         SELECT t.id FROM targets t JOIN active_table_definitions d ON d.id = t.id",
     )
+    .bind(source_table_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
-    let mut readable = HashSet::new();
-    for target_table_id in targets {
-        if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
-            readable.insert(target_table_id);
-        }
-    }
-    Ok(readable)
+    .map_err(crate::error::database)?;
+    rbac::guard::readable_table_definitions(db_pool, role, &targets).await
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -1007,6 +1004,66 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         read_authorized_table_data(&self.db_pool, request).await
+    }
+
+    async fn list_record_versions(
+        &self,
+        request: Request<GetTableDataRequest>,
+    ) -> Result<Response<wire::RecordVersionList>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
+        ).await?;
+        record_versions::list(&self.db_pool, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn get_record_version(
+        &self,
+        request: Request<GetTableDataVersionRequest>,
+    ) -> Result<Response<wire::RecordVersionGraph>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
+        ).await?;
+        record_versions::open(&self.db_pool, &role, table.table_definition_id, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn create_record_version(
+        &self,
+        request: Request<wire::CreateRecordVersionRequest>,
+    ) -> Result<Response<wire::RecordVersionInfo>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.get_ref();
+        let actor = authorize_table_action(
+            &self.db_pool, &request, &input.profile_name, &input.table_name, action::UPDATE,
+        ).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        record_versions::manual(&self.db_pool, actor, &role, request.into_inner())
+            .await.map(Response::new)
+    }
+
+    async fn get_version_hook(
+        &self,
+        request: Request<GetTableDataRequest>,
+    ) -> Result<Response<wire::VersionHook>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        let input = request.into_inner();
+        record_versions::configure(&self.db_pool, wire::VersionHook {
+            profile_name: input.profile_name, table_name: input.table_name, ..Default::default()
+        }, false).await.map(Response::new)
+    }
+
+    async fn set_version_hook(
+        &self,
+        request: Request<wire::VersionHook>,
+    ) -> Result<Response<wire::VersionHook>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        record_versions::configure(&self.db_pool, request.into_inner(), true)
+            .await.map(Response::new)
     }
 
     async fn get_row_history(

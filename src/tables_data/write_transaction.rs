@@ -40,6 +40,7 @@ pub(crate) async fn commit(
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
     live_results::settle(&mut tx, actor).await?;
+    super::operations::record_versions::finish(&mut tx, actor).await?;
     tx.commit().await.map_err(crate::error::database)
 }
 

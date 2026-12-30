@@ -433,12 +433,12 @@ async fn require_empty_processing_state(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let dependent: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
+    let dependent: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
          OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)
-         OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS "dependent!""#,
-        table_id,
-    )
+         OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1)
+         OR EXISTS (SELECT 1 FROM record_versions WHERE member_tables @> ARRAY[$1::bigint])",
+    ).bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

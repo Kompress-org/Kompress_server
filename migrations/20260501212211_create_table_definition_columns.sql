@@ -137,3 +137,35 @@ FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
 
 CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+
+-- Named captures use their own sequence, independent of source revisions.
+CREATE TABLE record_versions (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    row_id BIGINT NOT NULL,
+    number BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    actor UUID NOT NULL,
+    actor_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    operation_id UUID,
+    source_revision BIGINT NOT NULL,
+    member_tables BIGINT[] NOT NULL,
+    graph BYTEA NOT NULL,
+    PRIMARY KEY (schema_id, table_id, row_id, number),
+    UNIQUE (actor, operation_id)
+);
+
+CREATE INDEX record_version_tables ON record_versions USING GIN (member_tables);
+
+CREATE TRIGGER record_versions_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON record_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+
+CREATE TABLE record_version_hooks (
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL,
+    script TEXT NOT NULL,
+    bindings JSONB NOT NULL,
+    PRIMARY KEY (table_id, schema_id)
+);

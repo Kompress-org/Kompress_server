@@ -107,11 +107,13 @@ pub async fn delete_profile(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
-    if !profile_table_ids.is_empty() {
-        let has_saved_versions = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1)) AS "exists!""#,
-            &profile_table_ids,
+    {
+        let has_saved_versions: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1))
+                 OR EXISTS (SELECT 1 FROM record_versions WHERE schema_id = $2 OR member_tables && $1)",
         )
+        .bind(&profile_table_ids)
+        .bind(schema_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Saved-version lookup failed: {error}")))?;

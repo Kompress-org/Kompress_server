@@ -18,7 +18,7 @@ fn invalid() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-b89bcb2411b4")
 }
 
-fn movement(column: String, entry: ColumnLedgerEntry) -> LedgerMovement {
+pub(super) fn movement(column: String, entry: ColumnLedgerEntry) -> LedgerMovement {
     match entry {
         ColumnLedgerEntry::Quantity(e) => LedgerMovement {
             column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: Some(record_timestamp(e.created_at)),
