@@ -27,6 +27,7 @@ use crate::tables_data::operations::{link_positions::LinkPosition, record_fields
 use table::Table;
 
 const MAX_MEMBERS: usize = 5_000;
+const MAX_GRAPH_BYTES: usize = 15 * 1024 * 1024;
 // Hard exclusions stop traversal through a table in either direction.
 // No profile setting, script or client request can narrow a capture.
 // Match a module's physical relation, never an installation-specific id
@@ -345,14 +346,19 @@ async fn materialize(
                 .await?;
         }
         size += member.encoded_len();
-        if size > 15 * 1024 * 1024 {
+        if size > MAX_GRAPH_BYTES {
             return Err(oversized());
         }
         graph.members.push(member);
     }
     traversal.finish(&mut graph.members);
-    if graph.encoded_len() > 15 * 1024 * 1024 {
+    if graph.encoded_len() > MAX_GRAPH_BYTES {
         return Err(crate::i18n::status(Code::ResourceExhausted, "server-version-limit"));
+    }
+    // Reject an unreadable version in the writing transaction. Only the
+    // stream heads are persisted, even for a graph near the response limit.
+    if graph.members.iter().any(|m| m.include_movements && m.movements.iter().any(|p| p.entry_id.is_some())) {
+        ledger::hydrate(tx, &mut graph.clone()).await?;
     }
     Ok(graph)
 }

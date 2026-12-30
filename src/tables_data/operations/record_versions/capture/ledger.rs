@@ -273,7 +273,7 @@ pub(crate) async fn hydrate(
             for row in rows {
                 let item = movement(position.column.clone(), ledger::column_entry_from_row(row)?);
                 size += prost::Message::encoded_len(&item);
-                if size > 15 * 1024 * 1024 {
+                if size > super::MAX_GRAPH_BYTES {
                     return Err(oversized());
                 }
                 last = item.entry_id;
@@ -284,6 +284,9 @@ pub(crate) async fn hydrate(
             }
         }
         member.include_movements = false;
+    }
+    if prost::Message::encoded_len(graph) > super::MAX_GRAPH_BYTES {
+        return Err(oversized());
     }
     Ok(())
 }
