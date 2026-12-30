@@ -4,12 +4,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::field_type::FieldType;
+use common::proto::kompress::tables_data as wire;
+use sqlx::{PgPool, Postgres, Transaction, types::Json};
+use uuid::Uuid;
 use steel::parser::{ast::ExprKind, parser::Parser};
 use steel::rvals::SteelVal;
 use steel::steel_vm::{engine::Engine, register_fn::RegisterFn};
 use tonic::{Code, Status};
 
-use crate::catalog::shared::{column_mapping::TableColumnMapping, row_data::ColumnNames};
+use crate::catalog::shared::{
+    column_mapping::{TableColumnMapping, load_table_column_mappings},
+    row_data::ColumnNames,
+    table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table},
+};
+use crate::error::{database, internal};
+use super::{Trigger, save, stale};
 
 pub(super) type Bindings = BTreeMap<String, i64>;
 type Changes = BTreeMap<i64, (Option<String>, Option<String>)>;
@@ -172,6 +181,158 @@ pub(super) async fn evaluate(
 ) -> Result<BTreeSet<String>, Status> {
     tokio::task::spawn_blocking(move || fired(&script, &bindings, &changes))
         .await.map_err(crate::error::internal)?
+}
+
+pub(crate) async fn configure(
+    db: &PgPool,
+    mut input: wire::VersionHook,
+    write: bool,
+) -> Result<wire::VersionHook, Status> {
+    let mut tx = db.begin().await.map_err(database)?;
+    let scope = require_data_scope(&mut *tx, &input.profile_name).await?;
+    let target = resolve_visible_table(&mut *tx, &input.profile_name, &input.table_name).await?;
+    let table = target.table_definition_id;
+    if write {
+        sqlx::query("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE")
+            .bind(table)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+        input.revision = store_hook(&mut tx, scope, table, &mut input).await?;
+        tx.commit().await.map_err(database)?;
+    } else {
+        (input.revision, input.script, input.manual, input.buttons) = sqlx::query_as(
+            "SELECT revision, script, manual, buttons FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
+        ).bind(table).bind(scope).fetch_optional(&mut *tx).await.map_err(database)?.unwrap_or_default();
+    }
+    Ok(input)
+}
+
+pub(crate) async fn store_hook(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: i64,
+    table: i64,
+    input: &mut wire::VersionHook,
+) -> Result<i64, Status> {
+    if input.buttons.len() > 32 {
+        return Err(invalid());
+    }
+    let mut labels = BTreeSet::new();
+    for button in &mut input.buttons {
+        *button = name(button)?;
+        if !labels.insert(button.clone()) {
+            return Err(invalid());
+        }
+    }
+    let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(internal)?;
+    let bindings = bind(&input.script, &columns)?;
+    sqlx::query_scalar(
+        "INSERT INTO record_version_hooks (table_id, revision, script, bindings, schema_id, manual, buttons)
+         SELECT $1, 1, $2, $3, $4, $5, $6 WHERE $7::bigint = 0 OR EXISTS (
+             SELECT 1 FROM record_version_hooks WHERE table_id = $1 AND schema_id = $4 AND revision = $7)
+         ON CONFLICT (table_id, schema_id) DO UPDATE SET revision = record_version_hooks.revision + 1,
+             script = EXCLUDED.script, bindings = EXCLUDED.bindings, manual = EXCLUDED.manual, buttons = EXCLUDED.buttons
+         WHERE record_version_hooks.revision = $7 RETURNING revision",
+    ).bind(table).bind(&input.script).bind(Json(bindings)).bind(scope).bind(input.manual)
+        .bind(&input.buttons).bind(input.revision).fetch_optional(&mut **tx).await.map_err(database)?
+        .ok_or_else(stale)
+}
+
+#[derive(sqlx::FromRow)]
+struct Pending {
+    table_id: i64,
+    row_id: i64,
+    scope: i64,
+    schema_id: i64,
+    schema_name: String,
+    table_name: String,
+    is_global: bool,
+    script: String,
+    bindings: Json<Bindings>,
+}
+
+pub(crate) async fn finish(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let active = sqlx::query_scalar::<_, bool>(
+        "SELECT current_setting('kompress.version_events', true) IS NOT DISTINCT FROM 'on'",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database)?;
+    if !active {
+        return Ok(());
+    }
+    let pending = sqlx::query_as::<_, Pending>(
+        "SELECT e.table_id, e.row_id, h.schema_id AS scope, d.schema_id, s.name AS schema_name,
+                d.table_name, d.is_global, h.script, h.bindings
+         FROM pg_temp.record_version_events e
+         JOIN record_version_hooks h ON h.table_id = e.table_id
+         JOIN active_table_definitions d ON d.id = e.table_id AND (d.is_global OR d.schema_id = h.schema_id)
+         JOIN schemas s ON s.id = d.schema_id
+         WHERE h.bindings <> '{}'::jsonb AND e.final_row IS NOT NULL AND COALESCE((e.final_row->>'deleted')::boolean, false) = false
+         ORDER BY e.table_id, e.row_id, h.schema_id",
+    ).fetch_all(&mut **tx).await.map_err(database)?;
+    for event in pending {
+        let Pending {
+            table_id: table,
+            row_id: row,
+            scope,
+            schema_id,
+            schema_name,
+            table_name,
+            is_global,
+            script,
+            bindings: Json(bindings),
+        } = event;
+        let ids = bindings
+            .values()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let entries = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+            "SELECT c.id, e.initial ->> c.physical_name, e.final_row ->> c.physical_name
+             FROM pg_temp.record_version_events e
+             JOIN table_definition_columns c ON c.table_definition_id = e.table_id
+             WHERE e.table_id = $1 AND e.row_id = $2 AND c.id = ANY($3)",
+        )
+        .bind(table)
+        .bind(row)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(database)?;
+        // An unrelated edit should never start a Steel engine.
+        if entries.len() == ids.len() && entries.iter().all(|(_, before, after)| before == after) {
+            continue;
+        }
+        let changes = entries
+            .into_iter()
+            .map(|(id, old, new)| (id, (old, new)))
+            .collect::<BTreeMap<_, _>>();
+        let target = ResolvedTable {
+            schema_id,
+            schema_name,
+            table_definition_id: table,
+            table_name,
+            is_global,
+        };
+        for name in evaluate(script, bindings, changes).await? {
+            save(
+                tx,
+                scope,
+                &target,
+                row,
+                &name,
+                actor.unwrap_or_else(Uuid::nil),
+                Trigger::Event,
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
