@@ -228,9 +228,14 @@ async fn retirement_state(
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
-    row_locks::reject_sealed(
-        &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
-    )?;
+    let locks = row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?;
+    row_locks::reject_sealed(&locks)?;
+    use crate::tables_data::protection::LockOwner;
+    for lock in locks.iter().filter(|lock| lock.lock_level == RowLockLevel::Frozen) {
+        if matches!(LockOwner::parse(tx, lock).await?, LockOwner::Connected(_) | LockOwner::Document) {
+            return Err(row_locks::sealed(&lock.reason));
+        }
+    }
     Ok(state)
 }
 

@@ -247,6 +247,7 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             row_id: event.row_id,
             event_kind: kind.into(),
             actor_id: event.actor_id.map(|actor| actor.to_string()),
+            actor_name: record.actor_name,
             occurred_at: record.occurred_at.to_string(),
             row_revision: event.row_revision,
             version_number: event.version_number,

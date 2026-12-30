@@ -163,6 +163,12 @@ async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(p
     let (api, actor) = user(&f).await;
     f.update("deal", order, vec![("approval", text("confirmed"))])
         .await;
+    let buyer = f.insert("customer", vec![("name", text("Boris"))]).await;
+    let mixed = f.try_update("deal", order, vec![
+        ("approval", text("cancelled")), ("customer", link(buyer)),
+    ]).await.unwrap_err();
+    assert_eq!(mixed.message(), crate::i18n::text("server-bfa7fe33634d"));
+    assert!(common::grpc_error::protected_record(&mixed).is_none());
     let frozen = holds(&f).await;
     f.update("product", product, vec![("price", eur("13"))])
         .await;
@@ -207,6 +213,10 @@ async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(p
         "SELECT actor_id,row_revision,details FROM row_audit_events WHERE table_definition_id = $1 AND row_id = $2 AND event_kind = 'protected_change'"
     ).bind(f.ids("deal_line").await.1).bind(line).fetch_all(&f.pool).await.unwrap();
     assert_eq!(events.len(), 1);
+    let listed = api.list_row_audit_events(request(actor, wire::ListRowAuditEventsRequest {
+        profile_name: PROFILE.into(), table_name: "deal_line".into(), id: line, limit: 0,
+    })).await.unwrap().into_inner();
+    assert!(listed.events.iter().any(|e| e.event_kind() == wire::RowAuditEventKind::ProtectedChange && e.actor_name == "editor"));
     let (who, rev, details) = &events[0];
     assert_eq!(*who, actor);
     assert_eq!(*rev, f.revision("deal_line", line).await);
@@ -433,12 +443,9 @@ async fn bank_match_closed_period_and_missing_update_stop_a_confirmation(pool: s
             .await
             .unwrap_err(),
     );
-    assert_eq!(
-        review(&f, &api, actor, "payment", row, &["note"])
-            .await
-            .outcome(),
-        Outcome::ResolveFirst
-    );
+    let closed = review(&f, &api, actor, "payment", row, &["note"]).await;
+    assert_eq!(closed.outcome(), Outcome::ResolveFirst);
+    assert_eq!(closed.reasons[0].period_id, Some(8));
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'update'")
         .execute(&f.pool)
         .await

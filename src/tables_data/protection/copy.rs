@@ -16,7 +16,7 @@ use tonic::Request;
 pub(crate) struct InvoiceDraft {
     pub(crate) schema: i64,
     pub(crate) table: i64,
-    pub(crate) reset: BTreeSet<String>,
+    pub(crate) reset: BTreeSet<i64>,
     connected: bool,
     numbers: Vec<String>,
 }
@@ -30,24 +30,27 @@ impl InvoiceDraft {
         if !installed {
             return Err(refused());
         }
-        let numbers:Vec<String>=sqlx::query_scalar(
+        let fields: Vec<(i64, String, bool)> = sqlx::query_as(
             "WITH used AS (SELECT mapping_id AS id FROM einvoicing_channels UNION SELECT mapping_id FROM einvoicing_channel_layouts)
-             SELECT DISTINCT field.physical_name FROM xml_mappings mapping
+             SELECT DISTINCT field.id, field.physical_name, node.path = prefix || 'ID'
+             FROM xml_mappings mapping
              JOIN used ON used.id = mapping.id JOIN xml_mapping_nodes node ON node.mapping_id = mapping.id
-             JOIN table_definition_columns field ON field.id = node.column_id AND field.table_definition_id = mapping.table_id
+             JOIN table_definition_columns field ON field.id = node.column_id
              CROSS JOIN LATERAL jsonb_array_elements(mapping.namespaces) namespace
+             CROSS JOIN LATERAL (SELECT CASE WHEN namespace->>0 = '' THEN '' ELSE (namespace->>0) || ':' END AS prefix) cbc
              WHERE mapping.table_id = $1 AND namespace->>1 = $2
-               AND node.path = CASE WHEN namespace->>0 = '' THEN 'ID' ELSE (namespace->>0) || ':ID' END
-               AND node.via_column_id IS NULL AND node.repeat_table_id IS NULL AND node.direction IN ('export', 'both')"
+               AND node.via_column_id IS NULL AND node.direction IN ('export', 'both')
+               AND ((node.path = prefix || 'ID' AND field.table_definition_id = mapping.table_id AND node.repeat_table_id IS NULL)
+                 OR split_part(node.path, '/', -1) = prefix || 'PaymentID')"
         ).bind(table).bind(crate::modules::einvoicing::CBC).fetch_all(&mut *db).await.map_err(internal)?;
+        let numbers = fields.iter().filter(|(_, _, number)| *number).map(|(_, name, _)| name.clone()).collect::<Vec<_>>();
         if numbers.is_empty() {
             return Err(refused());
         }
-        let mut reset = numbers.iter().cloned().collect::<BTreeSet<_>>();
+        let mut reset = fields.into_iter().map(|(id, _, _)| id).collect::<BTreeSet<_>>();
         if sales {
-            let state:Option<String>=sqlx::query_scalar(
-                "SELECT c.physical_name FROM sales_rules s JOIN table_definition_columns c ON c.id = s.state_column_id
-                 WHERE s.schema_id = $1 AND s.table_id = $2 AND NOT s.deleted"
+            let state: Option<i64> = sqlx::query_scalar(
+                "SELECT state_column_id FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted"
             ).bind(schema).bind(table).fetch_optional(db).await.map_err(internal)?;
             reset.extend(state);
         }

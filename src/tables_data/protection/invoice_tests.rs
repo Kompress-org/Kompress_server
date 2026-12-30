@@ -9,6 +9,11 @@ async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_arc
     let case = Case::new(&pool).await;
     let actor = case.actor;
     let order = case.order(YEAR, "F-COPY").await;
+    let iban = "SK3112000000198742637541";
+    let account = insert(&case.db, PROFILE, "einvoice_accounts", &[
+        ("Invoice", &order.invoice.to_string()), ("Payment means", "30"),
+        ("IBAN", iban), ("Payment ID", "270001"),
+    ]).await;
     let preview = case.preview(actor, order.invoice, None).await.unwrap();
     let mut issue = reviewed(order.invoice, &preview);
     issue.confirm_missing_file = true;
@@ -89,6 +94,18 @@ async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_arc
         .unwrap()
         .into_inner();
     assert_ne!(draft.new_id, order.invoice);
+    let (accounts, link): (i64, String) = sqlx::query_as(
+        "SELECT t.id, c.physical_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE t.is_global AND t.table_name = 'einvoice_accounts' AND c.display_name = 'Invoice'",
+    ).fetch_one(&pool).await.unwrap();
+    let source = crate::catalog::shared::table_source::load(&pool, accounts).await.unwrap();
+    let copied_account: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE {} = $1 AND NOT deleted",
+        source.read_sql(), crate::catalog::shared::table_source::quote(&link),
+    ))).bind(draft.new_id).fetch_one(&pool).await.unwrap();
+    let columns = ["IBAN", "Payment ID"];
+    assert_eq!(values(&case.db, PROFILE, "einvoice_accounts", account, &columns).await, [iban, "270001"]);
+    assert_eq!(values(&case.db, PROFILE, "einvoice_accounts", copied_account, &columns).await, [iban, ""]);
     assert!(
         service
             .copy_issued_invoice(case.asks(actor, copy))
@@ -443,4 +460,48 @@ async fn discarded_reviews_cannot_issue_another_invoice_with_or_without_a_pass(p
     assert_eq!(sqlx::query_scalar::<_, i64>(count).bind(connection).fetch_one(&mut *tx).await.unwrap(), 0);
     tx.rollback().await.unwrap();
     assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-ONCE"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_invoiced_order_cannot_be_retired_or_confirmed_for_retirement(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let order = case.issued_order("F-RETIRED").await;
+    let revision = case.revision("orders", order.id).await;
+    let error = case.tables().retire_row(case.asks(case.actor, wire::RowLifecycleActionRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order.id,
+        expected_revision: revision, reason: "Archive".into(), ..Default::default()
+    })).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.message(), crate::i18n::text("server-record-closed"));
+    assert!(common::grpc_error::protected_record(&error).is_none());
+    assert_eq!(case.revision("orders", order.id).await, revision);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn related_lock_names_the_record_only_for_readers(pool: sqlx::PgPool) {
+    use crate::table_validation::calculated::{CheckSite, related};
+    use crate::tables_data::row_locks::{RowMutationKind, guard_row_mutation};
+
+    let case = Case::new(&pool).await;
+    let order = case.issued_order("F-PRIVATE").await;
+    let reader = person(&case.db, "order_reader", &[(&rbac::table_object(YEAR, "orders"), "read")]).await;
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&pool, YEAR, "einvoices").await.unwrap();
+    let mut tx = write_transaction::begin(&pool).await.unwrap();
+    for actor in [case.actor, reader] {
+        let guard = guard_row_mutation(
+            &mut tx, table.schema_id, table.table_definition_id, order.invoice, &[], RowMutationKind::Update,
+        ).await.unwrap_err();
+        let error = related(
+            &mut tx, Some(actor), table.table_definition_id, "einvoices", CheckSite::Dependent(order.invoice), guard,
+        ).await;
+        if actor == reader {
+            assert_eq!(error.message(), crate::i18n::text("server-calculated-restricted"));
+            assert!(common::grpc_error::protected_record(&error).is_none());
+        } else {
+            assert!(error.message().contains("einvoices"));
+            assert_eq!(common::grpc_error::protected_record(&error).unwrap().id, order.invoice);
+        }
+    }
 }

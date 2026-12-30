@@ -3748,3 +3748,4 @@ server-version-disabled = Tlačítko verze je vypnuté. Zapněte je v interakcí
 server-protection-stale = Tento kód už neodpovídá záznamu. Zkontrolujte ho znovu.
 server-protection-refused = Záznam je chráněný. Tuto změnu nelze provést.
 server-protection-new-line-columns = Při přidávání řádku nechte seznam polí prázdný.
+server-protection-period = { $start } až { $end }

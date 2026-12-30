@@ -39,9 +39,9 @@ fn every_owner_has_a_cause_and_outcome() {
             CreateCopy,
         ),
         (Owner::Pending, Cause::DeliveryPending, ResolveFirst),
-        (Owner::Period, Cause::PeriodClosed, ResolveFirst),
+        (Owner::Period(1), Cause::PeriodClosed, ResolveFirst),
         (
-            Owner::SingleEntry,
+            Owner::SingleEntry(1),
             Cause::SingleEntryPeriodClosed,
             ResolveFirst,
         ),
@@ -52,6 +52,9 @@ fn every_owner_has_a_cause_and_outcome() {
     ] {
         assert_eq!(owner.policy(), (cause, outcome))
     }
+    assert_eq!(Owner::InvoicePosting((1, 2)).source(), Some((1, 2)));
+    assert_eq!(Owner::Period(5).period_id(), Some(5));
+    assert_eq!(Owner::SingleEntry(7).period_id(), Some(7));
     assert!(strength(CreateCopy) > strength(Final));
     assert!(strength(Final) > strength(ResolveFirst));
     assert!(strength(ResolveFirst) > strength(EditOnce));

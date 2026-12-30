@@ -3748,3 +3748,4 @@ server-version-disabled = A verziógomb le van tiltva. Engedélyezze az interakc
 server-protection-stale = Ez a kód már nem érvényes a bejegyzéshez. Ellenőrizze újra.
 server-protection-refused = A bejegyzés védett. Ez a módosítás nem engedélyezett.
 server-protection-new-line-columns = Új sor hozzáadásakor hagyja üresen a mezők listáját.
+server-protection-period = { $start } és { $end } között

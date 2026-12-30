@@ -13,7 +13,6 @@ use super::row_locks::{self, RowLockLevel, RowLockRecord};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings_by_table,
-    link_paths,
     row_data::ColumnNames,
     table_resolution::{require_data_scope, resolve_visible_table},
     table_source::{self, TableSource, quote},
@@ -214,6 +213,7 @@ impl Review {
                     outcome: if needs_source { Outcome::ResolveFirst } else { outcome }.into(),
                     owner: (current != key && disclose).then(|| record(&source, id)),
                     protected_at: Some(record_timestamp(lock.locked_at)),
+                    period_id: owner.period_id(),
                     source_replaces: matches!(owner, Owner::Filled { follows: true, .. }),
                     ..Default::default()
                 };
@@ -245,24 +245,15 @@ impl Review {
                                 .map_err(internal)?
                                 .unwrap_or_default();
                     }
+                    if public.period_id.is_some() {
+                        public.source_label = owner.period_label(tx, role, &source).await?;
+                    }
                     if let Some((t, r)) = owner.source()
                         && readable(tx, role, t).await?
                     {
                         let linked = table_source::load(&mut **tx, t).await?;
                         public.source = Some(record(&linked, r));
-                        let labels = link_paths::label_rows(
-                            &mut **tx,
-                            t,
-                            &[(r, 0)],
-                            None,
-                            link_paths::MAX_DEPTH,
-                            crate::column_types::temporal::InstantText::Canonical,
-                        )
-                        .await?;
-                        public.source_label = labels
-                            .get(&(r, 0))
-                            .map(|parts| parts.join(" · "))
-                            .unwrap_or_default();
+                        public.source_label = crate::table_validation::calculated::caption(tx, role, t, r).await?;
                     }
                 }
                 review.reasons.push(Reason {

@@ -79,6 +79,7 @@ pub struct RowAuditEventSpec {
 #[derive(Debug)]
 pub struct RowAuditEventRecord {
     pub id: i64,
+    pub actor_name: String,
     pub occurred_at: jiff::Timestamp,
     pub event: RowAuditEventSpec,
 }
@@ -196,15 +197,15 @@ async fn list_events(
     include_accounting_events: bool,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
     let rows: Vec<StoredEvent> = sqlx::query_as(
-        "SELECT id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
-                row_revision, version_number, reason, details
-         FROM row_audit_events
+        "SELECT e.id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
+                row_revision, version_number, reason, details, COALESCE(u.username, '') AS actor_name
+         FROM row_audit_events e LEFT JOIN users u ON u.id = e.actor_id
          WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
            AND ($3::BIGINT IS NULL OR row_id = $3)
            AND ($4::TEXT IS NULL OR event_kind = $4)
            AND ($6::BOOL OR event_kind IN ('period_closed', 'period_reopened', 'profile_approved'))
            AND ($7::BOOL OR event_kind NOT IN ('period_closed', 'period_reopened', 'profile_approved'))
-         ORDER BY occurred_at DESC, id DESC
+         ORDER BY occurred_at DESC, e.id DESC
          LIMIT $5",
     )
     .bind(schema_id)
@@ -221,6 +222,7 @@ async fn list_events(
         .map(|row| {
             Ok(RowAuditEventRecord {
                 id: row.id,
+                actor_name: row.actor_name,
                 occurred_at: row.occurred_at.to_jiff(),
                 event: RowAuditEventSpec {
                     schema_id,
@@ -245,6 +247,7 @@ struct StoredEvent {
     row_id: Option<i64>,
     event_kind: String,
     actor_id: Option<Uuid>,
+    actor_name: String,
     occurred_at: jiff_sqlx::Timestamp,
     row_revision: Option<i64>,
     version_number: Option<i64>,

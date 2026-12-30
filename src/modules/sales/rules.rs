@@ -192,6 +192,9 @@ pub(super) async fn guard(
         }
         if confirmed || ((from != SaleState::Draft || to != from) && other_fields) {
             let status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-bfa7fe33634d");
+            if from != to {
+                return Err(status);
+            }
             return Err(crate::tables_data::protection::at_row(tx, table, record_id, status).await);
         }
         return Ok(());

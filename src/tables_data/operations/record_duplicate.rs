@@ -595,7 +595,7 @@ async fn plan(
                     let back = links.get(&column.id).is_some_and(|link| {
                         original.get(name).and_then(Cell::link_id).is_some_and(|row| sources.contains(&(link.target, row)))
                     });
-                    if (parent.is_none() && draft.reset.contains(name)) || (back && owner.as_ref() != Some(name)) {
+                    if draft.reset.contains(&column.id) || (back && owner.as_ref() != Some(name)) {
                         if back && mandatory.contains(name) { return Err(unsupported()) }
                         data.remove(name);
                         modes.remove(name);

@@ -20,8 +20,8 @@ pub(crate) enum Owner {
     Invoice,
     InvoicePosting(Key),
     Pending,
-    Period,
-    SingleEntry,
+    Period(i64),
+    SingleEntry(i64),
     Bank,
     Inventory,
     Approval,
@@ -44,8 +44,8 @@ impl Owner {
             Self::Document => (Cause::DocumentIssued, EditOnce),
             Self::Invoice | Self::InvoicePosting(_) => (Cause::InvoiceIssued, CreateCopy),
             Self::Pending => (Cause::DeliveryPending, ResolveFirst),
-            Self::Period => (Cause::PeriodClosed, ResolveFirst),
-            Self::SingleEntry => (Cause::SingleEntryPeriodClosed, ResolveFirst),
+            Self::Period(_) => (Cause::PeriodClosed, ResolveFirst),
+            Self::SingleEntry(_) => (Cause::SingleEntryPeriodClosed, ResolveFirst),
             Self::Bank => (Cause::BankMatch, ResolveFirst),
             Self::Inventory => (Cause::InventoryResult, Final),
             Self::Approval => (Cause::ProfileApproved, Final),
@@ -55,20 +55,57 @@ impl Owner {
 
     pub(super) fn source(self) -> Option<Key> {
         match self {
-            Self::Taken(key) | Self::Connected(key) | Self::Filled { source: key, .. } => Some(key),
+            Self::Taken(key) | Self::Connected(key) | Self::InvoicePosting(key)
+            | Self::Filled { source: key, .. } => Some(key),
             _ => None,
         }
+    }
+
+    pub(super) fn period_id(self) -> Option<i64> {
+        match self {
+            Self::Period(id) | Self::SingleEntry(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) async fn period_label(
+        self,
+        db: &mut PgConnection,
+        role: &str,
+        source: &TableSource,
+    ) -> Result<String, Status> {
+        let (id, sql) = match self {
+            Self::Period(id) => {
+                match rbac::authorize_journal_for_role(role, &source.schema, action::READ) {
+                    Ok(()) => {}
+                    Err(error) if error.code() == Code::PermissionDenied => return Ok(String::new()),
+                    Err(error) => return Err(error),
+                }
+                (id, "SELECT period_start, period_end FROM periods WHERE schema_id = $1 AND id = $2")
+            }
+            Self::SingleEntry(id) => {
+                let table = crate::catalog::repo::tables::id_in_schema(&mut *db, source.schema_id, "se_periods")
+                    .await.map_err(internal)?;
+                let Some(table) = table else { return Ok(String::new()) };
+                if !readable(db, role, table).await? {
+                    return Ok(String::new());
+                }
+                (id, "SELECT starts_on, ends_on FROM se_periods WHERE schema_id = $1 AND id = $2")
+            }
+            _ => return Ok(String::new()),
+        };
+        let dates: Option<(jiff_sqlx::Date, jiff_sqlx::Date)> = sqlx::query_as(sql)
+            .bind(source.schema_id).bind(id).fetch_optional(db).await.map_err(internal)?;
+        Ok(dates.map_or_else(String::new, |(start, end)| crate::i18n::text_args(
+            "server-protection-period",
+            &[("start", start.to_jiff().to_string()), ("end", end.to_jiff().to_string())],
+        )))
     }
 
     pub(crate) async fn parse(db: &mut PgConnection, lock: &RowLockRecord) -> Result<Self, Status> {
         use RowLockLevel::*;
         let reference = lock.owner_ref.as_str();
-        let number = |prefix| {
-            reference
-                .strip_prefix(prefix)
-                .and_then(|id| id.parse::<i64>().ok())
-                .is_some()
-        };
+        let number = |prefix: &str| reference.strip_prefix(prefix).and_then(|id| id.parse::<i64>().ok());
         Ok(
             match (lock.owner_module.as_str(), reference, lock.lock_level) {
                 ("manual", "freeze", Frozen) => Self::Manual,
@@ -105,10 +142,10 @@ impl Owner {
                 }
                 (einvoicing::ID, _, Frozen) => Self::Pending,
                 ("accounting", "profile_approval", Sealed) => Self::Approval,
-                ("accounting", _, Frozen) if number("period:") => Self::Period,
-                (single_entry_accounting::ID, _, Frozen) if number("period:") => Self::SingleEntry,
-                (bank_reconciliation::ID, _, Columns) if number("match:") => Self::Bank,
-                ("inventory_valuation", _, Columns) if number("result_use:") => Self::Inventory,
+                ("accounting", _, Frozen) => number("period:").map_or(Self::Unknown, Self::Period),
+                (single_entry_accounting::ID, _, Frozen) => number("period:").map_or(Self::Unknown, Self::SingleEntry),
+                (bank_reconciliation::ID, _, Columns) if number("match:").is_some() => Self::Bank,
+                ("inventory_valuation", _, Columns) if number("result_use:").is_some() => Self::Inventory,
                 _ => Self::Unknown,
             },
         )

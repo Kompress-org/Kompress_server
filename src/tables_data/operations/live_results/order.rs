@@ -144,16 +144,15 @@ impl Engine {
             self.schemas.insert(key, schema);
         }
         if !self.rows.contains_key(&work.row) {
-            self.rows.insert(
-                work.row,
-                refresh::open(
-                    tx,
-                    &self.schemas[&key],
-                    id,
-                    self.editing.contains(&work.row),
-                )
-                .await?,
-            );
+            let schema = &self.schemas[&key];
+            let editing = self.editing.contains(&work.row);
+            let row = match refresh::open(tx, schema, id, editing).await {
+                Err(status) if !editing && common::grpc_error::protected_record(&status).is_some() => {
+                    return Err(related(tx, self.actor, table, &schema.table.table_name, CheckSite::Dependent(id), status).await);
+                }
+                result => result?,
+            };
+            self.rows.insert(work.row, row);
         }
         let Some(row) = &self.rows[&work.row] else {
             return Ok(false);
