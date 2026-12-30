@@ -1252,7 +1252,7 @@ async fn load_saved_version_rows(
         "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {},
                 snapshot.snapshot -> '$suspended_lookups' -> '$labels' AS __held_labels
          FROM table_row_versions snapshot CROSS JOIN LATERAL {} t
-         WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2)
+         WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2) AND snapshot.explicit_save
          ORDER BY snapshot.source_row_id, snapshot.version_number",
         indexed_row_select(columns), source.snapshot_sql("snapshot.snapshot"),
     );

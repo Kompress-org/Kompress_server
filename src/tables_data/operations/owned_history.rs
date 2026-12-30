@@ -167,9 +167,8 @@ pub(super) async fn before_changes(
             let shared = false;
             let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();
             changed.insert(CHILDREN.to_owned());
-            if row_versioning::needs_snapshot_before_change(
-                tx, table_id, row.id, row.version, Some(row.since), shared,
-                changed,
+            if shared || row_versioning::version_has_copied_references(
+                tx, table_id, row.id, row.version, changed,
             ).await? {
                 row_versioning::preserve(
                     tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,

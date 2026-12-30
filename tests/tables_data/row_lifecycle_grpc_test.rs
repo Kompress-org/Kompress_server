@@ -1494,7 +1494,7 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
     assert_eq!(result.current_version, 3);
     assert_eq!(f.read(table, id, "name").await, "first");
     let previous = service.get_row_history(history(2)).await.unwrap().into_inner();
-    assert_eq!(previous.versions.len(), 2);
+    assert_eq!(previous.versions.iter().map(|v| v.version).collect::<Vec<_>>(), [1]);
     assert!(previous.fields.iter().any(|field| field.value == Some(text("intervening"))));
     assert_eq!(old.fields, service.get_row_history(history(1)).await.unwrap().into_inner().fields);
     assert_code(service.restore_row_version(restore(fresh.preview_token)).await, Code::FailedPrecondition);

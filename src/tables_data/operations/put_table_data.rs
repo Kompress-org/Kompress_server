@@ -281,7 +281,6 @@ struct EditHistory<'a> {
     shared: bool,
     restore_from: Option<i64>,
     already_preserved: bool,
-    data_since: Option<jiff::Timestamp>,
     actor: Uuid,
     confirmed: bool,
     expected_affected_profiles: &'a [String],
@@ -309,11 +308,12 @@ impl EditHistory<'_> {
             return Ok(());
         }
 
-        if super::row_versioning::needs_snapshot_before_change(
-            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
-        ).await? && !self.already_preserved {
-            // A parent restored in this transaction may already have saved
-            // this child. Keep the edit clock update above in both cases.
+        // A parent restore may have preserved this exact generation already.
+        if !self.already_preserved && (self.shared || self.restore_from.is_some()
+            || super::row_versioning::version_has_copied_references(
+                tx, table_id, self.record_id, self.row_version, changed,
+            ).await?)
+        {
             super::row_versioning::save_before_edit(
                 tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
@@ -336,15 +336,11 @@ pub(super) async fn before_server_edit(
     changed: BTreeSet<String>,
     actor: Uuid,
 ) -> Result<(), Status> {
-    let (row_version, _revision, since): (i64, i64, Option<jiff_sqlx::Timestamp>) =
+    let (row_version, _revision): (i64, i64) =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT live.version, live.row_revision, COALESCE(changes.changed_at, live.created_at)
-             FROM {} live LEFT JOIN table_row_data_changes changes
-               ON changes.table_definition_id = $1 AND changes.row_id = live.id
-             WHERE live.id = $2",
+            "SELECT live.version, live.row_revision FROM {} live WHERE live.id = $1",
             source.read_sql(),
         )))
-        .bind(target.table_definition_id)
         .bind(record_id)
         .fetch_one(&mut **tx)
         .await
@@ -355,7 +351,7 @@ pub(super) async fn before_server_edit(
     let shared = false;
     EditHistory {
         owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
-        data_since: since.map(|value| value.to_jiff()), actor,
+        actor,
         confirmed: false, expected_affected_profiles: &[],
     }.before_write(tx, changed).await?;
     Ok(())
@@ -492,16 +488,12 @@ async fn prepare_put(
     )
     .await?;
     let select_sql = format!(
-        "SELECT {columns_clause}, version AS __row_version,
-                COALESCE((SELECT changed_at FROM table_row_data_changes
-                          WHERE table_definition_id = $2 AND row_id = $1),
-                         current_source.created_at) AS __data_since
+        "SELECT {columns_clause}, version AS __row_version
          FROM {qualified_table} current_source WHERE id = $1 FOR UPDATE",
     );
 
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
-        .bind(table_def.id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
@@ -671,10 +663,6 @@ async fn prepare_put(
         source,
         record_id,
         row_version: current_row.try_get("__row_version").map_err(crate::error::internal)?,
-        data_since: current_row
-            .try_get::<Option<jiff_sqlx::Timestamp>, _>("__data_since")
-            .map_err(crate::error::internal)?
-            .map(|timestamp| timestamp.to_jiff()),
         actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
         confirmed,
         expected_affected_profiles,

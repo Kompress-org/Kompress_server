@@ -445,7 +445,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(saved.data["city"], "Prague");
     assert_eq!(f.read("orders", live, "address").await, "Brno");
     let held_version = f.version("orders", order).await;
-    f.age_tree("orders", order).await;
+    f.pin_current("orders", order).await;
     crate::common::reviewed_unlock(&f.pool, &f.profile, "orders", order, f.revision("orders", order).await, false).await;
     assert_eq!(f.version("orders", order).await, held_version + 1);
     assert_eq!(f.read("orders", order, "address").await, "Brno");
@@ -777,17 +777,17 @@ impl Fixture {
         groups[0].rows.iter().map(|row| (row.id, row.version)).collect()
     }
 
-    async fn age_tree(&self, table: &str, id: i64) {
-        let result = sqlx::query(
-            "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - INTERVAL '24 hours'
-             WHERE table_definition_id = $1 AND row_id = $2",
+    async fn pin_current(&self, table: &str, id: i64) {
+        sqlx::query(
+            "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(self.table_id(&self.profile, table).await)
         .bind(id)
+        .bind(self.version(table, id).await)
         .execute(&*self.pool)
         .await
         .unwrap();
-        assert_eq!(result.rows_affected(), 1);
     }
 }
 
@@ -847,7 +847,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
 }
 
 #[tokio::test]
-async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() {
+async fn owned_history_preserves_pinned_ancestors_but_skips_no_ops() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -865,7 +865,7 @@ async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() 
     let discount = f.post("discounts", vec![("item", link_cell(item)), ("amount", integer(5))]).await.unwrap();
     assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(item, 1)]);
     assert!(f.members(&lines, item, 1, "discounts").await.is_empty());
-    f.age_tree(&invoices, invoice).await;
+    f.pin_current(&invoices, invoice).await;
     f.put("discounts", discount, vec![("amount", integer(5))]).await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2]);
     f.put("discounts", discount, vec![("amount", integer(6))]).await.unwrap();
@@ -887,9 +887,9 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
     f.put("receipts", first, vec![("note", text("updated"))]).await.unwrap();
     assert!(f.saved_versions("cards", card).await.is_empty());
 
-    // Adding the second receipt ages out the first membership. The new
+    // Pin the first membership before adding the second receipt. The new
     // receipt must point at the generation that actually contains it.
-    f.age_tree("cards", card).await;
+    f.pin_current("cards", card).await;
     let second = f.post("receipts", vec![("card", link_cell(card)), ("note", text("two"))]).await.unwrap();
     assert_eq!(f.members("cards", card, 1, "receipts").await, [(first, 1)]);
     assert_eq!(f.version("cards", card).await, 2);
@@ -922,22 +922,22 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     let b = f.post("boxes", vec![("order", link_cell(order))]).await.unwrap();
     let first = f.post("items", vec![("box", link_cell(a))]).await.unwrap();
     let second = f.post("items", vec![("box", link_cell(b))]).await.unwrap();
-    f.age_tree("boxes", a).await;
-    f.age_tree("boxes", b).await;
-    f.age_tree("orders", order).await;
+    f.pin_current("boxes", a).await;
+    f.pin_current("boxes", b).await;
+    f.pin_current("orders", order).await;
     f.move_owned("items", first, "box", "boxes", b).await;
     assert_eq!(f.saved_versions("orders", order).await, [1]);
     assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
     assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
     assert_eq!(f.members("boxes", b, 1, "items").await, [(second, 1)]);
-    f.age_tree("boxes", b).await;
+    f.pin_current("boxes", b).await;
     f.delete("items", first).await.unwrap();
     assert_eq!(f.members("boxes", b, 2, "items").await, [(first, 2), (second, 1)]);
     assert_eq!(f.saved_row("items", first, 2).await.data["box"], b.to_string());
 }
 
 #[tokio::test]
-async fn ledger_movements_keep_the_owners_business_clock_and_history_unchanged() {
+async fn ledger_movements_leave_owner_history_unchanged() {
     let f = Fixture::new().await;
     f.define("warehouses", vec![column("name", "text")]).await;
     f.define("bins", vec![
@@ -961,13 +961,12 @@ async fn ledger_movements_keep_the_owners_business_clock_and_history_unchanged()
     let bin = f.post("bins", vec![("warehouse", link_cell(warehouse))]).await.unwrap();
     let movement = |count| vec![("bin", link_cell(bin)), ("count", integer(count))];
     f.post("moves", movement(5)).await.unwrap();
-    f.age_tree("warehouses", warehouse).await;
     f.post("moves", movement(2)).await.unwrap();
     assert!(f.saved_versions("warehouses", warehouse).await.is_empty());
     assert!(f.saved_versions("bins", bin).await.is_empty());
     assert_eq!(f.read("bins", bin, "stock").await, "7");
 
-    // The later ordinary edit is still eligible for the 24-hour snapshot.
+    f.snapshot("warehouses", warehouse).await.unwrap();
     f.put("warehouses", warehouse, vec![("name", text("B"))]).await.unwrap();
     assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
     assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "7");
@@ -1086,7 +1085,7 @@ async fn protected_children_can_be_captured_without_mutation_and_reused_after_sc
     let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.freeze(&lines, b).await.unwrap();
     let revision = f.revision(&lines, b).await;
-    f.age_tree(&invoices, invoice).await;
+    f.pin_current(&invoices, invoice).await;
     f.put(&lines, a, vec![("memo", text("edited sibling"))]).await.unwrap();
     assert_eq!(f.members(&invoices, invoice, 1, &lines).await, [(a, 1), (b, 1)]);
     assert_eq!(f.version(&lines, b).await, 1);
@@ -1256,7 +1255,7 @@ async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
 }
 
 #[tokio::test]
-async fn history_ages_from_creation_and_then_from_each_real_edit() {
+async fn ordinary_edits_never_create_versions_based_on_age() {
     let fixture = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&fixture).await;
     let invoice = fixture
@@ -1267,7 +1266,6 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
         .post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("Original"))])
         .await
         .unwrap();
-    let table_id = fixture.table_id(&fixture.profile, &lines).await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET created_at = CURRENT_TIMESTAMP - INTERVAL '24 hours' WHERE id = $1",
         fixture.relation(&lines)
@@ -1277,8 +1275,7 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
     .await
     .unwrap();
 
-    // Re-selecting the same link at the same version and changing lock state
-    // leave the original data old enough for the next edit to preserve it.
+    // Neither resubmitting the same link nor an actual change requests a version.
     let same_link = Value {
         kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
             id: invoice,
@@ -1306,36 +1303,12 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
 
     fixture.put(&lines, id, vec![("memo", text("First"))]).await.unwrap();
     fixture.put(&lines, id, vec![("memo", text("Second"))]).await.unwrap();
+    assert!(fixture.saved_versions(&lines, id).await.is_empty());
+    assert_eq!(fixture.version(&lines, id).await, 1);
+    fixture.snapshot(&lines, id).await.unwrap();
+    fixture.put(&lines, id, vec![("memo", text("Third"))]).await.unwrap();
     assert_eq!(fixture.saved_versions(&lines, id).await, [1]);
-
-    for (hours, memo, version) in [(23, "Third", 2), (24, "Fourth", 3)] {
-        sqlx::query(
-            "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - make_interval(hours => $3)
-             WHERE table_definition_id = $1 AND row_id = $2",
-        )
-        .bind(table_id)
-        .bind(id)
-        .bind(hours)
-        .execute(&*fixture.pool)
-        .await
-        .unwrap();
-        let unchanged = fixture.read(&lines, id, "memo").await;
-        fixture.put(&lines, id, vec![("memo", text(&unchanged))]).await.unwrap();
-        assert_eq!(fixture.version(&lines, id).await, 2);
-        fixture.put(&lines, id, vec![("memo", text(memo))]).await.unwrap();
-        assert_eq!(fixture.version(&lines, id).await, version);
-    }
-    let saved: Vec<String> = sqlx::query_scalar(
-        "SELECT snapshot ->> $3::TEXT FROM table_row_versions
-         WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number",
-    )
-    .bind(table_id)
-    .bind(id)
-    .bind(fixture.physical(&lines, "memo").await)
-    .fetch_all(&*fixture.pool)
-    .await
-    .unwrap();
-    assert_eq!(saved, ["Original", "Third"]);
+    assert_eq!(fixture.saved_row(&lines, id, 1).await.data["memo"], "Second");
 }
 
 pub(super) async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {

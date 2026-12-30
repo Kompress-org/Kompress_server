@@ -457,13 +457,14 @@ pub(crate) async fn get(
     let source = table_source::load(&mut *tx, table_id).await?;
     let versions: Vec<(i64, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT version_number, saved_at FROM table_row_versions
-         WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number DESC",
+         WHERE table_definition_id = $1 AND source_row_id = $2 AND explicit_save ORDER BY version_number DESC",
     ).bind(table_id).bind(request.id).fetch_all(&mut *tx).await.map_err(internal)?;
     let saved = if request.version > 0 {
         snapshot(&mut tx, table_id, request.id, request.version).await?
     } else {
         None
     };
+    let from_archive = saved.is_some();
     let (current_version, schema_captured, mut fields, links) = if let Some(saved) = saved {
         // Reading the original snapshot must not rehydrate today's schema,
         // including new mandatory fields or changed live LOOKUPs.
@@ -481,7 +482,7 @@ pub(crate) async fn get(
         let links = links(&mut tx, table_id, readable, &live.fields, None, Some(&live)).await?;
         (live.version, true, live.fields, links)
     };
-    let saved = versions.iter().any(|(version, _)| *version == request.version);
+    let saved = from_archive;
     if !saved || !schema_captured {
         let aliases = option_aliases::load_output_aliases(&mut *tx, table_id).await?;
         let bindings = crate::capabilities::registry().value_bindings(&mut tx, table_id).await?;

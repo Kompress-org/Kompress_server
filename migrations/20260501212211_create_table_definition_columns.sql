@@ -92,14 +92,6 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
--- Until the first data edit the row's own created_at starts its current state.
-CREATE TABLE table_row_data_changes (
-    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
-    row_id BIGINT NOT NULL,
-    changed_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (table_definition_id, row_id)
-);
-
 CREATE TABLE table_row_versions (
     id BIGSERIAL PRIMARY KEY,
     table_definition_id BIGINT NOT NULL
@@ -107,6 +99,7 @@ CREATE TABLE table_row_versions (
     source_row_id BIGINT NOT NULL,
     version_number BIGINT NOT NULL CHECK (version_number >= 1),
     source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
+    explicit_save BOOLEAN NOT NULL DEFAULT FALSE,
     snapshot JSONB NOT NULL,
     snapshot_sha256 TEXT NOT NULL DEFAULT '',
     saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

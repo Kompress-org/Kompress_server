@@ -1141,7 +1141,6 @@ pub(crate) struct OwnerRow {
     pub id: i64,
     pub version: i64,
     pub revision: i64,
-    pub since: jiff::Timestamp,
 }
 
 /// Resolve only declared ownership. A deleted or broken owner definition
@@ -1211,16 +1210,12 @@ async fn lock_owners(
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT live.id, live.version, live.row_revision, live.freeze_state,
-                    live.retired_at IS NOT NULL AS retired, {owner} AS owner_id,
-                    COALESCE(changes.changed_at, live.created_at) AS data_since
+                    live.retired_at IS NOT NULL AS retired, {owner} AS owner_id
              FROM {} live
-             LEFT JOIN table_row_data_changes changes
-               ON changes.table_definition_id = $1 AND changes.row_id = live.id
-             WHERE live.id = ANY($2) AND NOT live.deleted AND {}
+             WHERE live.id = ANY($1) AND NOT live.deleted AND {}
              ORDER BY live.id FOR {lock} OF live",
             source.physical_relation(), source.scope_predicate(),
         )))
-        .bind(table_id)
         .bind(ids.iter().copied().collect::<Vec<_>>())
         .fetch_all(&mut *tx)
         .await
@@ -1267,8 +1262,6 @@ async fn lock_owners(
                     id,
                     version: row.try_get("version").map_err(crate::error::internal)?,
                     revision: row.try_get("row_revision").map_err(crate::error::internal)?,
-                    since: row.try_get::<jiff_sqlx::Timestamp, _>("data_since")
-                        .map_err(crate::error::internal)?.to_jiff(),
                 });
             }
         }

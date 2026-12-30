@@ -9,7 +9,6 @@ use common::proto::kompress::tables_data::{
 pub(super) struct History {
     version: i64,
     saved: i64,
-    changed: Option<jiff::Timestamp>,
 }
 
 impl Fixture {
@@ -18,11 +17,10 @@ impl Fixture {
         let source = table_source::load(self.pool.pool(), definition)
             .await
             .unwrap();
-        let (version, saved, changed): (i64, i64, Option<jiff_sqlx::Timestamp>) =
+        let (version, saved): (i64, i64) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT version,
-                        (SELECT COUNT(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2),
-                        (SELECT changed_at FROM table_row_data_changes WHERE table_definition_id = $1 AND row_id = $2)
+                        (SELECT COUNT(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2)
                  FROM {} WHERE id = $2",
                 source.physical_relation(),
             )))
@@ -30,7 +28,6 @@ impl Fixture {
         History {
             version,
             saved,
-            changed: changed.map(|t| t.to_jiff()),
         }
     }
 
@@ -187,7 +184,6 @@ async fn quantity_edit_preserves_the_line_and_owner_once(pool: sqlx::PgPool) {
     for (table, id) in [("line", line), ("orders", order)] {
         let history = f.history(table, id).await;
         assert_eq!((history.version, history.saved), (2, 1));
-        assert!(history.changed.is_some());
     }
     assert_eq!(f.saved_int("line", line, 1, "amount").await, 24);
     assert_eq!(f.saved_int("orders", order, 1, "total").await, 24);

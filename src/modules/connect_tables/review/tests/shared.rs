@@ -253,13 +253,13 @@ async fn rate_row(f: &Fixture, order: i64, rate: Decimal) -> i64 {
     }).unwrap().id
 }
 
-// As if nobody had changed the order since yesterday.
-async fn untouched(f: &Fixture, order: i64) {
-    let aged = sqlx::query(
-        "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - INTERVAL '24 hours'
-         WHERE table_definition_id = $1 AND row_id = $2",
-    ).bind(table(f, "orders").await.0).bind(order).execute(&f.api.db).await.unwrap();
-    assert_eq!(aged.rows_affected(), 1);
+async fn pin(f: &Fixture, table_name: &str, row: i64) {
+    let table = table(f, table_name).await.0;
+    let source = crate::catalog::shared::table_source::load(&*f.api.db, table).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
+         SELECT $1, id, version FROM {} live WHERE id = $2 ON CONFLICT DO NOTHING", source.read_sql()
+    ))).bind(table).bind(row).execute(&f.api.db).await.unwrap();
 }
 
 // The versions of an order with the rows it owned.
@@ -272,7 +272,7 @@ async fn saved(f: &Fixture, order: i64) -> Vec<(i64, serde_json::Value)> {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn deleting_a_line_of_an_untouched_order_first_saves_the_order_as_it_was(pool: PgPool) {
+async fn deleting_a_line_of_a_pinned_order_first_saves_the_order_as_it_was(pool: PgPool) {
     use RowRestoreIssue::Missing;
     let f = orders_with_rates(pool).await;
     let order = f.insert(YEAR, "orders", &[("Note", text("Original"))]).await;
@@ -282,7 +282,7 @@ async fn deleting_a_line_of_an_untouched_order_first_saves_the_order_as_it_was(p
     let initial = [(dec!(23), "10", "2.30"), (dec!(5), "40", "2")];
     fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Good", "link(goods)")]).await;
     let note = f.insert(YEAR, "notes", &[("Good", link(only))]).await;
-    untouched(&f, order).await;
+    pin(&f, "orders", order).await;
 
     // The refused delete leaves nothing behind, also no version.
     assert!(delete(&f, "goods", only).await.is_err());
@@ -323,7 +323,7 @@ async fn a_connection_saves_the_owner_of_a_shared_row_only_when_the_row_goes(poo
     let (used, unused) = (rate_row(&f, order, dec!(23)).await, rate_row(&f, order, dec!(5)).await);
     fixture::table(&f.api.db, YEAR, "notes", &[("Text", "text"), ("Rate", "link(rates)")]).await;
     f.insert(YEAR, "notes", &[("Rate", link(used))]).await;
-    untouched(&f, order).await;
+    pin(&f, "orders", order).await;
     let (rates, _) = table(&f, "rates").await;
 
     // The note still uses this rate, so it stays and its order gets no version.
@@ -349,12 +349,7 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
     let old = rate_row(&f, order, dec!(5)).await;
     let (breakdown, _) = table(&f, "breakdown").await;
     let made = f.records(breakdown, 20).await[0].id;
-    // The line was changed today, but the row made from it is from yesterday.
-    sqlx::query(
-        "INSERT INTO table_row_data_changes (table_definition_id, row_id, changed_at)
-         VALUES ($1, $2, CURRENT_TIMESTAMP - INTERVAL '25 hours')
-         ON CONFLICT (table_definition_id, row_id) DO UPDATE SET changed_at = EXCLUDED.changed_at",
-    ).bind(breakdown).bind(made).execute(&f.api.db).await.unwrap();
+    pin(&f, "breakdown", made).await;
 
     // Its change saves it first, together with links to the line and the old rate.
     edit(&f, "goods", line, &[("Rate", Cell::Decimal(dec!(23)).to_proto().into())]).await.unwrap();
@@ -376,6 +371,7 @@ async fn a_saved_version_of_a_made_row_keeps_neither_the_old_rate_nor_the_line(p
         }
     }
     // The line can go too. Restoring the newest version asks only about it and brings its rate back.
+    pin(&f, "orders", order).await;
     delete(&f, "goods", line).await.unwrap();
     totals(&f, order, &[]).await;
     let newest = saved(&f, order).await.last().unwrap().0;

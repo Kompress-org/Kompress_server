@@ -72,11 +72,12 @@ async fn save_row_version_attempt(
         common::proto::kompress::table_definition::CatalogFeature::SaveRowVersions,
     )
     .await?;
-    let loaded = load_row_snapshot(
+    let mut loaded = load_row_snapshot(
         &mut tx, &target, &source, request.id, actor_id, Some(request.expected_revision),
         SnapshotPurpose::OwnedChild,
     ).await?;
     guard_version_save(&mut tx, &request.profile_name, &target, &source, request.id, &loaded, actor_id).await?;
+    loaded.explicit = true;
     let mut saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
     saved.affected_profiles = profiles_using_version(&mut tx, &target, request.id, saved.saved_version)
         .await?.into_iter().collect();
@@ -239,6 +240,7 @@ pub struct SavedRowVersion {
 /// The live row's exposed values, as a version snapshot stores them.
 struct RowSnapshot {
     snapshot: Value,
+    explicit: bool,
     restore_from: Option<i64>,
     revision: i64,
     version: i64,
@@ -430,6 +432,7 @@ async fn load_row_snapshot(
     }
     Ok(RowSnapshot {
         snapshot,
+        explicit: false,
         restore_from: None,
         revision,
         version,
@@ -551,8 +554,8 @@ async fn append_row_snapshot(
         "WITH saved AS (
              INSERT INTO table_row_versions
                  (table_definition_id, source_row_id, version_number, source_row_revision,
-                  snapshot, saved_by, snapshot_sha256)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+                  snapshot, saved_by, snapshot_sha256, explicit_save)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (table_definition_id, source_row_id, version_number) DO NOTHING
              RETURNING table_definition_id, snapshot, saved_at
          ), pins AS (
@@ -581,10 +584,14 @@ async fn append_row_snapshot(
     .bind(&loaded.snapshot)
     .bind(actor_id)
     .bind(snapshot_sha256)
+    .bind(loaded.explicit)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("store row version"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::AlreadyExists, "server-6315c7c6fee2"))?;
+    if !loaded.explicit && loaded.restore_from.is_none() {
+        return Ok(saved_at.to_jiff());
+    }
     record_row_audit_event(
         &mut **tx,
         RowAuditEventSpec {
@@ -898,35 +905,6 @@ async fn saved_rows_reference(
     .fetch_one(&mut **tx)
     .await
     .map_err(internal("check saved row links"))
-}
-
-/// Track the last business change, including owned membership and descendant
-/// edits. Version saves and no-op writes must not reset the 24-hour clock.
-pub(super) async fn needs_snapshot_before_change(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    row_id: i64,
-    version: i64,
-    data_since: Option<jiff::Timestamp>,
-    shared: bool,
-    changed: BTreeSet<String>,
-) -> Result<bool, Status> {
-    let changed_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
-        "INSERT INTO table_row_data_changes (table_definition_id, row_id, changed_at)
-         VALUES ($1, $2, statement_timestamp())
-         ON CONFLICT (table_definition_id, row_id) DO UPDATE SET changed_at = EXCLUDED.changed_at
-         RETURNING changed_at",
-    )
-    .bind(table_id)
-    .bind(row_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?
-    .to_jiff();
-    let stable = data_since.is_some_and(|since| {
-        changed_at.duration_since(since) >= jiff::SignedDuration::from_hours(24)
-    });
-    Ok(stable || shared || version_has_copied_references(tx, table_id, row_id, version, changed).await?)
 }
 
 /// Stop at the first saved read. A direct COPIED link pins the entire row,

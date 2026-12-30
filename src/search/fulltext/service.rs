@@ -377,7 +377,7 @@ async fn count_validated_candidates(
                JOIN table_row_versions version
                  ON version.table_definition_id = requested.table_definition_id
                 AND version.source_row_id = requested.source_row_id
-                AND version.version_number = requested.version_number
+                AND version.version_number = requested.version_number AND version.explicit_save
                JOIN active_table_definitions definition ON definition.id = version.table_definition_id
                JOIN schemas owner ON owner.id = definition.schema_id
                WHERE definition.table_name = $4
@@ -571,7 +571,7 @@ async fn validate_search_candidates(
                JOIN table_row_versions version
                  ON version.table_definition_id = requested.table_definition_id
                 AND version.source_row_id = requested.source_row_id
-                AND version.version_number = requested.version_number
+                AND version.version_number = requested.version_number AND version.explicit_save
                JOIN active_table_definitions definition ON definition.id = version.table_definition_id
                JOIN schemas owner ON owner.id = definition.schema_id
                WHERE definition.table_name = $4
