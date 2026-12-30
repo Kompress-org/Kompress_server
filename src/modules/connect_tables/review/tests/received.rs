@@ -112,6 +112,83 @@ async fn vat(f: &Fixture, source: i64) -> i64 {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn remembered_product_matches_blank_pack_only_with_blank(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let db = &f.api.db;
+    let field = |name: &str, ty: &str, required| td::ColumnDefinition {
+        name: name.into(), field_type: ty.into(), required, ..Default::default()
+    };
+    crate::table_definition::post_table_definition(db, td::PostTableDefinitionRequest {
+        profile_name: YEAR.into(),
+        table_name: "pack_choices".into(),
+        columns: vec![
+            field("Firm", "link(review_firms)", true),
+            field("Code", "text", true),
+            field("Pieces", "int", false),
+            field("Item", "link(review_items)", false),
+        ],
+        unique_groups: vec![td::UniqueGroup {
+            columns: vec!["Firm".into(), "Code".into(), "Pieces".into()],
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, YEAR).await.unwrap();
+    let table: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'pack_choices'",
+    ).bind(schema).fetch_one(&mut *tx).await.unwrap();
+    let mut def = setup::load(&mut tx, schema, "receive").await.unwrap();
+    let targets = &mut def.groups[1].targets;
+    let lines = json!({"name": "review_lines", "global": true});
+    targets[0].remember = Some(serde_json::from_value(json!({
+        "table": {"id": table, "name": "pack_choices"},
+        "keys": [
+            {"column": {"name": "Firm"}, "value": {"kind": {"Row": "firm"}}},
+            {"column": {"name": "Code"}, "value": {"kind": {"Source": {"table": lines, "name": "Code"}}}},
+            {"column": {"name": "Pieces"}, "value": {"kind": {"Ask": {"key": "size", "label": "Pack size"}}}}
+        ],
+        "row": {"name": "Item"}
+    })).unwrap());
+    targets[2].pairs[1].value = Some(serde_json::from_value(json!({
+        "kind": {"Source": {"table": lines, "name": "Quantity"}}
+    })).unwrap());
+    setup::put(&mut tx, def, "").await.unwrap();
+    tx.commit().await.unwrap();
+
+    let loose = f.insert(YEAR, "review_items", &[("Label", text("Loose"))]).await;
+    let boxed = f.insert(YEAR, "review_items", &[("Label", text("Box"))]).await;
+    let invoice = async |size: Option<i64>| {
+        let mut doc = f.invoice("380", "A").await;
+        if let Some(size) = size {
+            doc.answers[0].inputs.insert("size".into(), Cell::Integer(size).to_proto());
+        }
+        doc
+    };
+    for (size, item) in [(Some(50), boxed), (None, loose)] {
+        let mut doc = invoice(size).await;
+        let open = f.preview(&doc).await.unwrap();
+        assert!(target(&open, "item").needs_choice);
+        doc.answers[0].rows.insert("item".into(), item);
+        let chosen = f.preview(&doc).await.unwrap();
+        assert!(chosen.complete);
+        f.allow(&doc, &chosen).await.unwrap();
+    }
+    for (size, item) in [(None, loose), (Some(50), boxed)] {
+        let doc = invoice(size).await;
+        let shown = f.preview(&doc).await.unwrap();
+        assert!(shown.complete);
+        assert_eq!(target(&shown, "item").row, item);
+        assert_eq!(target(&shown, "card").cells[0].after, Some(link(item).to_proto()));
+        assert_eq!(quantity(target(&shown, "receipt")).after, Some(Cell::Decimal(dec!(5)).to_proto()));
+        f.allow(&doc, &shown).await.unwrap();
+    }
+    let different = invoice(Some(100)).await;
+    assert!(target(&f.preview(&different).await.unwrap(), "item").needs_choice);
+    assert_eq!(f.records(table, 10).await.len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn finish_a_bill_and_one_delivery_linked_by_hand(pool: PgPool) {
     let (f, def) = receiving(pool).await;
     let mut doc = f.invoice("380", "A").await;
