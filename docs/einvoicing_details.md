@@ -23,9 +23,9 @@ An open invoice always shows the seller and buyer from the address book.
 Correct them there. Once the invoice is locked or issued, it keeps the
 details it had.
 
-**Seller tax id** and **Buyer tax id** show the **DIC** of both parties. The XML
-carries the seller's DIČ beside the VAT number (BT-32). The buyer's DIČ has no
-field of its own there and is only for your printed templates.
+**Seller tax id** shows the **DIC** of the seller. The XML carries it beside the
+VAT number (BT-32). The buyer's DIČ has no field of its own there. The standard
+documents print it from the buyer's electronic address when its scheme is `0245`.
 
 ## Price an item or service
 
@@ -85,8 +85,8 @@ to `einvoice_references` with **Purpose** set to `advance`.
   project identifier as **Document ID** and **Document type code** `50`.
 - Enter **Payment terms** as text. For a bank transfer, use **Payment means**
   `30`, **IBAN**, and optionally **Account name**, **Payment provider ID**
-  and **Payment ID**. **Account name** is the holder of the account. **Bank
-  name** is only for your printed templates, the XML has no field for it.
+  and **Payment ID**. **Account name** is the holder of the account. The XML
+  has no field for the name of the bank, so the invoice has none either.
   Use `einvoice_accounts` for every account.
   Give each row its own payment means and account. A credit note can have
   optional refund instructions and a due date.

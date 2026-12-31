@@ -5093,10 +5093,6 @@
         },
         {
           "field_type": "text",
-          "name": "Bank name"
-        },
-        {
-          "field_type": "text",
           "name": "Account name"
         },
         {
@@ -6255,13 +6251,6 @@
             "source_column": "IC DPH"
           },
           "name": "Buyer vat id"
-        },
-        {
-          "linked_value": {
-            "link_column": "Buyer",
-            "source_column": "DIC"
-          },
-          "name": "Buyer tax id"
         },
         {
           "linked_value": {

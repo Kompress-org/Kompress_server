@@ -19,6 +19,8 @@
   "einvoices.Seller contact",
   "einvoices.Seller email",
   "einvoices.Seller tax id",
+  "einvoices.Seller electronic address",
+  "einvoices.Seller electronic address scheme",
   "einvoices.Buyer name",
   "einvoices.Buyer street",
   "einvoices.Buyer postal code",
@@ -29,7 +31,8 @@
   "einvoices.Buyer telephone",
   "einvoices.Buyer contact",
   "einvoices.Buyer email",
-  "einvoices.Buyer tax id",
+  "einvoices.Buyer electronic address",
+  "einvoices.Buyer electronic address scheme",
   "einvoices.Delivery name",
   "einvoices.Delivery street",
   "einvoices.Delivery postal code",
@@ -56,6 +59,8 @@
 
 // ---------- Codes of the eFaktura ----------
 
+// An electronic address of this scheme is the DIČ of a Slovak company.
+#let tax-number-scheme = "0245"
 // The properties of an item that have a column of their own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
@@ -299,11 +304,18 @@
     (0, left.at(i, default: "")), (40, "|"), (45, right.at(i, default: "")),
   ))
   let company(side, start) = row((0, t("company-id", "IČO") + ":"), (start, field(invoice, side + " registration id")))
-  let tax-id(side) = t("tax-id", "DIČ") + ":" + field(invoice, side + " tax id")
+  // The XML has an element only for the DIČ of the seller. The one of the buyer can only be its electronic address.
+  let addressed-tax-id(side) = if field(invoice, side + " electronic address scheme") == tax-number-scheme {
+    field(invoice, side + " electronic address")
+  } else { "" }
+  let own-tax-id = field(invoice, "Seller tax id")
+  let seller-tax-id = if own-tax-id == "" { addressed-tax-id("Seller") } else { own-tax-id }
+  let buyer-tax-id = addressed-tax-id("Buyer")
+  let tax-id(number) = t("tax-id", "DIČ") + ":" + number
   let vat-id(side) = t("vat-id", "IČ DPH") + ":" + field(invoice, side + " vat id")
   // Both numbers of the buyer share a line when they end before the one in the middle.
   let buyer-ids = {
-    let tax = tax-id("Buyer") + if field(invoice, "Buyer tax id") != "" { "," }
+    let tax = tax-id(buyer-tax-id) + if buyer-tax-id != "" { "," }
     let line = row((0, tax), before(39, 19, vat-id("Buyer")))
     if length-of(line) <= 39 { (line,) } else { wrap(tax, 39) + wrap(vat-id("Buyer"), 39) }
   }
@@ -362,7 +374,7 @@
       (0, titled(t("supplier", "Dodávateľ"), company("Seller", 6), 17, 33)),
       (34, dated(t("delivered", "Dátum dodania"), delivered)),
     ),
-    row((0, tax-id("Seller")), (34, if issued == "" { "" } else { dated(t("issued", "Dátum vyhotovenia"), issued) })),
+    row((0, tax-id(seller-tax-id)), (34, if issued == "" { "" } else { dated(t("issued", "Dátum vyhotovenia"), issued) })),
     vat-id("Seller"),
     t("seat", "sídlo") + ": " + seat,
     ..(field(invoice, "Seller legal information"),).filter(text => text != ""),

@@ -680,7 +680,10 @@ mod tests {
         let id = insert(&db, "einvoices", &[
             ("Number", "F1"), ("Type code", "380"), ("Seller", &seller.to_string()),
         ]).await;
-        insert(&db, "einvoice_accounts", &[("Invoice", &id.to_string()), ("Bank name", "Bank A")]).await;
+        insert(&db, "einvoice_accounts", &[
+            ("Invoice", &id.to_string()), ("IBAN", "SK3112000000198742637541"),
+            ("Account name", "Predajca, s.r.o."), ("Payment provider ID", "TATRSKBX"),
+        ]).await;
         let layout = service::template(&db, PROFILE, "Peppol invoice").await.unwrap();
         let table = layout.scopes[0].table_id;
         let mut tx = db.begin().await.unwrap();
@@ -692,7 +695,9 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert!(links.iter().all(|link| !saved.tables.contains_key(&link.table_id)));
         let kept: Vec<_> = saved.tables.values().flat_map(BTreeMap::values).flat_map(BTreeMap::values).collect();
-        assert!(kept.iter().any(|value| *value == "Bank A"));
+        for value in ["SK3112000000198742637541", "Predajca, s.r.o.", "TATRSKBX"] {
+            assert!(kept.iter().any(|kept| *kept == value), "{value}");
+        }
         assert!(!kept.iter().any(|value| matches!(value.as_str(), "Bank B" | "Other account")));
         let header = &saved.tables[&table][&id];
         assert!(header.values().any(|value| value == "0245"));
@@ -702,6 +707,7 @@ mod tests {
         let live = service::export_template_on(&mut tx, schema, &layout, id).await.unwrap();
         tx.rollback().await.unwrap();
         assert!(live.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
+        assert!(live.xml.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>") && live.xml.contains("<cbc:Name>Predajca, s.r.o.</cbc:Name>"));
         assert!(live.xml.contains("<cbc:CompanyID>2020123456</cbc:CompanyID>") && live.xml.contains("<cbc:ID>TAX</cbc:ID>"));
         assert_eq!(render(&saved, table, id, &layout).unwrap().0, live.xml);
     }

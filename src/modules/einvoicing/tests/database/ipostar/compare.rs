@@ -146,7 +146,7 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         }
     }
     report_line!(
-        "Not transferred: Buyer Tax ID, bank name, local Seller and Buyer links, line Invoice and VAT row links, VAT Invoice link."
+        "Not transferred: local Seller and Buyer links, line Invoice and VAT row links, VAT Invoice link."
     );
     assert!(equal, "Mapped values changed");
 }

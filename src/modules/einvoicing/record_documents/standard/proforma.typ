@@ -25,6 +25,8 @@
   "einvoices.Seller contact",
   "einvoices.Seller email",
   "einvoices.Seller tax id",
+  "einvoices.Seller electronic address",
+  "einvoices.Seller electronic address scheme",
   "einvoices.Buyer name",
   "einvoices.Buyer street",
   "einvoices.Buyer postal code",
@@ -35,7 +37,8 @@
   "einvoices.Buyer telephone",
   "einvoices.Buyer contact",
   "einvoices.Buyer email",
-  "einvoices.Buyer tax id",
+  "einvoices.Buyer electronic address",
+  "einvoices.Buyer electronic address scheme",
   "einvoices.Delivery name",
   "einvoices.Delivery street",
   "einvoices.Delivery postal code",
@@ -46,7 +49,7 @@
   "einvoices.Rounding amount",
   "einvoices.Payable amount",
   "einvoice_accounts[].einvoice_accounts.IBAN",
-  "einvoice_accounts[].einvoice_accounts.Bank name",
+  "einvoice_accounts[].einvoice_accounts.Account name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
   "einvoice_accounts[].einvoice_accounts.Payment means",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
@@ -86,6 +89,8 @@
 // Without a method, or with an undefined one, the missing IBAN is worth a warning too.
 #let undefined-payments = ("", "1")
 #let transfers = ("30", "42", "58")
+// An electronic address of this scheme is the DIČ of a Slovak company.
+#let tax-number-scheme = "0245"
 // The properties of an item that have a column of their own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
@@ -324,10 +329,10 @@
   iban.replace(regex(".{4}"), part => part.text + " ").trim()
 }
 
-// Every account once, with the bank, the number and the BIC of its own row.
+// Every account once, with the holder, the number and the BIC of its own row.
 #let account-lines(t, accounts) = accounts.map(account => {
   let parts = (
-    (t("bank", "banka"), field(account, "Bank name")),
+    (t("account-holder", "majiteľ účtu"), field(account, "Account name")),
     (t("account", "č. účtu-IBAN"), account-number(field(account, "IBAN"))),
     (t("bic", "BIC"), field(account, "Payment provider ID")),
   ).filter(((_, value)) => value != "").map(((label, value)) => label + ": " + value)
@@ -435,11 +440,18 @@
     (0, left.at(i, default: "")), (40, "|"), (45, right.at(i, default: "")),
   ))
   let company(side, start) = row((0, t("company-id", "IČO") + ":"), (start, field(invoice, side + " registration id")))
-  let tax-id(side) = t("tax-id", "DIČ") + ":" + field(invoice, side + " tax id")
+  // The XML has an element only for the DIČ of the seller. The one of the buyer can only be its electronic address.
+  let addressed-tax-id(side) = if field(invoice, side + " electronic address scheme") == tax-number-scheme {
+    field(invoice, side + " electronic address")
+  } else { "" }
+  let own-tax-id = field(invoice, "Seller tax id")
+  let seller-tax-id = if own-tax-id == "" { addressed-tax-id("Seller") } else { own-tax-id }
+  let buyer-tax-id = addressed-tax-id("Buyer")
+  let tax-id(number) = t("tax-id", "DIČ") + ":" + number
   let vat-id(side) = t("vat-id", "IČ DPH") + ":" + field(invoice, side + " vat id")
   // Both numbers of the buyer share a line when they end before the one in the middle.
   let buyer-ids = {
-    let tax = tax-id("Buyer") + if field(invoice, "Buyer tax id") != "" { "," }
+    let tax = tax-id(buyer-tax-id) + if buyer-tax-id != "" { "," }
     let line = row((0, tax), before(39, 19, vat-id("Buyer")))
     if length-of(line) <= 39 { (line,) } else { wrap(tax, 39) + wrap(vat-id("Buyer"), 39) }
   }
@@ -519,7 +531,7 @@
       (34, dated(t("issued", "Dátum vyhotovenia"), issued)),
       (61, if currency in ("", "EUR") { "" } else { t("currency", "Mena") + ": " + currency }),
     ),
-    row((0, tax-id("Seller")), (34, dated(t("due-date", "Splatná do"), due)), (61, due-days)),
+    row((0, tax-id(seller-tax-id)), (34, dated(t("due-date", "Splatná do"), due)), (61, due-days)),
     row((0, vat-id("Seller")), (34, if planned == "" { "" } else { dated(t("planned-delivery", "Plánované dodanie"), planned) })),
     t("seat", "sídlo") + ": " + seat,
     ..(

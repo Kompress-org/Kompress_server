@@ -1196,35 +1196,40 @@ async fn a_late_custom_layout_gets_the_bank_and_linked_parties_as_issued(pool: s
     let (db, actor) = (&case.db, case.actor);
     let book = "einvoice_adresar";
     try_type_over(db, PROFILE, book, case.seller, &[("Kontakt", "Eva")]).await.unwrap();
-    try_type_over(db, PROFILE, book, case.customer, &[("DIC", "2020123456")]).await.unwrap();
+    try_type_over(db, PROFILE, book, case.customer, &[("Electronic address", "2020123456")]).await.unwrap();
     let order = case.order(YEAR, "F-7").await;
     insert(db, PROFILE, "einvoice_accounts", &[
-        ("Invoice", &order.invoice.to_string()), ("Bank name", "Bank A"),
+        ("Invoice", &order.invoice.to_string()), ("IBAN", "SK3112000000198742637541"),
+        ("Account name", "Predajca"), ("Payment provider ID", "TATRSKBX"),
     ]).await;
     let preview = case.preview(actor, order.invoice, None).await.unwrap();
-    assert!(preview.template.is_none() && preview.pdf.is_empty() && !preview.xml.is_empty());
+    assert!(preview.template.is_none() && preview.pdf.is_empty());
+    assert!(preview.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
     let mut request = reviewed(order.invoice, &preview);
     request.confirm_missing_file = true;
     let issued = case.issue(actor, &request).await.unwrap();
 
-    try_type_over(db, PROFILE, book, case.seller, &[
-        ("Banka", "Bank B"), ("Kontakt", "Adam"), ("DIC", "3210987654"),
-    ]).await.unwrap();
-    try_type_over(db, PROFILE, book, case.customer, &[("DIC", "9876543210")]).await.unwrap();
-    assert_eq!(values(db, PROFILE, book, case.seller, &["Banka", "Kontakt", "DIC"]).await,
-        ["Bank B", "Adam", "3210987654"]);
-    assert_eq!(values(db, PROFILE, book, case.customer, &["DIC"]).await, ["9876543210"]);
+    try_type_over(db, PROFILE, book, case.seller, &[("Kontakt", "Adam"), ("DIC", "3210987654")]).await.unwrap();
+    try_type_over(db, PROFILE, book, case.customer, &[("Electronic address", "9876543210")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, book, case.seller, &["Kontakt", "DIC"]).await, ["Adam", "3210987654"]);
+    assert_eq!(values(db, PROFILE, book, case.customer, &["Electronic address"]).await, ["9876543210"]);
     assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Seller contact"]).await, ["Eva"]);
 
-    // A customer's own form can still request fields outside the Peppol mapping. What the
-    // invoice shows of a party is the same through its link.
+    // A customer's own form reads the same values as the XML. What the invoice shows of a
+    // party is the same through its link.
     attach(db, YEAR, "Bank details", concat!(
-        "{{ #accounts }}{{ einvoice_accounts.Bank name }}{{ /accounts }} / {{ einvoices.Seller contact }} / ",
-        "{{ einvoices.Seller tax id }} / {{ einvoices.Buyer tax id }} / ",
-        "{{ einvoices.Seller.Kontakt }} / {{ einvoices.Seller.DIC }} / {{ einvoices.Buyer.DIC }}",
+        "{{ #accounts }}{{ einvoice_accounts.Account name }} / {{ einvoice_accounts.IBAN }} / ",
+        "{{ einvoice_accounts.Payment provider ID }}{{ /accounts }}\n\n",
+        "{{ einvoices.Seller contact }} / {{ einvoices.Seller tax id }} / ",
+        "{{ einvoices.Buyer electronic address scheme }} / {{ einvoices.Buyer electronic address }}\n\n",
+        "{{ einvoices.Seller.Kontakt }} / {{ einvoices.Seller.DIC }} / {{ einvoices.Buyer.Electronic address }}",
     )).await.unwrap();
     let later = without_live_rows(&case, issued.id, None).await;
-    assert_text_pdf(&later.pdf, "Bank A / Eva / 1234567890 / 2020123456 / Eva / 1234567890 / 2020123456").await;
+    assert_text_pdf(&later.pdf, concat!(
+        "Predajca / SK3112000000198742637541 / TATRSKBX\n",
+        "Eva / 1234567890 / 0245 / 2020123456\n",
+        "Eva / 1234567890 / 2020123456",
+    )).await;
     assert_eq!(later.xml, preview.xml);
     assert!(!later.derived_xml && later.derived_pdf);
 }

@@ -446,14 +446,16 @@ fn full(tail: &str) -> String {
         <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-03</cbc:TaxPointDate><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
         <cac:OrderReference><cbc:ID>OBJ-1</cbc:ID></cac:OrderReference>
         <cac:DespatchDocumentReference><cbc:ID>DL-7</cbc:ID></cac:DespatchDocumentReference>
-        <cac:AccountingSupplierParty><cac:Party><cac:PostalAddress><cbc:StreetName>Moyzesova 3</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName>
+        <cac:AccountingSupplierParty><cac:Party><cbc:EndpointID schemeID="0245">2120000773</cbc:EndpointID>
+        <cac:PostalAddress><cbc:StreetName>Moyzesova 3</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName>
         <cbc:PostalZone>81105</cbc:PostalZone><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
         <cac:PartyTaxScheme><cbc:CompanyID>SK2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
         <cac:PartyTaxScheme><cbc:CompanyID>2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>TAX</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
         <cac:PartyLegalEntity><cbc:RegistrationName>Predajca, s.r.o.</cbc:RegistrationName><cbc:CompanyID>12345678</cbc:CompanyID>
         <cbc:CompanyLegalForm>OS Bratislava, oddiel Sro</cbc:CompanyLegalForm></cac:PartyLegalEntity>
         <cac:Contact><cbc:Name>Anna Malá</cbc:Name><cbc:Telephone>+421900111222</cbc:Telephone></cac:Contact></cac:Party></cac:AccountingSupplierParty>
-        <cac:AccountingCustomerParty><cac:Party><cac:PostalAddress><cbc:StreetName>Horná 1</cbc:StreetName><cbc:CityName>Žilina</cbc:CityName>
+        <cac:AccountingCustomerParty><cac:Party><cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>
+        <cac:PostalAddress><cbc:StreetName>Horná 1</cbc:StreetName><cbc:CityName>Žilina</cbc:CityName>
         <cbc:PostalZone>01001</cbc:PostalZone><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
         <cac:PartyLegalEntity><cbc:RegistrationName>Hotel</cbc:RegistrationName><cbc:CompanyID>12345679</cbc:CompanyID></cac:PartyLegalEntity>
         <cac:Contact><cbc:Name>Ján Veľký</cbc:Name></cac:Contact></cac:Party></cac:AccountingCustomerParty>
@@ -580,9 +582,12 @@ fn the_raw_data_say_what_the_xml_says() {
         ("Seller telephone", json!("+421900111222")),
         ("Seller contact", json!("Anna Malá")),
         ("Seller tax id", json!("2120000773")),
+        ("Seller electronic address", json!("2120000773")),
+        ("Seller electronic address scheme", json!("0245")),
         ("Buyer name", json!("Hotel")),
         ("Buyer contact", json!("Ján Veľký")),
-        ("Buyer tax id", json!(null)),
+        ("Buyer electronic address", json!("2020123456")),
+        ("Buyer electronic address scheme", json!("0245")),
         ("Line total", json!(null)),
         ("Tax exclusive total", euros("10.00")),
         ("Tax total", euros("2.30")),
@@ -594,6 +599,8 @@ fn the_raw_data_say_what_the_xml_says() {
     ] {
         assert_eq!(data["einvoices"].get(column), Some(&value), "{column}");
     }
+    // The XML has no element for it, so the data have no name for it either.
+    assert!(data["einvoices"].get("Buyer tax id").is_none());
     assert_eq!(
         data["einvoice_references"],
         json!([{"einvoice_references": {"Original invoice number": "2600009", "Original issue date": "2026-12-01", "Purpose": ""}}])
@@ -601,7 +608,7 @@ fn the_raw_data_say_what_the_xml_says() {
     assert_eq!(
         data["einvoice_accounts"],
         json!([{"einvoice_accounts": {
-            "IBAN": "SK3112000000198742637541", "Bank name": "", "Account name": null, "Payment ID": "2700001",
+            "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
             "Payment means": "30", "Payment provider ID": null,
         }}])
     );
@@ -744,6 +751,7 @@ async fn the_invoice_prints_the_old_form() {
         "č. účtu-IBAN: SK31 1200 0000 1987 4263 7541",
         "tel. kontakt: +421900111222",
         "Kupujúci  :          IČO:    12345679   |    Poštová adresa kupujúceho:",
+        "DIČ:2020123456,    IČ DPH:              |",
         "01001    Žilina                         |    01001    Žilina",
         "Objednávka: OBJ-1     Dodací list: DL-7      spôsob úhrady: PREVOD",
         "    DPH Tovar                  Šarža                MJ        JCzaMJ  Počet",
@@ -868,16 +876,40 @@ async fn the_dates_stand_for_themselves() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn both_tax_numbers_come_from_the_xml_alone() {
+    let party = |role: &str, inside: &str| format!("<cac:{role}><cac:Party>{inside}</cac:Party></cac:{role}>");
+    let (seller, buyer) = ("AccountingSupplierParty", "AccountingCustomerParty");
+    let endpoint = |scheme: &str, id: &str| format!(r#"<cbc:EndpointID schemeID="{scheme}">{id}</cbc:EndpointID>"#);
+    let number = "<cac:PartyTaxScheme><cbc:CompanyID>2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>TAX</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>";
+    let cases = [
+        // The element of the seller stands before its electronic address.
+        (party(seller, &(endpoint("0245", "2120000774") + number)) + &party(buyer, &endpoint("0245", "2020123456")), "2120000773|2020123456,"),
+        (party(seller, &endpoint("0245", "2120000774")), "2120000774|"),
+        // An address of another scheme is no DIČ, and Peppol has no such element for the buyer.
+        (party(seller, &endpoint("0088", "9501101530003")) + &party(buyer, &endpoint("0088", "9501101530003")), "|"),
+        (party(buyer, number), "|"),
+    ];
+    let numbers = r#"lay-out(data).pages.flatten().filter(line => line.contains("DIČ:"))
+        .map(line => line.match(regex("DIČ:(\\d*,?)")).captures.first()).join("|", default: "")"#;
+    let expected = cases.each_ref().map(|(_, numbers)| *numbers);
+    for document in DOCUMENTS {
+        let prints = cases.each_ref().map(|(body, _)| slovak(document, body));
+        assert_eq!(answers(&prints, numbers).await, expected, "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
     let account = |id: &str, more: &str| {
         format!("<cac:PaymentMeans><cac:PayeeFinancialAccount><cbc:ID>{id}</cbc:ID>{more}</cac:PayeeFinancialAccount></cac:PaymentMeans>")
     };
-    let bank = "<cbc:Name>Tatra banka</cbc:Name><cac:FinancialInstitutionBranch><cbc:ID>TATRSKBX</cbc:ID></cac:FinancialInstitutionBranch>";
+    let details = "<cbc:Name>Predajca, s.r.o.</cbc:Name><cac:FinancialInstitutionBranch><cbc:ID>TATRSKBX</cbc:ID></cac:FinancialInstitutionBranch>";
     let country = |role: &str, code: &str| {
         format!("<cac:{role}><cac:Party><cac:PostalAddress><cac:Country><cbc:IdentificationCode>{code}</cbc:IdentificationCode></cac:Country></cac:PostalAddress></cac:Party></cac:{role}>")
     };
     let body = [
-        account("SK31 1200 0000 1987 4263 7541", bank),
+        account("SK31 1200 0000 1987 4263 7541", details),
         account("sk3112000000198742637541", ""),
         account("1234567890", "<cbc:Name>Druhá</cbc:Name>"),
         country("AccountingSupplierParty", "SK"),
@@ -885,26 +917,25 @@ async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
         "<cac:PayeeParty><cac:PartyName><cbc:Name>Faktoring</cbc:Name></cac:PartyName></cac:PayeeParty>".into(),
     ]
     .concat();
-    let (source, mut data) = slovak(Document::Invoice, &body);
-    assert_eq!(data["einvoice_accounts"].as_array().unwrap().len(), 3);
+    let print = slovak(Document::Invoice, &body);
+    assert_eq!(print.1["einvoice_accounts"].as_array().unwrap().len(), 3);
     // The XML names the holder of the account and no bank.
-    let first = &data["einvoice_accounts"][0]["einvoice_accounts"];
-    assert_eq!((&first["Account name"], &first["Bank name"]), (&json!("Tatra banka"), &json!("")));
-    let lines = lines_with(&["sídlo", "banka", "IBAN", "Príjemca", "CZ", "úhrady"]);
+    let first = &print.1["einvoice_accounts"][0]["einvoice_accounts"];
+    assert_eq!(first["Account name"], "Predajca, s.r.o.");
+    assert!(first.get("Bank name").is_none());
     assert_eq!(
-        answers(&[(source.clone(), data.clone())], &lines).await,
-        ["sídlo: SK\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541\n\
-          č. účtu-IBAN: 1234567890\nPríjemca platby: Faktoring\nCZ | CZ"]
+        answers(&[print], &lines_with(&["sídlo", "Príjemca", "CZ", "úhrady"])).await,
+        ["sídlo: SK\nPríjemca platby: Faktoring\nCZ | CZ"]
     );
-    // The bank stands beside its own account. A BIC written in its name stays there.
-    for (row, bank) in [(0_usize, "Tatra banka"), (2, "Druhá SUBASKBX")] {
-        data["einvoice_accounts"][row]["einvoice_accounts"]["Bank name"] = bank.into();
+    // The holder stands beside its own account.
+    for document in [Document::Invoice, Document::Proforma] {
+        assert_eq!(
+            answers(&[slovak(document, &body)], &lines_with(&["majiteľ", "banka", "IBAN", "BIC"])).await,
+            ["majiteľ účtu: Predajca, s.r.o.\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\n\
+              č. účtu-IBAN: SK31 1200 0000 1987 4263 7541\nmajiteľ účtu: Druhá, č. účtu-IBAN: 1234567890"],
+            "{document:?}"
+        );
     }
-    assert_eq!(
-        answers(&[(source, data)], &lines_with(&["banka", "BIC"])).await,
-        ["banka: Tatra banka\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\n\
-          banka: Druhá SUBASKBX, č. účtu-IBAN: 1234567890"]
-    );
 
     let method = |code: &str| format!("<cac:PaymentMeans><cbc:PaymentMeansCode>{code}</cbc:PaymentMeansCode></cac:PaymentMeans>");
     let methods = [
