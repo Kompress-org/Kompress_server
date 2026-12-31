@@ -326,6 +326,12 @@ async fn correction_skips_a_second_connection_into_the_issued_posting(pool: sqlx
     assert_eq!(values(&case.db, YEAR, "orders", order.id, &["Number"]).await, ["F-NEW"]);
     assert_eq!(values(&case.db, YEAR, "dates", dates, &["Number", "State", "row_revision"]).await, before);
     assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-DATES"]);
+    sqlx::query("DELETE FROM table_connection_reviews").execute(&pool).await.unwrap();
+    let save = case.correction("orders", order.id, "Number", Cell::Text("F-LATER".into())).await;
+    case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
+    assert_eq!(values(&case.db, YEAR, "dates", dates, &["Number", "State", "row_revision"]).await, before);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM table_connection_reviews").fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -402,27 +408,28 @@ async fn an_unlocked_invoiced_order_cannot_be_retired_or_deleted(pool: sqlx::PgP
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn related_lock_names_the_record_only_for_readers(pool: sqlx::PgPool) {
-    use crate::table_validation::calculated::{CheckSite, related};
-    use crate::tables_data::row_locks::{RowMutationKind, guard_row_mutation};
-
     let case = Case::new(&pool).await;
     let order = case.issued_order("F-PRIVATE").await;
     let reader = person(&case.db, "order_reader", &[(&rbac::table_object(YEAR, "orders"), "read")]).await;
-    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&pool, YEAR, "einvoices").await.unwrap();
-    let mut tx = write_transaction::begin(&pool).await.unwrap();
+    let api = case.tables();
+    case.unlock("orders", order.id).await;
     for actor in [case.actor, reader] {
-        let guard = guard_row_mutation(
-            &mut tx, table.schema_id, table.table_definition_id, order.invoice, &[], RowMutationKind::Update,
-        ).await.unwrap_err();
-        let error = related(
-            &mut tx, Some(actor), table.table_definition_id, "einvoices", CheckSite::Dependent(order.invoice), guard,
-        ).await;
+        let history = api.list_row_audit_events(case.asks(actor, wire::ListRowAuditEventsRequest {
+            profile_name: YEAR.into(), table_name: "orders".into(), id: order.id, limit: 0,
+        })).await.unwrap().into_inner();
+        let event = history.events.iter().find(|e| e.event_kind() == wire::RowAuditEventKind::RecordUnlocked).unwrap();
+        assert!(!event.actor_name.is_empty());
+        let details: serde_json::Value = serde_json::from_str(&event.details_json).unwrap();
+        let reasons = details["reasons"].as_array().unwrap();
+        assert!(!reasons.is_empty());
+        assert_eq!(reasons.iter().any(|r| r["source"]["table_name"] == "einvoices"), actor == case.actor);
+        let status = api.get_record_status(case.asks(actor, GetTableDataRequest {
+            profile_name: YEAR.into(), table_name: "einvoices".into(), id: order.invoice,
+        })).await;
         if actor == reader {
-            assert_eq!(error.message(), crate::i18n::text("server-calculated-restricted"));
-            assert!(common::grpc_error::protected_record(&error).is_none());
+            assert_eq!(status.unwrap_err().code(), Code::PermissionDenied);
         } else {
-            assert!(error.message().contains("einvoices"));
-            assert_eq!(common::grpc_error::protected_record(&error).unwrap().id, order.invoice);
+            assert_eq!(status.unwrap().into_inner().freeze_state(), wire::RowFreezeState::Sealed);
         }
     }
 }
@@ -438,10 +445,19 @@ async fn draft_follows_while_unlocked_and_stops_at_issue(pool: sqlx::PgPool) {
     case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
     assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-NEW"]);
     assert!(case.protection("einvoices", order.invoice).await.reasons.is_empty());
+    crate::tables_data::freeze_row(&case.db, YEAR, "orders", order.id, case.revision("orders", order.id).await,
+        Some(case.actor), "").await.unwrap();
+    case.unlock("orders", order.id).await;
     let preview = case.preview(case.actor, order.invoice, None).await.unwrap();
     let mut issue = reviewed(order.invoice, &preview);
     issue.confirm_missing_file = true;
     case.issue(case.actor, &issue).await.unwrap();
+    let save = case.correction("orders", order.id, "Number", Cell::Text("F-CORRECTED".into())).await;
+    case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
+    assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-NEW"]);
+    let closed = case.tables().relock_record(case.asks(case.actor, case.record("orders", order.id))).await.unwrap().into_inner();
+    assert_eq!(closed.freeze_state(), wire::RowFreezeState::Frozen);
+    assert!(closed.protections.iter().any(|r| r.cause() == wire::ProtectionCause::ConnectedDocumentIssued));
     let save = case.correction("einvoices", order.invoice, "Note", Cell::Text("late".into())).await;
     assert!(case.tables().put_table_data(case.asks(case.actor, save)).await.is_err());
     let status = case.tables().relock_record(case.asks(case.actor, case.record("einvoices", order.invoice))).await.unwrap().into_inner();
@@ -571,3 +587,38 @@ async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_arc
         .await;
 }
 
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn two_years_share_an_invoice_unlock_but_not_an_order_or_a_code(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let admin = sqlx::query_scalar("SELECT id FROM users WHERE username = 'xml-test'")
+        .fetch_one(&pool).await.unwrap();
+    import_blueprint(&case.db, NEXT, YEAR_BLUEPRINT, admin).await;
+    let a = case.order(YEAR, "F-A").await;
+    let b = case.order(NEXT, "F-B").await;
+    let api = case.tables();
+    let review = case.protection("einvoices", a.invoice).await;
+    let mut input = wire::UnlockRecordRequest {
+        record: Some(case.record("einvoices", a.invoice)),
+        expected_revision: case.revision("einvoices", a.invoice).await,
+        confirmation: review.confirmation,
+    };
+    input.record.as_mut().unwrap().profile_name = NEXT.into();
+    assert!(api.unlock_record(case.asks(case.actor, input.clone())).await.is_err());
+    input.record.as_mut().unwrap().profile_name = YEAR.into();
+    api.unlock_record(case.asks(case.actor, input)).await.unwrap();
+    for (id, open) in [(a.invoice, true), (b.invoice, false)] {
+        let status = api.get_record_status(case.asks(case.actor, GetTableDataRequest {
+            profile_name: NEXT.into(), table_name: "einvoices".into(), id,
+        })).await.unwrap().into_inner();
+        assert_eq!(status.unlock.is_some(), open);
+    }
+    crate::tables_data::freeze_row(&case.db, YEAR, "orders", a.id, case.revision("orders", a.id).await,
+        Some(case.actor), "").await.unwrap();
+    case.unlock("orders", a.id).await;
+    let other = api.get_record_status(case.asks(case.actor, GetTableDataRequest {
+        profile_name: NEXT.into(), table_name: "orders".into(), id: b.id,
+    })).await.unwrap().into_inner();
+    assert!(other.unlock.is_none());
+}

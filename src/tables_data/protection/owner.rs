@@ -200,5 +200,8 @@ pub(in crate::tables_data) async fn guard_removal(
             return Err(row_locks::sealed(&lock.reason));
         }
     }
+    if !connect_tables::issued_from(db, table, row).await?.is_empty() {
+        return Err(row_locks::sealed(""));
+    }
     Ok(())
 }

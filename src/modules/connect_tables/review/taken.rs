@@ -746,19 +746,25 @@ async fn finished(
             issued.insert(document);
         }
     }
+    if issued.is_empty() {
+        issued = super::super::issued_from(store.db, source.0, source.1).await?;
+    }
+    if issued.is_empty() { return Ok(false); }
     let Some(target) = target else {
         let group = def.groups.first().ok_or_else(invalid)?;
         let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
         let table = need(&main.table)?.id;
         if issued.iter().any(|key| key.0 == table) { return Ok(true); }
-        return sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_connection_version_links v
+        let holders: Vec<String> = sqlx::query_scalar(
+            "SELECT l.owner_ref FROM table_connection_version_links v
              JOIN table_row_locks l ON l.table_definition_id = v.target_table AND l.row_id = v.target_id
              WHERE v.root_table = $1 AND v.root_id = $2 AND v.target_table = $3 AND v.main
-               AND l.lock_level = 'sealed')",
-        ).bind(source.0).bind(source.1).bind(table).fetch_one(&mut *store.db).await.map_err(database);
+               AND l.owner_module = $4 AND l.lock_level = 'columns'",
+        ).bind(source.0).bind(source.1).bind(table).bind(super::super::ID)
+            .fetch_all(&mut *store.db).await.map_err(database)?;
+        return Ok(issued.iter().any(|(t, r)| holders.contains(&format!("issued:{t}:{r}"))));
     };
-    if issued.is_empty() || locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns) {
+    if locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns) {
         return Ok(false);
     }
     if issued.contains(&target) { return Ok(true); }
