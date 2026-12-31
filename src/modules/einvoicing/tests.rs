@@ -217,7 +217,10 @@ pub(super) mod database {
         assert!(!options[1].blueprint_json.contains("einvoice_adresar"));
         let book = warehouse.tables.iter().find(|t| t.name == "adresar").unwrap();
         assert_eq!(book.scripts.len(), 3);
-        assert!(!book.columns.iter().any(|c| c.name == "Legal information"));
+        let columns: Vec<_> = book.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(!columns.iter().any(|name| matches!(*name, "Legal information" | "Fax.")));
+        // The year file declares the same address book, so the order counts too.
+        assert!(columns.windows(4).any(|names| names == ["Ucet", "Nazov_uctu", "BIC", "SkladM"]));
         let outgoing = warehouse.tables.iter().find(|t| t.name == "einvoices").unwrap();
         let original = standalone.tables.iter().find(|t| t.name == "einvoices").unwrap();
         let mut expected = original.clone();

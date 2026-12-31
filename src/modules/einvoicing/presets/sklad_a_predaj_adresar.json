@@ -26,6 +26,14 @@
       "field_type": "text"
     },
     {
+      "name": "Nazov_uctu",
+      "field_type": "text"
+    },
+    {
+      "name": "BIC",
+      "field_type": "text"
+    },
+    {
       "name": "SkladM",
       "field_type": "text"
     },
@@ -39,10 +47,6 @@
     },
     {
       "name": "SkladU",
-      "field_type": "text"
-    },
-    {
-      "name": "Fax.",
       "field_type": "text"
     },
     {
