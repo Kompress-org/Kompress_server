@@ -1,6 +1,7 @@
 mod catalog;
 pub mod grpc;
 pub mod indexer;
+mod linked_count;
 mod request;
 mod service;
 

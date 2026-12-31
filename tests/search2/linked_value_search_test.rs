@@ -344,3 +344,49 @@ async fn a_table_deleted_since_it_was_indexed_does_not_fail_the_profile_search()
     .await;
     assert_eq!(rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["kept"]);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn child_counts_follow_the_stored_rows_before_the_index_does() {
+    use common::proto::kompress::search::{BatchCountRequest, ColumnConstraint, MatchMode, batch_count_result::Outcome};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "orders", vec![column("title", "text")]).await;
+    table(&pool, &profile, "lines", vec![column("item", "text"), column("order", "link(orders)")]).await;
+    let order = insert(&pool, &profile, "orders", vec![("title", text("A"))]).await;
+    let other = insert(&pool, &profile, "orders", vec![("title", text("B"))]).await;
+    synchronize_search_index(&pool).await.unwrap();
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let assert_counts = async |expected: [u64; 2]| {
+        let requests = [order, other].map(|id| SearchRequest {
+            profile_name: profile.clone(),
+            table_name: Some("lines".into()),
+            must: vec![ColumnConstraint {
+                column: "order".into(), query: id.to_string(), mode: MatchMode::Exact as i32,
+            }],
+            ..Default::default()
+        });
+        let results = service.batch_count(superadmin_request(BatchCountRequest { requests: requests.into() }))
+            .await.unwrap().into_inner().results;
+        let counts = results.into_iter().map(|result| result.outcome.unwrap()).collect::<Vec<_>>();
+        assert_eq!(counts, expected.map(Outcome::Count));
+    };
+
+    assert_counts([0, 0]).await;
+    let line = insert(&pool, &profile, "lines", vec![("item", text("skrutka")), ("order", link(order))]).await;
+    assert_counts([1, 0]).await;
+
+    // An edited line stays counted while the index still holds its earlier revision.
+    synchronize_search_index(&pool).await.unwrap();
+    let revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{profile}".lines SET "1" = 'matica' WHERE id = $1 RETURNING row_revision"#,
+    ))).bind(line).fetch_one(pool.pool()).await.unwrap();
+    assert_counts([1, 0]).await;
+
+    let (sender, _receiver) = mpsc::channel(100);
+    server::tables_data::retire_row(&pool, &profile, "lines", line, revision, None, "done", &sender)
+        .await.unwrap();
+    assert_counts([0, 0]).await;
+}
