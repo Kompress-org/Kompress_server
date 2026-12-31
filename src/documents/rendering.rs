@@ -471,9 +471,11 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../profile_export1/sklad_a_predaj/invoice.typ");
         let source = std::fs::read_to_string(path).unwrap();
         let empty = "Chýbajú údaje: číslo faktúry, názov predávajúceho, názov kupujúceho, dátum vyhotovenia, \
-            dátum splatnosti, základ DPH spolu, DPH spolu, suma na úhradu, položky faktúry, rozpis DPH";
+            dátum splatnosti, základ DPH spolu, DPH spolu, suma na úhradu, položky faktúry, rozpis DPH, \
+            adresa predávajúceho, adresa kupujúceho, IČ DPH predávajúceho, dátum dodania";
         let started = "Chýbajú údaje: názov predávajúceho, názov kupujúceho, dátum splatnosti, \
-            základ DPH spolu, DPH spolu, suma na úhradu";
+            základ DPH spolu, DPH spolu, suma na úhradu, adresa predávajúceho, adresa kupujúceho, \
+            IČ DPH predávajúceho, dátum dodania, množstvo položky, cena položky, sadzba DPH položky";
         for (data, gaps) in [
             ("{}", empty),
             (r#"{"einvoices":{"Number":null,"Issue date":"","Seller":null,"Buyer":null},"einvoice_accounts":[],
