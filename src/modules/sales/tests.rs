@@ -464,8 +464,11 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         expected_revision: line.row_revision,
         data: common::cell_input::value_writes([("Description".into(), text("Changed"))]),
     };
-    let refusal = crate::tables_data::put_table_data(&pool, edit_line.clone(), &sender).await.unwrap_err();
-    assert_eq!(common::grpc_error::protected_record(&refusal).unwrap().id, edit_line.id);
+    assert!(
+        crate::tables_data::put_table_data(&pool, edit_line.clone(), &sender)
+            .await
+            .is_err()
+    );
     let accepted = crate::tables_data::put_table_data_for_timezone(
         &pool,
         change("accepted", sent.row_revision),

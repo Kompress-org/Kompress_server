@@ -1053,7 +1053,7 @@ pub(super) async fn settle_submission(
         ).bind(id).bind(status.as_str()).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
         let source = table_source::load(&mut *tx, table).await?;
         row_locks::lock_physical_row(&mut tx, &source, record).await?;
-        let locks = row_locks::stored_row_locks(&mut tx, schema, table, record).await?;
+        let locks = row_locks::list_row_locks(&mut tx, schema, table, record).await?;
         let Some(lock) = locks.iter().find(|lock| lock.owner_module == super::ID && lock.owner_ref == key.to_string()) else {
             if status != DeliveryStatus::Accepted {
                 return Ok(());

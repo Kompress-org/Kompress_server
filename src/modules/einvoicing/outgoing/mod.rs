@@ -127,7 +127,7 @@ async fn require_open(
         return Err(crate::i18n::status(Code::FailedPrecondition, key));
     }
     // A provider refusal can be saved before its submission lock is released.
-    if row_locks::stored_row_locks(tx, schema, table, record).await?.iter().any(|lock| lock.held_for_delivery()) {
+    if row_locks::list_row_locks(tx, schema, table, record).await?.iter().any(|lock| lock.held_for_delivery()) {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-outgoing-pending"));
     }
     Ok(())

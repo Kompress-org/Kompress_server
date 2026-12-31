@@ -80,22 +80,11 @@ async fn readable(db: &mut PgConnection, role: &str, table: i64) -> Result<bool,
     }
 }
 
-// A refusal on a readable line may still name an inaccessible owner or a lock source.
-pub(crate) async fn visible_reason(
-    db: &mut PgConnection, role: &str, table: i64, row: i64,
-) -> Result<bool, Status> {
-    for (table, row) in ancestors(db, (table, row)).await? {
-        if !readable(db, role, table).await? { return Ok(false); }
-        let source = table_source::load(&mut *db, table).await?;
-        for lock in row_locks::list_row_locks(db, source.schema_id, table, row).await? {
-            if let Some((origin, _)) = Owner::parse(db, &lock).await?.source()
-                && !readable(db, role, origin).await?
-            {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+async fn sales_installed(db: &mut PgConnection) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT to_regclass('sales_line_rules') IS NOT NULL")
+        .fetch_one(db)
+        .await
+        .map_err(internal)
 }
 
 // Sales can declare a line without installing a lifecycle owner.

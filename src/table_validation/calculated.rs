@@ -1,7 +1,7 @@
 //! Explain a failed formula using the effective row and the formula's saved inputs.
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::grpc_error::{COMPUTED_VALUE_MISMATCH_REASON, ERROR_REASON_METADATA_KEY, with_import_row_problem};
+use common::grpc_error::{COMPUTED_VALUE_MISMATCH_REASON, ERROR_REASON_METADATA_KEY, RECORD_PROTECTED_REASON, with_import_row_problem};
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::table_validation::CountMode;
 use common::proto::kompress::tables_data::ImportRowProblem;
@@ -512,55 +512,23 @@ pub(crate) async fn related(
     site: CheckSite<'_>,
     original: Status,
 ) -> Status {
-    let protected = common::grpc_error::protected_record(&original);
     let id = match site {
-        CheckSite::Current if protected.is_none() => return original,
-        CheckSite::Current => None,
+        CheckSite::Current => return original,
         CheckSite::Mapped { record: None, .. } => None,
         CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => Some(id),
     };
     // A calculated failure already names its record. The other reasons ask the
     // person to reload, review or confirm.
     let reason = original.metadata().get(ERROR_REASON_METADATA_KEY);
-    if reason.is_some_and(|reason| reason != COMPUTED_VALUE_MISMATCH_REASON && protected.is_none())
-        || (protected.is_some() && common::grpc_error::import_row_problem(&original).is_some())
+    if reason.is_some_and(|reason| reason != COMPUTED_VALUE_MISMATCH_REASON && reason != RECORD_PROTECTED_REASON)
         || !matches!(original.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::AlreadyExists)
     {
         return original;
     }
-    // The guard can have refused a ledger target or an owner further along the path.
-    let current = table;
-    let (table, owner, id) = if let Some(record) = &protected {
-        let Ok(Some(target)) = crate::catalog::repo::tables::find_visible(
-            &mut **tx, &record.profile_name, &record.table_name,
-        ).await else { return restricted(original.code()) };
-        (target.table_definition_id, record.table_name.as_str(), Some(record.id))
-    } else {
-        (table, owner, id)
-    };
+    // A failed statement can have ended the transaction. Keep the reason then.
     let Ok(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
-        .bind(actor).fetch_optional(&mut **tx).await else {
-            return if protected.is_some() { restricted(original.code()) } else { original };
-        };
-    if protected.is_some() && role.is_none() && actor.is_some_and(|id| !id.is_nil()) {
-        return restricted(original.code());
-    }
-    if let Some(record) = &protected {
-        if let Some(role) = role.as_deref() {
-            if !matches!(readable_table_definitions(&mut **tx, role, &[table]).await, Ok(ids) if ids.contains(&table)) {
-                return restricted(original.code());
-            }
-            if !crate::tables_data::protection::visible_reason(tx, role, table, record.id).await.unwrap_or(false) {
-                return common::grpc_error::with_protected_record(restricted(original.code()), record);
-            }
-        }
-        if site == CheckSite::Current && table == current { return original; }
-    }
-    match named(tx, role.as_deref(), table, owner, id, &original).await {
-        Ok(status) => status,
-        Err(_) if protected.is_some() => restricted(original.code()),
-        Err(_) => original,
-    }
+        .bind(actor).fetch_optional(&mut **tx).await else { return original };
+    named(tx, role.as_deref(), table, owner, id, &original).await.unwrap_or(original)
 }
 
 async fn named(
@@ -582,6 +550,7 @@ async fn named(
     };
     let problem = common::grpc_error::import_row_problem(original).unwrap_or_default();
     let status = failure(crate::i18n::status_args(original.code(), key, &args), problem);
+    // The person can still unlock the record that refused.
     Ok(match common::grpc_error::protected_record(original) {
         Some(record) => common::grpc_error::with_protected_record(status, &record),
         None => status,
