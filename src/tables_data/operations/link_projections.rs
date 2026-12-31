@@ -739,7 +739,7 @@ pub(crate) async fn stored_copies(
     Ok(copies)
 }
 
-/// A manual value stays manual even when equal to the copy. Omission keeps the stored choice.
+/// Entering the copied value by hand follows the copy, it is no override. Omission keeps the stored choice.
 /// Leave only changed overrides in `data` and return what each field reads.
 pub(super) fn settle_overrides(
     values: &[OverridableValue],
@@ -761,9 +761,9 @@ pub(super) fn settle_overrides(
             .or_else(|| current.map(|current| current.copied.clone()))
             .unwrap_or(Cell::Empty);
         let current = current.and_then(|stored| stored.manual.as_ref());
-        let manual = super::value_overrides::resolve(
-            modes.get(&value.output).copied(), data.get(&value.output), current,
-        )?;
+        let mode = modes.get(&value.output).copied();
+        let manual = super::value_overrides::resolve(mode, data.get(&value.output), current)?
+            .filter(|cell| mode.is_none() || !cell.same_value(&copied));
         if manual.is_some() {
             pinned.insert(value.output.clone());
         }
@@ -832,7 +832,9 @@ mod tests {
         let mut changes = Vec::new();
         let mut data = PhysicalRow::from_storage(HashMap::from([(output.clone(), Cell::Empty)]));
         let modes = HashMap::from([(output.clone(), OverrideWrite::Manual)]);
-        let (values, pinned) = settle_overrides(&copies, &[], None, &mut data, &modes, &mut changes).unwrap();
+        let mut original = projection(&output, Cell::Text("old batch".into()));
+        original.overridable = true;
+        let (values, pinned) = settle_overrides(&copies, &[original], None, &mut data, &modes, &mut changes).unwrap();
         assert_eq!(values[&output], Cell::Empty);
         assert!(pinned.contains(&output));
         assert_eq!(data[&output], Cell::Empty);
@@ -861,6 +863,70 @@ mod tests {
         assert!(pinned.is_empty());
         assert_eq!(data[&output], Cell::Empty);
         assert!(matches!(changes.as_slice(), [(_, None)]));
+    }
+
+    #[test]
+    fn entering_the_copied_value_by_hand_is_not_an_override() {
+        use super::super::value_overrides::OverrideWrite;
+        use rust_decimal::Decimal;
+        let output = "value".to_owned();
+        let eur = |amount: &str| Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap());
+        let modes = HashMap::from([(output.clone(), OverrideWrite::Manual)]);
+        for (field_type, copied, typed, other) in [
+            (FieldType::Text, Cell::Text("sarza".into()), Cell::Text("sarza".into()), Cell::Text("Sarza".into())),
+            (FieldType::Text, Cell::Empty, Cell::Text(String::new()), Cell::Text("sarza".into())),
+            (FieldType::Numeric, Cell::Decimal(Decimal::new(1250, 2)), Cell::Decimal(Decimal::new(125, 1)), Cell::Empty),
+            (FieldType::Money, eur("10.50"), eur("10.5"), eur("10.51")),
+            (FieldType::Boolean, Cell::Boolean(false), Cell::Boolean(false), Cell::Empty),
+            (FieldType::Link("cards".into()), Cell::Link { id: 7, version: None },
+                Cell::Link { id: 7, version: Some(2) }, Cell::Link { id: 8, version: None }),
+        ] {
+            let copies = [OverridableValue { output: output.clone(), field_type, currency: None }];
+            // A new or automatic value, and one that was overridden until now.
+            for manual in [None, Some(other.clone())] {
+                let stored = HashMap::from([(output.clone(), StoredCopy { copied: copied.clone(), manual: manual.clone() })]);
+                let mut data = PhysicalRow::from_storage(HashMap::from([(output.clone(), typed.clone())]));
+                let mut changes = Vec::new();
+                let (values, pinned) = settle_overrides(&copies, &[], Some(&stored), &mut data, &modes, &mut changes).unwrap();
+                assert!(values[&output].same_value(&copied));
+                assert!(pinned.is_empty());
+                if manual.is_some() {
+                    assert!(matches!(changes.as_slice(), [(_, None)]));
+                    assert_eq!(data[&output], Cell::Empty);
+                } else {
+                    assert!(changes.is_empty());
+                    assert!(data.is_empty());
+                }
+
+                let mut data = PhysicalRow::from_storage(HashMap::from([(output.clone(), other.clone())]));
+                let (values, pinned) = settle_overrides(
+                    &copies, &[], Some(&stored), &mut data, &modes, &mut Vec::new(),
+                ).unwrap();
+                assert!(values[&output].same_value(&other));
+                assert!(pinned.contains(&output));
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_value_is_compared_with_the_newly_linked_row_and_an_untouched_override_stays() {
+        use super::super::value_overrides::OverrideWrite;
+        let output = "price".to_owned();
+        let copies = [OverridableValue { output: output.clone(), field_type: FieldType::Int, currency: None }];
+        let stored = HashMap::from([(output.clone(), StoredCopy {
+            copied: Cell::Integer(10), manual: Some(Cell::Integer(20)),
+        })]);
+        let mut moved = projection(&output, Cell::Integer(20));
+        moved.overridable = true;
+        let projections = [moved];
+        let settle = |typed: Option<i64>| {
+            let mut data = PhysicalRow::from_storage(typed.map(|n| (output.clone(), Cell::Integer(n))).into_iter().collect());
+            let modes = typed.map(|_| (output.clone(), OverrideWrite::Manual)).into_iter().collect();
+            settle_overrides(&copies, &projections, Some(&stored), &mut data, &modes, &mut Vec::new()).unwrap().1
+        };
+        assert!(settle(Some(20)).is_empty());
+        assert!(settle(Some(10)).contains(&output));
+        assert!(settle(None).contains(&output));
     }
 
     #[test]

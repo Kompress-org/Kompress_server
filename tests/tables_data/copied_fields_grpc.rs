@@ -362,7 +362,7 @@ async fn prod11_values_remaining_units_at_receipt_cost_independently_of_sale_pri
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_reset() {
+async fn a_price_entered_the_same_as_its_copy_is_not_an_override_and_follows_a_refresh() {
     use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
     let empty = || CellValue { kind: Some(Kind::Empty(Empty {})) };
     let price = || money_cell("100.00", "EUR");
@@ -375,12 +375,21 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
     f.define("lines", vec![copied("product", "products"), purchase]).await;
     let product = f.post("products", vec![("amount", price())]).await.unwrap();
     let line = |value: common::proto::kompress::common::CellWrite| vec![("product", link_cell(product).into()), ("PURCHASE", value)];
-    let pinned = f.post("lines", line(manual_cell(price()))).await.unwrap();
+    let same = f.post("lines", line(manual_cell(price()))).await.unwrap();
     let automatic = f.post("lines", line(automatic_cell())).await.unwrap();
     let edited = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    // Entered as another price first and then back as the copied one.
+    f.put("lines", edited, vec![("purchase", manual_cell(money_cell("99.00", "EUR")))]).await.unwrap();
     let revision = f.revision("lines", edited).await;
-    f.put("lines", edited, vec![("purchase", manual_cell(price()))]).await.unwrap();
+    f.put("lines", edited, vec![("purchase", manual_cell(money_cell("100", "EUR")))]).await.unwrap();
     assert!(f.revision("lines", edited).await > revision);
+    let overrides = async |id| server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id,
+    }).await.unwrap().value_overrides;
+    for id in [same, edited, automatic] {
+        assert!(overrides(id).await.is_empty());
+        assert_eq!(f.read("lines", id, "purchase").await, "100.00");
+    }
     for invalid in [price().into(), money_cell("99.00", "EUR").into(), empty().into(), common::proto::kompress::common::CellWrite::default()] {
         assert_code(f.post("lines", line(invalid.clone())).await, Code::InvalidArgument);
         assert_code(f.put("lines", edited, vec![("purchase", invalid)]).await, Code::InvalidArgument);
@@ -389,38 +398,40 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
     f.put("products", product, vec![("amount", money_cell("120.00", "EUR"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
-    for id in [pinned, edited, automatic] {
+    for id in [same, edited, automatic] {
         let mut request = review(&f, id, "purchase", CopiedFieldAction::Refresh).await;
         let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
         let field = &preview.fields[0];
         assert_eq!(field.copied, Some(price()));
-        assert_eq!(field.manual, (id != automatic).then(price));
+        assert_eq!(field.manual, None);
         assert_eq!(field.latest, Some(money_cell("120.00", "EUR")));
         request.preview_token = preview.preview_token;
         service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
-        assert_eq!(f.read("lines", id, "purchase").await, if id == automatic { "120.00" } else { "100.00" });
+        assert_eq!(f.read("lines", id, "purchase").await, "120.00");
     }
-    f.put("products", product, vec![("amount", money_cell("140.00", "EUR"))]).await.unwrap();
-    f.put("lines", pinned, vec![("purchase", automatic_cell())]).await.unwrap();
-    assert_eq!(f.read("lines", pinned, "purchase").await, "120.00");
-    f.put("lines", edited, vec![("purchase", automatic_cell())]).await.unwrap();
-    assert_eq!(f.read("lines", edited, "purchase").await, "120.00");
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn cleared_copy_survives_refresh_even_when_the_original_was_null() {
+async fn cleared_copy_survives_refresh_and_clearing_an_empty_copy_overrides_nothing() {
     use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     let f = Fixture::new().await;
     f.define("products", vec![column("name", "text"), column("batch", "text")]).await;
     let mut batch = projected("batch", "product", "batch", LinkMode::Copied);
     batch.linked_value.as_mut().unwrap().overridable = true;
     f.define("lines", vec![copied("product", "products"), batch, column("note", "text")]).await;
-    let product = f.post("products", vec![("name", text("Lamp"))]).await.unwrap();
-    let id = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
-    let revision = f.revision("lines", id).await;
     let empty = server::catalog::shared::cell::Cell::Empty.to_proto();
+    let unnamed = f.post("products", vec![("name", text("Lamp"))]).await.unwrap();
+    let blank = f.post("lines", vec![("product", link_cell(unnamed).into()), ("batch", manual_cell(empty.clone()))]).await.unwrap();
+    let blank = server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: blank,
+    }).await.unwrap();
+    assert!(blank.value_overrides.is_empty());
+
+    let product = f.post("products", vec![("name", text("Lamp")), ("batch", text("B1"))]).await.unwrap();
+    let id = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let revision = f.revision("lines", id).await;
     let cleared = server::tables_data::put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(), id,
         expected_revision: revision, data: [("batch".into(), manual_cell(empty.clone()))].into(),
@@ -430,7 +441,7 @@ async fn cleared_copy_survives_refresh_even_when_the_original_was_null() {
     assert_eq!(entry.overridden_by, Some(writer.to_string()));
     assert!(!entry.overridden_at.is_empty());
     assert_eq!(entry.actual_value, "");
-    assert_eq!(entry.expected_value, "");
+    assert_eq!(entry.expected_value, "B1");
 
     f.put("products", product, vec![("batch", text("B2"))]).await.unwrap();
     let preview = refresh_copy(&f, "lines", id, "batch").await;

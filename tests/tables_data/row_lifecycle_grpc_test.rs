@@ -1186,7 +1186,7 @@ async fn duplicate_previews_explicit_batch_replacements_and_resets() {
     };
     for (input, expected, manual) in [
         (manual_cell(text("replacement")), "replacement", true),
-        (manual_cell(text("ABC123")), "ABC123", true),
+        (manual_cell(text("ABC123")), "ABC123", false),
         (manual_cell(text("")), "", true),
         (automatic_cell(), "ABC123", false),
     ] {
