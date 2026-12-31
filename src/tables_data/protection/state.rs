@@ -292,16 +292,18 @@ pub(super) async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
     review: &mut Review,
     lock_rows: bool,
+    actor: Uuid,
 ) -> Result<Option<Tree>, Status> {
     let Some(root) = review.root() else { return Ok(None) };
     let tree = walk(tx, root, lock_rows, &mut review.fingerprint).await?;
     // Two unlocks never overlap. Somebody can have opened just one line before the order was locked.
-    if let Some(other) = active(tx).await?.iter()
-        .find(|u| tree.rows.contains(&u.root()) || review.rows.contains(&u.root()))
-    {
+    let mut overlaps = active(tx).await?;
+    overlaps.retain(|u| tree.rows.contains(&u.root()) || review.rows.contains(&u.root()));
+    if let Some(other) = overlaps.iter().find(|u| u.unlocked_by != actor) {
         return Err(other.busy());
     }
-    Ok(Some(tree).filter(|tree| !tree.locks.is_empty()))
+    // What still protects a record the person has unlocked stays, and no code opens it.
+    Ok(Some(tree).filter(|tree| overlaps.is_empty() && !tree.locks.is_empty()))
 }
 
 async fn open_tree(tx: &mut Transaction<'_, Postgres>, tree: Tree, actor: Uuid) -> Result<(), Status> {
@@ -415,7 +417,7 @@ pub(in crate::tables_data) async fn unlock(
             rbac::authorize_catalogue_on(&mut tx, &role, table, action).await?;
         }
         let mut review = Review::load(&mut tx, &role, (table, record.id), true).await?;
-        let tree = prepare(&mut tx, &mut review, true).await?.ok_or_else(stale)?;
+        let tree = prepare(&mut tx, &mut review, true, actor).await?.ok_or_else(stale)?;
         review.verify(actor, &record.profile_name, &confirmation)?;
         if input.expected_revision != review.revision {
             return Err(stale());

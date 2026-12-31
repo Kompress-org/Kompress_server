@@ -248,6 +248,30 @@ async fn unlocked_line_creates_and_holds_a_new_vat_rate(pool: sqlx::PgPool) {
     assert_eq!(events, [added, order]);
 }
 
+/// The VAT row is filled from the lines of its own order and stays locked in the unlocked order.
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn what_stays_locked_is_busy_only_for_other_people(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let (case, order, _) = vat_order(&pool, &["2"]).await;
+    let rate: i64 = sqlx::query_scalar(
+        "SELECT l.row_id FROM table_row_locks l JOIN table_definitions t ON t.id = l.table_definition_id WHERE t.table_name = 'rates'",
+    ).fetch_one(&pool).await.unwrap();
+    let save = case.save("rates", rate, "Rate", Cell::Integer(5)).await.unwrap_err();
+    assert_eq!(common::grpc_error::protected_record(&save), Some(case.record("rates", rate)));
+    let own = case.protection("rates", rate).await;
+    assert!(own.confirmation.is_none());
+    assert!(own.reasons.iter().any(|r| r.cause() == wire::ProtectionCause::FilledFromRecord && r.columns.contains(&"Rate".to_owned())));
+
+    let colleague = person(&case.db, "colleague", &["read", "update"].map(|action| ("data:*", action))).await;
+    let busy = case.tables().review_record_protection(case.asks(colleague, wire::RecordProtectionRequest {
+        record: Some(case.record("rates", rate)), expected_revision: case.revision("rates", rate).await,
+    })).await.unwrap_err();
+    assert_eq!(key(&busy), "server-protection-busy");
+    case.relock("orders", order).await;
+    assert!(case.protection("rates", rate).await.confirmation.is_some());
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn unlocked_deletes_and_rate_changes_hand_over_then_remove_vat_rows(pool: sqlx::PgPool) {

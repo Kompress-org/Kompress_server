@@ -393,7 +393,7 @@ async fn look(
     let confirmation = if review.invoice().is_some() {
         true
     } else {
-        state::prepare(&mut tx, &mut review, false).await?.is_some()
+        state::prepare(&mut tx, &mut review, false, actor).await?.is_some()
     };
     let confirmation = confirmation
         .then(|| review.confirmation(actor, &record.profile_name, Uuid::new_v4()));
