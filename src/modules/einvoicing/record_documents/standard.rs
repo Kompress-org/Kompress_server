@@ -1,35 +1,24 @@
-//! Standard documents printed from the XML of an invoice. A draft may still
-//! miss anything, so an absent value only leaves out its place on the page and
-//! is named in a warning beside the PDF.
+//! Standard documents printed from the XML of an invoice. This file only passes
+//! the raw values on, under the names a template of a profile reads them. The
+//! template the user picked decides everything a reader sees: the title, the
+//! wording, the layout and the warnings.
 
-mod gaps;
-
-use common::iso_money::{IsoMoney, money_from_strings, money_text};
+use common::iso_money::{money_from_strings, money_text};
 use common::proto::kompress::einvoicing::{DocumentLanguage, StandardDocument};
 use fluent_templates::{LanguageIdentifier, langid};
-use jiff::civil::Date;
-use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tonic::{Code, Status};
 
 use crate::documents::autogenerate::frozen::Printable;
-use crate::modules::einvoicing::presets::SELF_BILLING_PROCESS;
 use crate::modules::einvoicing::received::{CAC, CBC};
 use crate::modules::einvoicing::ubl::Node;
 use crate::modules::xml::XmlElement;
 
-const LAYOUT: &str = include_str!("standard.typ");
+/// Every language has the same keys, so one file is enough to list them.
+const WORDING: &str = include_str!("../../../../locales/en/standard_documents.ftl");
 
 const SELLER: &str = "AccountingSupplierParty";
 const BUYER: &str = "AccountingCustomerParty";
-
-// The properties of an item that have a place of their own in the table.
-const BATCH: &str = "Šarža";
-const EXPIRY: &str = "Expirácia";
-const CARTON: &str = "Ks v kartóne";
-
-/// Slovak law wants the tax in this currency, whatever the invoice is in.
-const TAX_CURRENCY: &str = "EUR";
 
 fn unknown() -> Status {
     crate::i18n::status(Code::InvalidArgument, "server-printed-template")
@@ -43,6 +32,18 @@ fn language(value: DocumentLanguage) -> Result<LanguageIdentifier, Status> {
         DocumentLanguage::Czech => langid!("cs"),
         DocumentLanguage::Hungarian => langid!("hu"),
     })
+}
+
+/// `standard-invoice = Faktúra` arrives in the template as `"invoice": "Faktúra"`.
+fn labels(language: &LanguageIdentifier) -> Map<String, Value> {
+    WORDING
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .filter_map(|(key, _)| {
+            let name = key.strip_prefix("standard-")?;
+            Some((name.to_owned(), Value::String(crate::i18n::text_in(language, key))))
+        })
+        .collect()
 }
 
 fn part<'a>(node: Option<Node<'a>>, path: &[&'static str]) -> Option<Node<'a>> {
@@ -61,13 +62,11 @@ fn field<'a>(node: Option<Node<'a>>, name: &'static str) -> Option<Node<'a>> {
         .find(|child| !child.0.text.trim().is_empty())
 }
 
-fn text(node: Option<Node<'_>>, name: &'static str) -> String {
-    field(node, name)
-        .map(|child| child.0.text.trim().to_owned())
-        .unwrap_or_default()
+fn text(node: Option<Node<'_>>, name: &'static str) -> Option<String> {
+    field(node, name).map(|child| child.0.text.trim().to_owned())
 }
 
-fn attribute(node: Option<Node<'_>>, name: &str) -> String {
+fn attribute(node: Option<Node<'_>>, name: &str) -> Option<String> {
     node.and_then(|node| {
         node.0
             .attributes
@@ -75,946 +74,222 @@ fn attribute(node: Option<Node<'_>>, name: &str) -> String {
             .find(|(key, _)| key.namespace.is_none() && key.local == name)
     })
     .map(|(_, value)| value.trim().to_owned())
-    .unwrap_or_default()
-}
-
-/// The day without the time zone XML may add to it. Anything else stays as it is.
-fn date(node: Option<Node<'_>>, name: &'static str) -> String {
-    let written = text(node, name);
-    let day = written.get(..10).and_then(|day| day.parse::<Date>().ok());
-    day.map_or(written, |day| day.to_string())
-}
-
-fn decimal(node: Option<Node<'_>>, name: &'static str) -> Option<Decimal> {
-    text(node, name).parse().ok()
-}
-
-/// `20.00` reads as `20`. What is no number stays as it is.
-fn plain(node: Option<Node<'_>>, name: &'static str) -> String {
-    decimal(node, name).map_or_else(|| text(node, name), |number| number.normalize().to_string())
 }
 
 /// Without a currency it is no money, so it is left out.
-fn money(node: Option<Node<'_>>, name: &'static str) -> Option<IsoMoney> {
-    let amount = field(node, name);
-    let currency = attribute(amount, "currencyID");
-    money_from_strings(&currency, amount?.0.text.trim()).ok()
+fn money(node: Option<Node<'_>>, name: &'static str) -> Option<Value> {
+    let currency = attribute(field(node, name), "currencyID")?;
+    let money = money_from_strings(&currency, &text(node, name)?).ok()?;
+    Some(json!({"amount": money_text(&money), "currency": currency}))
 }
 
-fn amount(node: Option<Node<'_>>, name: &'static str) -> String {
-    money(node, name).as_ref().map(money_text).unwrap_or_default()
+fn joined(values: impl IntoIterator<Item = Option<String>>, separator: &str) -> Option<String> {
+    let values: Vec<_> = values.into_iter().flatten().collect();
+    (!values.is_empty()).then(|| values.join(separator))
 }
 
-/// Money taken off the total. The minus is written once, also when the XML has one.
-fn deducted(money: &IsoMoney) -> String {
-    format!("-{}", money_text(money).trim_start_matches('-'))
-}
-
-fn joined(values: impl IntoIterator<Item = String>, separator: &str) -> String {
-    values
-        .into_iter()
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
-        .join(separator)
-}
-
-/// `SK3112000000198742637541` reads as `SK31 1200 0000 1987 4263 7541`. An
-/// account that is no IBAN stays as it is.
-fn account_number(written: &str) -> String {
-    let iban = written.split_whitespace().collect::<String>().to_uppercase();
-    let letters = iban.as_bytes();
-    let known = letters.len() >= 12
-        && letters[..2].iter().all(u8::is_ascii_uppercase)
-        && letters[2..4].iter().all(u8::is_ascii_digit)
-        && letters.iter().all(u8::is_ascii_alphanumeric);
-    if !known {
-        return written.to_owned();
-    }
-    letters
-        .chunks(4)
-        .map(String::from_utf8_lossy)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Whether a text already says it, in any case and with or without the full stop.
-fn says(text: &str, wording: &str) -> bool {
-    let wording = wording.trim_end_matches('.').to_lowercase();
-    text.to_lowercase().contains(&wording)
-}
-
-fn name(party: Option<Node<'_>>) -> String {
-    let registered = text(part(party, &["PartyLegalEntity"]), "RegistrationName");
-    if registered.is_empty() {
-        text(part(party, &["PartyName"]), "Name")
-    } else {
-        registered
-    }
-}
-
-fn is_vat(tax: Node<'_>) -> bool {
-    text(part(Some(tax), &["TaxScheme"]), "ID") == "VAT"
-}
-
-fn vat_id(party: Option<Node<'_>>) -> String {
+/// The number for VAT, or the tax number under any other scheme.
+fn tax_id(party: Option<Node<'_>>, vat: bool) -> Option<String> {
     parts(party, "PartyTaxScheme")
-        .find(|tax| is_vat(*tax))
-        .map(|tax| text(Some(tax), "CompanyID"))
-        .unwrap_or_default()
-}
-
-fn delivered(root: Option<Node<'_>>) -> String {
-    date(part(root, &["Delivery"]), "ActualDeliveryDate")
-}
-
-fn period(node: Option<Node<'_>>) -> Value {
-    let period = part(node, &["InvoicePeriod"]);
-    let dates = [date(period, "StartDate"), date(period, "EndDate")];
-    if dates.iter().all(String::is_empty) {
-        Value::Null
-    } else {
-        json!(dates)
-    }
-}
-
-fn quantity(line: Option<Node<'_>>) -> Option<Decimal> {
-    decimal(line, "InvoicedQuantity").or_else(|| decimal(line, "CreditedQuantity"))
-}
-
-/// The value of a property. An item with two batches has two of them.
-fn property(item: Option<Node<'_>>, name: &str) -> String {
-    let values = parts(item, "AdditionalItemProperty")
         .map(Some)
-        .filter(|property| text(*property, "Name") == name)
-        .map(|property| text(property, "Value"));
-    joined(values, ", ")
+        .filter(|tax| (text(part(*tax, &["TaxScheme"]), "ID").as_deref() == Some("VAT")) == vat)
+        .find_map(|tax| text(tax, "CompanyID"))
 }
 
-fn type_code(root: Option<Node<'_>>) -> String {
-    let code = text(root, "InvoiceTypeCode");
-    if code.is_empty() {
-        text(root, "CreditNoteTypeCode")
-    } else {
-        code
-    }
+/// The columns of an address. Their names begin with whose it is, `Buyer city`.
+fn address(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
+    let street = [
+        text(node, "StreetName"),
+        text(node, "AdditionalStreetName"),
+        text(part(node, &["AddressLine"]), "Line"),
+    ];
+    vec![
+        (format!("{whose} street"), joined(street, ", ")),
+        (format!("{whose} postal code"), text(node, "PostalZone")),
+        (format!("{whose} city"), text(node, "CityName")),
+        (format!("{whose} country"), text(part(node, &["Country"]), "IdentificationCode")),
+    ]
 }
 
-/// What a tax document is, as its heading says.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Invoice,
-    Correction,
-    DebitNote,
-    CreditNote,
-    Advance,
+fn party(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
+    let legal = part(node, &["PartyLegalEntity"]);
+    let contact = part(node, &["Contact"]);
+    let name = text(legal, "RegistrationName").or_else(|| text(part(node, &["PartyName"]), "Name"));
+    let mut columns = address(whose, part(node, &["PostalAddress"]));
+    columns.extend([
+        (format!("{whose} name"), name),
+        (format!("{whose} registration id"), text(legal, "CompanyID")),
+        (format!("{whose} vat id"), tax_id(node, true)),
+        (format!("{whose} contact"), text(contact, "Name")),
+        (format!("{whose} telephone"), text(contact, "Telephone")),
+        (format!("{whose} email"), text(contact, "ElectronicMail")),
+    ]);
+    columns
 }
 
-impl Kind {
-    fn of(root: Option<Node<'_>>) -> Self {
-        if root.is_some_and(|root| root.0.name.local == "CreditNote") {
-            return Self::CreditNote;
-        }
-        match type_code(root).as_str() {
-            "381" | "261" | "396" => Self::CreditNote,
-            "384" => Self::Correction,
-            "80" | "84" | "383" | "527" => Self::DebitNote,
-            "386" => Self::Advance,
-            // The tax invoice for a payment that came before the goods.
-            "388" if delivered(root).is_empty() => Self::Advance,
-            _ => Self::Invoice,
-        }
+fn header(root: Option<Node<'_>>) -> Value {
+    let (seller, buyer) = (part(root, &[SELLER, "Party"]), part(root, &[BUYER, "Party"]));
+    let delivery = part(root, &["Delivery"]);
+    let period = part(root, &["InvoicePeriod"]);
+    let order = part(root, &["OrderReference"]);
+    let total = part(root, &["LegalMonetaryTotal"]);
+    let due = text(root, "DueDate").or_else(|| {
+        parts(root, "PaymentMeans").find_map(|means| text(Some(means), "PaymentDueDate"))
+    });
+    let bank = parts(root, "PaymentMeans")
+        .find_map(|means| part(Some(means), &["PayeeFinancialAccount"]))
+        .and_then(|account| text(Some(account), "Name"));
+    let notes = root
+        .into_iter()
+        .flat_map(|root| root.children(CBC, "Note"))
+        .map(|note| Some(note.0.text.trim().to_owned()).filter(|note| !note.is_empty()));
+    // The first total is in the currency of the invoice. Another one repeats the tax in euros.
+    let mut taxes = parts(root, "TaxTotal").map(|total| money(Some(total), "TaxAmount"));
+    let tax = taxes.next().flatten();
+    let tax_in_euros = taxes.flatten().find(|tax| tax["currency"] == "EUR");
+    let mut columns = json!({
+        "Root": root.map(|root| root.0.name.local.as_str()),
+        "Profile ID": text(root, "ProfileID"),
+        "Number": text(root, "ID"),
+        "Type code": text(root, "InvoiceTypeCode").or_else(|| text(root, "CreditNoteTypeCode")),
+        "Issue date": text(root, "IssueDate"),
+        "Tax point date": text(root, "TaxPointDate"),
+        "Delivery date": text(delivery, "ActualDeliveryDate"),
+        "Due date": due,
+        "Period start": text(period, "StartDate"),
+        "Period end": text(period, "EndDate"),
+        "Order reference": text(order, "ID"),
+        "Sales order reference": text(order, "SalesOrderID"),
+        "Buyer reference": text(root, "BuyerReference"),
+        "Delivery note": text(part(root, &["DespatchDocumentReference"]), "ID"),
+        "Currency code": text(root, "DocumentCurrencyCode"),
+        "VAT currency code": text(root, "TaxCurrencyCode"),
+        "Payment terms": text(part(root, &["PaymentTerms"]), "Note"),
+        "Note": joined(notes, "\n"),
+        "Payee name": text(part(root, &["PayeeParty", "PartyName"]), "Name"),
+        "Seller": {"DIC": tax_id(seller, false), "Banka": bank},
+        "Seller legal information": text(part(seller, &["PartyLegalEntity"]), "CompanyLegalForm"),
+        "Buyer": {"DIC": tax_id(buyer, false)},
+        "Delivery name": text(part(delivery, &["DeliveryParty", "PartyName"]), "Name"),
+        "Line total": money(total, "LineExtensionAmount"),
+        "Tax exclusive total": money(total, "TaxExclusiveAmount"),
+        "Tax total": tax,
+        "VAT in EUR": tax_in_euros,
+        "Tax inclusive total": money(total, "TaxInclusiveAmount"),
+        "Prepaid amount": money(total, "PrepaidAmount"),
+        "Rounding amount": money(total, "PayableRoundingAmount"),
+        "Payable amount": money(total, "PayableAmount"),
+    });
+    let place = part(delivery, &["DeliveryLocation", "Address"]);
+    let sides = [party("Seller", seller), party("Buyer", buyer), address("Delivery", place)];
+    for (column, value) in sides.concat() {
+        columns[column] = value.into();
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Invoice => "invoice",
-            Self::Correction => "correction",
-            Self::DebitNote => "debit-note",
-            Self::CreditNote => "credit-note",
-            Self::Advance => "prepayment",
-        }
-    }
+    columns
 }
 
-/// The VAT categories that need words or a number of the buyer.
-#[derive(Clone, Copy, PartialEq)]
-enum Vat {
-    Exempt,
-    ReverseCharge,
-    Union,
-    Export,
-    Outside,
-    Other,
+fn reference(billing: Node<'_>) -> Value {
+    let original = part(Some(billing), &["InvoiceDocumentReference"]);
+    json!({"einvoice_references": {
+        "Original invoice number": text(original, "ID"),
+        "Original issue date": text(original, "IssueDate"),
+        "Purpose": "",
+    }})
 }
 
-impl Vat {
-    fn of(category: Option<Node<'_>>) -> Self {
-        match text(category, "ID").as_str() {
-            "E" => Self::Exempt,
-            "AE" => Self::ReverseCharge,
-            "K" => Self::Union,
-            "G" => Self::Export,
-            "O" => Self::Outside,
-            _ => Self::Other,
-        }
-    }
+fn account(means: Node<'_>) -> Value {
+    let account = part(Some(means), &["PayeeFinancialAccount"]);
+    json!({"einvoice_accounts": {
+        "IBAN": text(account, "ID"),
+        "Account name": text(account, "Name"),
+        "Payment ID": text(Some(means), "PaymentID"),
+        "Payment means": text(Some(means), "PaymentMeansCode"),
+        "Payment provider ID": text(part(account, &["FinancialInstitutionBranch"]), "ID"),
+    }})
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Payment {
-    Cash,
-    Transfer,
-    Card,
-    DirectDebit,
-}
-
-impl Payment {
-    fn of(means: Node<'_>) -> Option<Self> {
-        let account = part(Some(means), &["PayeeFinancialAccount"]);
-        match text(Some(means), "PaymentMeansCode").as_str() {
-            "10" => Some(Self::Cash),
-            "30" | "42" | "58" => Some(Self::Transfer),
-            "48" | "54" | "55" => Some(Self::Card),
-            "49" | "59" => Some(Self::DirectDebit),
-            // No method, or code 1 for an undefined one: an account to pay to says enough.
-            "" | "1" if field(account, "ID").is_some() => Some(Self::Transfer),
-            _ => None,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Cash => "payment-cash",
-            Self::Transfer => "payment-transfer",
-            Self::Card => "payment-card",
-            Self::DirectDebit => "payment-debit",
-        }
-    }
-}
-
-struct Address {
-    street: String,
-    city: String,
-    country: String,
-}
-
-impl Address {
-    fn of(node: Option<Node<'_>>) -> Self {
-        let street = [
-            text(node, "StreetName"),
-            text(node, "AdditionalStreetName"),
-            text(part(node, &["AddressLine"]), "Line"),
-        ];
-        let city = joined([text(node, "PostalZone"), text(node, "CityName")], " ");
-        Self {
-            street: joined(street, ", "),
-            city: joined([city, text(node, "CountrySubentity")], ", "),
-            country: text(part(node, &["Country"]), "IdentificationCode"),
-        }
-    }
-
-    fn unfinished(&self) -> bool {
-        self.street.is_empty() || self.city.is_empty()
-    }
-
-    /// The country is written only when it is not the one of the seller.
-    fn city_seen_from(&self, home: &str) -> String {
-        let country = if self.country == home { "" } else { self.country.as_str() };
-        joined([self.city.clone(), country.to_owned()], ", ")
-    }
-}
-
-/// The wording and structure shared by all standard documents.
-struct Writer<'a> {
-    language: LanguageIdentifier,
-    document: StandardDocument,
-    root: Option<Node<'a>>,
-    kind: Kind,
-    /// The buyer issues the invoice in the name of the seller.
-    self_billed: bool,
-    /// The seller pays no VAT, so the invoice says nothing about it.
-    untaxed: bool,
-}
-
-impl<'a> Writer<'a> {
-    fn new(language: LanguageIdentifier, document: StandardDocument, root: Node<'a>) -> Self {
-        let root = Some(root);
-        let mut writer = Self {
-            language,
-            document,
-            root,
-            kind: Kind::of(root),
-            self_billed: text(root, "ProfileID") == SELF_BILLING_PROCESS
-                || matches!(type_code(root).as_str(), "389" | "527" | "261"),
-            untaxed: false,
-        };
-        let outside = |subtotal| Vat::of(part(Some(subtotal), &["TaxCategory"])) == Vat::Outside;
-        writer.untaxed = writer.subtotals().next().is_some()
-            && writer.subtotals().all(outside)
-            && vat_id(writer.party(SELLER)).is_empty();
-        writer
-    }
-
-    fn label(&self, key: &str) -> String {
-        crate::i18n::text_in(&self.language, &format!("standard-{key}"))
-    }
-
-    fn heading(&self, key: &str) -> String {
-        format!("{}:", self.label(key))
-    }
-
-    /// A value behind its label. Without the value the label is left out too.
-    fn labelled(&self, key: &str, value: String) -> String {
-        if value.is_empty() {
-            value
-        } else {
-            format!("{}: {value}", self.label(key))
-        }
-    }
-
-    fn priced(&self) -> bool {
-        self.document != StandardDocument::DeliveryNote
-    }
-
-    /// An invoice has a seller and a buyer, a delivery a supplier and a customer.
-    fn role(&self, sold: &'static str, delivered: &'static str) -> &'static str {
-        if self.priced() { sold } else { delivered }
-    }
-
-    fn title(&self) -> String {
-        self.label(match self.document {
-            StandardDocument::DeliveryNote => "delivery-note",
-            StandardDocument::Proforma => "proforma",
-            _ => self.kind.label(),
+/// The discounts and charges of the invoice or of one line, as rows of `table`.
+fn discounts(table: &str, node: Option<Node<'_>>) -> Vec<Value> {
+    parts(node, "AllowanceCharge")
+        .map(Some)
+        .map(|change| {
+            let charge = text(change, "ChargeIndicator");
+            json!({table: {
+                "Charge": matches!(charge.as_deref(), Some("true" | "1")),
+                "Reason": text(change, "AllowanceChargeReason"),
+                "Amount": money(change, "Amount"),
+            }})
         })
-    }
+        .collect()
+}
 
-    fn number(&self) -> String {
-        let own = text(part(self.root, &["DespatchDocumentReference"]), "ID");
-        if self.document == StandardDocument::DeliveryNote && !own.is_empty() {
-            own
-        } else {
-            text(self.root, "ID")
-        }
-    }
+fn property(property: Node<'_>) -> Value {
+    json!({"einvoice_line_properties": {
+        "Name": text(Some(property), "Name"),
+        "Value": text(Some(property), "Value"),
+    }})
+}
 
-    fn payment_reference(&self) -> String {
-        parts(self.root, "PaymentMeans")
-            .map(|means| text(Some(means), "PaymentID"))
-            .find(|reference| !reference.is_empty())
-            .unwrap_or_default()
-    }
+fn line(line: Node<'_>) -> Value {
+    let line = Some(line);
+    let item = part(line, &["Item"]);
+    let category = part(item, &["ClassifiedTaxCategory"]);
+    let period = part(line, &["InvoicePeriod"]);
+    let price = part(line, &["Price"]);
+    // An invoice counts what it invoices and a credit note what it credits.
+    let quantity = ["InvoicedQuantity", "CreditedQuantity"]
+        .into_iter()
+        .find(|name| field(line, name).is_some());
+    json!({
+        "einvoice_lines": {
+            "Line ID": text(line, "ID"),
+            "Seller item ID": text(part(item, &["SellersItemIdentification"]), "ID"),
+            "Item": text(item, "Name"),
+            "Description": text(item, "Description"),
+            "Line note": text(line, "Note"),
+            "Period start": text(period, "StartDate"),
+            "Period end": text(period, "EndDate"),
+            "Quantity": quantity.and_then(|name| text(line, name)),
+            "Unit": quantity.and_then(|name| attribute(field(line, name), "unitCode")),
+            "Unit price": money(price, "PriceAmount"),
+            "Price base quantity": text(price, "BaseQuantity"),
+            "Price base unit": attribute(field(price, "BaseQuantity"), "unitCode"),
+            "VAT category": text(category, "ID"),
+            "VAT rate": text(category, "Percent"),
+            "Line amount": money(line, "LineExtensionAmount"),
+        },
+        "einvoice_line_properties": parts(item, "AdditionalItemProperty").map(property).collect::<Vec<_>>(),
+        "einvoice_line_discounts": discounts("einvoice_line_discounts", line),
+    })
+}
 
-    /// What stands beside the number of the document.
-    fn reference(&self) -> String {
-        if self.priced() {
-            return self.labelled("reference", self.payment_reference());
-        }
-        let invoice = text(self.root, "ID");
-        if invoice == self.number() {
-            String::new()
-        } else {
-            self.labelled("invoice-number", invoice)
-        }
-    }
+fn vat(subtotal: Node<'_>) -> Value {
+    let subtotal = Some(subtotal);
+    let category = part(subtotal, &["TaxCategory"]);
+    json!({"einvoice_vat": {
+        "VAT category": text(category, "ID"),
+        "VAT rate": text(category, "Percent"),
+        "Taxable amount": money(subtotal, "TaxableAmount"),
+        "Tax amount": money(subtotal, "TaxAmount"),
+        "Exemption reason code": text(category, "TaxExemptionReasonCode"),
+        "Exemption reason": text(category, "TaxExemptionReason"),
+    }})
+}
 
-    fn originals(&self) -> Vec<Value> {
-        parts(self.root, "BillingReference")
-            .filter(|_| self.document == StandardDocument::Invoice)
-            .map(|reference| part(Some(reference), &["InvoiceDocumentReference"]))
-            .map(|original| (text(original, "ID"), date(original, "IssueDate")))
-            .filter(|(number, _)| !number.is_empty())
-            .map(|(number, date)| {
-                json!({"text": self.labelled("original-invoice", number), "date": date})
-            })
-            .collect()
-    }
-
-    fn party(&self, role: &'static str) -> Option<Node<'a>> {
-        part(self.root, &[role, "Party"])
-    }
-
-    fn address(&self, role: &'static str) -> Address {
-        Address::of(part(self.party(role), &["PostalAddress"]))
-    }
-
-    fn destination(&self) -> Address {
-        Address::of(part(self.root, &["Delivery", "DeliveryLocation", "Address"]))
-    }
-
-    fn company_id(&self, party: Option<Node<'_>>) -> String {
-        let legal = part(party, &["PartyLegalEntity"]);
-        self.labelled("company-id", text(legal, "CompanyID"))
-    }
-
-    /// The tax number first, the VAT number behind it.
-    fn tax_ids(&self, party: Option<Node<'_>>) -> Vec<String> {
-        let mut schemes: Vec<_> = parts(party, "PartyTaxScheme").collect();
-        schemes.sort_by_key(|tax| is_vat(*tax));
-        schemes
-            .into_iter()
-            .map(|tax| {
-                let key = if is_vat(tax) { "vat-id" } else { "tax-id" };
-                self.labelled(key, text(Some(tax), "CompanyID"))
-            })
-            .filter(|number| !number.is_empty())
-            .collect()
-    }
-
-    /// Every account once, however many payment methods lead to it.
-    fn accounts(&self) -> Vec<String> {
-        let mut numbers = Vec::new();
-        let mut accounts = Vec::new();
-        for means in parts(self.root, "PaymentMeans") {
-            let account = part(Some(means), &["PayeeFinancialAccount"]);
-            let number = account_number(&text(account, "ID"));
-            if number.is_empty() || numbers.contains(&number) {
-                continue;
-            }
-            let bank = text(part(account, &["FinancialInstitutionBranch"]), "ID");
-            accounts.push(joined(
-                [
-                    self.labelled("account", number.clone()),
-                    self.labelled("bank", bank),
-                    text(account, "Name"),
-                ],
-                ", ",
-            ));
-            numbers.push(number);
-        }
-        accounts
-    }
-
-    fn seller(&self) -> Value {
-        let party = self.party(SELLER);
-        let address = self.address(SELLER);
-        let abroad = [self.address(BUYER).country, self.destination().country]
-            .iter()
-            .any(|country| !country.is_empty() && *country != address.country);
-        let country = if abroad {
-            address.country
-        } else {
-            String::new()
-        };
-        let seat = joined([name(party), address.street, address.city, country], ", ");
-        let mut lines = vec![
-            format!("{} {seat}", self.heading("seat")),
-            text(part(party, &["PartyLegalEntity"]), "CompanyLegalForm"),
-        ];
-        if self.priced() {
-            let payee = text(part(self.root, &["PayeeParty", "PartyName"]), "Name");
-            lines.extend(self.accounts());
-            lines.push(self.labelled("payee", payee));
-        }
-        let contact = part(party, &["Contact"]);
-        lines.push(joined(
-            [
-                self.labelled("phone", text(contact, "Telephone")),
-                self.labelled("email", text(contact, "ElectronicMail")),
-            ],
-            ", ",
-        ));
-        lines.retain(|line| !line.is_empty());
-        json!({
-            "label": self.heading(self.role("seller", "supplier")),
-            "company": self.company_id(party),
-            "numbers": self.tax_ids(party),
-            "lines": lines,
-        })
-    }
-
-    fn buyer(&self) -> Value {
-        let party = self.party(BUYER);
-        let address = self.address(BUYER);
-        let city = address.city_seen_from(&self.address(SELLER).country);
-        let mut lines = vec![name(party), address.street, city];
-        lines.retain(|line| !line.is_empty());
-        json!({
-            "label": self.heading(self.role("buyer", "customer")),
-            "company": self.company_id(party),
-            "numbers": self.tax_ids(party),
-            "postal": self.heading(self.role("postal-buyer", "postal-customer")),
-            "address": lines,
-        })
-    }
-
-    fn delivery(&self) -> Value {
-        let address = self.destination();
-        let city = address.city_seen_from(&self.address(SELLER).country);
-        let place = joined([address.street, city], ", ");
-        let name = text(part(self.root, &["Delivery", "DeliveryParty", "PartyName"]), "Name");
-        let name = if name.is_empty() && place.is_empty() {
-            String::new()
-        } else {
-            format!("{} {name}", self.heading(self.role("store-buyer", "store-customer")))
-        };
-        json!({"name": name, "address": place})
-    }
-
-    fn contact(&self) -> String {
-        let contact = part(self.party(BUYER), &["Contact"]);
-        joined(
-            [
-                text(contact, "Name"),
-                text(contact, "Telephone"),
-                text(contact, "ElectronicMail"),
-            ],
-            ", ",
-        )
-    }
-
-    fn issued(&self) -> String {
-        date(self.root, "IssueDate")
-    }
-
-    /// The day the tax arose. Without it the day of delivery counts, never the day of issue.
-    fn tax_point(&self) -> String {
-        let point = date(self.root, "TaxPointDate");
-        if point.is_empty() {
-            delivered(self.root)
-        } else {
-            point
-        }
-    }
-
-    fn paid_ahead(&self) -> bool {
-        self.kind == Kind::Advance && delivered(self.root).is_empty()
-    }
-
-    fn facts(&self) -> Vec<Value> {
-        let (issued, delivered) = (self.issued(), delivered(self.root));
-        let fact = |key: &str, date: String| json!({"label": self.heading(key), "date": date});
-        let known = |key: &str, date: String| (!date.is_empty()).then(|| fact(key, date));
-        match self.document {
-            StandardDocument::DeliveryNote => std::iter::once(fact("delivered", delivered))
-                .chain(known("issued", issued))
-                .collect(),
-            StandardDocument::Proforma => std::iter::once(fact("issued", issued))
-                .chain(known("planned-delivery", delivered))
-                .collect(),
-            _ => {
-                let point = if self.paid_ahead() { "paid" } else { "tax-point" };
-                [fact(point, self.tax_point()), fact("issued", issued)]
-                    .into_iter()
-                    .chain(known("delivered", delivered))
-                    .collect()
-            }
-        }
-    }
-
-    fn due_date(&self) -> String {
-        let payments =
-            parts(self.root, "PaymentMeans").map(|means| date(Some(means), "PaymentDueDate"));
-        std::iter::once(date(self.root, "DueDate"))
-            .chain(payments)
-            .find(|date| !date.is_empty())
-            .unwrap_or_default()
-    }
-
-    fn due(&self) -> Value {
-        let due = self.due_date();
-        // Nobody has to pay a delivery note, and a credit note only when it says so.
-        if !self.priced() || (due.is_empty() && self.kind == Kind::CreditNote) {
-            return Value::Null;
-        }
-        let days = match (self.issued().parse::<Date>(), due.parse::<Date>()) {
-            (Ok(issued), Ok(due)) => Some((due - issued).get_days()),
-            _ => None,
-        };
-        let text = match days {
-            Some(days) => {
-                let word = self.label(match days.abs() {
-                    1 => "day-one",
-                    2..=4 => "day-few",
-                    _ => "day-many",
-                });
-                format!("{} {days} {word}", self.label("due-in"))
-            }
-            None => self.label("due"),
-        };
-        json!({"text": text, "until": self.label("until"), "date": due})
-    }
-
-    /// The currency of the document when it is not the euro.
-    fn foreign_currency(&self) -> Option<String> {
-        Some(text(self.root, "DocumentCurrencyCode"))
-            .filter(|currency| !currency.is_empty() && currency != TAX_CURRENCY)
-    }
-
-    fn currency(&self) -> String {
-        let foreign = self.foreign_currency().filter(|_| self.priced());
-        self.labelled("currency", foreign.unwrap_or_default())
-    }
-
-    fn orders(&self) -> Vec<String> {
-        let mut orders =
-            vec![self.labelled("order", text(part(self.root, &["OrderReference"]), "ID"))];
-        if self.document == StandardDocument::Invoice {
-            let note = text(part(self.root, &["DespatchDocumentReference"]), "ID");
-            orders.push(self.labelled("delivery-note", note));
-        }
-        orders.retain(|order| !order.is_empty());
-        orders
-    }
-
-    fn payments(&self) -> Vec<Payment> {
-        let mut payments = Vec::new();
-        for payment in parts(self.root, "PaymentMeans").filter_map(Payment::of) {
-            if !payments.contains(&payment) {
-                payments.push(payment);
-            }
-        }
-        payments
-    }
-
-    fn payment(&self) -> String {
-        if !self.priced() {
-            return String::new();
-        }
-        let names = self
-            .payments()
-            .into_iter()
-            .map(|payment| self.label(payment.label()));
-        self.labelled("payment", joined(names, ", "))
-    }
-
-    fn unit(&self, code: &str) -> String {
-        match code {
-            "H87" | "C62" | "EA" | "PCE" | "NAR" | "XPP" => self.label("pieces"),
-            "KGM" => "kg".into(),
-            "GRM" => "g".into(),
-            "TNE" => "t".into(),
-            "LTR" => "l".into(),
-            "MLT" => "ml".into(),
-            "MTR" => "m".into(),
-            "KMT" => "km".into(),
-            "MTK" => "m²".into(),
-            "MTQ" => "m³".into(),
-            "HUR" => "h".into(),
-            "KWH" => "kWh".into(),
-            "DAY" => self.label("day"),
-            "SET" => self.label("set"),
-            "PR" => self.label("pair"),
-            "XPK" => self.label("pack"),
-            "XBX" => self.label("box"),
-            "XCT" => self.label("carton"),
-            "XPX" => self.label("pallet"),
-            other => other.into(),
-        }
-    }
-
-    /// Discounts and charges: the word, the reason and the signed amount.
-    fn adjustments(&self, node: Option<Node<'_>>) -> Vec<[String; 3]> {
-        parts(node, "AllowanceCharge")
-            .map(Some)
-            .filter_map(|item| {
-                let amount = money(item, "Amount").filter(|amount| !amount.is_zero())?;
-                let (key, amount) = match text(item, "ChargeIndicator").as_str() {
-                    "true" | "1" => ("charge", money_text(&amount)),
-                    _ => ("discount", deducted(&amount)),
-                };
-                Some([self.label(key), text(item, "AllowanceChargeReason"), amount])
-            })
-            .collect()
-    }
-
-    fn lines(&self) -> impl Iterator<Item = Node<'a>> {
-        self.root.into_iter().flat_map(|root| {
-            root.children(CAC, "InvoiceLine")
-                .chain(root.children(CAC, "CreditNoteLine"))
-        })
-    }
-
-    /// A price may count for more pieces than one, `500.00/100`.
-    fn price(&self, line: Option<Node<'_>>) -> String {
-        let price = part(line, &["Price"]);
-        let mut written = amount(price, "PriceAmount");
-        let base = decimal(price, "BaseQuantity").filter(|base| *base != Decimal::ONE);
-        if let Some(base) = base.filter(|_| !written.is_empty()) {
-            written.push_str(&format!("/{}", base.normalize()));
-        }
-        written
-    }
-
-    fn item(&self, line: Node<'_>) -> Value {
-        let line = Some(line);
-        let item = part(line, &["Item"]);
-        let priced = self.priced();
-        let mut texts = vec![text(item, "Name"), text(item, "Description")];
-        let others = parts(item, "AdditionalItemProperty")
-            .map(|property| (text(Some(property), "Name"), text(Some(property), "Value")))
-            .filter(|(name, _)| ![BATCH, EXPIRY, CARTON].contains(&name.as_str()));
-        texts.extend(others.map(|(name, value)| joined([name, value], ": ")));
-        texts.push(text(line, "Note"));
-        if priced {
-            for [label, reason, amount] in self.adjustments(line) {
-                texts.push(joined([format!("{label} {amount}"), reason], ", "));
-            }
-        }
-        texts.retain(|text| !text.is_empty());
-        let quantity = field(line, "InvoicedQuantity").or_else(|| field(line, "CreditedQuantity"));
-        let count = quantity.map(|quantity| quantity.0.text.trim()).unwrap_or_default();
-        let count = count
-            .parse::<Decimal>()
-            .map_or_else(|_| count.to_owned(), |count| count.normalize().to_string());
-        let unit = self.unit(&attribute(quantity, "unitCode"));
-        let rate = if priced {
-            plain(part(item, &["ClassifiedTaxCategory"]), "Percent")
-        } else {
-            String::new()
-        };
-        json!({
-            "code": text(part(item, &["SellersItemIdentification"]), "ID"),
-            "rate": rate,
-            "texts": texts,
-            "period": if priced { period(line) } else { Value::Null },
-            "batch": property(item, BATCH),
-            "expiry": property(item, EXPIRY),
-            "unit": joined([unit, property(item, CARTON)], "/"),
-            "price": if priced { self.price(line) } else { String::new() },
-            "count": count,
-        })
-    }
-
-    /// Both lines of every heading. A column without one is not printed.
-    fn columns(&self) -> Value {
-        let head = |key: &str| [self.label(key), String::new()];
-        let any = |name: &str| {
-            self.lines()
-                .any(|line| !property(part(Some(line), &["Item"]), name).is_empty())
-        };
-        let priced = self.priced();
-        json!({
-            "code": head("code"),
-            "rate": priced.then(|| [self.label("vat"), "%".to_owned()]),
-            "name": head("goods"),
-            "batch": head("batch"),
-            "expiry": any(EXPIRY).then(|| head("expiry")),
-            "unit": head(if any(CARTON) { "unit-carton" } else { "unit" }),
-            "price": priced.then(|| [self.label("unit-price"), self.label("unit-price-net")]),
-            "count": head("count"),
-        })
-    }
-
-    /// The total in the currency of the document. A second one repeats the tax in euros.
-    fn tax_total(&self) -> Option<Node<'a>> {
-        let currency = text(self.root, "DocumentCurrencyCode");
-        parts(self.root, "TaxTotal").find(|total| {
-            let own = attribute(field(Some(*total), "TaxAmount"), "currencyID");
-            currency.is_empty() || own.is_empty() || own == currency
-        })
-    }
-
-    fn tax_in_euros(&self) -> Option<IsoMoney> {
-        self.foreign_currency()?;
-        parts(self.root, "TaxTotal")
-            .filter_map(|total| money(Some(total), "TaxAmount"))
-            .find(|tax| tax.currency().iso_alpha_code == TAX_CURRENCY)
-    }
-
-    fn subtotals(&self) -> impl Iterator<Item = Node<'a>> {
-        parts(self.tax_total(), "TaxSubtotal")
-    }
-
-    /// The lowest rate first, a row without one last.
-    fn vat_rows(&self) -> Vec<[String; 3]> {
-        let mut rows: Vec<_> = self
-            .subtotals()
-            .map(|subtotal| {
-                let subtotal = Some(subtotal);
-                let category = part(subtotal, &["TaxCategory"]);
-                let code = text(category, "ID");
-                let rate = decimal(category, "Percent");
-                let label = match rate {
-                    // What stands behind 0 % decides which words the invoice needs.
-                    Some(rate) if rate.is_zero() && code != "S" => format!("0% {code}"),
-                    Some(rate) => format!("{}%", rate.normalize()),
-                    None => code,
-                };
-                let amounts = (amount(subtotal, "TaxableAmount"), amount(subtotal, "TaxAmount"));
-                ((rate.is_none(), rate), [label, amounts.0, amounts.1])
-            })
-            .collect();
-        rows.sort_by_key(|(rate, _)| *rate);
-        rows.into_iter().map(|(_, row)| row).collect()
-    }
-
-    fn summary(&self) -> Value {
-        let total = part(self.root, &["LegalMonetaryTotal"]);
-        let proforma = self.document == StandardDocument::Proforma;
-        // A proforma is no tax document and may not name any amount of tax.
-        let taxed = !proforma && !self.untaxed;
-        let blank = String::new;
-        let mut rows = if taxed { self.vat_rows() } else { Vec::new() };
-        for [label, reason, amount] in self.adjustments(self.root) {
-            rows.push([joined([label, reason], ", "), amount, blank()]);
-        }
-        let net = amount(total, "TaxExclusiveAmount");
-        if proforma {
-            rows.push([self.label("without-vat"), net, blank()]);
-        } else if taxed {
-            let tax = amount(self.tax_total(), "TaxAmount");
-            rows.push([self.label("together"), net, tax]);
-            if let Some(tax) = self.tax_in_euros() {
-                rows.push([self.label("vat-in-euros"), blank(), money_text(&tax)]);
-            }
-            let gross = amount(total, "TaxInclusiveAmount");
-            if !gross.is_empty() {
-                rows.push([self.label("with-vat"), gross, blank()]);
-            }
-        } else {
-            rows.push([self.label("together"), net, blank()]);
-        }
-        let known = |name| money(total, name).filter(|amount| !amount.is_zero());
-        if let Some(prepaid) = known("PrepaidAmount") {
-            rows.push([self.label("prepaid"), deducted(&prepaid), blank()]);
-        }
-        if let Some(rounding) = known("PayableRoundingAmount") {
-            rows.push([self.label("rounding"), money_text(&rounding), blank()]);
-        }
-        let credit = !proforma && self.kind == Kind::CreditNote;
-        let payable = money(total, "PayableAmount");
-        let currency = payable.map_or("", |payable| payable.currency().iso_alpha_code);
-        let taxable = |line| {
-            decimal(part(Some(line), &["Item", "ClassifiedTaxCategory"]), "Percent")
-                .is_some_and(|rate| rate > Decimal::ZERO)
-        };
-        let included = proforma && self.lines().any(taxable);
-        json!({
-            "heads": taxed.then(|| [self.label("base"), self.label("vat")]),
-            "rows": rows,
-            "payable": {
-                "label": self.label(if credit { "credit-note" } else { "payable" }),
-                "amount": payable.as_ref().map(money_text).unwrap_or_default(),
-                "currency": currency,
-            },
-            "remark": if included { self.label("vat-included") } else { blank() },
-        })
-    }
-
-    /// What the law wants in words, in front of what the invoice says itself.
-    fn statements(&self) -> Vec<String> {
-        let mut statements = Vec::new();
-        if self.untaxed {
-            statements.push(self.label("non-payer"));
-        }
-        for subtotal in self.subtotals() {
-            let category = part(Some(subtotal), &["TaxCategory"]);
-            let reason = text(category, "TaxExemptionReason");
-            let coded = field(category, "TaxExemptionReasonCode").is_some();
-            let key = match Vat::of(category) {
-                Vat::ReverseCharge => Some("vat-reverse"),
-                Vat::Union | Vat::Export => Some("vat-exempt"),
-                Vat::Exempt if coded => Some("vat-exempt"),
-                Vat::Outside if !self.untaxed && reason.is_empty() => Some("vat-outside"),
-                _ => None,
-            };
-            let wording = key
-                .map(|key| self.label(key))
-                .filter(|wording| !says(&reason, wording));
-            statements.push(reason);
-            statements.extend(wording);
-        }
-        let self_billing = self.label("self-billing");
-        if self.self_billed && !says(&text(self.root, "Note"), &self_billing) {
-            statements.push(self_billing);
-        }
-        statements
-    }
-
-    fn notes(&self) -> Vec<String> {
-        if !self.priced() {
-            return Vec::new();
-        }
-        let mut written = if self.document == StandardDocument::Invoice {
-            self.statements()
-        } else {
-            Vec::new()
-        };
-        written.push(text(part(self.root, &["PaymentTerms"]), "Note"));
-        written.push(text(self.root, "Note"));
-        let mut notes: Vec<String> = Vec::new();
-        for line in written.iter().flat_map(|note| note.lines()) {
-            let line = line.trim();
-            if !line.is_empty() && !notes.iter().any(|note| note == line) {
-                notes.push(line.to_owned());
-            }
-        }
-        notes
-    }
-
-    /// Whoever issues the document signs it.
-    fn author(&self) -> String {
-        let contact = |role| text(part(self.party(role), &["Contact"]), "Name");
-        let mut author = if self.self_billed { contact(BUYER) } else { String::new() };
-        if author.is_empty() {
-            author = contact(SELLER);
-        }
-        format!("{} {author}", self.heading("issued-by"))
-    }
-
-    /// The proof that the goods arrived, which a delivery to another EU country needs.
-    fn handover(&self) -> Value {
-        let blank = |key: &str, hint: &str| {
-            let hint = if hint.is_empty() { String::new() } else { self.label(hint) };
-            json!({"label": self.heading(key), "hint": hint})
-        };
-        let nothing = json!({"label": "", "hint": ""});
-        json!({
-            "defects": self.heading("goods-received"),
-            "blanks": [
-                [blank("handed-over", "name-signature"), blank("received", "printed-name-signature")],
-                [blank("vehicle", ""), blank("received-on", "")],
-                [blank("driver", "printed-name"), blank("received-at", "")],
-                [blank("driver-signature", ""), nothing],
-            ],
-        })
-    }
-
-    fn data(&self) -> Value {
-        let invoice = self.document == StandardDocument::Invoice;
-        let priced = self.priced();
-        let notice = if self.document == StandardDocument::Proforma {
-            self.label("proforma-notice")
-        } else {
-            String::new()
-        };
-        let signature = if invoice && self.self_billed { "stamp-buyer" } else { "stamp-seller" };
-        let words = json!({
-            "number": self.heading("number"),
-            "page": self.label("page"),
-            "continued": self.label("continued"),
-            "dated": self.label("dated"),
-            "period": self.heading("period"),
-        });
-        json!({
-            "title": self.title(),
-            "number": self.number(),
-            "reference": self.reference(),
-            "originals": self.originals(),
-            "notice": notice,
-            "words": words,
-            "seller": self.seller(),
-            "facts": self.facts(),
-            "currency": self.currency(),
-            "due": self.due(),
-            "buyer": self.buyer(),
-            "delivery": self.delivery(),
-            "contact": self.contact(),
-            "orders": self.orders(),
-            "payment": self.payment(),
-            "period": if priced { period(self.root) } else { Value::Null },
-            "columns": self.columns(),
-            "items": self.lines().map(|line| self.item(line)).collect::<Vec<_>>(),
-            "notes": self.notes(),
-            "summary": priced.then(|| self.summary()),
-            "author": priced.then(|| self.author()),
-            "signature": priced.then(|| self.heading(signature)),
-            "copy": if invoice { self.label("readable-copy") } else { String::new() },
-            "handover": (!priced).then(|| self.handover()),
-            "warning": self.warning(),
-        })
-    }
+/// The same data whatever document the user picked.
+fn data(language: &LanguageIdentifier, invoice: &XmlElement) -> Value {
+    let root = Some(Node(invoice));
+    let lines = parts(root, "InvoiceLine").chain(parts(root, "CreditNoteLine"));
+    let subtotals = parts(root, "TaxTotal").flat_map(|total| parts(Some(total), "TaxSubtotal"));
+    json!({
+        "labels": labels(language),
+        "einvoices": header(root),
+        "einvoice_references": parts(root, "BillingReference").map(reference).collect::<Vec<_>>(),
+        "einvoice_accounts": parts(root, "PaymentMeans").map(account).collect::<Vec<_>>(),
+        "einvoice_discounts": discounts("einvoice_discounts", root),
+        "einvoice_lines": lines.map(line).collect::<Vec<_>>(),
+        "einvoice_vat": subtotals.map(vat).collect::<Vec<_>>(),
+    })
 }
 
 pub(in crate::modules::einvoicing) fn printable(
@@ -1022,9 +297,11 @@ pub(in crate::modules::einvoicing) fn printable(
     wording: DocumentLanguage,
     invoice: &XmlElement,
 ) -> Result<Printable, Status> {
-    if document == StandardDocument::Unspecified {
-        return Err(unknown());
-    }
-    let writer = Writer::new(language(wording)?, document, Node(invoice));
-    Ok(Printable::Typst(LAYOUT.into(), writer.data()))
+    let template = match document {
+        StandardDocument::Unspecified => return Err(unknown()),
+        StandardDocument::Invoice => include_str!("standard/invoice.typ"),
+        StandardDocument::Proforma => include_str!("standard/proforma.typ"),
+        StandardDocument::DeliveryNote => include_str!("standard/delivery_note.typ"),
+    };
+    Ok(Printable::Typst(template.into(), data(&language(wording)?, invoice)))
 }

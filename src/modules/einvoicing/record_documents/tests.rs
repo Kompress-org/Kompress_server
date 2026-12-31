@@ -4,6 +4,7 @@ use super::*;
 use crate::modules::einvoicing::record_documents::standard;
 use api::{DocumentLanguage as Language, StandardDocument as Document};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const DELIVERY: &str = "DODACI LIST {{einvoices.Number}}\n\n{{#items}}{{einvoice_lines.Item}} {{einvoice_lines.Quantity}}\n\n{{/items}}";
 
@@ -338,13 +339,16 @@ const LANGUAGES: [Language; 4] = [
     Language::Hungarian,
 ];
 
-/// The layout and the data of a standard document, from the XML of `body`.
-fn standard_print(
-    document: Document,
-    language: Language,
-    root: &str,
-    body: &str,
-) -> (String, serde_json::Value) {
+const TEMPLATES: [(Document, &str); 3] = [
+    (Document::Invoice, include_str!("standard/invoice.typ")),
+    (Document::Proforma, include_str!("standard/proforma.typ")),
+    (Document::DeliveryNote, include_str!("standard/delivery_note.typ")),
+];
+
+type Print = (String, serde_json::Value);
+
+/// The template and the data of a standard document, from the XML of `body`.
+fn standard_print(document: Document, language: Language, root: &str, body: &str) -> Print {
     let xml = format!(r#"<{root} xmlns:cac="{CAC}" xmlns:cbc="{CBC}">{body}</{root}>"#);
     let invoice = crate::modules::xml::parse(&xml).unwrap();
     match standard::printable(document, language, &invoice).unwrap() {
@@ -353,15 +357,15 @@ fn standard_print(
     }
 }
 
-fn data(document: Document, language: Language, body: &str) -> serde_json::Value {
-    standard_print(document, language, "Invoice", body).1
+fn slovak(document: Document, body: &str) -> Print {
+    standard_print(document, Language::Slovak, "Invoice", body)
 }
 
-fn slovak(body: &str) -> serde_json::Value {
-    data(Document::Invoice, Language::Slovak, body)
+fn raw(body: &str) -> serde_json::Value {
+    slovak(Document::Invoice, body).1
 }
 
-/// The printed lines. The layout hands them over as warnings, six at a time.
+/// The printed lines. The template hands them over as warnings, six at a time.
 async fn printed_lines(document: Document, language: Language, body: &str) -> Vec<String> {
     let (mut source, data) = standard_print(document, language, "Invoice", body);
     source.push_str(
@@ -382,6 +386,57 @@ async fn printed_lines(document: Document, language: Language, body: &str) -> Ve
             lines[1..lines.len() - 1].to_vec()
         })
         .collect()
+}
+
+/// What the template says to `expression` about the data of every print. One render
+/// answers for up to 32 prints of the same document, each in some 500 characters.
+async fn answers(prints: &[Print], expression: &str) -> Vec<String> {
+    let source = format!(
+        r#"{}
+#let kompress_render(all) = for (i, data) in all.prints.enumerate() {{
+  [#metadata(str(i) + "\n" + ({expression}) + "\n|") <kompress-warning>]
+}}"#,
+        prints[0].0
+    );
+    let data = json!({"prints": prints.iter().map(|(_, data)| data).collect::<Vec<_>>()});
+    let printed = Printable::Typst(source, data)
+        .pdf("", Purpose::Preview)
+        .await
+        .unwrap();
+    assert_eq!(printed.warnings.len(), prints.len());
+    printed
+        .warnings
+        .iter()
+        .map(|answer| {
+            let (_, answer) = answer.split_once('\n').unwrap();
+            answer.strip_suffix("\n|").expect("the answer is too long").to_owned()
+        })
+        .collect()
+}
+
+/// The names of the missing data, as the warning lists them.
+const GAPS: &str = r#"missing(data).join(", ", default: "")"#;
+
+/// The printed lines with one of the words, with single spaces between their columns.
+fn lines_with(words: &[&str]) -> String {
+    let words: String = words.iter().map(|word| format!("{word:?}, ")).collect();
+    format!(
+        r#"lay-out(data).pages.flatten().filter(line => ({words}).any(word => line.contains(word))).map(clean).join("\n", default: "")"#
+    )
+}
+
+#[track_caller]
+fn shows(lines: &[String], texts: &[&str]) {
+    for text in texts {
+        assert!(lines.iter().any(|line| line.contains(text)), "{text}\n{}", lines.join("\n"));
+    }
+}
+
+#[track_caller]
+fn hides(lines: &[String], texts: &[&str]) {
+    for text in texts {
+        assert!(!lines.iter().any(|line| line.contains(text)), "{text}\n{}", lines.join("\n"));
+    }
 }
 
 /// A finished invoice. `tail` adds what a single test needs.
@@ -433,174 +488,6 @@ fn ordinary() -> String {
     full(&taxes("2.3", &subtotal("S", "23.00", ("10", "2.3"), "")))
 }
 
-#[test]
-fn a_standard_invoice_says_what_the_xml_says_and_pads_its_money() {
-    let invoice = slovak(&ordinary());
-    assert_eq!(
-        (&invoice["title"], &invoice["number"], &invoice["reference"]),
-        (&json!("Faktúra"), &json!("2700001"), &json!("VS: 2700001"))
-    );
-    assert_eq!(
-        invoice["seller"],
-        json!({
-            "label": "Predávajúci:",
-            "company": "IČO: 12345678",
-            "numbers": ["DIČ: 2120000773", "IČ DPH: SK2120000773"],
-            "lines": [
-                "sídlo: Predajca, s.r.o., Moyzesova 3, 81105 Bratislava",
-                "OS Bratislava, oddiel Sro",
-                "č. účtu-IBAN: SK31 1200 0000 1987 4263 7541",
-                "tel. kontakt: +421900111222",
-            ],
-        })
-    );
-    assert_eq!(invoice["buyer"]["address"], json!(["Hotel", "Horná 1", "01001 Žilina"]));
-    assert_eq!(
-        invoice["facts"],
-        json!([
-            {"label": "Daňová povinnosť:", "date": "2027-01-04"},
-            {"label": "Dátum vyhotovenia:", "date": "2027-01-05"},
-            {"label": "Dátum dodania:", "date": "2027-01-04"},
-        ])
-    );
-    assert_eq!(invoice["due"], json!({"text": "Splatná 14 dní", "until": "do", "date": "2027-01-19"}));
-    assert_eq!(invoice["orders"], json!(["Objednávka: OBJ-1", "Dodací list: DL-7"]));
-    assert_eq!(invoice["payment"], "spôsob úhrady: prevod");
-    assert_eq!(
-        invoice["items"],
-        json!([{
-            "code": "8571", "rate": "23", "texts": ["Čaj"], "period": null, "batch": "", "expiry": "",
-            "unit": "ks", "price": "5.00", "count": "2",
-        }])
-    );
-    assert!(invoice["columns"]["expiry"].is_null());
-    assert_eq!(
-        invoice["summary"],
-        json!({
-            "heads": ["Základ", "DPH"],
-            "rows": [["23%", "10.00", "2.30"], ["Spolu", "10.00", "2.30"], ["Spolu s DPH", "12.30", ""]],
-            "payable": {"label": "K úhrade", "amount": "12.30", "currency": "EUR"},
-            "remark": "",
-        })
-    );
-    assert_eq!(
-        (&invoice["author"], &invoice["signature"]),
-        (&json!("Vyhotovil: Anna Malá"), &json!("Pečiatka a podpis predávajúceho:"))
-    );
-    assert!(invoice["copy"].as_str().unwrap().starts_with("Ak bola táto faktúra odoslaná"));
-    assert!(invoice["currency"] == "" && invoice["warning"].is_null(), "{}", invoice["warning"]);
-}
-
-#[test]
-fn the_heading_names_the_kind_of_the_tax_document() {
-    let titled = |code: &str, more: &str| {
-        let body = format!("<cbc:InvoiceTypeCode>{code}</cbc:InvoiceTypeCode>{more}");
-        slovak(&body)["title"].as_str().unwrap().to_owned()
-    };
-    let delivery = "<cac:Delivery><cbc:ActualDeliveryDate>2027-01-04</cbc:ActualDeliveryDate></cac:Delivery>";
-    for (codes, more, title) in [
-        (&["380", "389", "393"][..], "", "Faktúra"),
-        (&["381", "261", "396"][..], "", "Dobropis"),
-        (&["384"][..], "", "Opravná faktúra"),
-        (&["80", "84", "383", "527"][..], "", "Ťarchopis"),
-        (&["386", "388"][..], "", "Faktúra k platbe"),
-        (&["388"][..], delivery, "Faktúra"),
-    ] {
-        for code in codes {
-            assert_eq!(titled(code, more), title, "{code}");
-        }
-    }
-    let credit = standard_print(Document::Invoice, Language::Slovak, "CreditNote", "").1;
-    assert_eq!(
-        (&credit["title"], &credit["summary"]["payable"]["label"]),
-        (&json!("Dobropis"), &json!("Dobropis"))
-    );
-    assert!(credit["due"].is_null());
-    let paid = slovak("<cbc:InvoiceTypeCode>386</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-03</cbc:TaxPointDate>");
-    assert_eq!(paid["facts"][0], json!({"label": "Platba prijatá:", "date": "2027-01-03"}));
-}
-
-#[test]
-fn the_buyer_signs_an_invoice_it_issues_itself() {
-    let phrase = "Vyhotovenie faktúry odberateľom.";
-    for own in [
-        "<cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0</cbc:ProfileID>",
-        "<cbc:InvoiceTypeCode>389</cbc:InvoiceTypeCode>",
-    ] {
-        let body = ordinary().replace("<cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>", own);
-        let invoice = slovak(&body);
-        assert_eq!(invoice["notes"], json!([phrase]));
-        assert_eq!(invoice["author"], "Vyhotovil: Ján Veľký");
-        assert_eq!(invoice["signature"], "Pečiatka a podpis odberateľa:");
-        // The note of the invoice already says it.
-        let noted = slovak(&format!("{body}<cbc:Note>vyhotovenie faktúry odberateľom</cbc:Note>"));
-        assert_eq!(noted["notes"], json!(["vyhotovenie faktúry odberateľom"]));
-    }
-}
-
-#[test]
-fn a_correction_names_its_original_and_misses_it_when_absent() {
-    let body = ordinary().replace(">380<", ">384<");
-    assert_eq!(slovak(&body)["warning"], "Chýbajú údaje: číslo pôvodnej faktúry");
-    let reference = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>2600009</cbc:ID><cbc:IssueDate>2026-12-01</cbc:IssueDate>\
-        </cac:InvoiceDocumentReference></cac:BillingReference>";
-    let named = slovak(&format!("{body}{reference}"));
-    assert_eq!(named["originals"], json!([{"text": "K faktúre č.: 2600009", "date": "2026-12-01"}]));
-    assert!(named["warning"].is_null());
-}
-
-#[test]
-fn the_tax_point_is_never_the_issue_date_and_the_due_date_stands_alone() {
-    let invoice = slovak("<cbc:IssueDate>2027-01-05</cbc:IssueDate>");
-    assert_eq!(invoice["facts"][0], json!({"label": "Daňová povinnosť:", "date": ""}));
-    let due = "<cac:PaymentMeans><cbc:PaymentDueDate>2027-01-19</cbc:PaymentDueDate></cac:PaymentMeans>";
-    assert_eq!(slovak(due)["due"], json!({"text": "Splatná", "until": "do", "date": "2027-01-19"}));
-    for (issued, text) in [("2027-01-18", "Splatná 1 deň"), ("2027-01-16", "Splatná 3 dni"), ("2027-01-19", "Splatná 0 dní")] {
-        let body = format!("<cbc:IssueDate>{issued}</cbc:IssueDate>{due}");
-        assert_eq!(slovak(&body)["due"]["text"], text);
-    }
-    // The time zone XML may add to a day is not printed.
-    let zoned = slovak("<cbc:IssueDate>2027-01-05+01:00</cbc:IssueDate>");
-    assert_eq!(zoned["facts"][1]["date"], "2027-01-05");
-}
-
-#[test]
-fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
-    let account = |id: &str, more: &str| {
-        format!("<cac:PaymentMeans><cac:PayeeFinancialAccount><cbc:ID>{id}</cbc:ID>{more}</cac:PayeeFinancialAccount></cac:PaymentMeans>")
-    };
-    let bank = "<cbc:Name>Tatra banka</cbc:Name><cac:FinancialInstitutionBranch><cbc:ID>TATRSKBX</cbc:ID></cac:FinancialInstitutionBranch>";
-    let country = |role: &str, code: &str| {
-        format!("<cac:{role}><cac:Party><cac:PostalAddress><cac:Country><cbc:IdentificationCode>{code}</cbc:IdentificationCode></cac:Country></cac:PostalAddress></cac:Party></cac:{role}>")
-    };
-    let body = [
-        account("SK31 1200 0000 1987 4263 7541", bank),
-        account("sk3112000000198742637541", ""),
-        account("1234567890", ""),
-        country("AccountingSupplierParty", "SK"),
-        country("AccountingCustomerParty", "CZ"),
-        "<cac:PayeeParty><cac:PartyName><cbc:Name>Faktoring</cbc:Name></cac:PartyName></cac:PayeeParty>".into(),
-    ]
-    .concat();
-    let invoice = slovak(&body);
-    assert_eq!(
-        invoice["seller"]["lines"],
-        json!([
-            "sídlo: SK",
-            "č. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX, Tatra banka",
-            "č. účtu-IBAN: 1234567890",
-            "Príjemca platby: Faktoring",
-        ])
-    );
-    assert_eq!(invoice["buyer"]["address"], json!(["CZ"]));
-    // An account without a payment method is paid by transfer.
-    assert_eq!(invoice["payment"], "spôsob úhrady: prevod");
-    for (code, name) in [("10", "hotovosť"), ("30", "prevod"), ("48", "karta"), ("49", "inkaso"), ("58", "prevod")] {
-        let body = format!("<cac:PaymentMeans><cbc:PaymentMeansCode>{code}</cbc:PaymentMeansCode></cac:PaymentMeans>");
-        assert_eq!(slovak(&body)["payment"], format!("spôsob úhrady: {name}"));
-    }
-}
-
 const RICH_LINE: &str = r#"<cac:InvoiceLine><cbc:Note>Krehké</cbc:Note><cbc:InvoicedQuantity unitCode="KGM">1.50</cbc:InvoicedQuantity>
     <cac:InvoicePeriod><cbc:StartDate>2027-01-01</cbc:StartDate><cbc:EndDate>2027-01-31</cbc:EndDate></cac:InvoicePeriod>
     <cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReason>Vernosť</cbc:AllowanceChargeReason><cbc:Amount currencyID="EUR">1.5</cbc:Amount></cac:AllowanceCharge>
@@ -611,84 +498,6 @@ const RICH_LINE: &str = r#"<cac:InvoiceLine><cbc:Note>Krehké</cbc:Note><cbc:Inv
     <cac:AdditionalItemProperty><cbc:Name>Ks v kartóne</cbc:Name><cbc:Value>12</cbc:Value></cac:AdditionalItemProperty>
     <cac:AdditionalItemProperty><cbc:Name>Farba</cbc:Name><cbc:Value>zelená</cbc:Value></cac:AdditionalItemProperty></cac:Item>
     <cac:Price><cbc:PriceAmount currencyID="EUR">500.125</cbc:PriceAmount><cbc:BaseQuantity unitCode="KGM">100</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>"#;
-
-#[test]
-fn everything_else_about_an_item_stands_below_its_name() {
-    let invoice = slovak(RICH_LINE);
-    assert_eq!(
-        invoice["items"],
-        json!([{
-            "code": "", "rate": "5", "texts": ["Čaj", "Sypaný", "Farba: zelená", "Krehké", "Zľava -1.50, Vernosť"],
-            "period": ["2027-01-01", "2027-01-31"], "batch": "7", "expiry": "05/2028",
-            "unit": "kg/12", "price": "500.125/100", "count": "1.5",
-        }])
-    );
-    assert_eq!(
-        (&invoice["columns"]["expiry"], &invoice["columns"]["unit"], &invoice["columns"]["price"]),
-        (&json!(["EXP", ""]), &json!(["MJ/KART", ""]), &json!(["JCzaMJ", "bezDPH"]))
-    );
-    for (code, unit) in [("H87", "ks"), ("MLT", "ml"), ("SET", "sada"), ("XBX", "krab."), ("KWH", "kWh"), ("XYZ", "XYZ")] {
-        assert_eq!(slovak(&LINE.replace("C62", code))["items"][0]["unit"], unit);
-    }
-}
-
-#[test]
-fn the_vat_recap_goes_by_rate_and_explains_every_zero() {
-    let reason = "<cbc:TaxExemptionReason>§ 43 zákona</cbc:TaxExemptionReason>";
-    let code = "<cbc:TaxExemptionReasonCode>VATEX-EU-132</cbc:TaxExemptionReasonCode>";
-    let rows = [
-        subtotal("S", "23", ("10", "2.3"), ""),
-        subtotal("AE", "0", ("4", "0"), "<cbc:TaxExemptionReason>PRENESENIE daňovej povinnosti</cbc:TaxExemptionReason>"),
-        subtotal("K", "0.00", ("3", "0"), reason),
-        subtotal("E", "0", ("1", "0"), code),
-        subtotal("S", "5", ("20", "1"), ""),
-    ]
-    .concat();
-    let invoice = slovak(&full(&taxes("3.3", &rows)));
-    let labels: Vec<_> = invoice["summary"]["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().unwrap()).collect();
-    assert_eq!(labels, ["0% AE", "0% K", "0% E", "5%", "23%", "Spolu", "Spolu s DPH"]);
-    assert_eq!(
-        invoice["notes"],
-        json!(["PRENESENIE daňovej povinnosti", "§ 43 zákona", "Dodanie je oslobodené od dane."])
-    );
-    // Reverse charge and a delivery to the EU need the VAT number of the buyer.
-    assert_eq!(invoice["warning"], "Chýbajú údaje: IČ DPH kupujúceho");
-
-    let reverse = slovak(&full(&taxes("0", &subtotal("AE", "0", ("10", "0"), ""))));
-    assert_eq!(reverse["notes"], json!(["Prenesenie daňovej povinnosti."]));
-    let bare = slovak(&full(&taxes("0", &subtotal("E", "0", ("10", "0"), ""))));
-    assert_eq!(bare["notes"], json!([]));
-    assert_eq!(bare["warning"], "Chýbajú údaje: dôvod oslobodenia od dane");
-}
-
-#[test]
-fn a_seller_without_vat_says_so_and_misses_nothing_about_it() {
-    let number = "<cac:PartyTaxScheme><cbc:CompanyID>SK2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>";
-    let outside = subtotal("O", "", ("12.3", "0"), "");
-    let line = LINE.replace("<cbc:ID>S</cbc:ID><cbc:Percent>23.00</cbc:Percent>", "<cbc:ID>O</cbc:ID>");
-    let body = full(&taxes("0", &outside)).replace(number, "").replace(LINE, &line);
-    let invoice = slovak(&body);
-    assert_eq!(invoice["notes"], json!(["Dodávateľ nie je platiteľom DPH."]));
-    assert!(invoice["summary"]["heads"].is_null() && invoice["warning"].is_null(), "{}", invoice["warning"]);
-    assert_eq!(invoice["summary"]["rows"], json!([["Spolu", "10.00", ""]]));
-}
-
-#[test]
-fn an_invoice_in_another_currency_repeats_its_tax_in_euros() {
-    let foreign = full(&taxes("2.3", &subtotal("S", "23", ("10", "2.3"), "")))
-        .replace(">EUR</cbc:DocumentCurrencyCode>", ">CZK</cbc:DocumentCurrencyCode>")
-        .replace(r#"currencyID="EUR""#, r#"currencyID="CZK""#);
-    let missing = slovak(&foreign);
-    assert_eq!(missing["currency"], "Mena: CZK");
-    assert_eq!(missing["warning"], "Chýbajú údaje: DPH v EUR");
-    let both = slovak(&format!(r#"{foreign}<cac:TaxTotal><cbc:TaxAmount currencyID="EUR">0.1</cbc:TaxAmount></cac:TaxTotal>"#));
-    assert!(both["warning"].is_null(), "{}", both["warning"]);
-    assert_eq!(
-        both["summary"]["rows"],
-        json!([["23%", "10.00", "2.30"], ["Spolu", "10.00", "2.30"], ["DPH v EUR", "", "0.10"], ["Spolu s DPH", "12.30", ""]])
-    );
-    assert_eq!(both["summary"]["payable"]["currency"], "CZK");
-}
 
 const ADJUSTED: &str = r#"<cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReason>Akcia</cbc:AllowanceChargeReason><cbc:Amount currencyID="EUR">2</cbc:Amount></cac:AllowanceCharge>
     <cac:AllowanceCharge><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:Amount currencyID="EUR">3.5</cbc:Amount></cac:AllowanceCharge>"#;
@@ -702,185 +511,648 @@ fn prepaid(amount: &str) -> String {
     )
 }
 
-#[test]
-fn discounts_and_advances_carry_one_minus() {
-    for written in ["5", "-5"] {
-        assert_eq!(
-            slovak(&prepaid(written))["summary"]["rows"],
-            json!([
-                ["23%", "10.00", "2.30"],
-                ["Zľava, Akcia", "-2.00", ""],
-                ["Príplatok", "3.50", ""],
-                ["Spolu", "10.00", "2.30"],
-                ["Spolu s DPH", "12.30", ""],
-                ["Preddavok", "-5.00", ""],
-                ["Zaokrúhlenie", "-0.01", ""],
-            ])
-        );
-    }
+const REFERENCE: &str = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>2600009</cbc:ID>\
+    <cbc:IssueDate>2026-12-01</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>";
+
+/// An invoice with a row in every list the templates read.
+fn everything() -> String {
+    let lines = format!("{RICH_LINE}{LINE}");
+    format!(
+        "{}{REFERENCE}<cac:InvoicePeriod><cbc:StartDate>2027-02-01</cbc:StartDate><cbc:EndDate>2027-02-28</cbc:EndDate></cac:InvoicePeriod>\
+        <cac:PaymentTerms><cbc:Note>bez skonta</cbc:Note></cac:PaymentTerms>",
+        prepaid("5").replace(LINE, &lines)
+    )
+}
+
+/// The finished invoice with other numbers of its order.
+fn ordered(reference: &str) -> String {
+    ordinary().replace("<cbc:ID>OBJ-1</cbc:ID>", reference)
 }
 
 #[test]
-fn a_proforma_asks_for_the_money_and_names_no_tax() {
-    let proforma = data(Document::Proforma, Language::Slovak, &prepaid("5"));
-    assert_eq!(proforma["title"], "Predfaktúra");
-    assert!(proforma["notice"].as_str().unwrap().starts_with("Toto je výzva na úhradu, nie daňový doklad."));
-    assert_eq!(
-        proforma["facts"],
-        json!([
-            {"label": "Dátum vyhotovenia:", "date": "2027-01-05"},
-            {"label": "Plánované dodanie:", "date": "2027-01-04"},
-        ])
-    );
-    assert_eq!(proforma["orders"], json!(["Objednávka: OBJ-1"]));
-    assert_eq!(
-        proforma["summary"],
-        json!({
-            "heads": null,
-            "rows": [
-                ["Zľava, Akcia", "-2.00", ""],
-                ["Príplatok", "3.50", ""],
-                ["Spolu bez DPH", "10.00", ""],
-                ["Preddavok", "-5.00", ""],
-                ["Zaokrúhlenie", "-0.01", ""],
-            ],
-            "payable": {"label": "K úhrade", "amount": "12.30", "currency": "EUR"},
-            "remark": "Suma na úhradu je vrátane DPH.",
-        })
-    );
-    assert!(proforma["copy"] == "" && proforma["handover"].is_null() && proforma["warning"].is_null());
-    let wrong = data(Document::Proforma, Language::Slovak, &ordinary().replace(">380<", ">386<"));
-    assert_eq!(wrong["warning"], "Predfaktúra má mať typ dokladu 380.");
-}
-
-#[test]
-fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
-    let body = format!("{}{RICH_LINE}<cbc:Note>Tajná poznámka</cbc:Note>", ordinary());
-    let note = data(Document::DeliveryNote, Language::Slovak, &body);
-    assert_eq!(
-        (&note["title"], &note["number"], &note["reference"]),
-        (&json!("Dodací list"), &json!("DL-7"), &json!("Faktúra č.: 2700001"))
-    );
-    assert_eq!(
-        note["facts"],
-        json!([
-            {"label": "Dátum dodania:", "date": "2027-01-04"},
-            {"label": "Dátum vyhotovenia:", "date": "2027-01-05"},
-        ])
-    );
-    assert_eq!(note["seller"]["label"], "Dodávateľ:");
-    assert_eq!(note["buyer"]["postal"], "Poštová adresa odberateľa:");
-    assert_eq!(note["items"][1]["texts"], json!(["Čaj", "Sypaný", "Farba: zelená", "Krehké"]));
-    assert!(note["columns"]["rate"].is_null() && note["columns"]["price"].is_null());
-    for nothing in ["due", "summary", "author", "signature", "period", "warning"] {
-        assert!(note[nothing].is_null(), "{nothing}");
-    }
-    let written = note.to_string();
-    for hidden in ["EUR", "IBAN", "SK31", "Tajná", "VS:", "12.30", "eFaktúra", "OP"] {
-        assert!(!written.contains(hidden), "{hidden}");
-    }
-    let blanks: Vec<_> = note["handover"]["blanks"].as_array().unwrap().iter().flat_map(|pair| pair.as_array().unwrap())
-        .map(|blank| blank["label"].as_str().unwrap()).collect();
-    assert_eq!(
-        blanks,
-        ["Odovzdal:", "Prevzal:", "EČ vozidla:", "Dátum prevzatia:", "Vodič:", "Miesto prevzatia:", "Podpis vodiča:", ""]
-    );
-}
-
-#[test]
-fn an_empty_draft_names_what_each_document_still_needs() {
-    for (document, missing) in [
-        (
-            Document::Invoice,
-            "číslo faktúry, názov predávajúceho, názov kupujúceho, dátum vyhotovenia, dátum splatnosti, základ DPH spolu, \
-             DPH spolu, suma na úhradu, položky faktúry, rozpis DPH, adresa predávajúceho, adresa kupujúceho, \
-             IČ DPH predávajúceho, dátum dodania",
-        ),
-        (
-            Document::Proforma,
-            "číslo predfaktúry, názov predávajúceho, názov kupujúceho, dátum vyhotovenia, dátum splatnosti, suma na úhradu, \
-             položky, adresa predávajúceho, adresa kupujúceho, IBAN, variabilný symbol",
-        ),
-        (
-            Document::DeliveryNote,
-            "číslo dodacieho listu, názov dodávateľa, názov odberateľa, dátum dodania, položky, adresa dodávateľa, adresa dodania",
-        ),
+fn every_document_gets_the_same_raw_data() {
+    for (root, body) in [
+        ("Invoice", String::new()),
+        ("Invoice", everything()),
+        ("Invoice", ordinary().replace(">380<", ">386<")),
+        ("CreditNote", ordinary().replace(">380<", ">381<")),
     ] {
-        assert_eq!(data(document, Language::Slovak, "")["warning"], format!("Chýbajú údaje: {missing}"));
-    }
-    let line = "<cac:InvoiceLine/>";
-    let unpriced = data(Document::Invoice, Language::Slovak, line);
-    assert!(unpriced["warning"].as_str().unwrap().ends_with("názov položky, množstvo položky, cena položky, sadzba DPH položky"));
-    let account = "<cac:PayeeFinancialAccount><cbc:ID>SK3112000000198742637541</cbc:ID></cac:PayeeFinancialAccount>";
-    assert_eq!(slovak(&ordinary().replace(account, ""))["warning"], "Chýbajú údaje: IBAN");
-    // The renderer cuts a warning at 512 characters.
-    for language in LANGUAGES {
-        for document in DOCUMENTS {
-            let warning = data(document, language, line)["warning"].as_str().unwrap().to_owned();
-            assert!(warning.chars().count() <= 512, "{warning}");
+        for language in LANGUAGES {
+            // Only the template differs. It alone knows what the document shows and hides.
+            let [invoice, proforma, delivery_note] = TEMPLATES.map(|(document, template)| {
+                let (source, data) = standard_print(document, language, root, &body);
+                assert!(source == template, "{document:?}");
+                data
+            });
+            assert_eq!(invoice, proforma);
+            assert_eq!(invoice, delivery_note);
         }
     }
 }
 
 #[test]
-fn every_language_has_all_the_wording_without_dashes_and_semicolons() {
-    let files = [
+fn the_raw_data_say_what_the_xml_says() {
+    let data = raw(&everything());
+    let euros = |amount: &str| json!({"amount": amount, "currency": "EUR"});
+    for (column, value) in [
+        ("Root", json!("Invoice")),
+        ("Profile ID", json!(null)),
+        ("Number", json!("2700001")),
+        ("Type code", json!("380")),
+        ("Issue date", json!("2027-01-05")),
+        ("Tax point date", json!(null)),
+        ("Delivery date", json!("2027-01-04")),
+        ("Due date", json!("2027-01-19")),
+        ("Period start", json!("2027-02-01")),
+        ("Order reference", json!("OBJ-1")),
+        ("Sales order reference", json!(null)),
+        ("Delivery note", json!("DL-7")),
+        ("Currency code", json!("EUR")),
+        ("Payment terms", json!("bez skonta")),
+        ("Seller name", json!("Predajca, s.r.o.")),
+        ("Seller street", json!("Moyzesova 3")),
+        ("Seller postal code", json!("81105")),
+        ("Seller city", json!("Bratislava")),
+        ("Seller country", json!("SK")),
+        ("Seller registration id", json!("12345678")),
+        ("Seller vat id", json!("SK2120000773")),
+        ("Seller legal information", json!("OS Bratislava, oddiel Sro")),
+        ("Seller telephone", json!("+421900111222")),
+        ("Seller contact", json!("Anna Malá")),
+        ("Seller", json!({"DIC": "2120000773", "Banka": null})),
+        ("Buyer name", json!("Hotel")),
+        ("Buyer contact", json!("Ján Veľký")),
+        ("Buyer", json!({"DIC": null})),
+        ("Line total", json!(null)),
+        ("Tax exclusive total", euros("10.00")),
+        ("Tax total", euros("2.30")),
+        ("VAT in EUR", json!(null)),
+        ("Tax inclusive total", euros("12.30")),
+        ("Prepaid amount", euros("5.00")),
+        ("Rounding amount", euros("-0.01")),
+        ("Payable amount", euros("12.30")),
+    ] {
+        assert_eq!(data["einvoices"].get(column), Some(&value), "{column}");
+    }
+    assert_eq!(
+        data["einvoice_references"],
+        json!([{"einvoice_references": {"Original invoice number": "2600009", "Original issue date": "2026-12-01", "Purpose": ""}}])
+    );
+    assert_eq!(
+        data["einvoice_accounts"],
+        json!([{"einvoice_accounts": {
+            "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
+            "Payment means": "30", "Payment provider ID": null,
+        }}])
+    );
+    assert_eq!(
+        data["einvoice_discounts"],
+        json!([
+            {"einvoice_discounts": {"Charge": false, "Reason": "Akcia", "Amount": euros("2.00")}},
+            {"einvoice_discounts": {"Charge": true, "Reason": null, "Amount": euros("3.50")}},
+        ])
+    );
+    let property = |name: &str, value: &str| json!({"einvoice_line_properties": {"Name": name, "Value": value}});
+    assert_eq!(
+        data["einvoice_lines"][0],
+        json!({
+            "einvoice_lines": {
+                "Line ID": null, "Seller item ID": null, "Item": "Čaj", "Description": "Sypaný", "Line note": "Krehké",
+                "Period start": "2027-01-01", "Period end": "2027-01-31", "Quantity": "1.50", "Unit": "KGM",
+                "Unit price": euros("500.125"), "Price base quantity": "100", "Price base unit": "KGM",
+                "VAT category": "S", "VAT rate": "5", "Line amount": null,
+            },
+            "einvoice_line_properties": [
+                property("Šarža", "7"), property("Expirácia", "05/2028"), property("Ks v kartóne", "12"), property("Farba", "zelená"),
+            ],
+            "einvoice_line_discounts": [
+                {"einvoice_line_discounts": {"Charge": false, "Reason": "Vernosť", "Amount": euros("1.50")}},
+            ],
+        })
+    );
+    assert_eq!(
+        data["einvoice_vat"],
+        json!([{"einvoice_vat": {
+            "VAT category": "S", "VAT rate": "23.00", "Taxable amount": euros("10.00"), "Tax amount": euros("2.30"),
+            "Exemption reason code": null, "Exemption reason": null,
+        }}])
+    );
+    assert_eq!((&data["labels"]["invoice"], &data["labels"]["together"]), (&json!("Faktúra"), &json!("Spolu")));
+}
+
+#[test]
+fn the_raw_data_know_every_place_of_a_value() {
+    let notes = raw("<cbc:Note>Prvá</cbc:Note><cbc:Note> </cbc:Note><cbc:Note>Druhá</cbc:Note>");
+    assert_eq!(notes["einvoices"]["Note"], "Prvá\nDruhá");
+    let due = raw("<cac:PaymentMeans><cbc:PaymentDueDate>2027-01-19</cbc:PaymentDueDate></cac:PaymentMeans>");
+    assert_eq!(due["einvoices"]["Due date"], "2027-01-19");
+    // The template shows what the XML has, so nothing is hidden here.
+    let order = raw(&ordered("<cbc:ID>N/A</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>"));
+    assert_eq!(
+        (&order["einvoices"]["Order reference"], &order["einvoices"]["Sales order reference"]),
+        (&json!("N/A"), &json!("SO-1"))
+    );
+    let total = |amount: &str| format!("<cac:TaxTotal><cbc:TaxAmount {amount}</cbc:TaxAmount></cac:TaxTotal>");
+    let taxes = raw(&[total(r#"currencyID="CZK">2.3"#), total(r#"currencyID="EUR">0.1"#)].concat());
+    assert_eq!(taxes["einvoices"]["Tax total"], json!({"amount": "2.30", "currency": "CZK"}));
+    assert_eq!(taxes["einvoices"]["VAT in EUR"], json!({"amount": "0.10", "currency": "EUR"}));
+    // An amount without a currency is no money, and dollars are no euros.
+    let other = raw(&[total(">2.3"), total(r#"currencyID="USD">0.1"#)].concat());
+    assert!(other["einvoices"]["Tax total"].is_null() && other["einvoices"]["VAT in EUR"].is_null());
+
+    let credit = r#"<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>
+        <cac:CreditNoteLine><cbc:CreditedQuantity unitCode="H87">3</cbc:CreditedQuantity></cac:CreditNoteLine>"#;
+    let credit = standard_print(Document::Invoice, Language::Slovak, "CreditNote", credit).1;
+    assert_eq!(
+        (&credit["einvoices"]["Root"], &credit["einvoices"]["Type code"]),
+        (&json!("CreditNote"), &json!("381"))
+    );
+    let line = &credit["einvoice_lines"][0]["einvoice_lines"];
+    assert_eq!((&line["Quantity"], &line["Unit"]), (&json!("3"), &json!("H87")));
+}
+
+#[test]
+fn every_field_a_template_declares_is_in_the_data() {
+    let data = raw(&everything());
+    for (document, template) in TEMPLATES {
+        for path in DocumentFormat::Typst.fields(template).unwrap() {
+            let found = path.split('.').try_fold(&data, |value, step| match step.strip_suffix("[]") {
+                Some(list) => value.get(list)?.get(0),
+                None => value.get(step),
+            });
+            assert!(found.is_some(), "{document:?}: {path}");
+        }
+    }
+}
+
+/// Every text a template asks for, as `t("key", "the Slovak words that stand in for it")`.
+fn wording(template: &'static str) -> Vec<(&'static str, &'static str)> {
+    template
+        .match_indices("t(\"")
+        // `.split("\n")` ends the same way.
+        .filter(|(at, _)| !template[..*at].ends_with(char::is_alphanumeric))
+        .map(|(at, start)| {
+            let mut quoted = template[at + start.len()..].split('"');
+            (quoted.next().unwrap(), quoted.nth(1).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn every_language_has_exactly_the_wording_the_templates_ask_for() {
+    let [slovak, others @ ..] = [
         include_str!("../../../../locales/sk/standard_documents.ftl"),
         include_str!("../../../../locales/cs/standard_documents.ftl"),
         include_str!("../../../../locales/hu/standard_documents.ftl"),
         include_str!("../../../../locales/en/standard_documents.ftl"),
-    ];
-    let keys = |file: &'static str| -> Vec<&str> { file.lines().filter_map(|line| Some(line.split_once(" = ")?.0)).collect() };
-    for file in files {
-        assert_eq!(keys(file), keys(files[0]));
+    ]
+    .map(|file| {
         assert!(!file.contains([';', '—', '–']));
+        let texts = file.lines().map(|line| line.strip_prefix("standard-").unwrap().split_once(" = ").unwrap());
+        texts.collect::<Vec<(&str, &str)>>()
+    });
+    let keys = |texts: &[(&'static str, &'static str)]| texts.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    for other in &others {
+        assert_eq!(keys(other), keys(&slovak));
     }
-}
-
-#[tokio::test]
-async fn every_line_fits_the_75_columns_in_every_language() {
-    let body = format!("{}{RICH_LINE}", prepaid("5"));
-    for language in LANGUAGES {
-        for document in DOCUMENTS {
-            for body in ["", body.as_str()] {
-                let lines = printed_lines(document, language, body).await;
-                assert!(lines.len() > 20, "{lines:#?}");
-                for line in &lines {
-                    assert!(line.chars().count() <= 75, "{document:?} {language:?}: {line}");
-                }
-            }
+    // The words a template falls back to are the Slovak ones.
+    let asked: BTreeSet<_> = TEMPLATES.into_iter().flat_map(|(_, template)| wording(template)).collect();
+    let known: BTreeSet<_> = slovak.iter().copied().collect();
+    assert_eq!(asked, known);
+    // The renderer cuts a warning at 512 characters.
+    for texts in others.iter().chain([&slovak]) {
+        for (document, template) in TEMPLATES {
+            let gaps = wording(template).into_iter().filter(|(key, _)| key.starts_with("missing"));
+            let gaps = gaps.map(|(key, _)| texts.iter().find(|(known, _)| *known == key).unwrap().1);
+            let warning = gaps.collect::<Vec<_>>().join(", ");
+            assert!(warning.chars().count() <= 512, "{document:?}: {warning}");
         }
     }
-    let lines = printed_lines(Document::Invoice, Language::Slovak, &body).await;
-    let contains = |text: &str| assert!(lines.iter().any(|line| line.contains(text)), "{text}\n{}", lines.join("\n"));
-    contains("FAKTÚRA č.: 2700001       VS: 2700001");
-    contains("Daňová povinnosť:  04-01-27");
-    contains("Dátum vyhotovenia: 05-01-27  Splatná 14 dní");
-    contains("Dátum dodania:     04-01-27  do 19-01-27");
-    contains("| K úhrade        12.30 EUR");
-    contains("Obdobie: 01-01-27 /");
 }
 
 #[tokio::test]
-async fn many_items_go_on_over_the_pages() {
-    let body = format!("{}{}", ordinary(), LINE.repeat(80));
-    let (source, data) = standard_print(Document::Invoice, Language::Hungarian, "Invoice", &body);
-    let pages = Printable::Typst(source, data).pdf("", Purpose::Preview).await.unwrap().pages;
-    assert!(pages > 1);
-    let lines = printed_lines(Document::Invoice, Language::Hungarian, &body).await;
-    assert!(lines.iter().any(|line| line.ends_with(&format!("oldal 1/{pages}"))));
-    assert!(lines.iter().any(|line| line.ends_with("folytatás a következő oldalon")));
+#[serial_test::serial]
+async fn the_invoice_prints_the_old_form() {
+    let lines = printed_lines(Document::Invoice, Language::Slovak, &ordinary()).await;
+    shows(&lines, &[
+        "                      FAKTÚRA č.: 2700001       VS :2700001",
+        "Predávajúci:     IČO:  12345678   Daňová povinnosť :04-01-27",
+        "DIČ:2120000773                    Dátum vyhotovenia:05-01-27 Splatná 14 dní",
+        "IČ DPH:SK2120000773               Dátum dodania    :04-01-27 do 19-01-27",
+        "sídlo: Predajca, s.r.o., Moyzesova 3, 81105 Bratislava",
+        "OS Bratislava, oddiel Sro",
+        "č. účtu-IBAN: SK31 1200 0000 1987 4263 7541",
+        "tel. kontakt: +421900111222",
+        "Kupujúci  :          IČO:    12345679   |    Poštová adresa kupujúceho:",
+        "01001    Žilina                         |    01001    Žilina",
+        "Objednávka: OBJ-1     Dodací list: DL-7      spôsob úhrady: PREVOD",
+        "    DPH Tovar                  Šarža                MJ        JCzaMJ  Počet",
+        "      %                                                       bezDPH",
+        "8571 23 Čaj                                         KS          5.00      2",
+        "                                                  Základ          DPH",
+        "                                        23%        10.00         2.30",
+        "                                      Spolu        10.00         2.30",
+        "                                Spolu s DPH        12.30",
+        "                                 | K úhrade        12.30 EUR          |",
+        "Vyhotovil: Anna Malá             |____________________________________|",
+        "                                          Pečiatka a podpis predávajúceho:",
+        "Ak bola táto faktúra odoslaná ako eFaktúra, platí eFaktúra",
+        "a toto je jej čitateľná kópia.",
+    ]);
+    assert_eq!(answers(&[slovak(Document::Invoice, &ordinary())], GAPS).await, [""]);
 }
 
 #[tokio::test]
-async fn an_empty_draft_prints_every_document_in_every_language() {
+#[serial_test::serial]
+async fn the_template_names_the_kind_of_the_tax_document() {
+    let delivery = "<cac:Delivery><cbc:ActualDeliveryDate>2027-01-04</cbc:ActualDeliveryDate></cac:Delivery>";
+    let mut prints = vec![standard_print(Document::Invoice, Language::Slovak, "CreditNote", "")];
+    let mut titles = vec!["Dobropis"];
+    for (codes, more, title) in [
+        (&["380", "389", "393", ""][..], "", "Faktúra"),
+        (&["381", "261", "396"][..], "", "Dobropis"),
+        (&["384"][..], "", "Opravná faktúra"),
+        (&["80", "84", "383", "527"][..], "", "Ťarchopis"),
+        (&["386", "388"][..], "", "Faktúra k platbe"),
+        (&["388"][..], delivery, "Faktúra"),
+    ] {
+        for code in codes {
+            prints.push(slovak(Document::Invoice, &format!("<cbc:InvoiceTypeCode>{code}</cbc:InvoiceTypeCode>{more}")));
+            titles.push(title);
+        }
+    }
+    let heading = r#"heading-word(wording(data), part(data, "einvoices"))"#;
+    assert_eq!(answers(&prints, heading).await, titles);
+
+    // The box around the total has no room for the long Hungarian title.
+    let credit = ordinary().replace(">380<", ">381<").replace(
+        r#"<cbc:PayableAmount currencyID="EUR">12.3<"#,
+        r#"<cbc:PayableAmount currencyID="EUR">1234.56<"#,
+    );
+    let lines = printed_lines(Document::Invoice, Language::Hungarian, &credit).await;
+    shows(&lines, &["JÓVÁÍRÓ SZÁMLA sz.: 2700001", "| Jóváírás      1234.56 EUR          |"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_buyer_signs_an_invoice_it_issues_itself() {
+    let own = |xml: &str| ordinary().replace("<cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>", xml);
+    let code = own("<cbc:InvoiceTypeCode>389</cbc:InvoiceTypeCode>");
+    let prints = [
+        own("<cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0</cbc:ProfileID>"),
+        // The note of the invoice already says it.
+        format!("{code}<cbc:Note>vyhotovenie faktúry odberateľom</cbc:Note>"),
+        code,
+    ]
+    .map(|body| slovak(Document::Invoice, &body));
+    let signed = format!("Vyhotovil: Ján Veľký |{}|\nPečiatka a podpis odberateľa:", "_".repeat(36));
+    assert_eq!(
+        answers(&prints, &lines_with(&["yhotovenie faktúry", "Vyhotovil", "Pečiatka"])).await,
+        ["Vyhotovenie", "vyhotovenie", "Vyhotovenie"].map(|word| {
+            let stop = if word.starts_with('V') { "." } else { "" };
+            format!("{word} faktúry odberateľom{stop}\n{signed}")
+        })
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_correction_names_its_original_and_misses_it_when_absent() {
+    let corrected = ordinary().replace(">380<", ">384<");
+    let prints = [corrected.clone(), format!("{corrected}{REFERENCE}")].map(|body| slovak(Document::Invoice, &body));
+    assert_eq!(answers(&prints, GAPS).await, ["číslo pôvodnej faktúry", ""]);
+    assert_eq!(answers(&prints, &lines_with(&["K faktúre"])).await, ["", "K faktúre č.: 2600009 zo dňa 01-12-26"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_dates_stand_for_themselves() {
+    let issued = |day: &str| format!("<cbc:IssueDate>{day}</cbc:IssueDate>");
+    let due = "<cbc:DueDate>2027-01-19</cbc:DueDate>";
+    let advance = "<cbc:InvoiceTypeCode>386</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-03</cbc:TaxPointDate>";
+    let cases = [
+        // The day of issue never stands in for the tax point, and a time zone is not printed.
+        (issued("2027-01-05+01:00"), "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:05-01-27 Splatná"),
+        (due.to_owned(), "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia: Splatná"),
+        (issued("2027-01-18") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:18-01-27 Splatná 1 deň"),
+        (issued("2027-01-16") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:16-01-27 Splatná 3 dni"),
+        (issued("2027-01-19") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:19-01-27 Splatná 0 dní"),
+        // Many days come closer to their word, even more push the label away.
+        (issued("2026-09-01") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:01-09-26 Splatná 140dní"),
+        (issued("2021-01-19") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:19-01-21 2191 dní"),
+        (
+            advance.to_owned(),
+            "Predávajúci: IČO: Daňová povinnosť :03-01-27\nDIČ: Dátum vyhotovenia: Splatná\nIČ DPH: Platba prijatá :03-01-27",
+        ),
+    ];
+    let prints = cases.each_ref().map(|(body, _)| slovak(Document::Invoice, body));
+    let expected = cases.each_ref().map(|(_, lines)| *lines);
+    assert_eq!(answers(&prints, &lines_with(&["Daňová", "vyhotovenia", "Platba"])).await, expected);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
+    let account = |id: &str, more: &str| {
+        format!("<cac:PaymentMeans><cac:PayeeFinancialAccount><cbc:ID>{id}</cbc:ID>{more}</cac:PayeeFinancialAccount></cac:PaymentMeans>")
+    };
+    let bank = "<cbc:Name>Tatra banka</cbc:Name><cac:FinancialInstitutionBranch><cbc:ID>TATRSKBX</cbc:ID></cac:FinancialInstitutionBranch>";
+    let country = |role: &str, code: &str| {
+        format!("<cac:{role}><cac:Party><cac:PostalAddress><cac:Country><cbc:IdentificationCode>{code}</cbc:IdentificationCode></cac:Country></cac:PostalAddress></cac:Party></cac:{role}>")
+    };
+    let body = [
+        account("SK31 1200 0000 1987 4263 7541", bank),
+        account("sk3112000000198742637541", ""),
+        account("1234567890", "<cbc:Name>Druhá</cbc:Name>"),
+        country("AccountingSupplierParty", "SK"),
+        country("AccountingCustomerParty", "CZ"),
+        "<cac:PayeeParty><cac:PartyName><cbc:Name>Faktoring</cbc:Name></cac:PartyName></cac:PayeeParty>".into(),
+    ]
+    .concat();
+    let raw = raw(&body);
+    assert_eq!(raw["einvoices"]["Seller"]["Banka"], "Tatra banka");
+    assert_eq!(raw["einvoice_accounts"].as_array().unwrap().len(), 3);
+    let lines = lines_with(&["sídlo", "banka", "IBAN", "Príjemca", "CZ", "úhrady"]);
+    assert_eq!(
+        answers(&[slovak(Document::Invoice, &body)], &lines).await,
+        ["sídlo: SK\nbanka: Tatra banka\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\n\
+          banka: Druhá, č. účtu-IBAN: 1234567890\nPríjemca platby: Faktoring\nCZ | CZ\nObjednávka: spôsob úhrady: PREVOD"]
+    );
+
+    let method = |code: &str| format!("<cac:PaymentMeans><cbc:PaymentMeansCode>{code}</cbc:PaymentMeansCode></cac:PaymentMeans>");
+    let methods = [
+        (method("10"), "HOTOVOSŤ"),
+        (method("30"), "PREVOD"),
+        (method("48"), "KARTA"),
+        (method("49"), "INKASO"),
+        (method("58"), "PREVOD"),
+        (method("10") + &method("54") + &method("48"), "HOTOVOSŤ, KARTA"),
+    ];
+    let prints = methods.each_ref().map(|(body, _)| slovak(Document::Invoice, body));
+    let expected = methods.each_ref().map(|(_, name)| format!("Objednávka: spôsob úhrady: {name}"));
+    assert_eq!(answers(&prints, &lines_with(&["úhrady"])).await, expected);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn everything_else_about_an_item_stands_below_its_name() {
+    let words = lines_with(&["Čaj", "Sypaný", "Farba", "Obdobie", "Krehké", "Zľava"]);
+    let priced = "5 Čaj 7 05/2028 KG/12 500.125/100 1.5\nSypaný\nFarba: zelená\nObdobie: 01-01-27 / 31-01-27\nKrehké\nZľava, Vernosť: -1.50";
+    for document in [Document::Invoice, Document::Proforma] {
+        assert_eq!(answers(&[slovak(document, RICH_LINE)], &words).await, [priced], "{document:?}");
+    }
+    // A delivery note says nothing about the price and the period it is for.
+    assert_eq!(
+        answers(&[slovak(Document::DeliveryNote, RICH_LINE)], &words).await,
+        ["Čaj 7 05/2028 KG/12 1.5\nSypaný\nFarba: zelená\nKrehké"]
+    );
+    let units = [("H87", "KS"), ("MLT", "ML"), ("HUR", "HOD"), ("SET", "SADA"), ("XBX", "KRAB"), ("KWH", "KWH"), ("XYZ", "XYZ")];
+    let prints = units.map(|(code, _)| slovak(Document::Invoice, &LINE.replace("C62", code)));
+    let expected = units.map(|(_, unit)| format!("8571 23 Čaj {unit} 5.00 2"));
+    assert_eq!(answers(&prints, &lines_with(&["Čaj"])).await, expected);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_long_batch_number_stays_whole_beside_a_long_name() {
+    let batch = "KOL-2027-000123456789";
+    let line = LINE.replace("Čaj", "Káva zrnková arabica výberová z Kolumbie, balená vo vrecku").replace(
+        "</cac:Item>",
+        &format!("<cac:AdditionalItemProperty><cbc:Name>Šarža</cbc:Name><cbc:Value>{batch}</cbc:Value></cac:AdditionalItemProperty></cac:Item>"),
+    );
+    for document in DOCUMENTS {
+        let whole = format!("repr(lay-out(data).pages.flatten().any(line => line.contains({batch:?})))");
+        assert_eq!(answers(&[slovak(document, &line)], &whole).await, ["true"], "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_vat_recap_goes_by_rate_and_explains_every_zero() {
+    let reason = "<cbc:TaxExemptionReason>§ 43 zákona</cbc:TaxExemptionReason>";
+    let code = "<cbc:TaxExemptionReasonCode>VATEX-EU-132</cbc:TaxExemptionReasonCode>";
+    let rows = [
+        subtotal("S", "23", ("10", "2.3"), ""),
+        subtotal("AE", "0", ("4", "0"), "<cbc:TaxExemptionReason>PRENESENIE daňovej povinnosti</cbc:TaxExemptionReason>"),
+        subtotal("K", "0.00", ("3", "0"), reason),
+        subtotal("E", "0", ("1", "0"), code),
+        subtotal("S", "5", ("20", "1"), ""),
+    ]
+    .concat();
+    let prints = [
+        taxes("3.3", &rows),
+        taxes("0", &subtotal("AE", "0", ("10", "0"), "")),
+        taxes("0", &subtotal("E", "0", ("10", "0"), "")),
+    ]
+    .map(|taxes| slovak(Document::Invoice, &full(&taxes)));
+    assert_eq!(
+        answers(&prints, &lines_with(&["%", "povinnosti", "§ 43", "oslobodené"])).await,
+        [
+            "% bezDPH\nPRENESENIE daňovej povinnosti\n§ 43 zákona\nDodanie je oslobodené od dane.\n\
+             0% AE 4.00 0.00\n0% K 3.00 0.00\n0% E 1.00 0.00\n5% 20.00 1.00\n23% 10.00 2.30",
+            "% bezDPH\nPrenesenie daňovej povinnosti.\n0% AE 10.00 0.00",
+            "% bezDPH\n0% E 10.00 0.00",
+        ]
+    );
+    // Reverse charge and a delivery to the EU need the VAT number of the buyer.
+    assert_eq!(answers(&prints, GAPS).await, ["IČ DPH kupujúceho", "IČ DPH kupujúceho", "dôvod oslobodenia od dane"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_seller_without_vat_says_so_and_misses_nothing_about_it() {
+    let number = "<cac:PartyTaxScheme><cbc:CompanyID>SK2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>";
+    let line = LINE.replace("<cbc:ID>S</cbc:ID><cbc:Percent>23.00</cbc:Percent>", "<cbc:ID>O</cbc:ID>");
+    let taxed = full(&taxes("0", &subtotal("O", "", ("12.3", "0"), ""))).replace(LINE, &line);
+    let prints = [taxed.replace(number, ""), taxed].map(|body| slovak(Document::Invoice, &body));
+    assert_eq!(
+        answers(&prints, &lines_with(&["platiteľom", "predmetom", "Základ", "Spolu"])).await,
+        [
+            "Dodávateľ nie je platiteľom DPH.\nSpolu 10.00",
+            // A payer can still sell something the VAT does not concern.
+            "Nie je predmetom DPH.\nZáklad DPH\nSpolu 10.00 0.00\nSpolu s DPH 12.30",
+        ]
+    );
+    assert_eq!(answers(&prints, GAPS).await, ["", ""]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_invoice_in_another_currency_repeats_its_tax_in_euros() {
+    let foreign = ordinary()
+        .replace(">EUR</cbc:DocumentCurrencyCode>", ">CZK</cbc:DocumentCurrencyCode>")
+        .replace(r#"currencyID="EUR""#, r#"currencyID="CZK""#);
+    let repeated = |currency: &str| {
+        format!(r#"{foreign}<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">0.1</cbc:TaxAmount></cac:TaxTotal>"#)
+    };
+    let prints = [foreign.clone(), repeated("USD"), repeated("EUR")].map(|body| slovak(Document::Invoice, &body));
+    let expected = |euros: &str| {
+        format!("Predávajúci: IČO: 12345678 Daňová povinnosť :04-01-27 Mena: CZK\nDPH v EUR{euros}\n| K úhrade 12.30 CZK |")
+    };
+    assert_eq!(
+        answers(&prints, &lines_with(&["Mena", "v EUR", "K úhrade"])).await,
+        [expected(""), expected(""), expected(" 0.10 EUR")]
+    );
+    assert_eq!(answers(&prints, GAPS).await, ["DPH v EUR", "DPH v EUR", ""]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn discounts_stand_above_the_vat_base_and_carry_one_minus() {
+    let prints = ["5", "-5"].map(|written| slovak(Document::Invoice, &prepaid(written)));
+    let summary = "Zľava, Akcia -2.00\nPríplatok 3.50\nZáklad DPH\n23% 10.00 2.30\nSpolu 10.00 2.30\nSpolu s DPH 12.30\n\
+        Preddavok -5.00\nZaokrúhlenie -0.01";
+    let words = ["Zľava", "Príplatok", "Základ", "23%", "Spolu", "Preddavok", "Zaokrúhlenie"];
+    assert_eq!(answers(&prints, &lines_with(&words)).await, [summary, summary]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_proforma_asks_for_the_money_and_names_no_amount_of_tax() {
+    let lines = printed_lines(Document::Proforma, Language::Slovak, &prepaid("5")).await;
+    let cleaned: Vec<_> = lines.iter().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    let expected = [
+        "PREDFAKTÚRA č.: 2700001 VS :2700001",
+        "Toto je výzva na úhradu, nie daňový doklad.",
+        "Faktúru vystavíme po prijatí platby alebo po dodaní.",
+        "Predávajúci: IČO: 12345678 Dátum vyhotovenia:05-01-27",
+        "DIČ:2120000773 Splatná do :19-01-27 14 dní",
+        "IČ DPH:SK2120000773 Plánované dodanie:04-01-27",
+        "Objednávka: OBJ-1 spôsob úhrady: PREVOD",
+        "Zľava, Akcia -2.00",
+        "Príplatok 3.50",
+        "Spolu bez DPH 10.00",
+        "Preddavok -5.00",
+        "Zaokrúhlenie -0.01",
+        "| K úhrade 12.30 EUR |",
+        "Suma na úhradu je vrátane DPH.",
+    ];
+    // Everything stands there once, in this order.
+    let found: Vec<_> = cleaned.iter().map(String::as_str).filter(|line| expected.contains(line)).collect();
+    assert_eq!(found, expected, "{}", lines.join("\n"));
+    hides(&lines, &[" 2.30", "Základ", "Spolu s DPH", "eFaktúra", "Dodací list"]);
+
+    let prints = [">380<", ">386<", ">381<"].map(|code| slovak(Document::Proforma, &ordinary().replace(">380<", code)));
+    let wrong = "bežná faktúra ako podklad";
+    assert_eq!(answers(&prints, GAPS).await, ["", wrong, wrong]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn every_document_names_our_order_and_the_one_of_the_customer() {
+    let cases = [
+        ("<cbc:ID>PO-1</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", " SO-1/PO-1"),
+        ("<cbc:ID>N/A</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", " SO-1/N/A"),
+        ("<cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", " SO-1"),
+        ("<cbc:ID>PO-1</cbc:ID>", " PO-1"),
+        ("", ""),
+    ];
+    for document in DOCUMENTS {
+        // Only the invoice names its delivery note beside the order.
+        let beside = match document {
+            Document::Invoice => " Dodací list: DL-7 spôsob úhrady: PREVOD",
+            Document::Proforma => " spôsob úhrady: PREVOD",
+            _ => "",
+        };
+        let prints = cases.map(|(reference, _)| slovak(document, &ordered(reference)));
+        let expected = cases.map(|(_, order)| format!("Objednávka:{order}{beside}"));
+        assert_eq!(answers(&prints, &lines_with(&["Objednávka"])).await, expected, "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn long_order_numbers_stay_beside_the_payment() {
+    let short = ordered("<cbc:ID>PO-4500012345</cbc:ID><cbc:SalesOrderID>ZAK-2027-000123</cbc:SalesOrderID>");
+    let long = ordered(
+        "<cbc:ID>4500012345000000000000000000</cbc:ID><cbc:SalesOrderID>ZAK-2027-00000000000000000123</cbc:SalesOrderID>",
+    );
+    let beside_payment = |order: &str| format!("{order:<45}spôsob úhrady: PREVOD");
+    for document in [Document::Invoice, Document::Proforma] {
+        for (body, expected) in [
+            (&short, vec![beside_payment("Objednávka: ZAK-2027-000123/PO-4500012345")]),
+            // Too long for its place, so it breaks behind the slash.
+            (
+                &long,
+                vec![
+                    beside_payment("Objednávka:"),
+                    "ZAK-2027-00000000000000000123/".to_owned(),
+                    "4500012345000000000000000000".to_owned(),
+                ],
+            ),
+        ] {
+            let lines = printed_lines(document, Language::Slovak, body).await;
+            assert!(
+                lines.windows(expected.len()).any(|found| found == expected.as_slice()),
+                "{document:?}\n{}",
+                lines.join("\n")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
+    let body = format!("{}{RICH_LINE}<cbc:Note>Tajná poznámka</cbc:Note>", prepaid("5"));
+    let lines = printed_lines(Document::DeliveryNote, Language::Slovak, &body).await;
+    shows(&lines, &[
+        "DODACÍ LIST č.: DL-7  Faktúra č.: 2700001",
+        "Dodávateľ :      IČO:  12345678   Dátum dodania    :04-01-27",
+        "Poštová adresa odberateľa:",
+        "KÓD   Tovar                         Šarža           EXP      MJ/KART  Počet",
+        "Objednávka: OBJ-1",
+        "Tovar prevzatý v uvedenom množstve. Viditeľné vady a chýbajúce kusy:",
+        "Odovzdal:                               Prevzal:",
+        "(meno, podpis)                          (meno paličkovým písmom, podpis)",
+        "EČ vozidla: ______________              Dátum prevzatia: _________________",
+        "Vodič: ___________________              Miesto prevzatia: ________________",
+        "Podpis vodiča: ___________",
+    ]);
+    hides(
+        &lines,
+        &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra"],
+    );
+    assert_eq!(answers(&[slovak(Document::DeliveryNote, &ordinary())], GAPS).await, [""]);
+}
+
+/// What a draft with nothing in it still needs, by the keys of the wording.
+const DRAFT: [(Document, &[&str]); 3] = [
+    (
+        Document::Invoice,
+        &[
+            "invoice-number", "seller-name", "buyer-name", "issued", "due", "base", "tax", "payable", "lines", "recap",
+            "seller-address", "buyer-address", "seller-vat", "delivered",
+        ],
+    ),
+    (
+        Document::Proforma,
+        &[
+            "proforma-number", "seller-name", "seller-address", "buyer-name", "buyer-address", "issued", "due", "payable",
+            "iban", "reference", "proforma-lines",
+        ],
+    ),
+    (
+        Document::DeliveryNote,
+        &[
+            "delivery-note-number", "supplier-name", "supplier-address", "customer-name", "delivery-address", "delivered",
+            "delivery-note-lines",
+        ],
+    ),
+];
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_empty_draft_prints_one_page_and_names_its_gaps_in_every_language() {
     for language in LANGUAGES {
-        for document in DOCUMENTS {
+        for (document, gaps) in DRAFT {
             let (source, data) = standard_print(document, language, "Invoice", "");
             assert!(!data.to_string().contains("standard-"), "{data}");
-            let warning = data["warning"].as_str().unwrap().to_owned();
+            let label = |key: &str| data["labels"][key].as_str().unwrap().to_owned();
+            let gaps: Vec<_> = gaps.iter().map(|gap| label(&format!("missing-{gap}"))).collect();
+            let warning = format!("{}: {}", label("missing"), gaps.join(", "));
             let printed = Printable::Typst(source, data).pdf("", Purpose::Preview).await.unwrap();
-            assert_eq!((printed.pages, printed.warnings), (1, vec![warning]));
+            assert_eq!((printed.pages, printed.warnings), (1, vec![warning]), "{document:?} {language:?}");
         }
     }
     let empty = crate::modules::xml::parse(&format!(
@@ -892,5 +1164,77 @@ async fn an_empty_draft_prints_every_document_in_every_language() {
         (Document::Invoice, Language::Unspecified),
     ] {
         assert!(standard::printable(document, language, &empty).is_err());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_started_invoice_names_only_what_it_still_needs() {
+    let account = "<cac:PayeeFinancialAccount><cbc:ID>SK3112000000198742637541</cbc:ID></cac:PayeeFinancialAccount>";
+    let unpaid = ordinary().replace(account, "").replace("<cbc:DueDate>2027-01-19</cbc:DueDate>", "");
+    let bare = ordinary().replace(LINE, "<cac:InvoiceLine/>");
+    let prints = [
+        unpaid.clone(),
+        // Money goes back with a credit note, so it needs no due date and no account.
+        unpaid.replace(">380<", ">381<"),
+        bare,
+    ]
+    .map(|body| slovak(Document::Invoice, &body));
+    assert_eq!(
+        answers(&prints, GAPS).await,
+        [
+            "dátum splatnosti, IBAN",
+            "číslo pôvodnej faktúry",
+            "názov položky, množstvo položky, cena položky, sadzba DPH položky",
+        ]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn every_line_fits_the_75_columns_in_every_language() {
+    let foreign = everything()
+        .replace(">EUR</cbc:DocumentCurrencyCode>", ">CZK</cbc:DocumentCurrencyCode>")
+        .replace(r#"currencyID="EUR""#, r#"currencyID="CZK""#)
+        .replace(">380<", ">261<");
+    let bodies = [String::new(), everything(), foreign];
+    // The middle line of the buyer and the box around the total stay straight in every language.
+    let straight = r#"lay-out(data).pages.flatten().filter(line => length-of(line) > width).join("\n", default: "")
+        + repr(lay-out(data).pages.flatten().filter(line => line.contains("|")).map(line => line.clusters().position(letter => letter == "|")).dedup())"#;
+    for language in LANGUAGES {
+        for document in DOCUMENTS {
+            let prints = bodies.each_ref().map(|body| standard_print(document, language, "Invoice", body));
+            let columns = if document == Document::DeliveryNote { "(40,)" } else { "(40, 33)" };
+            assert_eq!(answers(&prints, straight).await, [columns; 3], "{document:?} {language:?}");
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_template_prints_the_same_slovak_without_its_labels() {
+    let same = "repr((lay-out(data), missing(data)) == (lay-out(data + (labels: (:))), missing(data + (labels: (:)))))";
+    for document in DOCUMENTS {
+        let prints = [slovak(document, ""), slovak(document, &everything())];
+        assert_eq!(answers(&prints, same).await, ["true", "true"], "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn many_items_and_long_notes_go_on_over_the_pages() {
+    let body = format!("{}{}", ordinary(), LINE.repeat(80));
+    let lines = printed_lines(Document::Invoice, Language::Hungarian, &body).await;
+    let pages = lines.iter().filter(|line| line.contains("SZÁMLA sz.: 2700001")).count();
+    assert!(pages > 1);
+    assert!(lines.iter().any(|line| line.ends_with(&format!("oldal {pages}/{pages}"))));
+    assert_eq!(lines.iter().filter(|line| line.ends_with("folytatás a következő oldalon")).count(), pages - 1);
+    assert_eq!(lines.iter().filter(|line| line.contains("Čaj")).count(), 81);
+
+    let notes: String = (0..60).map(|i| format!("<cbc:Note>Poznámka {i}</cbc:Note>")).collect();
+    let counted = r#"repr((lay-out(data).pages.len() > 1, lay-out(data).pages.flatten().filter(line => line.contains("Poznámka")).len()))"#;
+    for document in [Document::Invoice, Document::Proforma] {
+        let print = slovak(document, &format!("{}{notes}", ordinary()));
+        assert_eq!(answers(&[print], counted).await, ["(true, 60)"], "{document:?}");
     }
 }
