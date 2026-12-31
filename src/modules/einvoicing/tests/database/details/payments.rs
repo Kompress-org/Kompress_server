@@ -69,3 +69,36 @@ async fn card_and_sepa_debit_do_not_emit_empty_accounts(pool: sqlx::PgPool) {
     assert!(debit.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>"));
     assert!(!debit.contains("CardAccount"));
 }
+
+#[sqlx::test(migrations = false)]
+async fn every_outgoing_document_carries_the_payment_means_text_only_when_it_is_filled(pool: sqlx::PgPool) {
+    use super::super::{
+        CREDIT_NOTE_MAPPING, MAPPING, PROFILE, build_preset, child_ids, fill_credit_note, insert, self_billing, setup, type_over,
+    };
+    use crate::modules::xml::service;
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let [invoice, _, credit, _] = fill_credit_note(&db).await;
+    insert(&db, PROFILE, "einvoice_accounts", &[
+        ("Invoice", &credit.to_string()), ("Payment means", "30"), ("IBAN", "SK1"),
+    ]).await;
+    for (mapping, record) in [
+        (MAPPING, invoice),
+        (self_billing::INVOICE.2, invoice),
+        (CREDIT_NOTE_MAPPING, credit),
+        (self_billing::CREDIT.2, credit),
+    ] {
+        let template = service::template(&db, PROFILE, mapping).await.unwrap();
+        let account = child_ids(&db, "einvoice_accounts", "Invoice", record).await[0];
+        for (code, text, written) in [
+            ("30", "", "<cbc:PaymentMeansCode>30</cbc:PaymentMeansCode>"),
+            ("10", "Dobierka", r#"<cbc:PaymentMeansCode name="Dobierka">10</cbc:PaymentMeansCode>"#),
+            // A cleared text leaves no empty attribute behind.
+            ("97", "", "<cbc:PaymentMeansCode>97</cbc:PaymentMeansCode>"),
+        ] {
+            type_over(&db, "einvoice_accounts", account, &[("Payment means", code), ("Payment means text", text)]).await;
+            let xml = service::export(&db, PROFILE, &template, record).await.unwrap();
+            assert!(xml.contains(written), "{mapping}\n{xml}");
+        }
+    }
+}

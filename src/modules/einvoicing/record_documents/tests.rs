@@ -609,7 +609,7 @@ fn the_raw_data_say_what_the_xml_says() {
         data["einvoice_accounts"],
         json!([{"einvoice_accounts": {
             "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
-            "Payment means": "30", "Payment provider ID": null,
+            "Payment means": "30", "Payment means text": null, "Payment provider ID": null,
         }}])
     );
     assert_eq!(
@@ -676,6 +676,28 @@ fn the_raw_data_know_every_place_of_a_value() {
     );
     let line = &credit["einvoice_lines"][0]["einvoice_lines"];
     assert_eq!((&line["Quantity"], &line["Unit"]), (&json!("3"), &json!("H87")));
+}
+
+#[test]
+fn the_raw_data_carry_every_reason_note_and_payment_text_of_the_xml() {
+    let reasons = "<cbc:TaxExemptionReasonCode>VATEX-EU-AE</cbc:TaxExemptionReasonCode>\
+        <cbc:TaxExemptionReason>Prenesenie daňovej povinnosti</cbc:TaxExemptionReason>";
+    let data = raw(&format!(
+        r#"<cbc:Note>vyhotovenie faktúry odberateľom</cbc:Note>
+        <cac:PaymentMeans><cbc:PaymentMeansCode name="Dobierka">10</cbc:PaymentMeansCode></cac:PaymentMeans>
+        <cac:PaymentMeans><cbc:PaymentMeansCode name="Zápočet"/></cac:PaymentMeans>{}"#,
+        taxes("0", &subtotal("AE", "0", ("10", "0"), reasons))
+    ));
+    assert_eq!(data["einvoices"]["Note"], "vyhotovenie faktúry odberateľom");
+    let vat = &data["einvoice_vat"][0]["einvoice_vat"];
+    assert_eq!(vat["Exemption reason code"], "VATEX-EU-AE");
+    assert_eq!(vat["Exemption reason"], "Prenesenie daňovej povinnosti");
+    let payment = |row: usize| {
+        let account = &data["einvoice_accounts"][row]["einvoice_accounts"];
+        (account["Payment means"].clone(), account["Payment means text"].clone())
+    };
+    assert_eq!(payment(0), (json!("10"), json!("Dobierka")));
+    assert_eq!(payment(1), (json!(null), json!("Zápočet")));
 }
 
 #[test]
@@ -959,6 +981,51 @@ async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
     for document in [Document::Invoice, Document::Proforma] {
         let print = slovak(document, &account("SK3112000000198742637541", ""));
         assert_eq!(answers(&[print], &lines_with(&["úhrady"])).await, [""], "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_payment_is_the_text_of_the_xml_or_a_word_for_the_code_alone() {
+    let method = |code: &str, name: &str| {
+        format!("<cac:PaymentMeans><cbc:PaymentMeansCode{name}>{code}</cbc:PaymentMeansCode></cac:PaymentMeans>")
+    };
+    let delivery = r#" name="Dobierka GLS""#;
+    let cases = [
+        // The text is printed exactly as it is written, whatever the code says.
+        (method("10", delivery), "Dobierka GLS"),
+        (method("97", r#" name="Zápočet faktúry 2026-015""#), "Zápočet faktúry 2026-015"),
+        (method("", delivery), "Dobierka GLS"),
+        (method("10", delivery) + &method("30", ""), "Dobierka GLS, PREVOD"),
+        (method("30", r#" name="""#), "PREVOD"),
+        (method("10", ""), "HOTOVOSŤ"),
+        (method("30", ""), "PREVOD"),
+        (method("42", ""), "PREVOD"),
+        (method("48", ""), "KARTA"),
+        (method("49", ""), "INKASO"),
+        (method("54", ""), "KARTA"),
+        (method("55", ""), "KARTA"),
+        (method("58", ""), "PREVOD"),
+        (method("59", ""), "INKASO"),
+        (method("97", ""), "ZÁPOČET"),
+        // A code without a word is printed as it is, an undefined method is none.
+        (method("20", ""), "20"),
+        (method("1", ""), ""),
+        (method("", ""), ""),
+    ];
+    let words = r#"payment-words(wording(data), list(data, "einvoice_accounts"))"#;
+    let expected = cases.each_ref().map(|(_, printed)| *printed);
+    for document in [Document::Invoice, Document::Proforma] {
+        let prints = cases.each_ref().map(|(body, _)| slovak(document, body));
+        assert_eq!(answers(&prints, words).await, expected, "{document:?}");
+        let printed = [slovak(document, &method("10", delivery))];
+        assert_eq!(
+            answers(&printed, &lines_with(&["úhrady"])).await,
+            ["Objednávka: spôsob úhrady: Dobierka GLS"],
+            "{document:?}"
+        );
+        let offsets = LANGUAGES.map(|language| standard_print(document, language, "Invoice", &method("97", "")));
+        assert_eq!(answers(&offsets, words).await, ["OFFSET", "ZÁPOČET", "ZÁPOČET", "BESZÁMÍTÁS"], "{document:?}");
     }
 }
 

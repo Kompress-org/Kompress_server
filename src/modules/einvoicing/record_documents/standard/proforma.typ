@@ -53,6 +53,7 @@
   "einvoice_accounts[].einvoice_accounts.Account name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
   "einvoice_accounts[].einvoice_accounts.Payment means",
+  "einvoice_accounts[].einvoice_accounts.Payment means text",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
   "einvoice_discounts[].einvoice_discounts.Charge",
   "einvoice_discounts[].einvoice_discounts.Reason",
@@ -353,14 +354,18 @@
   )
 }
 
-// The methods of payment, each once. An account without a method names none.
+// The methods of payment, each once. The text of the invoice is printed exactly as it is, only a code alone gets a word.
+// A code without one is printed as it is. An account without a method, or with an undefined one, names none.
 #let payment-words(t, accounts) = {
   let (transfer, card, debit) = (t("payment-transfer", "prevod"), t("payment-card", "karta"), t("payment-debit", "inkaso"))
   let words = (
     "10": t("payment-cash", "hotovosť"), "30": transfer, "42": transfer, "58": transfer,
-    "48": card, "54": card, "55": card, "49": debit, "59": debit,
+    "48": card, "54": card, "55": card, "49": debit, "59": debit, "97": t("payment-offset", "zápočet"),
   )
-  accounts.map(account => words.at(field(account, "Payment means"), default: "")).filter(text => text != "").dedup().join(", ", default: "")
+  accounts.map(account => {
+    let (code, text) = (field(account, "Payment means"), field(account, "Payment means text"))
+    if text != "" { text } else if code in undefined-payments { "" } else { upper(words.at(code, default: code)) }
+  }).filter(text => text != "").dedup().join(", ", default: "")
 }
 
 // What a finished proforma has. A gap stays blank on the paper and is named in a warning above the preview.
@@ -514,7 +519,7 @@
   let delivery = if length-of(street) < 22 and length-of(city) < 23 {
     (row((0, street), (22, city)),)
   } else { wrap(street, 44) + wrap(city, 44) }
-  let payment = with-label(t("payment", "spôsob úhrady"), upper(payment-words(t, accounts)))
+  let payment = with-label(t("payment", "spôsob úhrady"), payment-words(t, accounts))
   let (phone, email) = (field(invoice, "Seller telephone"), field(invoice, "Seller email"))
   let contact = (
     if phone == "" and email != "" { "" } else { t("phone", "tel. kontakt") + ": " + phone },

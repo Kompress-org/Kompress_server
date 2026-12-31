@@ -50,6 +50,7 @@ standard-payment-cash = hotovost
 standard-payment-transfer = převod
 standard-payment-card = karta
 standard-payment-debit = inkaso
+standard-payment-offset = zápočet
 standard-code = Kód
 standard-vat = DPH
 standard-goods = Zboží

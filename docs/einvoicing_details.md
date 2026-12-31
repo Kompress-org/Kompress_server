@@ -88,6 +88,9 @@ to `einvoice_references` with **Purpose** set to `advance`.
   `30`, **IBAN**, and optionally **Account name**, **Payment provider ID**
   and **Payment ID**. **Account name** is the holder of the account. The XML
   has no field for the name of the bank, so the invoice has none either.
+  **Payment means text** (BT-82) is optional and names the payment in your own
+  words, for example `Dobierka` beside the code `10`. The standard invoice and
+  proforma print it exactly as written. Without it they print a word for the code.
   Use `einvoice_accounts` for every account.
   Give each row its own payment means and account. A credit note can have
   optional refund instructions and a due date.

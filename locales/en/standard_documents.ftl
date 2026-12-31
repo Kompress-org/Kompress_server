@@ -50,6 +50,7 @@ standard-payment-cash = cash
 standard-payment-transfer = transfer
 standard-payment-card = card
 standard-payment-debit = direct debit
+standard-payment-offset = offset
 standard-code = Code
 standard-vat = VAT
 standard-goods = Goods

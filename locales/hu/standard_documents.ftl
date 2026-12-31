@@ -50,6 +50,7 @@ standard-payment-cash = készpénz
 standard-payment-transfer = átutalás
 standard-payment-card = kártya
 standard-payment-debit = beszedés
+standard-payment-offset = beszámítás
 standard-code = Kód
 standard-vat = ÁFA
 standard-goods = Áru
