@@ -17,6 +17,7 @@ pub use crate::search::commands::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
 };
 use crate::search::outbox::SearchIndexOperation;
+use crate::tables_data::record_sync::SEARCH_CHANNEL;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use search::{ProfileIndexWriter, RowDocument, WriterHandle, WriterThread};
@@ -342,7 +343,7 @@ pub async fn indexer_task(
     health.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         if let Err(error) =
-            drain_search_index_outbox(&pool, false, &mut writers, &mut scheduler, Some(&receiver))
+            drain_search_index_outbox(&pool, false, &mut writers, &mut scheduler, Some(&receiver), Some(&*searcher))
                 .await
         {
             error!(%error, "Failed to drain durable search-index outbox");
@@ -357,7 +358,7 @@ pub async fn indexer_task(
             command = receiver.recv() => {
                 match command {
                     Some(IndexCommand::RebuildTable { profile_name, table_name, completion }) => {
-                        let result = rebuild_table(&pool, &mut writers, &profile_name, &table_name)
+                        let result = rebuild_table(&pool, &mut writers, &searcher, &profile_name, &table_name)
                             .await
                             .map_err(|error| error.to_string());
                         let _ = completion.send(result);
@@ -500,6 +501,7 @@ async fn add_complete_table_to_writer(
 async fn rebuild_table(
     pool: &PgPool,
     writers: &mut WriterThread,
+    searcher: &super::SearcherService,
     profile_name: &str,
     table_name: &str,
 ) -> anyhow::Result<RebuildResult> {
@@ -548,6 +550,7 @@ async fn rebuild_table(
     sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2", profile_name, &resolved_table_name)
         .execute(&mut *tx)
         .await?;
+    announce_indexed(&mut *tx, Some(searcher), profile_name, &[&resolved_table_name]).await?;
     tx.commit().await?;
     Ok(RebuildResult {
         row_count,
@@ -670,6 +673,9 @@ async fn rebuild_profile(
     sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1", profile_name)
         .execute(&mut *tx)
         .await?;
+    let table_names = tables.iter().map(|(_, _, name)| name.as_str()).collect::<Vec<_>>();
+    // The swap above already dropped the served reader.
+    announce_indexed(&mut *tx, None, profile_name, &table_names).await?;
     tx.commit().await?;
     if let Err(error) = writers
         .run_blocking(move || {
@@ -725,6 +731,7 @@ async fn drain_search_index_outbox(
     writers: &mut WriterThread,
     scheduler: &mut IndexScheduler,
     shutdown_receiver: Option<&Receiver<IndexCommand>>,
+    searcher: Option<&super::SearcherService>,
 ) -> anyhow::Result<()> {
     let mut skipped = Vec::new();
     loop {
@@ -789,6 +796,7 @@ async fn drain_search_index_outbox(
         }
         let first = &jobs[0];
         let first_priority = first.priority;
+        let (profile_name, table_name) = (first.profile_name.clone(), first.table_name.clone());
         sqlx::query("SAVEPOINT search_index_batch")
             .execute(&mut *tx)
             .await?;
@@ -802,6 +810,7 @@ async fn drain_search_index_outbox(
                     .execute(&mut *tx)
                     .await?;
                 delete_outbox_jobs(&mut tx, &jobs, &mut skipped).await?;
+                announce_indexed(&mut tx, searcher, &profile_name, &[&table_name]).await?;
                 tx.commit().await?;
                 scheduler.record_batch(first_priority);
             }
@@ -837,6 +846,7 @@ async fn drain_search_index_outbox(
                     error = %batch_error,
                     "Bulk search indexing failed; isolating jobs"
                 );
+                let mut indexed = false;
                 for job in jobs {
                     sqlx::query("SAVEPOINT search_index_job")
                         .execute(&mut *tx)
@@ -847,6 +857,7 @@ async fn drain_search_index_outbox(
                                 .execute(&mut *tx)
                                 .await?;
                             delete_outbox_jobs(&mut tx, std::slice::from_ref(&job), &mut skipped).await?;
+                            indexed = true;
                         }
                         Err(job_error) => {
                             if writers.is_closed() {
@@ -876,6 +887,9 @@ async fn drain_search_index_outbox(
                         }
                     }
                 }
+                if indexed {
+                    announce_indexed(&mut tx, searcher, &profile_name, &[&table_name]).await?;
+                }
                 tx.commit().await?;
                 scheduler.record_batch(first_priority);
             }
@@ -888,10 +902,43 @@ async fn drain_search_index_outbox(
 pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
     let mut writers = WriterThread::start()?;
     let mut scheduler = IndexScheduler::default();
-    let result = drain_search_index_outbox(pool, true, &mut writers, &mut scheduler, None).await;
+    let result = drain_search_index_outbox(pool, true, &mut writers, &mut scheduler, None, None).await;
     let finish_result = writers.finish().await;
     result?;
     finish_result
+}
+
+/// Tells the open streams that searches see the rows just indexed in these tables.
+/// The served reader is dropped first, and the notice belongs to the transaction
+/// that removes the jobs: it goes out with their commit, or after they are replayed.
+async fn announce_indexed(
+    connection: &mut PgConnection,
+    searcher: Option<&super::SearcherService>,
+    profile_name: &str,
+    table_names: &[&str],
+) -> anyhow::Result<()> {
+    if let Some(searcher) = searcher {
+        searcher.reopen_profile_index(profile_name)?;
+    }
+    sqlx::query(
+        "SELECT pg_notify($1, concat_ws(':', profile.id, indexed.id))
+         FROM schemas profile
+         JOIN active_table_definitions indexed ON indexed.schema_id = profile.id OR indexed.is_global
+         WHERE profile.name = $2 AND indexed.table_name = ANY($3)",
+    )
+    .bind(SEARCH_CHANNEL)
+    .bind(profile_name)
+    .bind(table_names)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Searches are refused until the index is ready after a start, so clients that
+/// connected meanwhile have to read everything again.
+pub(crate) async fn announce_search_ready(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_notify($1, '')").bind(SEARCH_CHANNEL).execute(pool).await?;
+    Ok(())
 }
 
 async fn process_outbox_jobs(

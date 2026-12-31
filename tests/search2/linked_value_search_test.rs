@@ -17,6 +17,7 @@ use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
 use server::tables_data::post_table_data;
+use sqlx::postgres::PgListener;
 use tokio::sync::mpsc;
 
 const INVOICES: &str = "2026-Invoices";
@@ -389,4 +390,109 @@ async fn child_counts_follow_the_stored_rows_before_the_index_does() {
     server::tables_data::retire_row(&pool, &profile, "lines", line, revision, None, "done", &sender)
         .await.unwrap();
     assert_counts([0, 0]).await;
+}
+
+async fn index_listener(pool: &DatabaseContext) -> PgListener {
+    let mut listener = PgListener::connect_with(pool.pool()).await.unwrap();
+    listener.listen("kompress_search_index").await.unwrap();
+    listener
+}
+
+async fn next_notice(listener: &mut PgListener) -> String {
+    tokio::time::timeout(std::time::Duration::from_secs(10), listener.recv())
+        .await.expect("the index should announce the batch").unwrap().payload().to_string()
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_search_sent_on_the_index_notice_sees_the_new_edited_and_retired_row() {
+    use server::search::{SearcherService, indexer_task};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = crate::common::unique_profile_name();
+    table(&pool, &profile, "bills", vec![column("name", "text")]).await;
+    let old = insert(&pool, &profile, "bills", vec![("name", text("november"))]).await;
+    synchronize_search_index(&pool).await.unwrap();
+
+    let ready = Arc::new(AtomicBool::new(true));
+    let searcher = Arc::new(SearcherService::new(pool.pool().clone()));
+    let service = AuthorizedSearchService::with_readiness(pool.clone(), ready.clone(), searcher.clone());
+    let bills = async || {
+        let mut ids = found(&service, SearchRequest {
+            profile_name: profile.clone(), table_name: Some("bills".into()), free_query: "november".into(),
+            ..Default::default()
+        }).await.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    };
+    // This opens the reader that searches keep using while the worker commits.
+    assert_eq!(bills().await, [old]);
+    let mut listener = index_listener(&pool).await;
+    let (sender, receiver) = mpsc::channel(8);
+    let worker = tokio::spawn(indexer_task(pool.pool().clone(), receiver, ready, searcher));
+
+    let new = insert(&pool, &profile, "bills", vec![("name", text("november"))]).await;
+    next_notice(&mut listener).await;
+    assert_eq!(bills().await, [old, new]);
+
+    let revision = async |id: i64| sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT row_revision FROM "{profile}".bills WHERE id = $1"#,
+    ))).bind(id).fetch_one(pool.pool()).await.unwrap();
+    server::tables_data::freeze_row(&pool, &profile, "bills", old, revision(old).await, None, "review")
+        .await.unwrap();
+    next_notice(&mut listener).await;
+    assert_eq!(bills().await, [old, new]);
+
+    server::tables_data::retire_row(&pool, &profile, "bills", new, revision(new).await, None, "done", &sender)
+        .await.unwrap();
+    next_notice(&mut listener).await;
+    assert_eq!(bills().await, [old]);
+
+    drop(sender);
+    worker.await.unwrap();
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn an_indexed_batch_sends_one_notice_for_each_profile_that_holds_the_table() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let [owner, other] = [crate::common::unique_profile_name(), crate::common::unique_profile_name()];
+    for profile in [&owner, &other] {
+        table(&pool, profile, "bills", vec![column("name", "text")]).await;
+    }
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        global: true,
+        table_name: "codes".into(),
+        columns: vec![column("code", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+
+    let mut listener = index_listener(&pool).await;
+    for _ in 0..3 {
+        insert(&pool, &owner, "bills", vec![("name", text("november"))]).await;
+        insert(&pool, &owner, "codes", vec![("code", text("november"))]).await;
+    }
+    synchronize_search_index(&pool).await.unwrap();
+    // A final notice fences the stream without a timing-dependent "no message" check.
+    sqlx::query("NOTIFY kompress_search_index, 'done'").execute(pool.pool()).await.unwrap();
+    let mut notices = Vec::new();
+    loop {
+        match next_notice(&mut listener).await {
+            payload if payload == "done" => break,
+            payload => notices.push(payload),
+        }
+    }
+    let mut expected = sqlx::query_scalar::<_, String>(
+        "SELECT concat_ws(':', profile.id, indexed.id) FROM schemas profile
+         JOIN active_table_definitions indexed ON indexed.schema_id = profile.id OR indexed.is_global
+         WHERE (profile.name = $1 AND indexed.table_name IN ('bills', 'codes'))
+            OR (profile.name = $2 AND indexed.table_name = 'codes')",
+    ).bind(&owner).bind(&other).fetch_all(pool.pool()).await.unwrap();
+    notices.sort();
+    expected.sort();
+    assert_eq!(notices, expected);
 }
