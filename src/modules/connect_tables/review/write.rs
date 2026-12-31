@@ -97,7 +97,8 @@ impl Plan {
                     revision_with(batch.connection(), table.id, id, relations.get(&table.id).map(Arc::as_ref))
                         .await?
                         .ok_or_else(missing)?;
-                let links = if self.taken.as_ref().is_some_and(|taken| {
+                let writing_source = definition.follow && definition.source.as_ref() == Some(&table);
+                let links = if writing_source || self.taken.as_ref().is_some_and(|taken| {
                     definition.groups.iter().flat_map(|group| &group.targets).any(|target| {
                         target.table.as_ref().is_some_and(|t| t.id == table.id)
                             && taken.created.contains(&(target.key.clone(), id))
@@ -107,23 +108,26 @@ impl Plan {
                 } else {
                     MappedLinks::RequireReview
                 };
-                batch
-                    .update_mapped(
-                        PutTableDataRequest {
-                            profile_name,
-                            table_name,
-                            id,
-                            expected_revision,
-                            data: Default::default(),
-                        },
-                        mapped,
-                        links,
-                        &keep_empty,
-                        actor,
-                        &preferences.timezone,
-                        Some(&preferences.phone_country),
-                    )
-                    .await?;
+                let update = batch.update_mapped(
+                    PutTableDataRequest {
+                        profile_name,
+                        table_name,
+                        id,
+                        expected_revision,
+                        data: Default::default(),
+                    },
+                    mapped,
+                    links,
+                    &keep_empty,
+                    actor,
+                    &preferences.timezone,
+                    Some(&preferences.phone_country),
+                );
+                if writing_source {
+                    taken::WRITING_SOURCE.scope((table.id, id), update).await?;
+                } else {
+                    update.await?;
+                }
                 id
             } else {
                 batch

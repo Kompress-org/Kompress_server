@@ -480,14 +480,26 @@ pub(crate) async fn seal_after_posting(
     reference: String,
     actor: Uuid,
 ) -> Result<(), Status> {
+    seal_with_live_links(tx, table, row, owner, reference, actor, &[]).await
+}
+
+pub(crate) async fn seal_with_live_links(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    row: i64,
+    owner: &str,
+    reference: String,
+    actor: Uuid,
+    live_links: &[i64],
+) -> Result<(), Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-    row_locks::acquire_row_lock(tx, &source, source.schema_id, table, row, RowLockSpec {
+    row_locks::acquire_seal(tx, &source, table, row, RowLockSpec {
         owner_module: owner.to_owned(),
         owner_ref: reference,
         lock_level: RowLockLevel::Sealed,
         locked_columns: Vec::new(),
         locked_by: (!actor.is_nil()).then_some(actor),
         reason: crate::i18n::text("server-record-closed"),
-    }).await?;
+    }, live_links).await?;
     record_seal(tx, &source, table, row).await
 }

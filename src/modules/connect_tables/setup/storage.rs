@@ -73,6 +73,22 @@ pub(super) async fn protect_links(
     replacement: Option<&api::Connection>,
 ) -> Result<(), Status> {
     if saved.follow {
+        for (target, link) in super::super::source_links(saved) {
+            let column = require(&link.column)?;
+            if replacement.is_some_and(|next| keeps_drafts(saved, next)
+                && super::super::source_links(next).any(|(t, l)| {
+                    t.key == target.key && l.column.as_ref().is_some_and(|c| c.id == column.id)
+                }))
+            {
+                continue;
+            }
+            let links = super::super::linked_sources(conn, column.id).await?;
+            if sqlx::query_scalar::<_, bool>(AssertSqlSafe(format!("SELECT EXISTS ({links})")))
+                .fetch_one(&mut *conn).await.map_err(database)?
+            {
+                return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-in-use"));
+            }
+        }
         if replacement.is_some_and(|next| keeps_drafts(saved, next)) {
             return Ok(());
         }
@@ -175,6 +191,19 @@ pub(super) async fn save(
 ) -> Result<api::Connection, Status> {
     let (tables, columns) = identities(&mut def)?;
     let source = require(&def.source)?.id;
+    for (_, link) in super::super::source_links(&def) {
+        let column = require(&link.column)?;
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_connections
+             WHERE source_id = $1 AND id IS DISTINCT FROM $2 AND definition @> $3)",
+        )
+        .bind(source).bind(existing)
+        .bind(serde_json::json!({"groups": [{"targets": [{"source_link": {"column": {"id": column.id}}}]}]}))
+        .fetch_one(&mut *conn).await.map_err(database)?;
+        if used {
+            return Err(super::problem("server-connect-source-link", &column.name));
+        }
+    }
     let result = if let Some(id) = existing {
         sqlx::query_as::<_, (i64, i64)>(
             "UPDATE table_connections SET name = $3, source_id = $4, definition = $5,

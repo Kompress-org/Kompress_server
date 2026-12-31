@@ -725,6 +725,13 @@ pub(in crate::modules::connect_tables) fn record_event(
             }
             _ => {}
         }
+        // This is the connection's own final link update, not another user save.
+        // Nested events on other rows must still run their normal rules.
+        if matches!(origin, SaveOrigin::Direct) && *mutation == RowMutation::Update
+            && WRITING_SOURCE.try_with(|active| *active == (table, row)).unwrap_or(false)
+        {
+            return Ok(());
+        }
         let (posted_by, changed) = match *origin {
             SaveOrigin::Direct | SaveOrigin::Import { .. } => (None, None),
             SaveOrigin::Indirect { writer, ledger_columns } => (
@@ -740,13 +747,38 @@ pub(in crate::modules::connect_tables) fn record_event(
                    SELECT 1 FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
                    WHERE i.connection_id = c.id AND f.table_definition_id = $1 AND f.physical_name = ANY($2)
                ))
-               AND (NOT $3 OR c.definition @? '$.groups[*].targets[*].pairs[*].value.kind.Remaining')
+               AND (NOT $3 OR c.definition @? '$.groups[*].targets[*].pairs[*].value.kind.Remaining'
+                    OR (c.source_id = $1 AND c.definition @? '$.groups[*].targets[*].source_link.column'))
              ORDER BY c.id FOR SHARE OF c",
         ).bind(table).bind(changed).bind(matches!(origin, SaveOrigin::Import { .. }))
             .fetch_all(&mut **transaction.as_mut()).await.map_err(database)?;
+        // A preceding rule can change the order state and create the link in a nested save.
+        // Compare with the user's edit before any rule runs.
+        if *mutation != RowMutation::Delete && matches!(origin, SaveOrigin::Direct | SaveOrigin::Import { .. }) {
+            let outputs = definitions.iter().filter(|(_, _, def)| def.source.as_ref().is_some_and(|t| t.id == table))
+                .flat_map(|(_, _, def)| super::super::source_links(def)).map(|(_, output)| output);
+            let mut outputs = outputs.peekable();
+            if outputs.peek().is_some() {
+                let mut store = Store::new(transaction.as_mut(), crate::auth::rbac::SUPERADMIN);
+                let current = store.get_by_id(table, row, true).await?.ok_or_else(missing)?;
+                let relation = store.relation(table).await?;
+                for output in outputs {
+                    let column = need(&output.column)?;
+                    let name = &relation.column(column.id)?.physical_name;
+                    let old = previous.and_then(|before| before.get(name)).and_then(Cell::link_id);
+                    if old != current.read(column)?.link_id() {
+                        return Err(crate::i18n::status_args(Code::FailedPrecondition,
+                            "server-connect-managed-link", &[("name", column.name.clone())]));
+                    }
+                }
+            }
+        }
         for (connection, profile, Json(def)) in definitions {
             let tx = transaction.as_mut();
             let rule = super::super::remaining(&def);
+            if matches!(origin, SaveOrigin::Import { .. }) && rule.is_none() {
+                continue;
+            }
             let usage = rule.and_then(|r| r.via.as_ref()).and_then(|c| c.table.as_ref());
             let uses = usage.is_some_and(|t| t.id == table);
             if rule.is_some() && need(&def.groups[0].targets[0].table)?.id == table
@@ -1052,9 +1084,12 @@ async fn seal(
             relations = row_lifecycle::ACCEPTED_POSTINGS.scope(accepted, write).await?;
             taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
             if scope.definition.seal_source {
-                row_lifecycle::seal_after_posting(
+                let live_links = super::super::source_links(&scope.definition)
+                    .filter(|(_, link)| link.live_after_seal)
+                    .map(|(_, link)| Ok(need(&link.column)?.id)).collect::<Result<Vec<_>>>()?;
+                row_lifecycle::seal_with_live_links(
                     transaction.as_mut(), root.table, root.id, super::super::ID,
-                    format!("sealed:{connection}:{table}:{row}"), taken.actor,
+                    format!("sealed:{connection}:{table}:{row}"), taken.actor, &live_links,
                 ).await?;
             }
             if posting {
@@ -1086,6 +1121,7 @@ pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
 
 tokio::task_local! {
     pub(super) static FOLLOWING: BTreeMap<i64, Following>;
+    pub(super) static WRITING_SOURCE: (i64, i64);
 }
 
 async fn sync(

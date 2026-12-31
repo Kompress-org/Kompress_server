@@ -47,6 +47,9 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
         for target in &mut group.targets {
             let table = target.table.as_mut().ok_or_else(invalid)?;
             f(Reference::Table(table), Role::Existing)?;
+            if let Some(link) = &mut target.source_link {
+                column(&mut link.column, source, Role::Existing, f)?;
+            }
             matches(&mut target.find, table, source, f)?;
             pairs(&mut target.pairs, table, source, Role::Existing, f)?;
             pairs(&mut target.on_seal, table, source, Role::Existing, f)?;

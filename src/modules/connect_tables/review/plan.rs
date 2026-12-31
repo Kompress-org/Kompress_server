@@ -101,6 +101,34 @@ impl Plan {
         link(row.unwrap_or(-(self.edits.len() as i64)))
     }
 
+    // A source link is written last, once target IDs are known, but before deleting
+    // obsolete rows. A failed removal (for instance a paid invoice) rolls it back.
+    fn link_source(&mut self, def: &api::Connection, root: &data::Record, previous: &Taken) -> Result<()> {
+        let mut values = Values::new();
+        for (target, output) in super::super::source_links(def) {
+            let column = need(&output.column)?;
+            let target_id = |taken: &Taken| {
+                taken.rows.iter().find_map(|line| line.targets.get(&target.key).copied())
+            };
+            let current = root.read(column)?.link_id();
+            let next = match &self.taken {
+                Some(taken) => Some(target_id(taken).ok_or_else(invalid)?),
+                None => None,
+            };
+            if current == next {
+                continue;
+            }
+            if current.is_some() && current != target_id(previous) {
+                return Err(taken::change_source(need(&def.source)?));
+            }
+            values.insert(column.id, next.map_or(Cell::Empty, link));
+        }
+        if !values.is_empty() {
+            self.push(need(&def.source)?, Some(root.id), values, &[]);
+        }
+        Ok(())
+    }
+
     fn digest(&self, definition: &api::Connection) -> String {
         let mut hash = Sha256::new();
         hash.update(definition.encode_length_delimited_to_vec());
@@ -159,6 +187,7 @@ impl Plan {
             let table = need(&scope.definition.source)?.id;
             let root = store.get_by_id(table, request.source, true).await?.ok_or_else(missing)?;
             if deleting == Some((table, root.id)) || !scope.matches(&root) {
+                plan.link_source(&scope.definition, &root, &previous)?;
                 plan.removals = previous.removals(&Taken::default(), &scope.definition, &mut plan.shared)?;
                 return Ok(plan);
             }
@@ -325,6 +354,7 @@ impl Plan {
         if let Some(taken) = &plan.taken {
             plan.tracking_changed = previous.rows != taken.rows || previous.inputs != taken.inputs;
             plan.removals = previous.removals(taken, &scope.definition, &mut plan.shared)?;
+            plan.link_source(&scope.definition, &root, &previous)?;
             return Ok(plan);
         }
         if !answers.is_empty() {

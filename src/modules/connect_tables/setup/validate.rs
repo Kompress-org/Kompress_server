@@ -47,6 +47,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
             return Err(problem("server-connect-type", &date.name));
         }
     }
+    let mut source_links = HashSet::new();
     let mut sources = HashSet::from([source.id]);
     for group in &def.groups {
         if group.each.is_none() && !group.through.is_empty() {
@@ -124,6 +125,20 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 return Err(key_error(&target.key));
             }
             let table = require(&target.table)?;
+            if let Some(link) = &target.source_link {
+                let column = require(&link.column)?;
+                let stored = catalog.column(column, source.id)?;
+                writable(catalog, column.id)?;
+                Type::link(table).fits(&Type::from(stored), &column.name)?;
+                if !def.follow || source.global || group.each.is_some() || !target.can_create
+                    || !target.find.is_empty() || target.reached_by.is_some()
+                    || (link.live_after_seal && !def.seal_source)
+                    || !catalog.lookup_links.contains(&column.id) || catalog.required.contains(&column.id)
+                    || catalog.owner_links.contains(&column.id) || !source_links.insert(column.id)
+                {
+                    return Err(problem("server-connect-source-link", &column.name));
+                }
+            }
             if target.suggest_last && (target.can_create || !target.find.is_empty()) {
                 return Err(invalid());
             }
@@ -306,6 +321,18 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 scope.rows.remove(&target.key);
             }
         }
+    }
+    if !source_links.is_empty() {
+        // The link is an output. Reading it in the same rule would feed a draft into its own creation.
+        super::references::visit(&mut def.clone(), &mut |reference, role| {
+            if role == super::references::Role::Input
+                && let super::references::Reference::Column(column) = reference
+                && source_links.contains(&column.id)
+            {
+                return Err(problem("server-connect-source-link", &column.name));
+            }
+            Ok(())
+        })?;
     }
     Ok(changes)
 }

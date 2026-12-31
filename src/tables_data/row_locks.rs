@@ -209,7 +209,7 @@ pub async fn acquire_row_lock(
     row_id: i64,
     spec: RowLockSpec,
 ) -> Result<RowLockRecord, Status> {
-    acquire_row_lock_changing(tx, source, schema_id, table_definition_id, row_id, spec, None).await
+    acquire_row_lock_changing(tx, source, schema_id, table_definition_id, row_id, spec, None, &[]).await
 }
 
 /// [`acquire_row_lock`] that also retires or restores the row in the same
@@ -231,8 +231,20 @@ pub async fn acquire_row_lock_with_retirement(
         row_id,
         spec,
         Some(retirement),
+        &[],
     )
     .await
+}
+
+pub(crate) async fn acquire_seal(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table: i64,
+    row: i64,
+    spec: RowLockSpec,
+    live_links: &[i64],
+) -> Result<RowLockRecord, Status> {
+    acquire_row_lock_changing(tx, source, source.schema_id, table, row, spec, None, live_links).await
 }
 
 async fn acquire_row_lock_changing(
@@ -243,6 +255,7 @@ async fn acquire_row_lock_changing(
     row_id: i64,
     spec: RowLockSpec,
     retirement: Option<RetirementChange>,
+    live_links: &[i64],
 ) -> Result<RowLockRecord, Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let physical_columns = physical_columns(tx, table_definition_id).await?;
@@ -307,7 +320,7 @@ async fn acquire_row_lock_changing(
     })?;
     let record = RowLockRecord::from_row(&row)?;
     if spec.lock_level != RowLockLevel::Columns {
-        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual)).await?;
+        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual, live_links)).await?;
     }
     sync_freeze_state(
         tx,
@@ -530,7 +543,7 @@ pub(crate) async fn acquire_with_lookups(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if suspend {
-        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold)).await?;
+        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold, &[])).await?;
     }
     if changes_state {
         sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
@@ -1494,8 +1507,8 @@ async fn sync_freeze_state(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TreeAction {
-    SuspendLookups(LookupHold),
+enum TreeAction<'a> {
+    SuspendLookups(LookupHold, &'a [i64]),
     Reopen,
 }
 
@@ -1519,7 +1532,7 @@ pub(crate) async fn hold_lookups(
         source.physical_relation(), source.scope_predicate(),
     )))
     .bind(rows).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
-    apply_to_tree(tx, &source, table, &live, TreeAction::SuspendLookups(hold)).await?;
+    apply_to_tree(tx, &source, table, &live, TreeAction::SuspendLookups(hold, &[])).await?;
     Ok(())
 }
 
@@ -1562,7 +1575,7 @@ async fn apply_to_tree(
     source: &TableSource,
     table_id: i64,
     row_ids: &[i64],
-    action: TreeAction,
+    action: TreeAction<'_>,
 ) -> Result<TreeRows, Status> {
     let mut reached = TreeRows::new();
     let reopen = action == TreeAction::Reopen;
@@ -1591,7 +1604,11 @@ async fn apply_to_tree(
             &child
         };
         match action {
-            TreeAction::SuspendLookups(hold) => lookup::capture(tx, id, table, &rows, hold).await?,
+            TreeAction::SuspendLookups(hold, live_links) => {
+                // A seal may keep selected references current only on its own record.
+                let live = if id == table_id { live_links } else { &[] };
+                lookup::capture(tx, id, table, &rows, hold, live).await?;
+            }
             TreeAction::Reopen => {}
         }
         if table.storage.is_none() {

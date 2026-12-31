@@ -37,6 +37,11 @@ pub(crate) async fn editable_issue_date(
     .fetch_one(db).await.map_err(crate::error::database)
 }
 
+fn source_links(def: &api::Connection) -> impl Iterator<Item = (&api::Target, &api::SourceLink)> {
+    def.groups.iter().flat_map(|group| &group.targets)
+        .filter_map(|target| Some((target, target.source_link.as_ref()?)))
+}
+
 fn row_path(group: &api::Group) -> impl DoubleEndedIterator<Item = &api::Column> {
     group.each.iter().chain(&group.through)
 }

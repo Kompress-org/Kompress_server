@@ -26,6 +26,7 @@ pub(super) struct Catalog {
     pub required: HashSet<i64>,
     pub read_only: HashSet<i64>,
     pub owner_links: HashSet<i64>,
+    pub lookup_links: HashSet<i64>,
     pub unique: HashMap<i64, Vec<HashSet<i64>>>,
     pub postings: Vec<button::Posting>,
     tables: HashMap<i64, api::Table>,
@@ -79,15 +80,19 @@ impl Catalog {
                 .insert(&c.display_name, &c.physical_name)?;
             catalog.columns.insert(c.id, c);
         }
-        let policies: Vec<(i64, bool, bool)> = sqlx::query_as(
+        let policies: Vec<(i64, bool, bool, Option<i16>)> = sqlx::query_as(
             "SELECT c.id, COALESCE((v.config ->> 'required')::boolean, false),
-                    COALESCE(NOT p.overridable, false)
+                    COALESCE(NOT p.overridable, false), link.mode
              FROM table_definition_columns c
              LEFT JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
              LEFT JOIN table_definition_link_projections p ON p.output_column_id = c.id
+             LEFT JOIN table_definition_links link ON link.column_id = c.id
              WHERE c.table_definition_id = ANY($1) AND c.child_link_column_id IS NULL",
         ).bind(&ids).fetch_all(&mut *connection).await.map_err(internal)?;
-        for (id, required, read_only) in policies {
+        for (id, required, read_only, mode) in policies {
+            if mode == Some(common::proto::kompress::table_definition::LinkMode::Lookup as i16) {
+                catalog.lookup_links.insert(id);
+            }
             let column = catalog.columns.get(&id).ok_or_else(invalid)?;
             if read_only
                 || crate::table_definition::models::column_semantics(&column.field_type, None)
@@ -103,6 +108,9 @@ impl Catalog {
         })?;
         let mut targets = HashSet::new();
         for target in def.groups.iter().flat_map(|group| &group.targets) {
+            if target.source_link.is_some() {
+                targets.insert(super::require(&def.source)?.id);
+            }
             if let Some(table) = &target.table {
                 targets.insert(table.id);
             }

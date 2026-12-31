@@ -1052,6 +1052,10 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
     }
     let invoice = expected.iter().find(|(name, _)| *name == "einvoices").unwrap().1;
     let issued = expected.iter().find(|(name, _)| *name == "Evidencia_vydanych_faktur").unwrap().1;
+    let draft = get(&f, "Zakazka", order).await.data;
+    assert_eq!(draft["Vydana_faktura"], issued.to_string());
+    assert_eq!(draft["Uhradena suma"], "0.00");
+    assert_eq!(draft["Zostava"], "24.60");
     let balance = get(&f, "Evidencia_vydanych_faktur", issued).await.data;
     assert_eq!(balance["Faktura"], invoice.to_string());
     assert_eq!(balance["Cislo_faktury"], "20270017");
@@ -1114,6 +1118,20 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
     assert_eq!(balance["Uhradene"], "4.60");
     assert_eq!(balance["Zostava"], "20.00");
     assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
+    let sealed = get(&f, "Zakazka", order).await.data;
+    assert_eq!(sealed["Uhradena suma"], "4.60");
+    assert_eq!(sealed["Zostava"], "20.00");
+    assert_eq!(sealed["Spolu s DPH"], "24.60");
+    assert!(edit(&f, "Zakazka", order, &[("Obsah", text("closed").to_proto().into())]).await.is_err());
+    let last = f.insert(OTHER, "Uhrady", &[
+        ("Vydana_faktura", link(issued)), ("Datum", Cell::Temporal("2028-01-05".into())), ("Suma", money("20.00")),
+    ]).await;
+    let paid = get(&f, "Zakazka", order).await.data;
+    assert_eq!(paid["Uhradena suma"], "24.60");
+    assert_eq!(paid["Zostava"], "0.00");
+    assert_eq!(paid["row_revision"], sealed["row_revision"]);
+    delete(&f, "Uhrady", last).await.unwrap();
+    assert_eq!(get(&f, "Zakazka", order).await.data["Zostava"], "20.00");
 
     // The stocked card also owns its receipt, which alone prevents deletion.
     // Isolate the ordinary Tovar.C.Karty LOOKUP on a card without receipts.
@@ -1217,10 +1235,21 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     balance(ISSUED, issued, "5.00", "").await;
     balance(RECEIVED, received, "13.00", "90.00").await;
     assert!(edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.is_err());
+    let unchanged = get(&f, "Zakazka", order).await.data;
+    assert_eq!(unchanged["Vydana_faktura"], issued.to_string());
+    assert_eq!(unchanged["Uhradena suma"], "5.00");
     delete(&f, PAYMENTS, receipt).await.unwrap();
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     let issued_table = resolve_visible_table(&pool, YEAR, ISSUED).await.unwrap();
     assert!(f.records(issued_table.table_definition_id, 10).await.is_empty());
+    let cancelled = get(&f, "Zakazka", order).await.data;
+    for column in ["Vydana_faktura", "Uhradena suma", "Zostava"] {
+        assert_eq!(cancelled[column], "");
+    }
+    edit(&f, "Zakazka", order, &[("Datum_splatnosti", due.to_proto().into())]).await.unwrap();
+    let replacement = register(ISSUED).await;
+    assert_ne!(replacement, issued);
+    assert_eq!(get(&f, "Zakazka", order).await.data["Vydana_faktura"], replacement.to_string());
     assert_eq!(f.records(payments.table_definition_id, 10).await.len(), 1);
     balance(RECEIVED, received, "13.00", "90.00").await;
 
@@ -2273,4 +2302,48 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     assert_eq!(options.len(), 1);
     assert!(options[0].reserved && options[0].value == "Odoslané");
     assert!(writer.columns.iter().find(|column| column.name == "Stav").unwrap().ledger_postings.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn following_source_links_only_accept_their_own_generated_row(pool: PgPool) {
+    use serde_json::json;
+
+    let f = Fixture::new(pool).await;
+    let rule: api::Connection = serde_json::from_value(json!({
+        "name": "Labels", "profile": YEAR, "source": {"name": "review_cards"}, "follow": true,
+        "groups": [{"key": "header", "main": "item", "targets": [{
+            "key": "item", "table": {"name": "review_items"}, "can_create": true,
+            "source_link": {"column": {"name": "Item"}},
+            "pairs": [{"column": {"name": "Label"}, "value": {"kind": {"Source": {
+                "table": {"name": "review_cards"}, "name": "Number"
+            }}}}]
+        }]}]
+    })).unwrap();
+    let mut wrong = rule.clone();
+    wrong.groups[0].targets[0].source_link.as_mut().unwrap().column.as_mut().unwrap().name = "Firm".into();
+    assert_eq!(nested::save(&f, wrong).await.unwrap_err().code(), Code::InvalidArgument);
+    let mut reviewed = rule.clone();
+    reviewed.follow = false;
+    assert_eq!(nested::save(&f, reviewed).await.unwrap_err().code(), Code::InvalidArgument);
+    let saved = nested::save(&f, rule.clone()).await.unwrap();
+    let mut second = rule;
+    second.name = "Other labels".into();
+    assert_eq!(nested::save(&f, second).await.unwrap_err().code(), Code::InvalidArgument);
+
+    let items = saved.groups[0].targets[0].table.as_ref().unwrap().id;
+    let card = f.insert(YEAR, "review_cards", &[("Number", text("A"))]).await;
+    let item = f.records(items, 10).await[0].id;
+    assert_eq!(get(&f, "review_cards", card).await.data["Item"], item.to_string());
+    edit(&f, "review_cards", card, &[("Number", text("B").to_proto().into())]).await.unwrap();
+    assert_eq!(f.records(items, 10).await.len(), 1);
+    assert_eq!(get(&f, "review_items", item).await.data["Label"], "B");
+    let other = f.insert(YEAR, "review_items", &[("Label", text("unrelated"))]).await;
+    for value in [Cell::Empty, link(other)] {
+        let error = edit(&f, "review_cards", card, &[("Item", value.to_proto().into())]).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+    }
+    assert_eq!(get(&f, "review_cards", card).await.data["Item"], item.to_string());
+    delete(&f, "review_cards", card).await.unwrap();
+    assert_eq!(f.records(items, 10).await.iter().map(|r| r.id).collect::<Vec<_>>(), [other]);
 }

@@ -52,16 +52,19 @@ pub(super) async fn children(
 async fn outputs(
     tx: &mut PgConnection,
     table_id: i64,
+    live_links: &[i64],
 ) -> Result<Vec<(String, Option<String>)>, Status> {
     sqlx::query_as(
         "SELECT output.physical_name, link.version_column_name
          FROM table_definition_link_projections projection
          JOIN table_definition_columns output ON output.id = projection.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.table_definition_id = $1 AND projection.mode = $2 ORDER BY output.id",
+         WHERE output.table_definition_id = $1 AND projection.mode = $2
+           AND NOT (projection.link_column_id = ANY($3)) ORDER BY output.id",
     )
     .bind(table_id)
     .bind(LinkMode::Lookup as i16)
+    .bind(live_links)
     .fetch_all(tx)
     .await
     .map_err(internal)
@@ -128,15 +131,17 @@ struct Link {
     target: i64,
 }
 
-async fn links(tx: &mut PgConnection, table_id: i64) -> Result<Vec<Link>, Status> {
+async fn links(tx: &mut PgConnection, table_id: i64, live_links: &[i64]) -> Result<Vec<Link>, Status> {
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT col.physical_name, link.version_column_name, link.linked_table_id
          FROM table_definition_links link
          JOIN table_definition_columns col ON col.id = link.column_id
-         WHERE link.source_table_id = $1 AND link.mode = $2 ORDER BY link.linked_table_id, col.id",
+         WHERE link.source_table_id = $1 AND link.mode = $2
+           AND NOT (link.column_id = ANY($3)) ORDER BY link.linked_table_id, col.id",
     )
     .bind(table_id)
     .bind(LinkMode::Lookup as i16)
+    .bind(live_links)
     .fetch_all(tx)
     .await
     .map_err(internal)?;
@@ -156,8 +161,8 @@ pub(crate) async fn lookup_values(
     table_id: i64,
     row_ids: &[i64],
 ) -> Result<LookupValues, Status> {
-    let links = links(tx, table_id).await?;
-    let outputs = outputs(tx, table_id).await?.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    let links = links(tx, table_id, &[]).await?;
+    let outputs = outputs(tx, table_id, &[]).await?.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     let source = table_source::load(&mut *tx, table_id).await?;
     let rows = read_rows(tx, table_id, &source, row_ids, &outputs, &links, false).await?;
     let mut result = LookupValues::default();
@@ -190,11 +195,12 @@ pub(super) async fn capture(
     source: &TableSource,
     row_ids: &[i64],
     hold: LookupHold,
+    live_links: &[i64],
 ) -> Result<(), Status> {
-    let outputs = outputs(tx, table_id).await?.into_iter()
+    let outputs = outputs(tx, table_id, live_links).await?.into_iter()
         .flat_map(|(name, version)| std::iter::once(name).chain(version))
         .collect::<Vec<_>>();
-    let links = links(tx, table_id).await?;
+    let links = links(tx, table_id, live_links).await?;
     if outputs.is_empty() && links.is_empty() {
         return Ok(());
     }
