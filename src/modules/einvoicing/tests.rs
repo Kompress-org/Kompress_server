@@ -318,6 +318,25 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn a_blueprint_keeps_the_guide_of_a_code_list(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        let mut preset: serde_json::Value = serde_json::from_str(&local_setup()).unwrap();
+        // The codes need no pattern rule and no script to be explained.
+        let guide = serde_json::json!({ "description": "change opravuje faktúru.\nadvance odpočíta zálohu.", "rules": [] });
+        let references = |blueprint: &serde_json::Value| {
+            blueprint["tables"].as_array().unwrap().iter().position(|table| table["name"] == "einvoice_references").unwrap()
+        };
+        let index = references(&preset);
+        preset["tables"][index]["validations"][0]["changes"]["pattern"] = guide.clone();
+        import_blueprint(&db, PROFILE, &preset.to_string(), writer.actor).await;
+        let exported: serde_json::Value = serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
+        let rules = exported["tables"][references(&exported)]["validations"].as_array().unwrap();
+        let purpose = rules.iter().find(|rule| rule["column"] == "Purpose").unwrap();
+        assert_eq!(purpose["changes"]["pattern"], guide);
+        assert_eq!(purpose["changes"]["allowed_values"]["values"], serde_json::json!(["change", "advance"]));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn yearly_lookup_reads_global_invoice_status(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &[]).await;
         import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;

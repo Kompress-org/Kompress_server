@@ -215,6 +215,55 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn the_guide_of_a_code_list_reaches_the_clients_without_pattern_rules() {
+    let ctx = setup_validation_table().await;
+    let svc = TableValidationSvc {
+        db: ctx.pool.clone(),
+    };
+    let guide = PatternRules {
+        rules: vec![],
+        description: Some("H87 je kus.\nKGM je kilogram.".into()),
+    };
+    TableValidationService::update_field_validation(
+        &svc,
+        superadmin_request(UpdateFieldValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            validation: Some(FieldValidation {
+                pattern: Some(guide.clone()),
+                allowed_values: Some(AllowedValues {
+                    values: vec!["H87".into(), "KGM".into()],
+                    allow_empty: true,
+                    case_insensitive: false,
+                }),
+                ..Default::default()
+            }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: vec!["pattern".into(), "allowed_values".into()],
+            }),
+        }),
+    )
+    .await
+    .expect("a guide needs no pattern rules");
+
+    let response = TableValidationService::get_table_validation(
+        &svc,
+        superadmin_request(GetTableValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+        }),
+    )
+    .await
+    .expect("get_table_validation should succeed")
+    .into_inner();
+    let field = response.fields.iter().find(|field| field.data_key == "code").unwrap();
+    assert_eq!(field.pattern.as_ref(), Some(&guide));
+    assert_eq!(field.allowed_values.as_ref().unwrap().values, ["H87", "KGM"]);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {

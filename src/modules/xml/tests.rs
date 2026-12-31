@@ -201,6 +201,23 @@ fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
 }
 
 #[test]
+fn a_blank_column_leaves_its_attribute_out_and_the_element_whole() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.push(node("cbc:TypeCode/@name", value(1, "7")));
+    let template = Template::compile(&mapping).unwrap();
+    for (name, written) in [
+        (None, "<cbc:TypeCode>380</cbc:TypeCode>"),
+        (Some(""), "<cbc:TypeCode>380</cbc:TypeCode>"),
+        (Some("Dobierka"), r#"<cbc:TypeCode name="Dobierka">380</cbc:TypeCode>"#),
+    ] {
+        let mut record = invoice_record();
+        record.values.extend(name.map(|name| ("7".to_string(), name.to_string())));
+        let xml = render(&template, &record).unwrap();
+        assert!(xml.contains(written), "{xml}");
+    }
+}
+
+#[test]
 fn export_can_append_child_rows_after_one_header_reference() {
     let mut mapping = invoice_mapping();
     mapping.nodes.push(node("cac:Ref/cbc:ID", value(1, "1")));

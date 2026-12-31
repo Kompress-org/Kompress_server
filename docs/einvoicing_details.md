@@ -32,7 +32,8 @@ documents print it from the buyer's electronic address when its scheme is `0245`
 Add a row to `einvoice_lines`. Pick **Invoice** and the **VAT row** for
 the same invoice. Enter **Item**, **Quantity**, **Unit** and **Unit price**.
 For an exemption, you can give the applicable **Exemption reason code**
-alongside the **Exemption reason** on the VAT row.
+alongside the **Exemption reason** on the VAT row. The standard invoice prints
+both and the **Note**. It adds no legal sentence of its own.
 Enter **Price base quantity** 1 for a unit price. For a price of 12.00 EUR per 100
 pieces, set the base to 100. A quantity of 25 then costs 3.00 EUR before
 discounts and VAT. Use the same unit for the price and quantity. Enter a
@@ -87,6 +88,9 @@ to `einvoice_references` with **Purpose** set to `advance`.
   `30`, **IBAN**, and optionally **Account name**, **Payment provider ID**
   and **Payment ID**. **Account name** is the holder of the account. The XML
   has no field for the name of the bank, so the invoice has none either.
+  **Payment means text** (BT-82) is optional and names the payment in your own
+  words, for example `Dobierka` beside the code `10`. The standard invoice and
+  proforma print it exactly as written. Without it they print a word for the code.
   Use `einvoice_accounts` for every account.
   Give each row its own payment means and account. A credit note can have
   optional refund instructions and a due date.

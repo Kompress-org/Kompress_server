@@ -69,7 +69,7 @@ supplier can exchange Self-Billing documents.
    explicit type code from the table. For 527 and 261, identify the
    original invoice.
 3. For a Slovak supplier, enter “vyhotovenie faktúry odberateľom” in
-   **Note**. The XML has only the note you write
+   **Note**. The XML and the standard invoice have only the note you write
    ([VAT Act §§ 72 and 74](https://static.slov-lex.sk/pdf/SK/ZZ/2004/222/ZZ_2004_222_20270101.pdf)).
 4. Check the document. Its specification and process IDs contain
    `poacc:selfbilling`. The provider routes the document from buyer to seller.

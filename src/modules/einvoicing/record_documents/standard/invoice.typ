@@ -1,7 +1,7 @@
 // The standard invoice, also as a credit note, a debit note, a correction or an invoice for an advance.
 // The type code alone decides which one it is.
 // It reads the same raw data as the templates of a profile. Everything on the paper is decided here:
-// the title, the wording, the layout and the warnings.
+// the title, the wording, the layout and the warnings. No sentence is added to what the invoice says.
 #let kompress_fields = (
   "einvoices.Number",
   "einvoices.Type code",
@@ -62,6 +62,7 @@
   "einvoice_accounts[].einvoice_accounts.Account name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
   "einvoice_accounts[].einvoice_accounts.Payment means",
+  "einvoice_accounts[].einvoice_accounts.Payment means text",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
   "einvoice_discounts[].einvoice_discounts.Charge",
   "einvoice_discounts[].einvoice_discounts.Reason",
@@ -389,14 +390,18 @@
   )
 }
 
-// The methods of payment, each once. An account without a method names none.
+// The methods of payment, each once. The text of the invoice is printed exactly as it is, only a code alone gets a word.
+// A code without one is printed as it is. An account without a method, or with an undefined one, names none.
 #let payment-words(t, accounts) = {
   let (transfer, card, debit) = (t("payment-transfer", "prevod"), t("payment-card", "karta"), t("payment-debit", "inkaso"))
   let words = (
     "10": t("payment-cash", "hotovosť"), "30": transfer, "42": transfer, "58": transfer,
-    "48": card, "54": card, "55": card, "49": debit, "59": debit,
+    "48": card, "54": card, "55": card, "49": debit, "59": debit, "97": t("payment-offset", "zápočet"),
   )
-  accounts.map(account => words.at(field(account, "Payment means"), default: "")).filter(text => text != "").dedup().join(", ", default: "")
+  accounts.map(account => {
+    let (code, text) = (field(account, "Payment means"), field(account, "Payment means text"))
+    if text != "" { text } else if code in undefined-payments { "" } else { upper(words.at(code, default: code)) }
+  }).filter(text => text != "").dedup().join(", ", default: "")
 }
 
 // The word of the heading. A code without one is printed as it is, a missing code leaves the heading out.
@@ -602,7 +607,7 @@
   let ordered = if length-of(ordered) <= 44 { (ordered,) } else {
     (order, delivery-note).filter(text => text != "").map(text => wrap(text, 44)).flatten()
   }
-  let payment = with-label(t("payment", "spôsob úhrady"), upper(payment-words(t, accounts)))
+  let payment = with-label(t("payment", "spôsob úhrady"), payment-words(t, accounts))
   let (phone, email) = (field(invoice, "Seller telephone"), field(invoice, "Seller email"))
   let contact = (
     if phone == "" and email != "" { "" } else { t("phone", "tel. kontakt") + ": " + phone },
@@ -694,24 +699,12 @@
   let left = ("",) * calc.max(0, summary.len() - author.len()) + author
   summary = ((),) * calc.max(0, author.len() - summary.len()) + summary
 
-  // What the law wants to read on the paper. A sentence is added only when the invoice does not say it itself.
-  let reasons = rates.map(tax => field(tax, "Exemption reason")).filter(text => text != "").dedup()
-  let remarks = lines-of(invoice, "Note")
-  let said = lower((..reasons, ..remarks).join(" ", default: ""))
-  let says(text) = said.contains(lower(text).trim(".", at: std.end))
-  let categories = rates.map(tax => field(tax, "VAT category"))
-  let exempt = categories.any(category => category in ("K", "G")) or rates.any(tax =>
-    field(tax, "VAT category") == "E" and field(tax, "Exemption reason code") != "")
-  let outside = not untaxed and rates.any(tax => field(tax, "VAT category") == "O" and field(tax, "Exemption reason") == "")
-  let duties = (
-    (t("vat-reverse", "Prenesenie daňovej povinnosti."), "AE" in categories),
-    (t("vat-exempt", "Dodanie je oslobodené od dane."), exempt and not says(t("vat-exempt-phrase", "oslobodené od dane"))),
-    (t("vat-outside", "Nie je predmetom DPH."), outside),
-    (t("self-billing", "Vyhotovenie faktúry odberateľom."), self-billed),
-    (t("non-payer", "Dodávateľ nie je platiteľom DPH."), untaxed),
-  ).filter(((text, needed)) => needed and not says(text)).map(((text, _)) => text)
+  // The invoice itself explains a row without VAT, with a code, with words or with both.
+  let reasons = rates.map(tax => {
+    ("Exemption reason code", "Exemption reason").map(name => field(tax, name)).filter(text => text != "").join(": ", default: "")
+  })
   let terms = with-label(t("payment-terms", "Platobné podmienky"), field(invoice, "Payment terms"))
-  let notes = (..reasons, ..duties, terms, ..remarks).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
+  let notes = (..reasons, terms, ..lines-of(invoice, "Note")).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
   // Very long notes flow over the pages behind the goods.
   if notes.len() > 20 {
     goods += ("", ..notes).chunks(10)
@@ -726,7 +719,6 @@
     rule,
     row(before(width, 42, stamp + ":")),
     "", "", "", "",
-    ..wrap(t("readable-copy", "Ak bola táto faktúra odoslaná ako eFaktúra, platí eFaktúra a toto je jej čitateľná kópia."), 59),
   ))
 
   // ---------- Pages ----------

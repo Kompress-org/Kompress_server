@@ -1,5 +1,6 @@
 // The standard request to pay before the delivery, read from the same raw data as invoice.typ.
 // It is no invoice. The law makes whoever states VAT on paper pay it, so no amount of VAT is read or printed here.
+// No sentence is added to what the invoice says.
 #let kompress_fields = (
   "einvoices.Number",
   "einvoices.Type code",
@@ -52,6 +53,7 @@
   "einvoice_accounts[].einvoice_accounts.Account name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
   "einvoice_accounts[].einvoice_accounts.Payment means",
+  "einvoice_accounts[].einvoice_accounts.Payment means text",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
   "einvoice_discounts[].einvoice_discounts.Charge",
   "einvoice_discounts[].einvoice_discounts.Reason",
@@ -271,7 +273,6 @@
 }
 
 #let is-zero(amount) = amount.match(regex("[1-9]")) == none
-#let is-positive(amount) = not is-zero(amount) and not amount.starts-with("-")
 
 // The discounts take from the price and the charges add to it. One without an amount is left out.
 #let price-changes(t, record, name) = {
@@ -353,14 +354,18 @@
   )
 }
 
-// The methods of payment, each once. An account without a method names none.
+// The methods of payment, each once. The text of the invoice is printed exactly as it is, only a code alone gets a word.
+// A code without one is printed as it is. An account without a method, or with an undefined one, names none.
 #let payment-words(t, accounts) = {
   let (transfer, card, debit) = (t("payment-transfer", "prevod"), t("payment-card", "karta"), t("payment-debit", "inkaso"))
   let words = (
     "10": t("payment-cash", "hotovosť"), "30": transfer, "42": transfer, "58": transfer,
-    "48": card, "54": card, "55": card, "49": debit, "59": debit,
+    "48": card, "54": card, "55": card, "49": debit, "59": debit, "97": t("payment-offset", "zápočet"),
   )
-  accounts.map(account => words.at(field(account, "Payment means"), default: "")).filter(text => text != "").dedup().join(", ", default: "")
+  accounts.map(account => {
+    let (code, text) = (field(account, "Payment means"), field(account, "Payment means text"))
+    if text != "" { text } else if code in undefined-payments { "" } else { upper(words.at(code, default: code)) }
+  }).filter(text => text != "").dedup().join(", ", default: "")
 }
 
 // What a finished proforma has. A gap stays blank on the paper and is named in a warning above the preview.
@@ -514,7 +519,7 @@
   let delivery = if length-of(street) < 22 and length-of(city) < 23 {
     (row((0, street), (22, city)),)
   } else { wrap(street, 44) + wrap(city, 44) }
-  let payment = with-label(t("payment", "spôsob úhrady"), upper(payment-words(t, accounts)))
+  let payment = with-label(t("payment", "spôsob úhrady"), payment-words(t, accounts))
   let (phone, email) = (field(invoice, "Seller telephone"), field(invoice, "Seller email"))
   let contact = (
     if phone == "" and email != "" { "" } else { t("phone", "tel. kontakt") + ": " + phone },
@@ -523,8 +528,6 @@
   let buyer-contact = ("Buyer contact", "Buyer telephone", "Buyer email").map(name => field(invoice, name)).filter(text => text != "").join(", ", default: "")
 
   let head = fold((
-    t("proforma-notice", "Toto je výzva na úhradu, nie daňový doklad."),
-    t("proforma-invoice", "Faktúru vystavíme po prijatí platby alebo po dodaní."),
     rule,
     row(
       (0, titled(t("seller", "Predávajúci"), company("Seller", 6), 17, 33)),
@@ -588,7 +591,6 @@
   let left = ("",) * calc.max(0, summary.len() - author.len()) + author
   summary = ((),) * calc.max(0, author.len() - summary.len()) + summary
 
-  let taxed = items.any(item => is-positive(field(item, "VAT rate")))
   let terms = with-label(t("payment-terms", "Platobné podmienky"), field(invoice, "Payment terms"))
   let notes = (terms, ..lines-of(invoice, "Note")).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
   // Very long notes flow over the pages behind the goods.
@@ -601,7 +603,6 @@
     ..notes,
     "",
     ..left.zip(summary).map(((left, right)) => row((0, left), ..right)),
-    ..if taxed { (row(before(width, 33, t("vat-included", "Suma na úhradu je vrátane DPH."))),) } else { () },
     rule,
     row(before(width, 42, t("stamp-seller", "Pečiatka a podpis predávajúceho") + ":")),
     "", "", "", "",

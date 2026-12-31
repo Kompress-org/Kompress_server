@@ -486,6 +486,10 @@
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
+            "column": "Payment means text",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode/@name"
+          },
+          {
             "column": "Due date",
             "direction": "export",
             "path": "parent::cac:PaymentMeans/cbc:PaymentDueDate"
@@ -1269,6 +1273,10 @@
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
+            "column": "Payment means text",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode/@name"
+          },
+          {
             "column": "Payment ID",
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
@@ -2045,6 +2053,10 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment means text",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode/@name"
           },
           {
             "column": "Due date",
@@ -2828,6 +2840,10 @@
           {
             "column": "Payment means",
             "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment means text",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode/@name"
           },
           {
             "column": "Payment ID",
@@ -5082,6 +5098,10 @@
         {
           "field_type": "text",
           "name": "Payment means"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment means text"
         },
         {
           "field_type": "text",

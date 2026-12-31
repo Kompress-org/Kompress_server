@@ -198,11 +198,14 @@ fn reference(billing: Node<'_>) -> Value {
 
 fn account(means: Node<'_>) -> Value {
     let account = part(Some(means), &["PayeeFinancialAccount"]);
+    // A text without its code is wrong, but a draft shows it all the same.
+    let code = means.children(CBC, "PaymentMeansCode").next();
     json!({"einvoice_accounts": {
         "IBAN": text(account, "ID"),
         "Account name": text(account, "Name"),
         "Payment ID": text(Some(means), "PaymentID"),
         "Payment means": text(Some(means), "PaymentMeansCode"),
+        "Payment means text": attribute(code, "name"),
         "Payment provider ID": text(part(account, &["FinancialInstitutionBranch"]), "ID"),
     }})
 }
