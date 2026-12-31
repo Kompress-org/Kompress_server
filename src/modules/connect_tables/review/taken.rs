@@ -58,7 +58,7 @@ impl Line {
                     let expr = need(&pair.value)?;
                     let value = match need(&expr.kind)? {
                         Kind::Source(c) => eval.path.read(eval.source, c)?,
-                        _ if plan::certain::reads_child(expr) => eval.value(expr, pair.column.as_ref()).await?,
+                        _ if expressions::reads_child(expr) => eval.value(expr, pair.column.as_ref()).await?,
                         _ => continue,
                     };
                     let key = value.link_id().map_or(value, link);
@@ -155,7 +155,7 @@ impl Line {
                         .iter()
                         .any(|t| t.key == *key && t.suggest_last)
                 }
-                _ => !(value.is_empty() && plan::certain::asks(expr)),
+                _ => !(value.is_empty() && expressions::asks(expr)),
             };
             let held = prior.is_some_and(|p| p.locked.contains(&column.id));
             // Without its source value, the cell goes back to the question.

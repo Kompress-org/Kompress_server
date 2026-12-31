@@ -5,7 +5,6 @@
 //! all the same.
 
 mod accounts;
-mod create;
 mod decision;
 mod items;
 mod links;
@@ -19,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::decimal::format_decimal;
 use common::iso_money::{money_to_proto, optional_money_to_proto};
-use common::proto::kompress::einvoicing::{self as api, ChecklistField, ReceivedKind};
+use common::proto::kompress::einvoicing::{self as api, ChecklistField};
 use sqlx::PgConnection;
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -30,17 +29,20 @@ use crate::auth::rbac::guard::readable_table_definitions;
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::db::DatabaseContext;
 use crate::modules::connect_tables::{
-    self, Direction, Held, Known, LinkedRow, Measure, Number, Person,
+    self, Held, LinkedRow, Measure, Number, OpenRows, Person, Prefills,
 };
 use items::{Checked, Item};
 use tables::Field;
 
-pub(super) use create::{create, named};
 pub(super) use decision::decide;
 
-/// The owner switched "Create everything missing" off until it was tried on real
-/// invoices. Its tests go on. `true` offers it again.
-pub(super) const CREATES_EVERYTHING: bool = cfg!(test);
+/// Units of the UN/ECE recommendations 20 and 21 with nothing packed in them: one
+/// single piece, and time. Everything else, such as a box or a kilogram, can be any
+/// number of pieces.
+const UNPACKED: [&str; 22] = [
+    "H87", "C62", "EA", "NAR", "PCE", "XPP", "SEC", "MIN", "HUR", "DAY", "WEE", "MON", "ANN", "LH",
+    "E49", "DAD", "QAN", "SAN", "M36", "C26", "L95", "D42",
+];
 
 /// The document a request names, in its profile and connection.
 struct Asked<'a> {
@@ -68,13 +70,11 @@ async fn asked<'a>(
     })
 }
 
-/// The checklist as this person sees it. `refused` says what tables did not
-/// take just now, when something was created.
+/// The checklist as this person sees it.
 pub(super) async fn read(
     db: &DatabaseContext,
     person: &Person<'_>,
     request: &api::ChecklistRequest,
-    refused: &BTreeMap<(i64, i64), String>,
 ) -> Result<api::InvoiceChecklist, Status> {
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let asked = asked(&mut tx, Some(request)).await?;
@@ -115,16 +115,15 @@ pub(super) async fn read(
         }
     }
     let labels = connect_tables::labels(&mut tx, person.role, &records).await?;
-    let (mut held, mut known) = (BTreeMap::new(), None);
+    let (mut held, mut prefills) = (BTreeMap::new(), Prefills::new());
     if let Some(source) = checked.source {
-        let (measures, packed) = (measures(&checked), create::packed_rows(&checked));
+        let (measures, packed) = (measures(&checked), packed_rows(&checked));
         let found = connect_tables::held(&mut tx, person, source, &measures, &packed, &linked);
         held = or_nothing(found.await);
         if checked.open().next().is_some() && !asked.year.is_empty() {
-            let form = documents.first().and_then(|document| form(document.kind()));
             // Boxed, because the connections are nested deep already.
-            let look = Box::pin(look(&mut tx, person, &checked, source, &asked, form));
-            known = or_nothing(look.await);
+            let found = Box::pin(look(&mut tx, person, &checked, source, &asked));
+            prefills = or_nothing(found.await);
         }
     }
     drop(tx);
@@ -134,26 +133,34 @@ pub(super) async fn read(
     let count = |rows: usize| u32::try_from(rows).unwrap_or(u32::MAX);
     summary.total = count(checked.items.len());
     summary.done = summary.total - count(checked.open().count());
-    // A shortcut that would create nothing is none.
-    let certain = |known: &BTreeMap<(i64, i64), Known>| {
-        let mut known = known.iter();
-        known.any(|(row, known)| known.certain && !refused.contains_key(row))
-    };
     let shown = Shown {
         checked: &checked,
         year: asked.year,
         readable: &readable,
         labels: &labels,
         held: &held,
-        known: known.as_ref(),
-        refused,
+        prefills: &prefills,
     };
     Ok(api::InvoiceChecklist {
         document: Some(document),
         items: checked.items.iter().map(|item| shown.item(item)).collect(),
-        can_create_missing: CREATES_EVERYTHING && known.as_ref().is_some_and(certain),
+        // The person creates every record, so the program offers none and warns of none.
+        can_create_missing: false,
         unavailable: checked.unavailable.clone(),
     })
+}
+
+/// A count in this unit is not one of single pieces.
+fn is_packed(unit: &str) -> bool {
+    let unit = unit.trim();
+    !UNPACKED.iter().any(|known| known.eq_ignore_ascii_case(unit))
+}
+
+/// Finished items too, because their records are compared.
+fn packed_rows(checked: &Checked) -> BTreeSet<(i64, i64)> {
+    let counted = checked.items.iter().filter(|item| item.quantity.is_some());
+    let items = counted.filter(|item| is_packed(&item.unit));
+    items.map(|item| item.row).collect()
 }
 
 /// Which of these lines are counted in packages, or in anything else than single
@@ -178,37 +185,29 @@ pub(super) async fn packed(
         .map_err(crate::error::database)?;
     let packed = units
         .into_iter()
-        .filter(|(_, unit)| create::is_packed(unit));
+        .filter(|(_, unit)| is_packed(unit));
     Ok(packed.map(|(id, _)| id).collect())
 }
 
-/// How the values of a document that no connection takes go into the forms. On a
-/// self-billed one we are the supplier, so nothing of it fits there.
-fn form(kind: ReceivedKind) -> Option<Direction> {
-    match kind {
-        ReceivedKind::Invoice | ReceivedKind::DebitNote => Some(Direction::Same),
-        ReceivedKind::CreditNote => Some(Direction::Reversed),
-        ReceivedKind::SelfBilling | ReceivedKind::Unspecified => None,
-    }
-}
-
-/// What the connections of the year know about what is still missing.
+/// What the forms of the records that are still missing start with. Only a
+/// connection that takes this document fills them, and with all it says.
 async fn look(
     connection: &mut PgConnection,
     person: &Person<'_>,
     checked: &Checked,
     source: (i64, i64),
     asked: &Asked<'_>,
-    form: Option<Direction>,
-) -> Result<Option<BTreeMap<(i64, i64), Known>>, Status> {
-    let against = create::against(connection, person, checked, source, asked.year).await?;
-    let unconfirmed = accounts::unconfirmed(connection, asked.inbox).await?;
-    let open = create::open_rows(checked, source, against.as_ref(), unconfirmed, form);
-    connect_tables::look(connection, person, asked.year, &open).await
+) -> Result<Prefills, Status> {
+    let rows = OpenRows {
+        source,
+        open: checked.open().map(|item| item.row).collect(),
+        unconfirmed: accounts::unconfirmed(connection, asked.inbox).await?,
+    };
+    connect_tables::prefills(connection, person, asked.year, &rows).await
 }
 
-/// A connection only helps. One that fails may take the shortcut away, but never
-/// the page. Nothing else is read in the transaction after it.
+/// A connection only helps. One that fails may leave the forms empty, but never
+/// take the page away. Nothing else is read in the transaction after it.
 fn or_nothing<T: Default>(found: Result<T, Status>) -> T {
     found.unwrap_or_else(|error| {
         tracing::error!(
@@ -254,7 +253,7 @@ fn measures(checked: &Checked) -> BTreeMap<i64, Measure> {
                 Field::Quantity => Measure::Quantity,
                 Field::Amount | Field::Payable => Measure::Amount,
                 Field::Tax => Measure::Tax,
-                Field::Title | Field::Category | Field::Unit | Field::Advance | Field::Rounding => return None,
+                Field::Title | Field::Category | Field::Unit => return None,
             };
             Some((column.id, measure))
         })
@@ -296,8 +295,7 @@ struct Shown<'a> {
     readable: &'a std::collections::HashSet<i64>,
     labels: &'a BTreeMap<(i64, i64), String>,
     held: &'a BTreeMap<(i64, i64), Vec<Held>>,
-    known: Option<&'a BTreeMap<(i64, i64), Known>>,
-    refused: &'a BTreeMap<(i64, i64), String>,
+    prefills: &'a Prefills,
 }
 
 impl Shown<'_> {
@@ -336,21 +334,10 @@ impl Shown<'_> {
                     .unwrap_or_default(),
             });
         }
-        let known = self
-            .known
-            .filter(|_| !item.done())
-            .and_then(|known| known.get(&item.row));
         let differences = held.iter().flat_map(|held| {
             let different = held.different.iter();
             different.map(move |in_tables| difference(held, *in_tables))
         });
-        let doubt = self.refused.get(&item.row).filter(|_| !item.done());
-        // Only beside the reason that names it.
-        let may_be = known.filter(|_| doubt.is_none()).and_then(|known| self.may_be(known));
-        // A notice tells what creating everything would do.
-        let notice = known.and_then(|known| known.notice.as_ref());
-        let notice = notice.filter(|_| CREATES_EVERYTHING);
-        let doubt = doubt.or(known.and_then(|known| known.doubt.as_ref())).or(notice);
         api::ChecklistItem {
             kind: item.kind.into(),
             row: item.row.1,
@@ -367,31 +354,14 @@ impl Shown<'_> {
             linked_elsewhere,
             not_needed: item.not_needed.clone(),
             differences: differences.collect(),
-            targets: self.targets(item, known),
-            not_certain: doubt.cloned().unwrap_or_default(),
-            may_be,
+            targets: self.targets(item),
+            ..Default::default()
         }
-    }
-
-    /// The record that may be the one the item would create. Nothing links it
-    /// but a person.
-    fn may_be(&self, known: &Known) -> Option<api::LinkableRecord> {
-        let same = known.may_be.as_ref()?;
-        let mut columns = self.checked.columns.iter();
-        let column = columns
-            .find(|column| column.id == same.column && self.readable.contains(&column.table))?;
-        Some(api::LinkableRecord {
-            profile: column.profile.clone(),
-            table: column.table_name.clone(),
-            column: column.name.clone(),
-            record: same.record,
-            display: same.name.clone(),
-        })
     }
 
     /// The link itself is always known. The rest only when a connection fills
     /// that table from this document.
-    fn targets(&self, item: &Item, known: Option<&Known>) -> Vec<api::LinkTarget> {
+    fn targets(&self, item: &Item) -> Vec<api::LinkTarget> {
         let columns = self.checked.columns.iter().filter(|column| {
             column.target == item.row.0
                 && column.profile == self.year
@@ -399,8 +369,10 @@ impl Shown<'_> {
         });
         columns
             .map(|column| {
-                let values = known
-                    .and_then(|known| known.values.get(&column.id))
+                let values = self
+                    .prefills
+                    .get(&item.row)
+                    .and_then(|known| known.get(&column.id))
                     .into_iter()
                     .flatten();
                 let link = (column.name.clone(), item.row.1.to_string());

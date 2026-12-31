@@ -1,5 +1,5 @@
 //! The bank accounts of a document the postman warned about and no person
-//! confirmed. Nothing writes one into a new record by itself.
+//! confirmed. No form of a new record starts with one.
 
 use std::collections::BTreeSet;
 

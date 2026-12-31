@@ -196,42 +196,19 @@ pub(super) async fn links(
     let Some((_, record)) = checked.source else {
         return Ok(Vec::new());
     };
-    let links = links_of(connection, checked, &[record]).await?;
-    Ok(links.into_iter().map(|(_, link)| link).collect())
-}
-
-/// The same for several documents in the received tables of this one. Each link
-/// comes with the record of its document.
-pub(super) async fn links_of(
-    connection: &mut PgConnection,
-    checked: &Checked,
-    records: &[i64],
-) -> Result<Vec<(i64, Link)>, Status> {
-    if records.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut owners = BTreeMap::<(i64, i64), i64>::new();
+    let mut rows = Vec::new();
     for part in checked.received.iter().flat_map(|received| &received.parts) {
-        let rows = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT rows.row_id, rows.record_id FROM ({}) rows WHERE rows.record_id = ANY($1)",
+        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT rows.row_id FROM ({}) rows WHERE rows.record_id = $1",
             part.rows_sql()
         )))
-        .bind(records)
+        .bind(record)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::database)?;
-        owners.extend(
-            rows.into_iter()
-                .map(|(row, record)| ((part.table, row), record)),
-        );
+        rows.extend(ids.into_iter().map(|row| (part.table, row)));
     }
-    let rows = owners.keys().copied().collect::<Vec<_>>();
-    let links = links::of_rows(connection, &checked.columns, &rows).await?;
-    let owned = links.into_iter().filter_map(|link| {
-        let record = *owners.get(&(link.table_id, link.row_id))?;
-        Some((record, link))
-    });
-    Ok(owned.collect())
+    links::of_rows(connection, &checked.columns, &rows).await
 }
 
 /// What a person marked here, or left out in the review of Connect tables.

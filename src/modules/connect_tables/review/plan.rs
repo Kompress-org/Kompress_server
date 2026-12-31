@@ -11,9 +11,6 @@ use crate::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, atomic::AtomicUsize};
-
-pub(super) mod certain;
 
 pub(super) enum Purpose {
     Preview,
@@ -45,10 +42,6 @@ pub(super) struct Plan {
     pub left_out: BTreeSet<(i64, i64)>,
     memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
-    /// Only link a row that was found, whatever the source says about it.
-    keep_found: bool,
-    /// How many edits are written, so that a refusal can be told to its row.
-    pub written: Arc<AtomicUsize>,
 }
 
 pub(super) fn change(
@@ -223,7 +216,7 @@ impl Plan {
                 }
             }
             // How many pieces are in a package only a person knows.
-            let suggested = certain::suggested(group);
+            let suggested = expressions::suggested(group);
             let packed = if plan.taken.is_none() && !suggested.is_empty() && let Some(first) = path.rows.first() {
                 store.packed(first.table, &path.rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?
             } else {
@@ -696,7 +689,6 @@ impl Plan {
                     }
                 }
             }
-            let write = write && !(self.keep_found && old.is_some());
             if write && (old.is_some() || !after.is_empty()) {
                 values.insert(column.id, after);
             }

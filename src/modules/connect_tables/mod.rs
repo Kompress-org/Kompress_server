@@ -9,8 +9,7 @@ pub(crate) use capability::ConnectTablesCapability;
 pub(crate) use followed::{Followed, followed};
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{
-    Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,
-    look,
+    Held, LinkedRow, Measure, Number, OpenRows, Person, Prefills, held, labels, prefills,
 };
 pub(crate) use setup::SetupService;
 

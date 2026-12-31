@@ -22,25 +22,17 @@ pub(super) enum Field {
     Amount,
     /// What is left to pay of the whole document.
     Payable,
-    /// What was paid before, and what rounding adds to what is left to pay.
-    Advance,
-    Rounding,
     Tax,
 }
 
 /// Places below the document, a VAT row and a line.
-const DOCUMENT: [(&str, Field); 5] = [
+const DOCUMENT: [(&str, Field); 3] = [
     ("cbc:ID", Field::Title),
     (
         "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
         Field::Amount,
     ),
     ("cac:LegalMonetaryTotal/cbc:PayableAmount", Field::Payable),
-    ("cac:LegalMonetaryTotal/cbc:PrepaidAmount", Field::Advance),
-    (
-        "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount",
-        Field::Rounding,
-    ),
 ];
 const VAT: [(&str, Field); 4] = [
     ("cac:TaxCategory/cbc:Percent", Field::Title),
@@ -302,24 +294,6 @@ impl Part {
             column(Field::Unit)?,
             self.relation,
             column(Field::Quantity)?,
-        ))
-    }
-
-    /// The total of a document, what is left to pay, the currency of both, the
-    /// advance and the rounding. None when the mapping does not read all of them.
-    pub fn payment_sql(&self) -> Option<String> {
-        let read = |field: Field| {
-            let column = quote(&self.fields.get(&field)?.physical);
-            Some(format!("part.{column}::NUMERIC"))
-        };
-        Some(format!(
-            "SELECT {}, {}, {}, COALESCE({}, 0), COALESCE({}, 0) FROM {} part WHERE part.id = $1",
-            read(Field::Amount)?,
-            read(Field::Payable)?,
-            self.fields.get(&Field::Payable)?.currency_sql(),
-            read(Field::Advance)?,
-            read(Field::Rounding)?,
-            self.relation,
         ))
     }
 

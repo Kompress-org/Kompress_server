@@ -36,7 +36,7 @@ pub(super) struct Eval<'a, 'db> {
     pub numbers: &'a mut HashMap<i64, (u128, usize)>,
 }
 
-pub(super) fn usable(values: &Values) -> bool {
+fn usable(values: &Values) -> bool {
     !values.is_empty() && !values.values().any(Cell::is_empty) && resolved_links(values)
 }
 

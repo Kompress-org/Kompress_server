@@ -2,6 +2,7 @@ mod button;
 mod checklist;
 mod data;
 mod evaluate;
+mod expressions;
 pub(crate) mod grpc;
 mod made;
 mod plan;
@@ -14,10 +15,10 @@ mod taken;
 mod write;
 
 pub(super) use button::guard_success;
+pub(super) use expressions::values;
 pub(super) use made::made_rows;
-pub(super) use plan::certain::values;
 pub(super) use taken::{lock_inputs, lock_owner, record_event};
-pub(crate) use checklist::{Created, Direction, Known, OpenRows, Person, Refusals, create, labels, look};
+pub(crate) use checklist::{OpenRows, Person, Prefills, labels, prefills};
 pub(crate) use repeats::{Held, LinkedRow, Measure, Number, held};
 
 #[cfg(test)]
@@ -38,6 +39,19 @@ fn missing() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-connect-review-missing")
 }
 
+/// What keeps one connection from helping with a checklist. Anything else ends the whole look.
+fn doubtful(error: Status) -> Result<()> {
+    match error.code() {
+        Code::InvalidArgument
+        | Code::FailedPrecondition
+        | Code::NotFound
+        | Code::PermissionDenied
+        | Code::AlreadyExists
+        | Code::OutOfRange => Ok(()),
+        _ => Err(error),
+    }
+}
+
 fn need<T>(value: &Option<T>) -> Result<&T> {
     value.as_ref().ok_or_else(invalid)
 }
@@ -48,7 +62,7 @@ fn link(id: i64) -> Cell {
 
 pub(super) fn child_lookups(def: &api::Connection) -> impl Iterator<Item = &api::Child> {
     def.groups.iter().filter(|group| group.each_of.is_none())
-        .flat_map(plan::certain::values)
+        .flat_map(expressions::values)
         .filter_map(|value| match &value.kind {
             Some(api::value::Kind::Child(child)) => Some(child),
             _ => None,
