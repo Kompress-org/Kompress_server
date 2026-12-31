@@ -209,13 +209,13 @@ impl Review {
                     review.highest = Some(current);
                 }
                 let inherited = current != key;
-                if inherited && lock.lock_level == RowLockLevel::Columns && owner != Owner::Sales {
+                if inherited && !lock.covers_lines() {
                     continue;
                 }
                 let mut public = ProtectionReason {
                     cause: cause.into(),
                     outcome: outcome.into(),
-                    covers_lines: lock.lock_level != RowLockLevel::Columns || owner == Owner::Sales,
+                    covers_lines: lock.covers_lines(),
                     owner: (current != key && disclose).then(|| record(&source, id)),
                     protected_at: Some(record_timestamp(lock.locked_at)),
                     period_id: owner.period_id(),

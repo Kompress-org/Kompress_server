@@ -335,63 +335,13 @@ async fn close(
         .map_err(internal)?;
     for (target, rows) in affected {
         let source = table_source::load(&mut **tx, target).await?;
-        row_locks::mirror_locks(tx, &source, schema, target, &rows).await?;
-        restore_holds(tx, schema, target, &rows).await?;
+        row_locks::sync_freeze_states(tx, &source, schema, target, &rows).await?;
+        let locks = row_locks::locks_for_rows(tx, schema, target, &rows).await?;
+        row_locks::hold_locks(tx, &source, &locks).await?;
+        announce(tx, target, &rows).await?;
     }
-    event(
-        tx,
-        (table, row),
-        RowAuditEventKind::RecordRelocked,
-        actor,
-        json!({}),
-    )
-    .await
-}
-
-async fn restore_holds(
-    tx: &mut Transaction<'_, Postgres>,
-    schema: i64,
-    table: i64,
-    rows: &[i64],
-) -> Result<(), Status> {
-    use row_locks::LookupHold;
-    for lock in row_locks::locks_for_rows(tx, schema, table, rows).await? {
-        if lock.unlock_id.is_some() {
-            continue;
-        }
-        if lock.owner_module == crate::modules::sales::ID {
-            let installed: bool = sqlx::query_scalar("SELECT to_regclass('sales_line_rules') IS NOT NULL")
-                .fetch_one(&mut **tx).await.map_err(internal)?;
-            if !installed { continue; }
-            let hold = LookupHold::Sales {
-                table,
-                document: lock.row_id,
-            };
-            row_locks::hold_lookups(tx, schema, table, &[lock.row_id], hold).await?;
-            for (child, ids) in
-                crate::modules::sales::lines(tx, schema, table, &[lock.row_id]).await?
-            {
-                row_locks::hold_lookups(tx, schema, child, &ids, hold).await?;
-            }
-        } else if lock.lock_level != RowLockLevel::Columns {
-            row_locks::hold_lookups(tx, schema, table, &[lock.row_id], LookupHold::Manual).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn response(
-    db: &DatabaseContext,
-    role: &str,
-    actor: Uuid,
-    record: ProtectedRecord,
-) -> Result<RecordStatus, Status> {
-    let request = GetTableDataRequest {
-        profile_name: record.profile_name,
-        table_name: record.table_name,
-        id: record.id,
-    };
-    write_transaction::retry(|| record_status::get_record_status(db, role, actor, request.clone())).await
+    announce(tx, table, &[row]).await?;
+    event(tx, (table, row), RowAuditEventKind::RecordRelocked, actor, json!({})).await
 }
 
 pub(in crate::tables_data) async fn unlock(

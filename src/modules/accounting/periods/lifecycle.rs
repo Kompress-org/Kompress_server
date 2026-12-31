@@ -511,7 +511,7 @@ async fn freeze_posted_sources(
     .fetch_all(&mut **tx)
     .await
     .map_err(period_row_error)?;
-    crate::tables_data::row_locks::freeze_with_lookups(
+    crate::tables_data::row_locks::freeze_rows_in_tx(
         tx,
         schema_id,
         &sources,
@@ -519,7 +519,6 @@ async fn freeze_posted_sources(
         &period_lock_ref(period_id),
         Some(closed_by_user_id),
         "accounting_period_closed",
-        crate::tables_data::row_locks::LookupHold::Period(period_id),
     )
     .await
 }

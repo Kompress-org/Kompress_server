@@ -247,7 +247,7 @@ pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
 
 /// The live lines of the selected documents, by table.
 pub(crate) async fn lines(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     schema: i64,
     table: i64,
     documents: &[i64],
@@ -260,19 +260,19 @@ pub(crate) async fn lines(
     )
     .bind(schema)
     .bind(table)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
     let mut lines = Vec::with_capacity(links.len());
     for (line_table, link) in links {
-        let source = storage::ordinary(&mut **tx, schema, line_table).await?;
+        let source = storage::ordinary(&mut *tx, schema, line_table).await?;
         let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted ORDER BY id",
             source.physical_relation(),
             quote_identifier(&link),
         )))
         .bind(documents)
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
         lines.push((line_table, rows));
@@ -349,11 +349,6 @@ pub(super) async fn hold_document_lock(
         RowLock::None,
     )
     .await?;
-    if context.previous.and_then(|row| row.get(state_column.physical()))
-        .and_then(|value| text(value).ok()) == current.as_deref()
-    {
-        return Ok(None);
-    }
     let kind = model::kind(&kind)?;
     let state = model::state(current.as_deref().ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c")
@@ -375,14 +370,9 @@ pub(super) async fn hold_document_lock(
         (!business.is_empty())
             .then(|| spec(RowLockLevel::Columns, business, "sales_document_issued"))
     };
-    let hold = LookupHold::Sales { table, document: record_id };
     match lock {
         Some(spec) => {
-            row_locks::acquire_with_lookups(tx, schema, table, &[record_id], &spec, hold).await?;
-            // Sales lines need not declare the document as their owner.
-            for (line_table, ids) in lines(tx, schema, table, &[record_id]).await? {
-                row_locks::hold_lookups(tx, schema, line_table, &ids, hold).await?;
-            }
+            row_locks::acquire_row_locks_batch_in_tx(tx, schema, table, &[record_id], &spec).await?;
         }
         None => {
             let held = row_locks::stored_row_locks(tx, schema, table, record_id)
@@ -391,6 +381,7 @@ pub(super) async fn hold_document_lock(
                 .any(|lock| lock.owner_module == super::ID && lock.owner_ref == LOCK_REF);
             if held {
                 let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+                let hold = LookupHold::Sales { table, document: record_id };
                 let mut released = row_locks::release_lookups(tx, schema, &[hold]).await?;
                 released.extend(lines(tx, schema, table, &[record_id]).await?);
                 return row_locks::release_row_lock_changing(

@@ -154,6 +154,21 @@ impl RowLockRecord {
             && matches!(self.lock_level, RowLockLevel::Frozen | RowLockLevel::Sealed)
     }
 
+    /// Whether the lock also closes the lines of the row, new ones included.
+    pub(crate) fn covers_lines(&self) -> bool {
+        covers_lines(&self.owner_module, self.lock_level)
+    }
+
+    /// A lock that covers the lines also holds what the whole tree reads from other records.
+    fn hold(&self) -> Option<LookupHold> {
+        if self.owner_module == crate::modules::sales::ID {
+            return Some(LookupHold::Sales { table: self.table_definition_id, document: self.row_id });
+        }
+        let period = self.owner_ref.strip_prefix("period:").and_then(|id| id.parse().ok())
+            .filter(|_| self.owner_module == "accounting");
+        self.covers_lines().then(|| period.map_or(LookupHold::Manual, LookupHold::Period))
+    }
+
     fn owner(&self) -> String {
         format!("{}:{}", self.owner_module, self.owner_ref)
     }
@@ -183,6 +198,11 @@ impl RowLockRecord {
             reason: row.try_get("reason").map_err(crate::error::internal)?,
         })
     }
+}
+
+/// The state of a Sales document closes its lines too, whatever its own fields still allow.
+fn covers_lines(owner_module: &str, level: RowLockLevel) -> bool {
+    level != RowLockLevel::Columns || owner_module == crate::modules::sales::ID
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,10 +330,8 @@ async fn acquire_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     let mut record = RowLockRecord::from_row(&row)?;
-    protection::join_unlocks(tx, schema_id, std::slice::from_mut(&mut record)).await?;
-    if record.unlock_id.is_none() && spec.lock_level != RowLockLevel::Columns {
-        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual)).await?;
-    }
+    protection::join_unlocks(tx, std::slice::from_mut(&mut record)).await?;
+    hold_locks(tx, source, std::slice::from_ref(&record)).await?;
     sync_freeze_state(
         tx,
         source,
@@ -411,6 +429,7 @@ pub(crate) async fn release_row_lock_changing(
     Ok(released)
 }
 
+/// The locks in force. Guards ask these.
 pub async fn list_row_locks(
     tx: &mut PgConnection,
     schema_id: i64,
@@ -421,6 +440,7 @@ pub async fn list_row_locks(
         .into_iter().filter(|lock| lock.unlock_id.is_none()).collect())
 }
 
+/// Every lock, switched off or not. They tell what happened to the row, and what may reconnect.
 pub(crate) async fn stored_row_locks(
     tx: &mut PgConnection,
     schema_id: i64,
@@ -463,17 +483,6 @@ pub async fn acquire_row_locks_batch_in_tx(
     row_ids: &[i64],
     spec: &RowLockSpec,
 ) -> Result<Vec<i64>, Status> {
-    acquire_with_lookups(tx, schema_id, table_definition_id, row_ids, spec, LookupHold::Manual).await
-}
-
-pub(crate) async fn acquire_with_lookups(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    table_definition_id: i64,
-    row_ids: &[i64],
-    spec: &RowLockSpec,
-    hold: LookupHold,
-) -> Result<Vec<i64>, Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table_definition_id).await?;
     if !supports_row_locks(tx, &source).await? {
@@ -513,7 +522,7 @@ pub(crate) async fn acquire_with_lookups(
     // or replaces a stronger lock of the same owner.
     let changes_state = spec.lock_level != RowLockLevel::Columns
         || held.iter().any(|(level, _)| *level != RowLockLevel::Columns);
-    let suspend = spec.lock_level != RowLockLevel::Columns || hold != LookupHold::Manual;
+    let suspend = covers_lines(&spec.owner_module, spec.lock_level);
     let live: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} WHERE id = ANY($1) AND deleted = FALSE AND {} ORDER BY id{}",
         source.physical_relation(),
@@ -558,11 +567,8 @@ pub(crate) async fn acquire_with_lookups(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     let mut locks = rows.iter().map(RowLockRecord::from_row).collect::<Result<Vec<_>, _>>()?;
-    protection::join_unlocks(tx, schema_id, &mut locks).await?;
-    if suspend {
-        let live = locks.iter().filter(|l| l.unlock_id.is_none()).map(|l| l.row_id).collect::<Vec<_>>();
-        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold)).await?;
-    }
+    protection::join_unlocks(tx, &mut locks).await?;
+    hold_locks(tx, &source, &locks).await?;
     if changes_state {
         sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
     }
@@ -581,19 +587,6 @@ pub async fn freeze_rows_in_tx(
     locked_by: Option<Uuid>,
     reason: &str,
 ) -> Result<(), Status> {
-    freeze_with_lookups(tx, schema_id, rows, owner_module, owner_ref, locked_by, reason, LookupHold::Manual).await
-}
-
-pub(crate) async fn freeze_with_lookups(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    rows: &[(i64, i64)],
-    owner_module: &str,
-    owner_ref: &str,
-    locked_by: Option<Uuid>,
-    reason: &str,
-    hold: LookupHold,
-) -> Result<(), Status> {
     let mut by_table = std::collections::BTreeMap::<i64, Vec<i64>>::new();
     for (table_definition_id, row_id) in rows {
         by_table
@@ -605,7 +598,7 @@ pub(crate) async fn freeze_with_lookups(
         if !table_in_schema(tx, schema_id, table_definition_id).await? {
             continue;
         }
-        acquire_with_lookups(
+        acquire_row_locks_batch_in_tx(
             tx,
             schema_id,
             table_definition_id,
@@ -618,7 +611,6 @@ pub(crate) async fn freeze_with_lookups(
                 locked_by,
                 reason: reason.into(),
             },
-            hold,
         )
         .await?;
     }
@@ -1551,7 +1543,7 @@ enum TreeAction {
 pub(crate) type TreeRows = Vec<(i64, Vec<i64>)>;
 
 /// A module can hold the answers on related rows even without a row lock.
-pub(crate) async fn hold_lookups(
+async fn hold_lookups(
     tx: &mut PgConnection,
     schema_id: i64,
     table: i64,
@@ -1571,7 +1563,33 @@ pub(crate) async fn hold_lookups(
     Ok(())
 }
 
-/// A row can lose its own lock while an ancestor still protects the tree.
+/// Holds what these locks of one table cover, when they are taken and when they come back.
+/// A lock that is switched off holds nothing new.
+pub(super) async fn hold_locks(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    locks: &[RowLockRecord],
+) -> Result<(), Status> {
+    let mut held = std::collections::BTreeMap::<_, Vec<i64>>::new();
+    for lock in locks.iter().filter(|lock| lock.unlock_id.is_none()) {
+        if let Some(hold) = lock.hold() {
+            held.entry((lock.table_definition_id, hold)).or_default().push(lock.row_id);
+        }
+    }
+    for ((table, hold), rows) in held {
+        apply_to_tree(tx, source, table, &rows, TreeAction::SuspendLookups(hold)).await?;
+        if matches!(hold, LookupHold::Sales { .. }) {
+            // Sales lines need not declare the document as their owner.
+            for (lines, ids) in crate::modules::sales::lines(tx, source.schema_id, table, &rows).await? {
+                hold_lookups(tx, source.schema_id, lines, &ids, hold).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A row can lose its own lock while an ancestor still protects the tree. A lock that a
+/// person switched off for a while holds the LOOKUPs as well.
 pub(crate) async fn open_rows(
     tx: &mut PgConnection,
     source: &TableSource,
