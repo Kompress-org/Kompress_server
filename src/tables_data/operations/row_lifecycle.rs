@@ -200,7 +200,7 @@ pub(crate) async fn unlock(
             &mut tx, &row.source, schema, table, row_id, MANUAL_OWNER, reference, Vec::new(), change,
         ).await?;
         // A removed Sales binding leaves its document's lines with the manual lock.
-        if reference == FREEZE_REF && !row_locks::list_row_locks(&mut tx, schema, table, row_id).await?
+        if reference == FREEZE_REF && !row_locks::stored_row_locks(&mut tx, schema, table, row_id).await?
             .iter().any(|lock| lock.owner_module == crate::modules::sales::ID)
         {
             released.extend(row_locks::release_lookups(&mut tx, schema, &[
@@ -229,7 +229,7 @@ async fn retirement_state(
 ) -> Result<RowLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
     row_locks::reject_sealed(
-        &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
+        &row_locks::stored_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
     )?;
     Ok(state)
 }
@@ -285,7 +285,7 @@ async fn open_row(
     let mut tx = write_transaction::begin(db_pool).await?;
     let row = open_row_in_tx(&mut tx, profile_name, table_name, row_id, expected_revision).await?;
     let (schema, table) = (row.target.schema_id, row.target.table_definition_id);
-    let locks = row_locks::list_row_locks(&mut tx, schema, table, row_id).await?;
+    let locks = row_locks::stored_row_locks(&mut tx, schema, table, row_id).await?;
     use crate::modules::einvoicing::{DeliveryHold, delivery_hold};
     for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
         match delivery_hold(&mut tx, lock).await? {

@@ -10,6 +10,7 @@
 //! profiles.
 
 mod lookup;
+use super::protection;
 pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
@@ -133,6 +134,7 @@ impl RowLockSpec {
 
 #[derive(Clone, Debug)]
 pub struct RowLockRecord {
+    pub unlock_id: Option<i64>,
     pub id: i64,
     pub schema_id: i64,
     pub table_definition_id: i64,
@@ -161,6 +163,7 @@ impl RowLockRecord {
         let locked_at: jiff_sqlx::Timestamp =
             row.try_get("locked_at").map_err(crate::error::internal)?;
         Ok(Self {
+            unlock_id: row.try_get("unlock_id").map_err(crate::error::internal)?,
             id: row.try_get("id").map_err(crate::error::internal)?,
             schema_id: row.try_get("schema_id").map_err(crate::error::internal)?,
             table_definition_id: row
@@ -196,7 +199,7 @@ pub enum RetirementChange {
     Restore,
 }
 
-const LOCK_COLUMNS: &str = "id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
+const LOCK_COLUMNS: &str = "id, unlock_id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
      locked_columns, locked_by, locked_at, reason";
 
 /// Takes or replaces `spec.owner_module`/`spec.owner_ref`'s lock on the row
@@ -284,6 +287,7 @@ async fn acquire_row_lock_changing(
               locked_columns, locked_by, reason)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
+             unlock_id = NULL,
              lock_level = EXCLUDED.lock_level,
              locked_columns = EXCLUDED.locked_columns,
              locked_by = EXCLUDED.locked_by,
@@ -305,8 +309,9 @@ async fn acquire_row_lock_changing(
     .map_err(|error| {
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
-    let record = RowLockRecord::from_row(&row)?;
-    if spec.lock_level != RowLockLevel::Columns {
+    let mut record = RowLockRecord::from_row(&row)?;
+    protection::join_unlocks(tx, schema_id, std::slice::from_mut(&mut record)).await?;
+    if record.unlock_id.is_none() && spec.lock_level != RowLockLevel::Columns {
         apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual)).await?;
     }
     sync_freeze_state(
@@ -409,14 +414,33 @@ pub async fn list_row_locks(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<Vec<RowLockRecord>, Status> {
+    Ok(stored_row_locks(tx, schema_id, table_definition_id, row_id).await?
+        .into_iter().filter(|lock| lock.unlock_id.is_none()).collect())
+}
+
+pub(crate) async fn stored_row_locks(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+) -> Result<Vec<RowLockRecord>, Status> {
+    locks_for_rows(tx, schema_id, table_definition_id, &[row_id]).await
+}
+
+pub(super) async fn locks_for_rows(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+) -> Result<Vec<RowLockRecord>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {LOCK_COLUMNS} FROM table_row_locks
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
          ORDER BY id"
     )))
     .bind(schema_id)
     .bind(table_definition_id)
-    .bind(row_id)
+    .bind(row_ids)
     .fetch_all(tx)
     .await
     .map_err(crate::error::internal)?;
@@ -500,7 +524,7 @@ pub(crate) async fn acquire_with_lookups(
     if live.is_empty() {
         return Ok(live);
     }
-    sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO table_row_locks
              (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
               locked_columns, locked_by, reason)
@@ -508,13 +532,14 @@ pub(crate) async fn acquire_with_lookups(
          FROM unnest($3::BIGINT[]) AS target(row_id)
          ORDER BY target.row_id
          ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
+             unlock_id = NULL,
              lock_level = EXCLUDED.lock_level,
              locked_columns = EXCLUDED.locked_columns,
              locked_by = EXCLUDED.locked_by,
              locked_at = CURRENT_TIMESTAMP,
              reason = EXCLUDED.reason
-         WHERE table_row_locks.lock_level <> 'sealed'",
-    )
+         WHERE table_row_locks.lock_level <> 'sealed' RETURNING {LOCK_COLUMNS}"
+    )))
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(&live)
@@ -524,12 +549,15 @@ pub(crate) async fn acquire_with_lookups(
     .bind(&spec.locked_columns)
     .bind(spec.locked_by)
     .bind(&spec.reason)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| {
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
+    let mut locks = rows.iter().map(RowLockRecord::from_row).collect::<Result<Vec<_>, _>>()?;
+    protection::join_unlocks(tx, schema_id, &mut locks).await?;
     if suspend {
+        let live = locks.iter().filter(|l| l.unlock_id.is_none()).map(|l| l.row_id).collect::<Vec<_>>();
         apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold)).await?;
     }
     if changes_state {
@@ -759,6 +787,20 @@ async fn sync_freeze_states(
     table_definition_id: i64,
     row_ids: &[i64],
 ) -> Result<TreeRows, Status> {
+    let reopened = mirror_locks(tx, source, schema_id, table_definition_id, row_ids).await?;
+    if reopened.is_empty() {
+        return Ok(TreeRows::new());
+    }
+    apply_to_tree(tx, source, table_definition_id, &reopened, TreeAction::Reopen).await
+}
+
+pub(super) async fn mirror_locks(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+) -> Result<Vec<i64>, Status> {
     let updated = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
         "UPDATE {} target SET freeze_state = effective.state
          FROM (
@@ -768,7 +810,7 @@ async fn sync_freeze_states(
                          ELSE 'open' END AS state
              FROM unnest($1::BIGINT[]) AS target_row(id)
              LEFT JOIN table_row_locks held
-               ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id
+               ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id AND held.unlock_id IS NULL
              GROUP BY target_row.id
          ) effective
          WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state
@@ -787,15 +829,26 @@ async fn sync_freeze_states(
     let reopened = updated.into_iter().filter_map(|(id, state)| {
         (state == FreezeState::Open.as_str()).then_some(id)
     }).collect::<Vec<_>>();
-    if reopened.is_empty() {
-        return Ok(TreeRows::new());
-    }
-    apply_to_tree(tx, source, table_definition_id, &reopened, TreeAction::Reopen).await
+    Ok(reopened)
 }
 
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
 /// covers explicit and calculated edits as well as LOOKUP changes.
 pub async fn guard_row_mutation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    changed_physical_columns: &[String],
+    mutation_kind: RowMutationKind,
+) -> Result<(), Status> {
+    match guard_locks(tx, schema_id, table_definition_id, row_id, changed_physical_columns, mutation_kind).await {
+        Err(status) => Err(protection::at_row(tx, table_definition_id, row_id, status).await),
+        Ok(()) => Ok(()),
+    }
+}
+
+async fn guard_locks(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
@@ -815,7 +868,7 @@ pub async fn guard_row_mutation(
                 let mut changed = changed_physical_columns.iter().filter(|c| lock.locked_columns.contains(c));
                 let Some(column) = changed.next() else { continue };
                 if changed.all(|other| other == column)
-                    && crate::modules::connect_tables::editable_issue_date(tx, lock, column).await?
+                    && crate::modules::connect_tables::editable_issue_date(tx, lock).await?.as_ref() == Some(column)
                 {
                     continue;
                 }
@@ -877,7 +930,9 @@ pub(crate) async fn guard_result_refresh(
     policy: &TableLifecyclePolicy,
 ) -> Result<Option<OwnerChain>, Status> {
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    reject_frozen(&locks)?;
+    if let Err(status) = reject_frozen(&locks) {
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
+    }
     if policy.owner_link_column.is_none() {
         return Ok(None);
     }
@@ -919,11 +974,14 @@ pub(crate) async fn guard_enum_ledger_projection(
 ) -> Result<(), Status> {
     let (schema_id, policy) = ledger_policy(tx, table_id).await?;
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    reject_sealed(&locks)?;
+    if let Err(status) = reject_sealed(&locks) {
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
+    }
     if let Some(lock) = locks.iter().find(|lock| {
         lock.lock_level == RowLockLevel::Columns && lock.locked_columns.iter().any(|name| name == column)
     }) {
-        return Err(column_locked(tx, table_id, lock, column).await);
+        let status = column_locked(tx, table_id, lock, column).await;
+        return Err(protection::at_row(tx, table_id, row_id, status).await);
     }
     if policy.owner_link_column.is_some() {
         let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
@@ -1252,7 +1310,7 @@ async fn lock_owners(
                 } else {
                     "server-owner-locked"
                 };
-                return Err(crate::i18n::status_args(Code::FailedPrecondition, key, &args));
+                return Err(protection::refusal(crate::i18n::status_args(Code::FailedPrecondition, key, &args), &source, id));
             }
             if parent.is_some() {
                 let parent_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;
@@ -1353,7 +1411,16 @@ pub(crate) async fn guard_write_owners(
         ids.insert(id);
     }
     let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-    guard_owner_chain(tx, parent, ids).await.map(Some)
+    match guard_owner_chain(tx, parent, ids).await {
+        Err(status) if common::grpc_error::protected_record(&status).is_some() => {
+            let (table, row) = previous.and_then(|row| row.get("id")).and_then(|id| match id {
+                Cell::Integer(id) => Some((table_id, *id)),
+                _ => None,
+            }).unwrap_or((parent, next));
+            Err(protection::at_row(tx, table, row, status).await)
+        }
+        result => result.map(Some),
+    }
 }
 
 pub(crate) async fn guard_owner_on_delete(

@@ -122,7 +122,7 @@ fn restricted(code: Code) -> Status {
 
 // A caption can itself include links. Check the same path that the row
 // label reader follows, including links with a saved caption.
-async fn caption(
+pub(crate) async fn caption(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     table: i64,
@@ -512,23 +512,46 @@ pub(crate) async fn related(
     site: CheckSite<'_>,
     original: Status,
 ) -> Status {
+    let protected = common::grpc_error::protected_record(&original);
     let id = match site {
-        CheckSite::Current => return original,
+        CheckSite::Current if protected.is_none() => return original,
+        CheckSite::Current => None,
         CheckSite::Mapped { record: None, .. } => None,
         CheckSite::Dependent(id) | CheckSite::Mapped { record: Some(id), .. } => Some(id),
     };
     // A calculated failure already names its record. The other reasons ask the
     // person to reload, review or confirm.
     let reason = original.metadata().get(ERROR_REASON_METADATA_KEY);
-    if reason.is_some_and(|reason| reason != COMPUTED_VALUE_MISMATCH_REASON)
+    if reason.is_some_and(|reason| reason != COMPUTED_VALUE_MISMATCH_REASON && protected.is_none())
+        || (protected.is_some() && common::grpc_error::import_row_problem(&original).is_some())
         || !matches!(original.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::AlreadyExists)
     {
         return original;
     }
-    // A failed statement can have ended the transaction. Keep the reason then.
+    // The guard can have refused a ledger target or an owner further along the path.
+    let (table, owner, id) = if let Some(record) = &protected {
+        let Ok(Some(target)) = crate::catalog::repo::tables::find_visible(
+            &mut **tx, &record.profile_name, &record.table_name,
+        ).await else { return restricted(original.code()) };
+        if site == CheckSite::Current && target.table_definition_id == table {
+            return original;
+        }
+        (target.table_definition_id, record.table_name.as_str(), Some(record.id))
+    } else {
+        (table, owner, id)
+    };
     let Ok(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
-        .bind(actor).fetch_optional(&mut **tx).await else { return original };
-    named(tx, role.as_deref(), table, owner, id, &original).await.unwrap_or(original)
+        .bind(actor).fetch_optional(&mut **tx).await else {
+            return if protected.is_some() { restricted(original.code()) } else { original };
+        };
+    if protected.is_some() && role.is_none() && actor.is_some_and(|id| !id.is_nil()) {
+        return restricted(original.code());
+    }
+    match named(tx, role.as_deref(), table, owner, id, &original).await {
+        Ok(status) => status,
+        Err(_) if protected.is_some() => restricted(original.code()),
+        Err(_) => original,
+    }
 }
 
 async fn named(
@@ -549,5 +572,9 @@ async fn named(
         None => "server-calculated-new",
     };
     let problem = common::grpc_error::import_row_problem(original).unwrap_or_default();
-    Ok(failure(crate::i18n::status_args(original.code(), key, &args), problem))
+    let status = failure(crate::i18n::status_args(original.code(), key, &args), problem);
+    Ok(match common::grpc_error::protected_record(original) {
+        Some(record) => common::grpc_error::with_protected_record(status, &record),
+        None => status,
+    })
 }

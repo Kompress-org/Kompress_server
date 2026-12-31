@@ -3744,3 +3744,8 @@ server-version-stale = A rekord vagy a verzióbeállítások megváltoztak. Fris
 server-version-limit = A kapcsolódó rekordok meghaladják a verzió méretkorlátját. A verzió mentése elmaradt.
 server-version-column-used = Törlés előtt távolítsa el az oszlopot a verzió eseményéből.
 server-version-disabled = A verziógomb le van tiltva. Engedélyezze az interakciók között.
+
+server-protection-stale = Ez a kód már nem érvényes a bejegyzéshez. Ellenőrizze újra.
+server-protection-refused = A bejegyzés védett. Ez a módosítás nem engedélyezett.
+server-protection-period = { $start } és { $end } között
+server-protection-busy = A bejegyzést { $name } szerkeszti eddig az időpontig: { $time }.

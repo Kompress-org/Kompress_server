@@ -236,7 +236,7 @@ pub(super) async fn action(
     // A previous paper issue owns its seal. After electronic acceptance a printed
     // page is still a copy, and a template without a rule never closes anything.
     if issuing && current == rule.final_state
-        && row_locks::list_row_locks(tx, draft.schema_id, p.root_id, root.record_id)
+        && row_locks::stored_row_locks(tx, draft.schema_id, p.root_id, root.record_id)
             .await?.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed
                 && lock.owner_module == super::ID)
     {

@@ -15,7 +15,7 @@ use crate::{
         row_locks::{self, RowLockLevel, RowLockRecord, RowLockSpec},
     },
 };
-use crate::tables_data::operations::row_lifecycle;
+use crate::tables_data::{operations::row_lifecycle, protection::LockOwner};
 use api::value::Kind;
 use common::field_type::FieldType;
 use common::proto::kompress::common::CellValue;
@@ -456,11 +456,37 @@ pub(super) fn change_source(table: &api::Table) -> Status {
     )
 }
 
-pub(in crate::modules::connect_tables) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
+pub(crate) fn lock_owner(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != super::super::ID || lock.lock_level != RowLockLevel::Columns {
         return None;
     }
     parse_owner(&lock.owner_ref)
+}
+
+pub(crate) async fn protection(
+    db: &mut PgConnection,
+    lock: &RowLockRecord,
+    connection: i64,
+    source: i64,
+) -> Result<Option<LockOwner>> {
+    let saved: Option<(Json<api::Connection>, i64, i64, Json<Taken>)> = sqlx::query_as(
+        "SELECT c.definition, r.target_table, r.target_id, r.taken FROM table_connection_reviews r
+         JOIN table_connections c ON c.id = r.connection_id
+         WHERE r.connection_id = $1 AND r.source_id = $2",
+    ).bind(connection).bind(source).fetch_optional(&mut *db).await.map_err(database)?;
+    let Some((Json(def), table, target, Json(taken))) = saved else { return Ok(None) };
+    let key = (lock.table_definition_id, lock.row_id);
+    let made = def.groups.iter().flat_map(|group| &group.targets).any(|t| {
+        t.table.as_ref().is_some_and(|table| table.id == key.0)
+            && taken.created.contains(&(t.key.clone(), key.1))
+    });
+    if !made {
+        return Ok(Some(LockOwner::Taken((table, target))));
+    }
+    let follows = def.follow && !taken.sealed;
+    let immediate = follows && super::super::starts(&def).any(|t| t.id == key.0)
+        && taken.includes_source(&mut Store::new(db, crate::auth::rbac::SUPERADMIN), &def, key).await?;
+    Ok(Some(LockOwner::Filled { source: (need(&def.source)?.id, source), follows, immediate }))
 }
 
 pub(super) fn parse_owner(owner: &str) -> Option<(i64, i64)> {

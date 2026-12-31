@@ -6,6 +6,7 @@ mod configuration;
 pub mod grpc;
 mod model;
 mod rules;
+pub(crate) use rules::lines;
 mod schema;
 mod storage;
 mod tables;

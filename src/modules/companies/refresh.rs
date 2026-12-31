@@ -152,7 +152,7 @@ async fn offers(
            AND NOT EXISTS (
                SELECT 1 FROM table_row_locks held
                WHERE held.schema_id = $1 AND held.table_definition_id = $5 AND held.row_id = r.id
-                 AND (held.lock_level IN ('frozen', 'sealed') OR $6 = ANY(held.locked_columns))
+                 AND held.unlock_id IS NULL AND (held.lock_level IN ('frozen', 'sealed') OR $6 = ANY(held.locked_columns))
            )
          ORDER BY r.id LIMIT $7{lock}",
         link.relation, quote_identifier(&link.column), version = quote_identifier(&link.version_column),

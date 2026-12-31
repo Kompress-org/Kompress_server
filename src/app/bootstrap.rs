@@ -104,6 +104,7 @@ pub async fn run_server(
     drop(indexer_rx);
     let _session_cleanup =
         crate::connection_management::maintenance::start_cleanup(background.clone());
+    let _record_expiry = crate::tables_data::protection::start_expiry(database.clone()).await;
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
 
     let reflection_service = ReflectionBuilder::configure()

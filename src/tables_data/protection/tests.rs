@@ -66,7 +66,6 @@ fn code_binds_actor_workspace_revision_and_locks() {
         rows: vec![(3, 7)],
         revision: 1,
         reasons: vec![],
-        locks: vec![],
         fingerprint: vec![3, 7, 1],
     };
     let actor = Uuid::new_v4();

@@ -1090,6 +1090,8 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 
 mod calculated_checks;
 mod holds;
+#[path = "../../protection/write_tests.rs"]
+mod protected_writes;
 mod history;
 mod invoices;
 mod posting;

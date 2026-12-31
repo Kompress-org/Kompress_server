@@ -3,6 +3,19 @@
 -- column; the database trigger enforces permanent immutability for `sealed`
 -- rows, while `frozen` and column locks are enforced in application code.
 
+CREATE TABLE record_unlocks (
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    row_id BIGINT NOT NULL,
+    unlocked_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    unlocked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    locks_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP + INTERVAL '30 minutes',
+    UNIQUE (schema_id, table_definition_id, row_id)
+);
+
+CREATE INDEX record_unlocks_expiry ON record_unlocks (locks_at);
+
 CREATE TABLE table_row_locks (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
@@ -11,6 +24,8 @@ CREATE TABLE table_row_locks (
     owner_module TEXT NOT NULL CHECK (btrim(owner_module) <> ''),
     owner_ref TEXT NOT NULL CHECK (btrim(owner_ref) <> ''),
     lock_level TEXT NOT NULL CHECK (lock_level IN ('columns', 'frozen', 'sealed')),
+    unlock_id BIGINT REFERENCES record_unlocks(id) ON DELETE SET NULL,
+    CHECK (lock_level <> 'sealed' OR unlock_id IS NULL),
     locked_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
     locked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
     locked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -22,6 +37,7 @@ CREATE TABLE table_row_locks (
     UNIQUE (schema_id, table_definition_id, row_id, owner_module, owner_ref)
 );
 
+CREATE INDEX table_row_locks_unlock ON table_row_locks (unlock_id) WHERE unlock_id IS NOT NULL;
 CREATE INDEX table_row_locks_target ON table_row_locks (schema_id, table_definition_id, row_id);
 
 -- Expand frozen paths only for readers that actually navigate them. SQL

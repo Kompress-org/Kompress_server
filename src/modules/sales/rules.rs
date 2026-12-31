@@ -267,7 +267,7 @@ pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
 }
 
 /// The live lines of the selected documents, by table.
-async fn lines(
+pub(crate) async fn lines(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
@@ -401,7 +401,7 @@ pub(super) async fn hold_document_lock(
             }
         }
         None => {
-            let held = row_locks::list_row_locks(tx, schema, table, record_id)
+            let held = row_locks::stored_row_locks(tx, schema, table, record_id)
                 .await?
                 .iter()
                 .any(|lock| lock.owner_module == super::ID && lock.owner_ref == LOCK_REF);

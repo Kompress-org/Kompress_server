@@ -82,7 +82,7 @@ impl From<FreezeState> for RowFreezeState {
 }
 
 pub(super) async fn get_record_status(
-    db: &DatabaseContext, role: &str, args: GetTableDataRequest,
+    db: &DatabaseContext, role: &str, actor: uuid::Uuid, args: GetTableDataRequest,
 ) -> Result<RecordStatus, Status> {
     let target = rbac::guard::authorize_table_read_for_role(
         db, role, &args.profile_name, &args.table_name,
@@ -146,12 +146,6 @@ pub(super) async fn get_record_status(
                      AND physical_name = $2 AND child_link_column_id IS NULL",
                 ).bind(table_id).bind(column).fetch_optional(&mut *tx).await.map_err(internal)?;
             }
-            if state == FreezeState::Frozen {
-                let locks = row_locks::list_row_locks(
-                    &mut tx, source.schema_id, table_id, id,
-                ).await?;
-                result.manually_locked = locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
-            }
         } else {
             if disclose {
                 match rbac::authorize_catalogue_on(&mut tx, role, table_id, action::READ).await {
@@ -173,6 +167,9 @@ pub(super) async fn get_record_status(
         id = row.3.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
         table_id = next;
     }
+    (result.protections, result.manually_locked, result.unlock) =
+        super::protection::status(&mut tx, role, target.table_definition_id, args.id, actor).await?;
+    result.manually_locked &= result.freeze_state() == RowFreezeState::Frozen;
     tx.commit().await.map_err(internal)?;
     if let Some(delivery) = attempt {
         result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;

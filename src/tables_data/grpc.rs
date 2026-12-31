@@ -219,6 +219,10 @@ fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
         RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
         RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
         RowAuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
+        RowAuditEventKind::RecordUnlocked => AuditKind::RecordUnlocked,
+        RowAuditEventKind::RecordRelocked => AuditKind::RecordRelocked,
+        RowAuditEventKind::UnlockedChange => AuditKind::UnlockedChange,
+        RowAuditEventKind::IssuedCopied => AuditKind::IssuedCopied,
     }))
 }
 
@@ -236,6 +240,10 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
             AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
             AuditKind::ProfileApproved => RowAuditEventKind::ProfileApproved,
+            AuditKind::RecordUnlocked => RowAuditEventKind::RecordUnlocked,
+            AuditKind::RecordRelocked => RowAuditEventKind::RecordRelocked,
+            AuditKind::UnlockedChange => RowAuditEventKind::UnlockedChange,
+            AuditKind::IssuedCopied => RowAuditEventKind::IssuedCopied,
         };
         Self {
             id: record.id,
@@ -243,6 +251,7 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             row_id: event.row_id,
             event_kind: kind.into(),
             actor_id: event.actor_id.map(|actor| actor.to_string()),
+            actor_name: record.actor_name,
             occurred_at: record.occurred_at.to_string(),
             row_revision: event.row_revision,
             version_number: event.version_number,
@@ -674,14 +683,36 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn unlock_record(
+        &self, request: Request<wire::UnlockRecordRequest>,
+    ) -> Result<Response<wire::RecordStatus>, Status> {
+        super::protection::unlock(&self.db_pool, request).await.map(Response::new)
+    }
+
+    async fn relock_record(
+        &self, request: Request<wire::ProtectedRecord>,
+    ) -> Result<Response<wire::RecordStatus>, Status> {
+        super::protection::relock(&self.db_pool, request).await.map(Response::new)
+    }
+
+    async fn review_record_protection(
+        &self, request: Request<wire::RecordProtectionRequest>,
+    ) -> Result<Response<wire::RecordProtection>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        super::protection::review(&self.db_pool, &role, actor, request.into_inner()).await.map(Response::new)
+    }
+
     async fn get_record_status(
         &self,
         request: Request<common::proto::kompress::tables_data::GetTableDataRequest>,
     ) -> Result<Response<common::proto::kompress::tables_data::RecordStatus>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
         let args = request.into_inner();
         require_positive_row_id(args.id)?;
-        super::record_status::get_record_status(&self.db_pool, &role, args).await.map(Response::new)
+        super::record_status::get_record_status(&self.db_pool, &role, actor, args).await.map(Response::new)
     }
 
     async fn list_retired_records(
@@ -840,6 +871,7 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<ListAuditEventsResponse>, Status> {
         let args = request.get_ref();
         require_positive_row_id(args.id)?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         authorize_table_action(
             &self.db_pool,
@@ -852,7 +884,7 @@ impl TablesData for TablesDataService {
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         require_data_scope(&mut *conn, &args.profile_name).await?;
         let table = resolve_visible_table(&mut *conn, &args.profile_name, &args.table_name).await?;
-        let events = list_row_audit_events_limited(
+        let mut events = list_row_audit_events_limited(
             &mut conn,
             table.schema_id,
             table.table_definition_id,
@@ -860,6 +892,7 @@ impl TablesData for TablesDataService {
             args.limit,
         )
         .await?;
+        super::protection::disclose(&mut conn, &role, &mut events).await?;
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))
@@ -899,7 +932,7 @@ impl TablesData for TablesDataService {
         }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         let schema_id = require_data_scope(&mut *conn, &profile).await?;
-        let events = list_schema_audit_events_limited(
+        let mut events = list_schema_audit_events_limited(
             &mut conn,
             schema_id,
             kind,
@@ -908,6 +941,7 @@ impl TablesData for TablesDataService {
             may_read_accounting_events,
         )
         .await?;
+        super::protection::disclose(&mut conn, &role, &mut events).await?;
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))

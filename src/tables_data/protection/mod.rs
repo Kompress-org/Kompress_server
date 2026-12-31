@@ -1,9 +1,11 @@
 mod audit;
-mod copy;
 mod owner;
+mod state;
+#[cfg(test)]
+pub(crate) use state::expire;
+pub(crate) use state::{join_unlocks, start_expiry};
+pub(super) use state::{unlock, relock};
 pub(super) use audit::disclose;
-pub(crate) use copy::InvoiceDraft;
-pub(super) use copy::copy;
 use owner::Owner;
 pub(crate) use owner::{Owner as LockOwner, issue_level};
 
@@ -107,7 +109,6 @@ struct Review {
     rows: Vec<Key>,
     revision: i64,
     reasons: Vec<Reason>,
-    locks: Vec<(RowLockRecord, Owner)>,
     fingerprint: Vec<u8>,
 }
 
@@ -132,7 +133,6 @@ impl Review {
             rows: vec![],
             revision: 0,
             reasons: vec![],
-            locks: vec![],
             fingerprint: vec![],
         };
         let mut disclose = true;
@@ -191,7 +191,6 @@ impl Review {
                     ),
                 )
                 .map_err(internal)?;
-                review.locks.push((lock.clone(), owner));
                 let inherited = current != key;
                 if inherited && lock.lock_level == RowLockLevel::Columns && owner != Owner::Sales {
                     continue;
@@ -253,6 +252,13 @@ impl Review {
             }
             let Some((t, _)) = link else { break };
             current = (t, next.ok_or_else(refused)?);
+        }
+        // A column lock can go off and on without a change of revision.
+        if let Some((table, row)) = review.root() {
+            let last: Option<i64> = sqlx::query_scalar(
+                "SELECT max(id) FROM row_audit_events WHERE table_definition_id = $1 AND row_id = $2 AND event_kind = 'record_relocked'"
+            ).bind(table).bind(row).fetch_one(&mut **tx).await.map_err(internal)?;
+            serde_json::to_writer(&mut review.fingerprint, &last).map_err(internal)?;
         }
         // Copying leaves the sealed row's revision alone.
         if let Some((table, row)) = review.invoice() {
@@ -319,15 +325,18 @@ pub(super) async fn status(
     role: &str,
     table: i64,
     id: i64,
-) -> Result<(Vec<ProtectionReason>, bool), Status> {
+    actor: Uuid,
+) -> Result<(Vec<ProtectionReason>, bool, Option<common::proto::kompress::tables_data::RecordUnlock>), Status> {
     let review = Review::load(tx, role, (table, id), false).await?;
     let manual = review
         .reasons
         .iter()
         .any(|r| r.owner == Owner::Manual && r.lock.table_definition_id == table);
+    let unlock = state::status(tx, role, actor, &review.rows).await?;
     Ok((
         review.reasons.into_iter().map(|r| r.public).collect(),
         manual,
+        unlock,
     ))
 }
 
@@ -348,11 +357,12 @@ pub(super) async fn review(
         .await?
         .table_definition_id;
     rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
-    let review = Review::load(&mut tx, role, (table, record.id), intent, false).await?;
+    let review = Review::load(&mut tx, role, (table, record.id), false).await?;
     if request.expected_revision != review.revision {
         return Err(stale());
     }
-    let confirmation = review.reasons.iter().any(|r| matches!(r.public.outcome(), Outcome::Unlock | Outcome::CreateCopy))
+    let confirmation = review.invoice().is_some() || review.root().is_some();
+    let confirmation = confirmation
         .then(|| review.confirmation(actor, &record.profile_name, Uuid::new_v4()));
     tx.commit().await.map_err(internal)?;
     Ok(RecordProtection {
