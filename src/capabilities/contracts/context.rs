@@ -170,6 +170,8 @@ pub(crate) enum RecordEvent<'a> {
         pool: &'a sqlx::PgPool,
         at: jiff::Timestamp,
         by: SealedBy,
+        /// Who issued the document. None when a provider's answer closes it.
+        actor: Option<Uuid>,
         /// The connection that posts the seal supplies the workspace for version rules.
         workspace: &'a mut Option<String>,
     },

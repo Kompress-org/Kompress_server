@@ -304,6 +304,7 @@ async fn invoice_sealing_keeps_only_positive_unissued_goods_reserved(pool: PgPoo
             pool: f.api.db.pool(),
             at: jiff::Timestamp::now(),
             by: SealedBy::Delivery,
+            actor: None,
             workspace: &mut None,
         },
     )

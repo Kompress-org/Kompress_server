@@ -6,7 +6,7 @@ mod review;
 mod setup;
 
 pub(crate) use capability::ConnectTablesCapability;
-pub(crate) use review::{lock_owner, protection};
+pub(crate) use review::{following, lock_owner, protection};
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{
     Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,

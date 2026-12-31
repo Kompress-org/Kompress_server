@@ -1106,6 +1106,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         header.table_definition_id, invoice,
         &mut crate::capabilities::contracts::RecordEvent::Sealed {
             pool: &pool, at: "2027-01-03T11:00:00Z".parse().unwrap(), by: SealedBy::Document,
+            actor: Some(f.actor), workspace: &mut None,
         },
     ).await.unwrap();
     tx.commit().await.unwrap();
@@ -1672,7 +1673,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let mut tx = db.begin().await.unwrap();
     record_event(&mut TransactionScope::Borrowed(&mut tx), table, record,
         &mut crate::capabilities::contracts::RecordEvent::Sealed {
-            pool: db, at: jiff::Timestamp::now(), by: SealedBy::Delivery, workspace: &mut None,
+            pool: db, at: jiff::Timestamp::now(), by: SealedBy::Delivery, actor: None, workspace: &mut None,
         },
     ).await.unwrap();
     tx.commit().await.unwrap();
@@ -2037,7 +2038,7 @@ async fn child_seller_follows_the_same_draft_until_issue(pool: PgPool) {
         let mut tx = f.api.db.begin().await.unwrap();
         record_event(&mut TransactionScope::Borrowed(&mut tx), table, id,
             &mut crate::capabilities::contracts::RecordEvent::Sealed {
-                pool: f.api.db.pool(), at: jiff::Timestamp::now(), by, workspace: &mut None,
+                pool: f.api.db.pool(), at: jiff::Timestamp::now(), by, actor: None, workspace: &mut None,
             }).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(get(&f, "Zakazka", source).await.data["Stav"], state);
@@ -2230,7 +2231,7 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     let mut tx = f.api.db.begin().await.unwrap();
     record_event(&mut tables_data::operations::row_batch::TransactionScope::Borrowed(&mut tx),
         table, draft, &mut crate::capabilities::contracts::RecordEvent::Sealed {
-        pool: f.api.db.pool(), at: jiff::Timestamp::now(), by: SealedBy::Delivery, workspace: &mut None,
+        pool: f.api.db.pool(), at: jiff::Timestamp::now(), by: SealedBy::Delivery, actor: None, workspace: &mut None,
     }).await.unwrap();
     tx.commit().await.unwrap();
     state("fs").await;

@@ -484,17 +484,18 @@ pub(crate) async fn seal_after_posting(
 ) -> Result<(), Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
     let lock_level = crate::tables_data::protection::issue_level(tx, table, owner).await?;
+    let actor = (!actor.is_nil()).then_some(actor);
     row_locks::acquire_row_lock(tx, &source, source.schema_id, table, row, RowLockSpec {
         owner_module: owner.to_owned(),
         owner_ref: reference,
         lock_level,
         locked_columns: Vec::new(),
-        locked_by: (!actor.is_nil()).then_some(actor),
+        locked_by: actor,
         reason: crate::i18n::text("server-record-closed"),
     }).await?;
-    if lock_level == RowLockLevel::Frozen {
-        let event = audit_event(&source, table, row, RowAuditEventKind::RowFrozen, Some(actor), "");
-        return record_change(tx, &source, row, event).await.map(|_| ());
+    if lock_level == RowLockLevel::Sealed {
+        return record_seal(tx, &source, table, row).await;
     }
-    record_seal(tx, &source, table, row).await
+    let event = audit_event(&source, table, row, RowAuditEventKind::RowFrozen, actor, "");
+    record_change(tx, &source, row, event).await.map(|_| ())
 }

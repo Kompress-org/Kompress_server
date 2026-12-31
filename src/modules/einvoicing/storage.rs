@@ -1075,7 +1075,7 @@ pub(super) async fn settle_submission(
             workspace = OnFailure::Report(&mut errors).run(&mut tx, async |tx| {
                 let mut posted = None;
                 let event = crate::capabilities::contracts::RecordEvent::Sealed {
-                    pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery,
+                    pool: db.pool(), at, by: crate::capabilities::contracts::SealedBy::Delivery, actor,
                     workspace: &mut posted,
                 };
                 crate::capabilities::registry()

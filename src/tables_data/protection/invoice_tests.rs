@@ -741,3 +741,24 @@ async fn issuing_a_draft_left_behind_by_a_change_of_setup_still_locks_its_order(
     case.unlock("orders", order.id).await;
     case.save("orders", order.id, "Number", Cell::Text("F-OTHER".into())).await.unwrap();
     assert_eq!(case.invoices().await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_person_who_unlocked_the_order_issues_its_invoice(pool: sqlx::PgPool) {
+    let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();
+    let postings = year["tables"].as_array_mut().unwrap().iter_mut()
+        .find(|table| table["name"] == "postings").unwrap();
+    postings["lifecycle_policy"] = serde_json::json!({"owner_link_column": "Order"});
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    // Somebody else saved the draft last.
+    let order = case.order(YEAR, "F-SHARED").await;
+    crate::tables_data::freeze_row(&case.db, YEAR, "orders", order.id, case.revision("orders", order.id).await,
+        Some(case.actor), "").await.unwrap();
+    case.unlock("orders", order.id).await;
+    let preview = case.preview(case.actor, order.invoice, None).await.unwrap();
+    let mut issue = reviewed(order.invoice, &preview);
+    issue.confirm_missing_file = true;
+    case.issue(case.actor, &issue).await.unwrap();
+    assert_eq!(case.state(order).await, "fv");
+}

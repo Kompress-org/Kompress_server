@@ -1103,8 +1103,9 @@ async fn seal(
     let scope = Scope::load(&mut store, &profile, &name).await?;
     match event {
         RecordEvent::Saved { .. } => unreachable!(),
-        RecordEvent::Sealed { pool, at, by, workspace } => {
+        RecordEvent::Sealed { pool, at, by, actor, workspace } => {
             let preferences = preferences(store.db, &mut taken.actor).await?;
+            taken.actor = actor.unwrap_or(taken.actor);
             let date = at
                 .in_tz(&preferences.timezone)
                 .map_err(crate::error::internal)?
@@ -1224,6 +1225,11 @@ pub(super) type Made = Arc<std::sync::Mutex<BTreeSet<(String, i64)>>>;
 
 tokio::task_local! {
     pub(super) static FOLLOWING: BTreeMap<i64, Following>;
+}
+
+/// Whether a connection makes the current write, and not the person who saved its source.
+pub(crate) fn following() -> bool {
+    FOLLOWING.try_with(|_| ()).is_ok()
 }
 
 async fn sync(

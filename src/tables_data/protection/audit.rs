@@ -115,6 +115,8 @@ impl Save {
             writer = actor;
         }
         let Some(actor) = writer else { return Ok(None) };
+        // The connections of a save write on their own. The person changed only this one record.
+        if crate::modules::connect_tables::following() { return Ok(None); }
         let before = if let Some(row) = row {
             let source = table_source::load(&mut **tx, id).await?;
             values(tx, table, &source, row).await?

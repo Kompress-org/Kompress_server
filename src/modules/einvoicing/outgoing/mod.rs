@@ -367,6 +367,7 @@ pub(super) async fn issue(
             pool: db.pool(),
             at: issued.issued_at.parse().map_err(internal)?,
             by: SealedBy::Document,
+            actor: Some(actor),
             workspace: &mut workspace,
         };
         crate::capabilities::registry().record_event(
