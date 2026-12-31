@@ -110,12 +110,10 @@ impl Capability for ConnectTablesCapability {
         db: &mut PgConnection,
         lock: &crate::tables_data::row_locks::RowLockRecord,
     ) -> Result<Option<i64>, Status> {
-        if let Some((table, _)) = super::issued_holder(lock) {
-            let name = crate::catalog::repo::tables::name_by_id(&mut *db, table).await.map_err(internal)?
-                .unwrap_or_default();
-            return Err(crate::i18n::status_args(
-                Code::FailedPrecondition, "server-connect-final-letter", &[("table", name)],
-            ));
+        if let Some((table, _)) = super::issued(lock).map(|(_, document)| document).or_else(|| super::held_by(lock)) {
+            let table = crate::catalog::repo::tables::name_by_id(&mut *db, table).await.map_err(internal)?.unwrap_or_default();
+            let key = if lock.owner_ref.starts_with("issued:") { "server-connect-final-letter" } else { "server-connect-sent" };
+            return Err(crate::i18n::status_args(Code::FailedPrecondition, key, &[("table", table)]));
         }
         let Some((connection, source)) = super::review::lock_owner(lock) else {
             return Ok(None);
@@ -294,9 +292,9 @@ impl Capability for ConnectTablesCapability {
         schema_id: i64,
     ) -> Result<(), Status> {
         sqlx::query(
-            "DELETE FROM table_row_locks l USING table_connections c
-             WHERE c.schema_id = $1 AND l.owner_module = $2 AND l.lock_level = 'columns'
-               AND l.owner_ref LIKE c.id::text || ':%'",
+            "DELETE FROM table_row_locks l
+             WHERE l.owner_module = $2 AND l.lock_level = 'columns' AND (l.schema_id = $1 OR EXISTS (
+                 SELECT 1 FROM table_connections c WHERE c.schema_id = $1 AND l.owner_ref LIKE c.id::text || ':%'))",
         )
         .bind(schema_id)
         .bind(self.id())

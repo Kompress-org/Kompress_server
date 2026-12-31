@@ -130,6 +130,9 @@ pub async fn retire_row(
         if state.retired_at.is_some() {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-already-retired"));
         }
+        crate::tables_data::protection::guard_removal(
+            &mut tx, row.target.schema_id, row.target.table_definition_id, row_id,
+        ).await?;
         row_locks::acquire_row_lock_with_retirement(
             &mut tx,
             &row.source,
@@ -227,9 +230,9 @@ async fn retirement_state(
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
-    crate::tables_data::protection::guard_removal(
-        tx, row.target.schema_id, row.target.table_definition_id, row_id,
-    ).await?;
+    row_locks::reject_sealed(
+        &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
+    )?;
     Ok(state)
 }
 

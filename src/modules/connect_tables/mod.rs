@@ -1,3 +1,4 @@
+use crate::tables_data::row_locks::RowLockRecord;
 use common::proto::kompress::connect_tables as api;
 
 mod capability;
@@ -15,36 +16,26 @@ pub(crate) use setup::SetupService;
 
 pub(crate) const ID: &str = "connect_tables";
 
-// Version links survive replacement of a following connection, including its reviews.
-pub(crate) async fn issued_from(
-    db: &mut sqlx::PgConnection, table: i64, row: i64,
-) -> Result<std::collections::BTreeSet<(i64, i64)>, tonic::Status> {
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass('table_connection_version_links') IS NOT NULL")
-        .fetch_one(&mut *db).await.map_err(crate::error::database)?;
-    if !installed { return Ok(Default::default()); }
-    let documents: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT DISTINCT v.target_table, v.target_id FROM table_connection_version_links v
-         JOIN table_definitions d ON d.id = v.target_table
-         JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.id AND l.row_id = v.target_id
-         WHERE v.root_table = $1 AND v.root_id = $2 AND v.main
-           AND ((l.owner_module = $3 AND l.lock_level <> 'columns')
-                OR (l.owner_module IN ($4, 'einvoicing_issue') AND l.lock_level = 'sealed'))",
-    ).bind(table).bind(row).bind(crate::documents::ID).bind(crate::modules::einvoicing::ID)
-        .fetch_all(db).await.map_err(crate::error::database)?;
-    Ok(documents.into_iter().collect())
+/// The lock an issue leaves on the source, with the connection that made the document. It stays
+/// when a change of setup drops the review.
+pub(crate) fn issued(lock: &RowLockRecord) -> Option<(i64, (i64, i64))> {
+    if lock.owner_module != ID { return None; }
+    let (connection, document) = lock.owner_ref.strip_prefix("sealed:")?.split_once(':')?;
+    Some((connection.parse().ok()?, review::parse_owner(document)?))
 }
 
-pub(crate) fn issued_holder(lock: &crate::tables_data::row_locks::RowLockRecord) -> Option<(i64, i64)> {
+/// The issued document that holds this row: a posting it finished, or a line it was made from.
+pub(crate) fn held_by(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != ID { return None; }
-    let (table, row) = lock.owner_ref.strip_prefix("issued:")?.split_once(':')?;
-    Some((table.parse().ok()?, row.parse().ok()?))
+    let document = lock.owner_ref.strip_prefix("issued:").or_else(|| lock.owner_ref.strip_prefix("taken:"))?;
+    review::parse_owner(document)
 }
 
 // A draft may already have column locks when its invoice mapping is installed.
 // Only its own following connection can release the mapped header date.
 pub(crate) async fn editable_issue_date(
     db: &mut sqlx::PgConnection,
-    lock: &crate::tables_data::row_locks::RowLockRecord,
+    lock: &RowLockRecord,
 ) -> Result<Option<String>, tonic::Status> {
     let Some((connection, source)) = review::lock_owner(lock) else { return Ok(None) };
     let table = lock.table_definition_id;

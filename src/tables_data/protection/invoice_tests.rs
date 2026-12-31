@@ -660,3 +660,84 @@ async fn two_years_share_an_invoice_unlock_but_not_an_order_or_a_code(pool: sqlx
     })).await.unwrap().into_inner();
     assert!(other.unlock.is_none());
 }
+
+/// The advance does not close the whole order. The final invoice has a connection of its own.
+fn advance_and_final() -> serde_json::Value {
+    use serde_json::json;
+    let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();
+    let orders = year["tables"].as_array_mut().unwrap().iter_mut().find(|table| table["name"] == "orders").unwrap();
+    for name in ["Settled", "Final number", "Remark"] {
+        orders["columns"].as_array_mut().unwrap().push(json!({"name": name, "field_type": "text"}));
+    }
+    let connections = year["profile"]["table_connections"].as_array_mut().unwrap();
+    connections[0].as_object_mut().unwrap().remove("seal_source").unwrap();
+    let mut last = connections[0].clone();
+    last["name"] = "Final invoice".into();
+    last["conditions"] = json!([{"column": {"name": "Settled"}, "values": ["yes"]}]);
+    let groups = last["groups"].as_array_mut().unwrap();
+    groups.truncate(1);
+    let targets = groups[0]["targets"].as_array_mut().unwrap();
+    targets.retain(|target| target["key"] == "invoice");
+    let number = targets[0]["pairs"].as_array_mut().unwrap().iter_mut()
+        .find(|pair| pair["column"]["name"] == "Number").unwrap();
+    number["value"]["kind"]["Source"]["name"] = "Final number".into();
+    connections.push(last);
+    year
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn issued_values_are_locked_and_another_connection_still_makes_its_invoice(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let case = Case::with_year(&pool, &advance_and_final().to_string()).await;
+    let order = case.issued_order("F-ADVANCE").await;
+    let quantity = || Cell::Decimal("3".parse().unwrap());
+    let number = async || values(&case.db, PROFILE, "einvoices", order.invoice, &["Number", "row_revision"]).await;
+    let issued = number().await;
+
+    // As before the unlock existed: what went into the invoice stays, the rest is free.
+    for (table, id, column, value) in [
+        ("orders", order.id, "Number", Cell::Text("F-OTHER".into())),
+        ("order_lines", order.line, "Quantity", quantity()),
+    ] {
+        let refusal = case.save(table, id, column, value).await.unwrap_err();
+        assert_eq!(key(&refusal), "server-connect-sent");
+        assert_eq!(common::grpc_error::protected_record(&refusal), Some(case.record(table, id)));
+        let locked = case.protection(table, id).await;
+        assert!(locked.confirmation.is_some());
+        assert!(locked.reasons.iter().any(|reason| reason.columns.contains(&column.to_owned())));
+    }
+    case.save("orders", order.id, "Remark", Cell::Text("call first".into())).await.unwrap();
+
+    case.save("orders", order.id, "Final number", Cell::Text("F-FINAL".into())).await.unwrap();
+    case.save("orders", order.id, "Settled", Cell::Text("yes".into())).await.unwrap();
+    assert_eq!(case.invoices().await, 2);
+
+    case.unlock("orders", order.id).await;
+    case.save("order_lines", order.line, "Quantity", quantity()).await.unwrap();
+    case.save("orders", order.id, "Number", Cell::Text("F-CORRECTED".into())).await.unwrap();
+    assert_eq!(case.invoices().await, 2);
+    assert_eq!(number().await, issued);
+    case.relock("orders", order.id).await;
+    let refusal = case.save("order_lines", order.line, "Quantity", Cell::Decimal("4".parse().unwrap())).await.unwrap_err();
+    assert_eq!(key(&refusal), "server-connect-sent");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn issuing_a_draft_left_behind_by_a_change_of_setup_still_locks_its_order(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let case = Case::new(&pool).await;
+    let order = case.order(YEAR, "F-LEFT").await;
+    sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1")
+        .bind(crate::modules::connect_tables::ID).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM table_connection_reviews").execute(&pool).await.unwrap();
+    let preview = case.preview(case.actor, order.invoice, None).await.unwrap();
+    let mut issue = reviewed(order.invoice, &preview);
+    issue.confirm_missing_file = true;
+    case.issue(case.actor, &issue).await.unwrap();
+    let refusal = case.save("orders", order.id, "Number", Cell::Text("F-OTHER".into())).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
+    case.unlock("orders", order.id).await;
+    case.save("orders", order.id, "Number", Cell::Text("F-OTHER".into())).await.unwrap();
+    assert_eq!(case.invoices().await, 0);

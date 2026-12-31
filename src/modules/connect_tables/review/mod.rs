@@ -16,8 +16,8 @@ mod write;
 pub(super) use button::guard_success;
 pub(super) use made::made_rows;
 pub(super) use plan::certain::values;
-pub(super) use taken::{lock_inputs, record_event};
-pub(crate) use taken::{lock_owner, protection};
+pub(super) use taken::{lock_inputs, parse_owner, record_event};
+pub(crate) use taken::{following, lock_owner, protection};
 pub(crate) use checklist::{Created, Direction, Known, OpenRows, Person, Refusals, create, labels, look};
 pub(crate) use repeats::{Held, LinkedRow, Measure, Number, held};
 

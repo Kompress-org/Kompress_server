@@ -875,6 +875,8 @@ async fn exercise(pool: PgPool) {
     .await
     .unwrap();
 
+    let connection: i64 = sqlx::query_scalar("SELECT connection_id FROM table_connection_reviews")
+        .fetch_one(&f.api.db).await.unwrap();
     renamed.groups[0].key.push_str("_changed");
     let mut tx = f.api.db.begin().await.unwrap();
     setup::put(&mut tx, renamed, "").await.unwrap();
@@ -882,9 +884,11 @@ async fn exercise(pool: PgPool) {
     assert!(!gone(recreated).await);
     let detached: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT 1 FROM table_connection_reviews)
-            AND NOT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_module = $1)",
+            AND NOT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_module = $1 AND owner_ref LIKE $2)
+            AND EXISTS (SELECT 1 FROM table_row_locks WHERE owner_module = $1 AND owner_ref LIKE 'sealed:%')",
     )
     .bind(crate::modules::connect_tables::ID)
+    .bind(format!("{connection}:%"))
     .fetch_one(&f.api.db)
     .await
     .unwrap();

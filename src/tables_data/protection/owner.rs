@@ -111,21 +111,11 @@ impl Owner {
                 ("manual", "freeze", Frozen) => Self::Manual,
                 ("manual", "retired", Frozen) => Self::Retired,
                 (sales::ID, "document_state", Columns | Frozen) => Self::Sales,
-                (connect_tables::ID, _, Frozen) => {
-                    let parts: Vec<_> = reference.split(':').collect();
-                    match parts.as_slice() {
-                        ["sealed", connection, table, row] if connection.parse::<i64>().is_ok() => {
-                            match (table.parse(), row.parse()) {
-                                (Ok(table), Ok(row)) => Self::Connected((table, row)),
-                                _ => Self::Unknown,
-                            }
-                        }
-                        _ => Self::Unknown,
-                    }
-                }
-                (connect_tables::ID, _, Columns) => {
-                    if let Some(key) = connect_tables::issued_holder(lock) {
-                        Self::Taken(key)
+                (connect_tables::ID, _, _) => {
+                    if let Some((_, document)) = connect_tables::issued(lock) {
+                        Self::Connected(document)
+                    } else if let Some(document) = connect_tables::held_by(lock) {
+                        Self::Taken(document)
                     } else {
                         connection(db, lock).await?
                     }
@@ -187,21 +177,22 @@ pub(crate) async fn issue_level(
     })
 }
 
+/// A record keeps the document that was issued from it, locked or not. Its lines can still go.
 pub(in crate::tables_data) async fn guard_removal(
     db: &mut PgConnection,
     schema: i64,
     table: i64,
     row: i64,
 ) -> Result<(), Status> {
-    let locks = row_locks::stored_row_locks(db, schema, table, row).await?;
-    row_locks::reject_sealed(&locks)?;
-    for lock in locks.iter().filter(|lock| lock.lock_level == RowLockLevel::Frozen) {
-        if matches!(Owner::parse(db, lock).await?, Owner::Connected(_) | Owner::Document) {
+    for lock in row_locks::stored_row_locks(db, schema, table, row).await? {
+        let issued = match Owner::parse(db, &lock).await? {
+            Owner::Connected(_) => true,
+            Owner::Document => lock.lock_level != RowLockLevel::Columns,
+            _ => false,
+        };
+        if issued {
             return Err(row_locks::sealed(&lock.reason));
         }
-    }
-    if !connect_tables::issued_from(db, table, row).await?.is_empty() {
-        return Err(row_locks::sealed(""));
     }
     Ok(())
 }

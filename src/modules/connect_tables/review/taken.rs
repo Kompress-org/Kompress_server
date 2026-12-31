@@ -296,7 +296,6 @@ impl Taken {
         connection: i64,
         definition: &api::Connection,
         only: Option<(&str, i64)>,
-        issued: Option<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let mut store = Store::with_relations(
@@ -305,6 +304,8 @@ impl Taken {
             std::mem::take(relations),
         );
         let result = async {
+            let root = definition.groups.first().ok_or_else(invalid)?;
+            let document = root.targets.iter().find(|t| t.key == root.main).and_then(|t| t.table.as_ref()).ok_or_else(invalid)?;
             for group in &definition.groups {
                 for target in &group.targets {
                     let sealed = self.sealed
@@ -340,9 +341,10 @@ impl Taken {
                     for (columns, rows) in batches {
                         let spec = RowLockSpec {
                             owner_module: super::super::ID.into(),
-                            owner_ref: match issued.filter(|_| sealed) {
-                                Some((table, row)) => format!("issued:{table}:{row}"),
-                                None => format!("{connection}:{}", self.source),
+                            owner_ref: match self.rows.first().and_then(|line| line.targets.get(&root.main)) {
+                                // The document keeps what it finished, also after a change of setup.
+                                Some(id) if sealed => format!("issued:{}:{id}", document.id),
+                                _ => format!("{connection}:{}", self.source),
                             },
                             lock_level: RowLockLevel::Columns,
                             locked_columns: columns,
@@ -448,7 +450,7 @@ impl Taken {
         }
         made::VersionRow::clear(db, connection, self.source).await?;
         made::VersionRow::save(db, connection, rows, allowed).await?;
-        self.lock(db, connection, definition, None, None, relations).await
+        self.lock(db, connection, definition, None, relations).await
     }
 }
 
@@ -493,7 +495,7 @@ pub(crate) async fn protection(
     Ok(Some(LockOwner::Filled { source: (need(&def.source)?.id, source), follows, immediate }))
 }
 
-pub(super) fn parse_owner(owner: &str) -> Option<(i64, i64)> {
+pub(in crate::modules::connect_tables) fn parse_owner(owner: &str) -> Option<(i64, i64)> {
     let (connection, source) = owner.split_once(':')?;
     Some((connection.parse().ok()?, source.parse().ok()?))
 }
@@ -734,59 +736,85 @@ fn child_changed(
     Ok(false)
 }
 
-// A review describes a draft. The issue and its postings survive a change of setup.
-enum Destination {
-    Follow,
+/// What an issued document means for a connection that follows its source.
+enum Issue {
+    None,
+    /// The source is locked, because this connection made the document.
+    Locked(i64, i64),
+    /// A person unlocked the source. It no longer feeds the document, nor what the document holds.
     Finished,
-    Issued(i64, i64),
 }
 
-async fn destination(
+async fn issue(
     store: &mut Store<'_>,
-    source: (i64, i64),
+    connection: i64,
     def: &api::Connection,
+    source: i64,
     target: Option<(i64, i64)>,
-) -> Result<Destination> {
-    let schema = store.relation(source.0).await?.source.schema_id;
-    let locks = row_locks::stored_row_locks(store.db, schema, source.0, source.1).await?;
-    let mut issued = BTreeSet::new();
+) -> Result<Issue> {
+    let from = need(&def.source)?.id;
+    let schema = store.relation(from).await?.source.schema_id;
+    let locks = row_locks::stored_row_locks(store.db, schema, from, source).await?;
+    let mut held = Vec::new();
     for lock in &locks {
-        if lock.lock_level == RowLockLevel::Frozen
-            && let LockOwner::Connected(document) = LockOwner::parse(store.db, lock).await?
-        {
-            issued.insert(document);
+        let Some((by, (table, row))) = super::super::issued(lock) else { continue };
+        match (by == connection, lock.unlock_id) {
+            (true, None) => return Ok(Issue::Locked(table, row)),
+            (true, Some(_)) => return Ok(Issue::Finished),
+            (false, None) => {}
+            (false, Some(_)) => held.push(format!("issued:{table}:{row}")),
         }
     }
-    issued.extend(super::super::issued_from(store.db, source.0, source.1).await?);
-    if issued.is_empty() { return Ok(Destination::Follow); }
-    let closed = locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns);
-    let Some(target) = target else {
-        let group = def.groups.first().ok_or_else(invalid)?;
-        let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
-        let table = need(&main.table)?.id;
-        if let Some(&(_, id)) = issued.iter().find(|key| key.0 == table) {
-            return Ok(if closed { Destination::Issued(table, id) } else { Destination::Finished });
+    if held.is_empty() {
+        return Ok(Issue::None);
+    }
+    let main = def.groups.first().and_then(|g| g.targets.iter().find(|t| t.key == g.main)).ok_or_else(invalid)?;
+    let table = target.map_or(need(&main.table)?.id, |(table, _)| table);
+    let finished: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE table_definition_id = $1 AND ($2::bigint IS NULL OR row_id = $2)
+                        AND owner_module = $3 AND owner_ref = ANY($4))",
+    )
+    .bind(table).bind(target.map(|(_, row)| row)).bind(super::super::ID).bind(held)
+    .fetch_one(&mut *store.db).await.map_err(database)?;
+    Ok(if finished { Issue::Finished } else { Issue::None })
+}
+
+/// What a document was made from is locked when it is issued. With `seal_source` that is the
+/// whole source, otherwise the values the connection read from the source and from what it owns.
+async fn lock_source(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    connection: i64,
+    def: &api::Connection,
+    source: i64,
+    (table, row): (i64, i64),
+    actor: uuid::Uuid,
+) -> Result<()> {
+    let root = need(&def.source)?.id;
+    let owner_ref = format!("sealed:{connection}:{table}:{row}");
+    if def.seal_source {
+        return row_lifecycle::seal_after_posting(tx, root, source, super::super::ID, owner_ref, actor).await;
+    }
+    let inputs: Vec<i64> = sqlx::query_scalar("SELECT column_id FROM table_connection_columns WHERE connection_id = $1")
+        .bind(connection).fetch_all(&mut **tx).await.map_err(database)?;
+    let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
+    let schema = store.relation(root).await?.source.schema_id;
+    let mut parts = vec![(root, vec![source], owner_ref)];
+    for (part, rows) in row_locks::lock_owned_children(store.db, schema, root, &[source]).await? {
+        if super::super::starts(def).any(|t| t.id == part) {
+            parts.push((part, rows, format!("taken:{table}:{row}")));
         }
-        let holders: Vec<String> = sqlx::query_scalar(
-            "SELECT l.owner_ref FROM table_connection_version_links v
-             JOIN table_definitions d ON d.id = v.target_table
-             JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.id AND l.row_id = v.target_id
-             WHERE v.root_table = $1 AND v.root_id = $2 AND v.target_table = $3 AND v.main
-               AND l.owner_module = $4 AND l.lock_level = 'columns'",
-        ).bind(source.0).bind(source.1).bind(table).bind(super::super::ID)
-            .fetch_all(&mut *store.db).await.map_err(database)?;
-        return Ok(if issued.iter().any(|(t, r)| holders.contains(&format!("issued:{t}:{r}"))) {
-            Destination::Finished
-        } else {
-            Destination::Follow
-        });
-    };
-    if closed { return Ok(Destination::Follow); }
-    if issued.contains(&target) { return Ok(Destination::Finished); }
-    let schema = store.relation(target.0).await?.source.schema_id;
-    let held = row_locks::stored_row_locks(store.db, schema, target.0, target.1).await?.iter()
-        .filter_map(super::super::issued_holder).any(|key| issued.contains(&key));
-    Ok(if held { Destination::Finished } else { Destination::Follow })
+    }
+    for (part, rows, owner_ref) in parts {
+        let locked_columns = store.relation(part).await?.columns.iter()
+            .filter(|c| inputs.contains(&c.id)).map(|c| c.physical_name.clone()).collect::<Vec<_>>();
+        if !locked_columns.is_empty() {
+            row_locks::acquire_row_locks_batch_in_tx(store.db, schema, part, &rows, &RowLockSpec {
+                owner_module: super::super::ID.into(), owner_ref, lock_level: RowLockLevel::Columns,
+                locked_columns, locked_by: (!actor.is_nil()).then_some(actor), reason: String::new(),
+            }).await?;
+        }
+    }
+    Ok(())
 }
 
 // Split the rare seal path out of the hot saved-row future so
@@ -897,8 +925,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let tx = transaction.as_mut();
                 let taken = {
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                    let from = need(&def.source)?.id;
-                    store.lock(from, source).await?;
+                    store.lock(need(&def.source)?.id, source).await?;
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
                          WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
@@ -908,25 +935,26 @@ pub(in crate::modules::connect_tables) fn record_event(
                     .fetch_optional(&mut *store.db)
                     .await
                     .map_err(database)?;
-                    let target = saved.as_ref().map(|(table, row, _)| (*table, *row));
-                    let target = match destination(&mut store, (from, source), &def, target).await? {
-                        Destination::Follow => target,
-                        Destination::Finished => {
+                    let issue = match issue(&mut store, connection, &def, source, saved.as_ref().map(|s| (s.0, s.1))).await? {
+                        Issue::Finished => {
                             relations = store.into_relations();
                             continue;
                         }
-                        Destination::Issued(table, row) => Some((table, row)),
+                        Issue::Locked(table, row) => Some((table, row)),
+                        Issue::None => None,
                     };
+                    // The lock of the issue stands in for a review that a change of setup dropped.
+                    let saved = saved.or_else(|| issue.map(|(table, row)| {
+                        (table, row, Json(Taken { source, sealed: true, ..Default::default() }))
+                    }));
                     let mut taken = Some(Taken::default());
                     let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
                         (!t.on_seal.is_empty() || !t.on_issue.is_empty() || t.seal_date.is_some())
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
-                    if let Some((target, id)) = target {
-                        let saved = saved.map(|(_, _, Json(saved))| saved);
-                        let sealed = saved.as_ref().is_none_or(|s| s.sealed);
+                    if let Some((target, id, Json(saved))) = saved {
                         // The seal records its targets before their postings raise this event.
-                        if let Some(saved) = &saved && saved.sealed && let Some((_, record)) = posted_by
+                        if saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
                         {
                             taken = None;
@@ -934,16 +962,11 @@ pub(in crate::modules::connect_tables) fn record_event(
                             let document = store.relation(target).await?;
                             let schema = document.source.schema_id;
                             let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
-                            if sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
+                            if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
                                 // External edits can refresh live inputs, but their postings still count.
                                 let postings_only = match *origin {
-                                    SaveOrigin::Indirect { writer, ledger_columns } => {
-                                        let included = match &saved {
-                                            Some(saved) => saved.includes_source(&mut store, &def, writer).await?,
-                                            None => writer == (from, source),
-                                        };
-                                        (!included).then_some(ledger_columns)
-                                    }
+                                    SaveOrigin::Indirect { writer, ledger_columns }
+                                        if !saved.includes_source(&mut store, &def, writer).await? => Some(ledger_columns),
                                     _ => None,
                                 };
                                 if postings_only.is_some_and(BTreeSet::is_empty) {
@@ -976,9 +999,9 @@ pub(in crate::modules::connect_tables) fn record_event(
                                 if unchanged {
                                     taken = None;
                                 } else {
-                                    let sent = sealed
+                                    let sent = saved.sealed
                                         || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
-                                    return Err(crate::i18n::status_args(
+                                    let status = crate::i18n::status_args(
                                         Code::FailedPrecondition,
                                         if sent {
                                             "server-connect-sent"
@@ -988,10 +1011,12 @@ pub(in crate::modules::connect_tables) fn record_event(
                                             "server-connect-locked"
                                         },
                                         &[("table", document.source.relation.clone())],
-                                    ));
+                                    );
+                                    let Some(from) = issue.and(def.source.as_ref()) else { return Err(status) };
+                                    return Err(crate::tables_data::protection::at_row(store.db, from.id, source, status).await);
                                 }
                             } else {
-                                taken = saved;
+                                taken = Some(saved);
                             }
                         }
                     }
@@ -1058,7 +1083,18 @@ async fn seal(
     .await
     .map_err(database)?;
     let Some((connection, profile, name, Json(mut taken))) = found else {
-        return Ok(());
+        // A change of setup dropped the review of this draft. Its links still name the source.
+        let origin: Option<(i64, i64, Json<api::Connection>)> = sqlx::query_as(
+            "SELECT c.id, v.root_id, c.definition FROM table_connection_version_links v
+             JOIN table_connections c ON c.id = v.connection_id AND c.source_id = v.root_table
+             WHERE v.target_table = $1 AND v.target_id = $2 AND v.main AND c.definition @> '{\"follow\":true}' LIMIT 1",
+        ).bind(table).bind(row).fetch_optional(&mut **tx).await.map_err(database)?;
+        let RecordEvent::Sealed { actor, .. } = event else { unreachable!() };
+        return match origin {
+            Some((connection, source, Json(def))) =>
+                lock_source(tx, connection, &def, source, (table, row), actor.unwrap_or_default()).await,
+            None => Ok(()),
+        };
     };
     if taken.sealed {
         return Ok(());
@@ -1157,13 +1193,8 @@ async fn seal(
             let write = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
                 FOLLOWING.try_with(Clone::clone).unwrap_or_default());
             relations = row_lifecycle::ACCEPTED_POSTINGS.scope(accepted, write).await?;
-            taken.lock(transaction.as_mut(), connection, &scope.definition, None, Some((table, row)), &mut relations).await?;
-            if scope.definition.seal_source {
-                row_lifecycle::seal_after_posting(
-                    transaction.as_mut(), root.table, root.id, super::super::ID,
-                    format!("sealed:{connection}:{table}:{row}"), taken.actor,
-                ).await?;
-            }
+            taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
+            lock_source(transaction.as_mut(), connection, &scope.definition, root.id, (table, row), taken.actor).await?;
             if posting {
                 **workspace = Some(profile);
             }
@@ -1258,7 +1289,7 @@ async fn sync(
         }
         sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE connection_id = $1 AND source_id = $2")
             .bind(connection).bind(owner.source).bind(Json(&owner)).execute(&mut **tx).await.map_err(database)?;
-        owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), None, &mut relations).await?;
+        owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), &mut relations).await?;
         plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
     }
     if plan.taken.is_none() {
