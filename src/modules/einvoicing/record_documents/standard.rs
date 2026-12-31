@@ -136,9 +136,6 @@ fn header(root: Option<Node<'_>>) -> Value {
     let due = text(root, "DueDate").or_else(|| {
         parts(root, "PaymentMeans").find_map(|means| text(Some(means), "PaymentDueDate"))
     });
-    let bank = parts(root, "PaymentMeans")
-        .find_map(|means| part(Some(means), &["PayeeFinancialAccount"]))
-        .and_then(|account| text(Some(account), "Name"));
     let notes = root
         .into_iter()
         .flat_map(|root| root.children(CBC, "Note"))
@@ -167,9 +164,9 @@ fn header(root: Option<Node<'_>>) -> Value {
         "Payment terms": text(part(root, &["PaymentTerms"]), "Note"),
         "Note": joined(notes, "\n"),
         "Payee name": text(part(root, &["PayeeParty", "PartyName"]), "Name"),
-        "Seller": {"DIC": tax_id(seller, false), "Banka": bank},
+        "Seller tax id": tax_id(seller, false),
         "Seller legal information": text(part(seller, &["PartyLegalEntity"]), "CompanyLegalForm"),
-        "Buyer": {"DIC": tax_id(buyer, false)},
+        "Buyer tax id": tax_id(buyer, false),
         "Delivery name": text(part(delivery, &["DeliveryParty", "PartyName"]), "Name"),
         "Line total": money(total, "LineExtensionAmount"),
         "Tax exclusive total": money(total, "TaxExclusiveAmount"),
@@ -201,6 +198,8 @@ fn account(means: Node<'_>) -> Value {
     let account = part(Some(means), &["PayeeFinancialAccount"]);
     json!({"einvoice_accounts": {
         "IBAN": text(account, "ID"),
+        // The XML names the holder of the account, never the bank.
+        "Bank name": "",
         "Account name": text(account, "Name"),
         "Payment ID": text(Some(means), "PaymentID"),
         "Payment means": text(Some(means), "PaymentMeansCode"),

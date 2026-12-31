@@ -24,8 +24,7 @@
   "einvoices.Seller telephone",
   "einvoices.Seller contact",
   "einvoices.Seller email",
-  "einvoices.Seller.DIC",
-  "einvoices.Seller.Banka",
+  "einvoices.Seller tax id",
   "einvoices.Buyer name",
   "einvoices.Buyer street",
   "einvoices.Buyer postal code",
@@ -36,7 +35,7 @@
   "einvoices.Buyer telephone",
   "einvoices.Buyer contact",
   "einvoices.Buyer email",
-  "einvoices.Buyer.DIC",
+  "einvoices.Buyer tax id",
   "einvoices.Delivery name",
   "einvoices.Delivery street",
   "einvoices.Delivery postal code",
@@ -47,7 +46,7 @@
   "einvoices.Rounding amount",
   "einvoices.Payable amount",
   "einvoice_accounts[].einvoice_accounts.IBAN",
-  "einvoice_accounts[].einvoice_accounts.Account name",
+  "einvoice_accounts[].einvoice_accounts.Bank name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
   "einvoice_accounts[].einvoice_accounts.Payment means",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
@@ -84,7 +83,7 @@
 // ---------- Codes of the eFaktura ----------
 
 #let ordinary-invoice = "380"
-// An account without a method, or with an undefined one, is paid by transfer.
+// Without a method, or with an undefined one, the missing IBAN is worth a warning too.
 #let undefined-payments = ("", "1")
 #let transfers = ("30", "42", "58")
 // The properties of an item that have a column of their own.
@@ -325,33 +324,17 @@
   iban.replace(regex(".{4}"), part => part.text + " ").trim()
 }
 
-// Every account of the seller once, behind the name of its bank. `bank` belongs to the first account.
-#let account-lines(t, bank, accounts) = {
-  let bank-label = t("bank", "banka") + ": "
-  let ibans = accounts.filter(account => field(account, "IBAN") != "")
-    .dedup(key: account => account-number(field(account, "IBAN")))
-  if ibans.len() == 0 { return if bank == "" { () } else { (bank-label + bank,) } }
-  ibans.enumerate().map(((i, account)) => {
-    let name = if i == 0 and bank != "" { bank } else { field(account, "Account name") }
-    let bic = field(account, "Payment provider ID")
-    // The name may end with the BIC. The last word is one when BIC stands before it or when it names
-    // the country of the IBAN, so SBERBANK stays a part of the name.
-    let found = name.match(regex("\\b(BIC:? ?)?([A-Z]{4}([A-Z]{2})[A-Z0-9]{2}([A-Z0-9]{3})?)$"))
-    if found != none {
-      let (marker, written, country, _) = found.captures
-      if marker != none or upper(field(account, "IBAN")).starts-with(country) {
-        if bic == "" { bic = written }
-        name = name.slice(0, found.start).trim(regex("[ ,:/-]"))
-      }
-    }
-    let number = t("account", "č. účtu-IBAN") + ": " + account-number(field(account, "IBAN"))
-    if bic != "" { number += ", " + t("bic", "BIC") + ": " + bic }
-    if name == "" { return (number,) }
-    // A long name keeps its own line, so that no account number breaks in two.
-    let line = bank-label + name + ", " + number
-    if length-of(line) <= width { (line,) } else { (bank-label + name, number) }
-  }).flatten()
-}
+// Every account once, with the bank, the number and the BIC of its own row.
+#let account-lines(t, accounts) = accounts.map(account => {
+  let parts = (
+    (t("bank", "banka"), field(account, "Bank name")),
+    (t("account", "č. účtu-IBAN"), account-number(field(account, "IBAN"))),
+    (t("bic", "BIC"), field(account, "Payment provider ID")),
+  ).filter(((_, value)) => value != "").map(((label, value)) => label + ": " + value)
+  let line = parts.join(", ", default: "")
+  // A long name keeps its own line, so that no account number breaks in two.
+  if length-of(line) <= width or parts.len() == 1 { (line,) } else { (parts.first(), parts.slice(1).join(", ")) }
+}).dedup().flatten()
 
 // ---------- Codes in words ----------
 
@@ -365,18 +348,14 @@
   )
 }
 
-// The methods of payment, each once.
+// The methods of payment, each once. An account without a method names none.
 #let payment-words(t, accounts) = {
-  let card = t("payment-card", "karta")
-  let debit = t("payment-debit", "inkaso")
-  let words = ("10": t("payment-cash", "hotovosť"), "48": card, "54": card, "55": card, "49": debit, "59": debit)
-  let transfer = t("payment-transfer", "prevod")
-  accounts.map(account => {
-    let code = field(account, "Payment means")
-    if code in transfers or (code in undefined-payments and field(account, "IBAN") != "") { transfer } else {
-      words.at(code, default: "")
-    }
-  }).filter(text => text != "").dedup().join(", ", default: "")
+  let (transfer, card, debit) = (t("payment-transfer", "prevod"), t("payment-card", "karta"), t("payment-debit", "inkaso"))
+  let words = (
+    "10": t("payment-cash", "hotovosť"), "30": transfer, "42": transfer, "58": transfer,
+    "48": card, "54": card, "55": card, "49": debit, "59": debit,
+  )
+  accounts.map(account => words.at(field(account, "Payment means"), default: "")).filter(text => text != "").dedup().join(", ", default: "")
 }
 
 // What a finished proforma has. A gap stays blank on the paper and is named in a warning above the preview.
@@ -456,11 +435,11 @@
     (0, left.at(i, default: "")), (40, "|"), (45, right.at(i, default: "")),
   ))
   let company(side, start) = row((0, t("company-id", "IČO") + ":"), (start, field(invoice, side + " registration id")))
-  let tax-id(side) = t("tax-id", "DIČ") + ":" + field(part(invoice, side), "DIC")
+  let tax-id(side) = t("tax-id", "DIČ") + ":" + field(invoice, side + " tax id")
   let vat-id(side) = t("vat-id", "IČ DPH") + ":" + field(invoice, side + " vat id")
   // Both numbers of the buyer share a line when they end before the one in the middle.
   let buyer-ids = {
-    let tax = tax-id("Buyer") + if field(part(invoice, "Buyer"), "DIC") != "" { "," }
+    let tax = tax-id("Buyer") + if field(invoice, "Buyer tax id") != "" { "," }
     let line = row((0, tax), before(39, 19, vat-id("Buyer")))
     if length-of(line) <= 39 { (line,) } else { wrap(tax, 39) + wrap(vat-id("Buyer"), 39) }
   }
@@ -545,7 +524,7 @@
     t("seat", "sídlo") + ": " + seat,
     ..(
       field(invoice, "Seller legal information"),
-      ..account-lines(t, field(part(invoice, "Seller"), "Banka"), accounts),
+      ..account-lines(t, accounts),
       with-label(t("payee", "Príjemca platby"), field(invoice, "Payee name")),
     ).filter(text => text != ""),
     contact,

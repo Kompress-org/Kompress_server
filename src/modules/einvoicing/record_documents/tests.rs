@@ -443,7 +443,7 @@ fn hides(lines: &[String], texts: &[&str]) {
 fn full(tail: &str) -> String {
     format!(
         r#"<cbc:ID>2700001</cbc:ID><cbc:IssueDate>2027-01-05</cbc:IssueDate><cbc:DueDate>2027-01-19</cbc:DueDate>
-        <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+        <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-03</cbc:TaxPointDate><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
         <cac:OrderReference><cbc:ID>OBJ-1</cbc:ID></cac:OrderReference>
         <cac:DespatchDocumentReference><cbc:ID>DL-7</cbc:ID></cac:DespatchDocumentReference>
         <cac:AccountingSupplierParty><cac:Party><cac:PostalAddress><cbc:StreetName>Moyzesova 3</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName>
@@ -560,7 +560,7 @@ fn the_raw_data_say_what_the_xml_says() {
         ("Number", json!("2700001")),
         ("Type code", json!("380")),
         ("Issue date", json!("2027-01-05")),
-        ("Tax point date", json!(null)),
+        ("Tax point date", json!("2027-01-03")),
         ("Delivery date", json!("2027-01-04")),
         ("Due date", json!("2027-01-19")),
         ("Period start", json!("2027-02-01")),
@@ -579,10 +579,10 @@ fn the_raw_data_say_what_the_xml_says() {
         ("Seller legal information", json!("OS Bratislava, oddiel Sro")),
         ("Seller telephone", json!("+421900111222")),
         ("Seller contact", json!("Anna Malá")),
-        ("Seller", json!({"DIC": "2120000773", "Banka": null})),
+        ("Seller tax id", json!("2120000773")),
         ("Buyer name", json!("Hotel")),
         ("Buyer contact", json!("Ján Veľký")),
-        ("Buyer", json!({"DIC": null})),
+        ("Buyer tax id", json!(null)),
         ("Line total", json!(null)),
         ("Tax exclusive total", euros("10.00")),
         ("Tax total", euros("2.30")),
@@ -601,7 +601,7 @@ fn the_raw_data_say_what_the_xml_says() {
     assert_eq!(
         data["einvoice_accounts"],
         json!([{"einvoice_accounts": {
-            "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
+            "IBAN": "SK3112000000198742637541", "Bank name": "", "Account name": null, "Payment ID": "2700001",
             "Payment means": "30", "Payment provider ID": null,
         }}])
     );
@@ -736,7 +736,7 @@ async fn the_invoice_prints_the_old_form() {
     let lines = printed_lines(Document::Invoice, Language::Slovak, &ordinary()).await;
     shows(&lines, &[
         "                      FAKTÚRA č.: 2700001       VS :2700001",
-        "Predávajúci:     IČO:  12345678   Daňová povinnosť :04-01-27",
+        "Predávajúci:     IČO:  12345678   Daňová povinnosť :03-01-27",
         "DIČ:2120000773                    Dátum vyhotovenia:05-01-27 Splatná 14 dní",
         "IČ DPH:SK2120000773               Dátum dodania    :04-01-27 do 19-01-27",
         "sídlo: Predajca, s.r.o., Moyzesova 3, 81105 Bratislava",
@@ -765,24 +765,32 @@ async fn the_invoice_prints_the_old_form() {
 #[tokio::test]
 #[serial_test::serial]
 async fn the_template_names_the_kind_of_the_tax_document() {
-    let delivery = "<cac:Delivery><cbc:ActualDeliveryDate>2027-01-04</cbc:ActualDeliveryDate></cac:Delivery>";
-    let mut prints = vec![standard_print(Document::Invoice, Language::Slovak, "CreditNote", "")];
-    let mut titles = vec!["Dobropis"];
-    for (codes, more, title) in [
-        (&["380", "389", "393", ""][..], "", "Faktúra"),
-        (&["381", "261", "396"][..], "", "Dobropis"),
-        (&["384"][..], "", "Opravná faktúra"),
-        (&["80", "84", "383", "527"][..], "", "Ťarchopis"),
-        (&["386", "388"][..], "", "Faktúra k platbe"),
-        (&["388"][..], delivery, "Faktúra"),
+    let (mut prints, mut titles) = (Vec::new(), Vec::new());
+    for (codes, title) in [
+        // A 388 without a delivery is a tax invoice like any other.
+        (&["380", "388", "389", "393"][..], "Faktúra"),
+        (&["381", "261", "396"][..], "Dobropis"),
+        (&["384"][..], "Opravná faktúra"),
+        (&["80", "84", "383", "527"][..], "Ťarchopis"),
+        (&["386"][..], "Faktúra k platbe"),
+        // Nothing else is ever called an invoice.
+        (&[""][..], ""),
+        (&["999"][..], "999"),
     ] {
         for code in codes {
-            prints.push(slovak(Document::Invoice, &format!("<cbc:InvoiceTypeCode>{code}</cbc:InvoiceTypeCode>{more}")));
+            prints.push(slovak(Document::Invoice, &format!("<cbc:InvoiceTypeCode>{code}</cbc:InvoiceTypeCode>")));
             titles.push(title);
         }
     }
     let heading = r#"heading-word(wording(data), part(data, "einvoices"))"#;
     assert_eq!(answers(&prints, heading).await, titles);
+
+    let untitled = ["", "999"].map(|code| slovak(Document::Invoice, &ordinary().replace(">380<", &format!(">{code}<"))));
+    assert_eq!(answers(&untitled, GAPS).await, ["typ dokladu", "typ dokladu"]);
+    assert_eq!(
+        answers(&untitled, &lines_with(&["č.: 2700001"])).await,
+        ["č.: 2700001 VS :2700001", "999 č.: 2700001 VS :2700001"]
+    );
 
     // The box around the total has no room for the long Hungarian title.
     let credit = ordinary().replace(">380<", ">381<").replace(
@@ -840,14 +848,22 @@ async fn the_dates_stand_for_themselves() {
         // Many days come closer to their word, even more push the label away.
         (issued("2026-09-01") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:01-09-26 Splatná 140dní"),
         (issued("2021-01-19") + due, "Predávajúci: IČO: Daňová povinnosť :\nDIČ: Dátum vyhotovenia:19-01-21 2191 dní"),
-        (
-            advance.to_owned(),
-            "Predávajúci: IČO: Daňová povinnosť :03-01-27\nDIČ: Dátum vyhotovenia: Splatná\nIČ DPH: Platba prijatá :03-01-27",
-        ),
+        (advance.to_owned(), "Predávajúci: IČO: Daňová povinnosť :03-01-27\nDIČ: Dátum vyhotovenia: Splatná"),
     ];
     let prints = cases.each_ref().map(|(body, _)| slovak(Document::Invoice, body));
     let expected = cases.each_ref().map(|(_, lines)| *lines);
-    assert_eq!(answers(&prints, &lines_with(&["Daňová", "vyhotovenia", "Platba"])).await, expected);
+    assert_eq!(answers(&prints, &lines_with(&["Daňová", "vyhotovenia"])).await, expected);
+
+    // The delivery never stands in for the tax point, nor the tax point for anything else.
+    let delivery = "<cac:Delivery><cbc:ActualDeliveryDate>2027-01-04</cbc:ActualDeliveryDate></cac:Delivery>";
+    let prints = [delivery, advance].map(|body| slovak(Document::Invoice, body));
+    assert_eq!(
+        answers(&prints, &lines_with(&["Daňová", "dodania", "03-01-27"])).await,
+        [
+            "Predávajúci: IČO: Daňová povinnosť :\nIČ DPH: Dátum dodania :04-01-27",
+            "Predávajúci: IČO: Daňová povinnosť :03-01-27",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -869,14 +885,25 @@ async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
         "<cac:PayeeParty><cac:PartyName><cbc:Name>Faktoring</cbc:Name></cac:PartyName></cac:PayeeParty>".into(),
     ]
     .concat();
-    let raw = raw(&body);
-    assert_eq!(raw["einvoices"]["Seller"]["Banka"], "Tatra banka");
-    assert_eq!(raw["einvoice_accounts"].as_array().unwrap().len(), 3);
+    let (source, mut data) = slovak(Document::Invoice, &body);
+    assert_eq!(data["einvoice_accounts"].as_array().unwrap().len(), 3);
+    // The XML names the holder of the account and no bank.
+    let first = &data["einvoice_accounts"][0]["einvoice_accounts"];
+    assert_eq!((&first["Account name"], &first["Bank name"]), (&json!("Tatra banka"), &json!("")));
     let lines = lines_with(&["sídlo", "banka", "IBAN", "Príjemca", "CZ", "úhrady"]);
     assert_eq!(
-        answers(&[slovak(Document::Invoice, &body)], &lines).await,
-        ["sídlo: SK\nbanka: Tatra banka\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\n\
-          banka: Druhá, č. účtu-IBAN: 1234567890\nPríjemca platby: Faktoring\nCZ | CZ\nObjednávka: spôsob úhrady: PREVOD"]
+        answers(&[(source.clone(), data.clone())], &lines).await,
+        ["sídlo: SK\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541\n\
+          č. účtu-IBAN: 1234567890\nPríjemca platby: Faktoring\nCZ | CZ"]
+    );
+    // The bank stands beside its own account. A BIC written in its name stays there.
+    for (row, bank) in [(0_usize, "Tatra banka"), (2, "Druhá SUBASKBX")] {
+        data["einvoice_accounts"][row]["einvoice_accounts"]["Bank name"] = bank.into();
+    }
+    assert_eq!(
+        answers(&[(source, data)], &lines_with(&["banka", "BIC"])).await,
+        ["banka: Tatra banka\nč. účtu-IBAN: SK31 1200 0000 1987 4263 7541, BIC: TATRSKBX\n\
+          banka: Druhá SUBASKBX, č. účtu-IBAN: 1234567890"]
     );
 
     let method = |code: &str| format!("<cac:PaymentMeans><cbc:PaymentMeansCode>{code}</cbc:PaymentMeansCode></cac:PaymentMeans>");
@@ -891,6 +918,11 @@ async fn the_seller_names_every_account_the_payee_and_its_country_abroad() {
     let prints = methods.each_ref().map(|(body, _)| slovak(Document::Invoice, body));
     let expected = methods.each_ref().map(|(_, name)| format!("Objednávka: spôsob úhrady: {name}"));
     assert_eq!(answers(&prints, &lines_with(&["úhrady"])).await, expected);
+    // An account alone says nothing about the method.
+    for document in [Document::Invoice, Document::Proforma] {
+        let print = slovak(document, &account("SK3112000000198742637541", ""));
+        assert_eq!(answers(&[print], &lines_with(&["úhrady"])).await, [""], "{document:?}");
+    }
 }
 
 #[tokio::test]
@@ -987,7 +1019,7 @@ async fn an_invoice_in_another_currency_repeats_its_tax_in_euros() {
     };
     let prints = [foreign.clone(), repeated("USD"), repeated("EUR")].map(|body| slovak(Document::Invoice, &body));
     let expected = |euros: &str| {
-        format!("Predávajúci: IČO: 12345678 Daňová povinnosť :04-01-27 Mena: CZK\nDPH v EUR{euros}\n| K úhrade 12.30 CZK |")
+        format!("Predávajúci: IČO: 12345678 Daňová povinnosť :03-01-27 Mena: CZK\nDPH v EUR{euros}\n| K úhrade 12.30 CZK |")
     };
     assert_eq!(
         answers(&prints, &lines_with(&["Mena", "v EUR", "K úhrade"])).await,
@@ -1114,6 +1146,12 @@ async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
         &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra"],
     );
     assert_eq!(answers(&[slovak(Document::DeliveryNote, &ordinary())], GAPS).await, [""]);
+
+    // The number of the invoice stays the number of the invoice.
+    let own = "<cac:DespatchDocumentReference><cbc:ID>DL-7</cbc:ID></cac:DespatchDocumentReference>";
+    let unnumbered = [slovak(Document::DeliveryNote, &ordinary().replace(own, ""))];
+    assert_eq!(answers(&unnumbered, GAPS).await, ["číslo dodacieho listu"]);
+    assert_eq!(answers(&unnumbered, &lines_with(&["DODACÍ LIST"])).await, ["DODACÍ LIST č.: Faktúra č.: 2700001"]);
 }
 
 /// What a draft with nothing in it still needs, by the keys of the wording.
@@ -1122,7 +1160,7 @@ const DRAFT: [(Document, &[&str]); 3] = [
         Document::Invoice,
         &[
             "invoice-number", "seller-name", "buyer-name", "issued", "due", "base", "tax", "payable", "lines", "recap",
-            "seller-address", "buyer-address", "seller-vat", "delivered",
+            "seller-address", "buyer-address", "seller-vat", "delivered", "type-code",
         ],
     ),
     (
