@@ -901,7 +901,9 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         ).bind(name).fetch_one(&pool).await.unwrap()
     };
     let contact = async |firm, name: &str, iban: &str| {
-        f.insert("global", "adresar", &[("Firma", link(firm)), ("Kontakt", text(name)), ("Ucet", text(iban))]).await
+        f.insert("global", "adresar", &[
+            ("Firma", link(firm)), ("Kontakt", text(name)), ("Ucet", text(iban)), ("Currency code", text("EUR")),
+        ]).await
     };
     let customer = company("Buyer").await;
     let first = contact(customer, "First", "").await;
@@ -997,7 +999,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
              SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
         ).bind(name).fetch_one(&pool).await.unwrap();
         let address = f.insert("global", "adresar", &[
-            ("Firma", link(company)), ("Kontakt", text(name)), ("Ucet", text(iban)),
+            ("Firma", link(company)), ("Kontakt", text(name)), ("Ucet", text(iban)), ("Currency code", text("EUR")),
         ]).await;
         (company, address)
     };
@@ -1120,7 +1122,10 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         ("C.Tovaru", link(item)), ("C.Karty", text("B")),
         ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")),
     ]).await;
-    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19")), ("Typ_dokladu", text("380"))]).await;
+    // Without a seller nothing suggests the currency of the order.
+    let pending = f.insert(YEAR, "Zakazka", &[
+        ("C.Zakazky", text("19")), ("Typ_dokladu", text("380")), ("Mena", text("EUR")),
+    ]).await;
     f.insert(YEAR, "Tovar", &[
         ("C.Zakazky", link(pending)), ("C.Karty", link(empty)), ("PocetMJ", Cell::Decimal(dec!(1))),
     ]).await;
@@ -1146,7 +1151,9 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
             "INSERT INTO company_directory (schema_id, name, country_code)
              SELECT id, $1, 'SK' FROM schemas WHERE name = 'global' RETURNING id",
         ).bind(name).fetch_one(&pool).await.unwrap();
-        f.insert("global", "adresar", &[("Firma", link(company)), ("Kontakt", text(name))]).await
+        f.insert("global", "adresar", &[
+            ("Firma", link(company)), ("Kontakt", text(name)), ("Currency code", text("EUR")),
+        ]).await
     };
     let seller = contact("Seller").await;
     let buyer = contact("Buyer").await;
