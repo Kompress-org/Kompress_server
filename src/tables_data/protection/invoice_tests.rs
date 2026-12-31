@@ -318,14 +318,61 @@ async fn followed_invoice_line_requires_the_source_for_deletion_only(pool: sqlx:
     let review = case.protection("einvoice_lines", line).await;
     assert!(review.reasons.iter().any(|r| r.source_replaces && r.columns.contains(&"Item".to_string())));
     let opened = case.unlock("einvoice_lines", line).await;
-    let request = wire::DeleteTableDataRequest {
-        profile_name: YEAR.into(), table_name: "einvoice_lines".into(), record_id: line,
-        expected_revision: opened.row_revision,
+    let delete = async || {
+        case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
+            profile_name: YEAR.into(), table_name: "einvoice_lines".into(), record_id: line,
+            expected_revision: opened.row_revision,
+        })).await.unwrap_err()
     };
-    let refusal = case.tables().delete_table_data(case.asks(case.actor, request)).await.unwrap_err();
-    assert_eq!(key(&refusal), "server-row-lock-source");
+    assert_eq!(key(&delete().await), "server-row-lock-source");
+    // The lock still names the order while it is off, also when the links of the line are gone.
+    sqlx::query("DELETE FROM table_connection_version_links WHERE target_id = $1").bind(line).execute(&pool).await.unwrap();
+    assert_eq!(key(&delete().await), "server-row-lock-source");
     let save = case.correction("orders", order.id, "Number", crate::catalog::shared::cell::Cell::Text("F-EDIT".into())).await;
     case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
+}
+
+/// Nothing on the note is locked. Only its link tells which line made it.
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_made_row_without_a_lock_goes_only_with_its_source(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    use serde_json::json;
+    let mut year: serde_json::Value = serde_json::from_str(include_str!("vat.json")).unwrap();
+    year["tables"].as_array_mut().unwrap().push(json!({"name": "notes", "columns": [{"name": "Text", "field_type": "text"}]}));
+    year["profile"]["table_connections"][0]["groups"][0]["targets"].as_array_mut().unwrap().push(json!({
+        "key": "note", "table": {"name": "notes"}, "can_create": true,
+        "pairs": [{"column": {"name": "Text"}, "value": {"kind": {"Fixed": {"kind": {"Text": "check"}}}}}]
+    }));
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    let order = insert(&case.db, YEAR, "orders", &[("Number", "A")]).await;
+    let mut lines = Vec::new();
+    for quantity in ["2", "4"] {
+        lines.push(insert(&case.db, YEAR, "lines", &[
+            ("Order", &order.to_string()), ("Rate", "23"), ("Quantity", quantity),
+        ]).await);
+    }
+    let notes = async || sqlx::query_scalar::<_, i64>(
+        "SELECT (line->'targets'->>'note')::bigint FROM table_connection_reviews r
+         CROSS JOIN LATERAL jsonb_array_elements(r.taken->'rows') line ORDER BY r.source_id",
+    ).fetch_all(&pool).await.unwrap();
+    let delete = async |table: &str, id: i64| {
+        case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
+            profile_name: YEAR.into(), table_name: table.into(), record_id: id,
+            expected_revision: case.revision(table, id).await,
+        })).await
+    };
+    let made = notes().await;
+    let by_hand = insert(&case.db, YEAR, "notes", &[("Text", "check")]).await;
+    assert_eq!(key(&delete("notes", made[0]).await.unwrap_err()), "server-row-lock-source");
+    delete("notes", by_hand).await.unwrap();
+    case.save("lines", lines[0], "Quantity", Cell::Integer(3)).await.unwrap();
+    assert_eq!(notes().await, made);
+    // The connection removes its own rows without asking, and only those of this line.
+    delete("lines", lines[0]).await.unwrap();
+    assert_eq!(notes().await, made[1..]);
+    assert_eq!(key(&delete("notes", made[1]).await.unwrap_err()), "server-row-lock-source");
+    vat_totals(&case, order, &[["23", "4"]], "4").await;
 }
 
 impl Case {

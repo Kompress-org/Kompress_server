@@ -563,21 +563,40 @@ pub(in crate::modules::connect_tables) async fn lock_inputs(
 }
 
 // A row can be entirely hand-editable, or a person can have switched its lock off. It still
-// comes and goes with its source, which could not be saved without it.
-async fn guard_made(db: &mut PgConnection, connection: i64, def: &api::Connection, table: i64, row: i64) -> Result<()> {
-    let created = def.groups.iter().flat_map(|group| &group.targets)
+// comes and goes with its source, which could not be saved without it. The links of the row
+// lead to that source, and its lock does when a person has cleared the link back.
+async fn guard_made(
+    db: &mut PgConnection,
+    connection: i64,
+    def: &api::Connection,
+    table: i64,
+    row: i64,
+    linked: &[(i64, i64)],
+) -> Result<()> {
+    let keys = def.groups.iter().flat_map(|group| &group.targets)
         .filter(|t| t.can_create && t.table.as_ref().is_some_and(|t| t.id == table))
-        .map(|t| serde_json::json!([[t.key, row]])).collect::<Vec<_>>();
+        .map(|t| t.key.clone()).collect::<Vec<_>>();
+    let now = FOLLOWING.try_with(|path| path.get(&connection).cloned()).ok().flatten();
+    // The connection itself removes what it has made.
+    if now.as_ref().is_some_and(|now| {
+        let created = now.created.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        keys.iter().any(|key| created.contains(&(key.clone(), row)))
+    }) {
+        return Ok(());
+    }
+    let sources = linked.iter().copied().chain(made::holders(db, table, &[row]).await?)
+        .filter(|(by, _)| *by == connection).map(|(_, source)| source).collect::<Vec<_>>();
+    let created = keys.iter().map(|key| serde_json::json!([[key, row]])).collect::<Vec<_>>();
     let owner: Option<i64> = sqlx::query_scalar(
         "SELECT source_id FROM table_connection_reviews
-         WHERE connection_id = $1
-           AND ((target_table = $2 AND target_id = $3) OR taken -> 'created' @> ANY($4::jsonb[])) LIMIT 1",
+         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3
+         UNION ALL
+         SELECT source_id FROM table_connection_reviews
+         WHERE connection_id = $1 AND source_id = ANY($4) AND taken -> 'created' @> ANY($5::jsonb[]) LIMIT 1",
     )
-    .bind(connection).bind(table).bind(row).bind(created)
+    .bind(connection).bind(table).bind(row).bind(sources).bind(created)
     .fetch_optional(db).await.map_err(database)?;
-    if let Some(owner) = owner
-        && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
-    {
+    if let Some(owner) = owner && now.is_none_or(|now| now.source != owner) {
         return Err(change_source(need(&def.source)?));
     }
     Ok(())
@@ -655,7 +674,7 @@ async fn guard_added(
                 .find(|t| t.key == root.main)
                 .ok_or_else(invalid)?;
             let id = need(&main.table)?.id;
-            guard_made(db, connection, def, id, parent).await?;
+            guard_made(db, connection, def, id, parent, &[]).await?;
         }
     }
     Ok(())
@@ -836,8 +855,9 @@ pub(in crate::modules::connect_tables) fn record_event(
         return futures::future::Either::Right(Box::pin(seal(transaction, table, row, event)));
     };
     futures::future::Either::Left(Box::pin(async move {
+        let mut linked = Vec::new();
         match *mutation {
-            RowMutation::Delete => made::remove_links(&mut **transaction.as_mut(), table, row).await?,
+            RowMutation::Delete => linked = made::remove_links(&mut **transaction.as_mut(), table, row).await?,
             RowMutation::Update if previous.is_some_and(|old| old.values().any(|v| v.link_id().is_some())) => {
                 made::drop_detached_links(&mut **transaction.as_mut(), table, row).await?;
             }
@@ -905,7 +925,7 @@ pub(in crate::modules::connect_tables) fn record_event(
             };
             if sources.is_empty() && !uses {
                 if deleting.is_some() {
-                    guard_made(tx, connection, &def, table, row).await?;
+                    guard_made(tx, connection, &def, table, row, &linked).await?;
                 } else if matches!(origin, SaveOrigin::Direct) {
                     guard_added(tx, connection, &def, table, row, *previous).await?;
                 }

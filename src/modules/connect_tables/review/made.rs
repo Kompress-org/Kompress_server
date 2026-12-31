@@ -59,19 +59,7 @@ pub(in crate::modules::connect_tables) async fn made_rows(
         return Ok(found);
     }
     // The columns a connection fills are locked. Only a main row can be left without a lock.
-    let locks: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT l.owner_ref FROM table_definitions t
-         JOIN table_row_locks l ON l.schema_id = t.schema_id AND l.table_definition_id = t.id
-         WHERE t.id = $1 AND l.row_id = ANY($2) AND l.owner_module = $3 AND l.lock_level = 'columns'",
-    )
-    .bind(table)
-    .bind(rows)
-    .bind(ID)
-    .fetch_all(&mut *db)
-    .await
-    .map_err(database)?;
-    let (owners, sources): (Vec<i64>, Vec<i64>) =
-        locks.iter().filter_map(|owner| parse_owner(owner)).unzip();
+    let (owners, sources): (Vec<i64>, Vec<i64>) = holders(db, table, rows).await?.into_iter().unzip();
     let reviews: Vec<(i64, i64, Json<Taken>)> = sqlx::query_as(
         "SELECT connection_id, source_id, taken FROM table_connection_reviews
          WHERE target_table = $1 AND target_id = ANY($2)
@@ -112,6 +100,22 @@ pub(in crate::modules::connect_tables) async fn made_rows(
         }
     }
     Ok(found)
+}
+
+/// The connections and sources that lock columns of these rows, also while the lock is off.
+pub(super) async fn holders(db: &mut PgConnection, table: i64, rows: &[i64]) -> Result<Vec<(i64, i64)>> {
+    let locks: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT l.owner_ref FROM table_definitions t
+         JOIN table_row_locks l ON l.schema_id = t.schema_id AND l.table_definition_id = t.id
+         WHERE t.id = $1 AND l.row_id = ANY($2) AND l.owner_module = $3 AND l.lock_level = 'columns'",
+    )
+    .bind(table)
+    .bind(rows)
+    .bind(ID)
+    .fetch_all(db)
+    .await
+    .map_err(database)?;
+    Ok(locks.iter().filter_map(|owner| parse_owner(owner)).collect())
 }
 
 #[derive(serde::Serialize)]
@@ -193,14 +197,18 @@ impl VersionRow {
     }
 }
 
-pub(super) async fn remove_links(db: &mut PgConnection, table: i64, row: i64) -> Result<()> {
-    sqlx::query(
-        "DELETE FROM table_connection_version_links
-         WHERE (source_table = $1 AND source_id = $2) OR (target_table = $1 AND target_id = $2)
-            OR (root_table = $1 AND root_id = $2)",
+/// Returns the connections and sources whose links led to the row.
+pub(super) async fn remove_links(db: &mut PgConnection, table: i64, row: i64) -> Result<Vec<(i64, i64)>> {
+    sqlx::query_as(
+        "WITH gone AS (
+             DELETE FROM table_connection_version_links
+             WHERE (source_table = $1 AND source_id = $2) OR (target_table = $1 AND target_id = $2)
+                OR (root_table = $1 AND root_id = $2)
+             RETURNING connection_id, root_id, target_table, target_id
+         )
+         SELECT DISTINCT connection_id, root_id FROM gone WHERE target_table = $1 AND target_id = $2",
     )
-    .bind(table).bind(row).execute(db).await.map_err(database)?;
-    Ok(())
+    .bind(table).bind(row).fetch_all(db).await.map_err(database)
 }
 
 // Manually clearing or moving a link back to a source ends the relationship.
