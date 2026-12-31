@@ -11,7 +11,7 @@ mod state;
 pub(crate) use state::expire;
 pub(crate) use state::{join_unlocks, start_expiry};
 use state::{ancestors, same_record};
-pub(super) use state::{Unlocks, relock, unlock};
+pub(super) use state::{Unlocks, end_covering, relock, unlock};
 pub(super) use audit::{disclose, Save};
 use owner::Owner;
 pub(super) use owner::guard_removal;

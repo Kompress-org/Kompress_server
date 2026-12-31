@@ -337,6 +337,36 @@ async fn open_tree(tx: &mut Transaction<'_, Postgres>, tree: Tree, actor: Uuid) 
     event(tx, root, RowAuditEventKind::RecordUnlocked, Some(actor), json!({"reasons":reasons})).await
 }
 
+/// The person who unlocked the record can lock it again, and so can everybody who may change it.
+async fn end(tx: &mut Transaction<'_, Postgres>, open: &Unlock, role: &str, actor: Uuid) -> Result<(), Status> {
+    if open.unlocked_by != actor {
+        rbac::authorize_catalogue_on(tx, role, open.table_definition_id, action::UPDATE).await?;
+    }
+    close(tx, open.id, Some(actor)).await
+}
+
+/// Locking by hand ends the unlock that covers the record. The new lock would only join it.
+pub(in crate::tables_data) async fn end_covering(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let open = active(tx).await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let chain = ancestors(tx, key).await?;
+    let Some(open) = open.iter().find(|u| chain.contains(&u.root())) else {
+        return Ok(());
+    };
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        .bind(actor)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+    end(tx, open, &role, actor).await
+}
+
 async fn close(tx: &mut Transaction<'_, Postgres>, id: i64, actor: Option<Uuid>) -> Result<(), Status> {
     // Waits for a save which has already started.
     let row: Option<(i64, i64, i64)> = sqlx::query_as(
@@ -413,14 +443,9 @@ pub(in crate::tables_data) async fn relock(
     let _plans = read_plan_cache::read_before_save(db).await;
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let open: Option<(i64, Uuid)> = sqlx::query_as(
-            "SELECT table_definition_id, unlocked_by FROM record_unlocks WHERE id = $1",
-        ).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?;
-        let Some((table, by)) = open else { return Ok(()) };
-        if by != actor {
-            rbac::authorize_catalogue_on(&mut tx, &role, table, action::UPDATE).await?;
-        }
-        close(&mut tx, id, Some(actor)).await?;
+        let open = active(&mut tx).await?.into_iter().find(|u| u.id == id);
+        let Some(open) = open else { return Ok(()) };
+        end(&mut tx, &open, &role, actor).await?;
         tx.commit().await.map_err(internal)
     })
     .await?;

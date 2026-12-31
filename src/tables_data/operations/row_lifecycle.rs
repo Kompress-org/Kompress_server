@@ -78,6 +78,9 @@ async fn freeze_row_in_tx(
     actor_id: Option<Uuid>,
     reason: &str,
 ) -> Result<RowLifecycleOutcome, Status> {
+    if let Some(actor) = actor_id {
+        crate::tables_data::protection::end_covering(tx, (table, row_id), actor).await?;
+    }
     row_locks::acquire_row_lock(
         tx,
         source,

@@ -123,9 +123,7 @@ impl Case {
             profile_name: YEAR.into(), table_name: table.into(), id,
         })).await.unwrap().into_inner();
         let unlock_id = status().await.unlock.unwrap().id;
-        self.tables().relock_record(self.asks(self.actor, wire::RelockRecordRequest {
-            record: Some(self.record(table, id)), unlock_id,
-        })).await.unwrap();
+        self.tables().relock_record(self.asks(self.actor, wire::RelockRecordRequest { unlock_id })).await.unwrap();
         status().await
     }
 

@@ -62,9 +62,7 @@ async fn status(api: &TablesDataService, actor: Uuid, table: &str, id: i64) -> w
 
 /// Locking twice is as good as once.
 async fn relock(api: &TablesDataService, actor: Uuid, table: &str, id: i64) -> wire::RecordStatus {
-    let input = wire::RelockRecordRequest {
-        record: Some(record(table, id)), unlock_id: status(api, actor, table, id).await.unlock.unwrap().id,
-    };
+    let input = wire::RelockRecordRequest { unlock_id: status(api, actor, table, id).await.unlock.unwrap().id };
     for _ in 0..2 {
         api.relock_record(request(actor, input.clone())).await.unwrap();
     }
@@ -758,9 +756,7 @@ async fn an_in_flight_save_finishes_before_relock_and_a_late_save_gets_the_recor
     let mut batch = f.batch().await;
     batch.update(edit(&f, "invoice", order, vec![("number", text("B"))]).await, actor, "UTC", None)
         .await.unwrap();
-    let relock = api.relock_record(request(actor, wire::RelockRecordRequest {
-        record: Some(record("invoice", order)), unlock_id,
-    }));
+    let relock = api.relock_record(request(actor, wire::RelockRecordRequest { unlock_id }));
     tokio::pin!(relock);
     assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut relock).await.is_err());
     batch.commit().await.unwrap();
@@ -988,9 +984,42 @@ async fn an_unlock_ends_with_its_record_and_locking_it_again_is_no_error(pool: s
         api.delete_table_data(request(actor, delete)).await.unwrap();
     }
     assert_eq!(unlocks(&f).await, 0);
-    api.relock_record(request(actor, wire::RelockRecordRequest {
-        record: Some(record("orders", order)), unlock_id: open.id,
-    })).await.unwrap();
+    api.relock_record(request(actor, wire::RelockRecordRequest { unlock_id: open.id })).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn locking_by_hand_ends_the_unlock_at_once(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, order, line] = orders(&f).await;
+    let (api, actor) = user(&f).await;
+    // May change the lines, but not the order somebody else has unlocked.
+    let clerk: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('clerk', 'guest', 'SK') RETURNING id")
+        .fetch_one(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('guest', $1, 'update')")
+        .bind(rbac::table_object(PROFILE, "line")).execute(&f.pool).await.unwrap();
+    rbac::reload(&f.pool).await.unwrap();
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    let by_hand = async |person: Uuid, table: &str, id: i64| {
+        api.freeze_row(request(person, wire::RowLifecycleActionRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), id,
+            expected_revision: f.revision(table, id).await, reason: "Checked".into(), ..Default::default()
+        })).await.map(|answer| answer.into_inner().freeze_state())
+    };
+    for (table, id) in [("orders", order), ("line", line)] {
+        unlock(&f, &api, actor, "orders", order).await;
+        assert_eq!(by_hand(clerk, "line", line).await.unwrap_err().code(), Code::PermissionDenied);
+        assert_eq!(unlocks(&f).await, 1);
+        assert_eq!(by_hand(actor, table, id).await.unwrap(), wire::RowFreezeState::Frozen);
+        assert_eq!(unlocks(&f).await, 0);
+        assert!(status(&api, actor, "orders", order).await.unlock.is_none());
+        let save = edit(&f, "orders", order, vec![("name", text("B"))]).await;
+        let refusal = api.put_table_data(request(actor, save)).await.unwrap_err();
+        assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("orders", order)));
+    }
+    let relocked: Vec<Option<Uuid>> = sqlx::query_scalar("SELECT actor_id FROM row_audit_events WHERE event_kind = 'record_relocked'")
+        .fetch_all(&f.pool).await.unwrap();
+    assert_eq!(relocked, [Some(actor), Some(actor)]);
 }
 
 #[sqlx::test(migrations = false)]
