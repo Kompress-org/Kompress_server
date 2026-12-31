@@ -33,6 +33,8 @@ async fn warehouse(pool: &sqlx::PgPool, profile: &Path) -> Case {
     let customer = insert(&db, PROFILE, "adresar", &[
         ("Firma", &client), ("Kontakt", "Peter"), ("tel.", "0900333444"),
         ("Email", "peter@example.org"), ("Currency code", "EUR"),
+        // The buyer has an explicit GLN, distinct from the DIČ and VAT ID.
+        ("Electronic address scheme", "0088"), ("Electronic address", "9501101530003"),
     ]).await;
     let (indexer_tx, _) = tokio::sync::mpsc::channel(256);
     Case {
@@ -56,21 +58,18 @@ async fn sale(case: &Case, number: &str) -> i64 {
         ("Tax total", "5.35"), ("Tax inclusive total", "48.35"), ("Prepaid amount", "1.00"),
         ("Discount total", "0.00"), ("Charge total", "0.00"),
         ("Rounding amount", "0.00"), ("Payable amount", "47.35"),
-        // The buyer has an explicit GLN, distinct from the DIČ and VAT ID.
-        ("Buyer electronic address scheme", "0088"), ("Buyer electronic address", "9501101530003"),
     ]).await;
-    // The address book normally supplies these on insert. Force both formats
-    // to use the same DIČ fallback without writing it into the draft.
-    let endpoint = ["Seller electronic address", "Seller electronic address scheme"];
-    try_type_over(db, PROFILE, "einvoices", invoice, &endpoint.map(|field| (field, ""))).await.unwrap();
-    assert_eq!(values(db, PROFILE, "einvoices", invoice, &endpoint).await, ["", ""]);
+    // Nobody typed the seller's address. The formula of the address book shows it.
+    assert_eq!(values(db, PROFILE, "einvoices", invoice, &[
+        "Seller electronic address", "Seller electronic address scheme",
+    ]).await, ["2020123456", "0245"]);
     let id = invoice.to_string();
     for (iban, provider, account, reference) in [
         (IBAN, "TATRSKBX", "Tržby", "270001"),
         ("SK8975000000000012345671", "CEKOSKBX", "Pobočka", "270002"),
     ] {
         insert(db, PROFILE, "einvoice_accounts", &[
-            ("Invoice", &id), ("Payment means", if iban == IBAN { "30" } else { "" }), ("Payment ID", reference),
+            ("Invoice", &id), ("Payment means", if iban == IBAN { "30" } else { "58" }), ("Payment ID", reference),
             ("IBAN", iban), ("Payment provider ID", provider), ("Account name", account),
         ]).await;
     }
@@ -93,7 +92,7 @@ async fn sale(case: &Case, number: &str) -> i64 {
             ("Invoice", &id), ("Line ID", position), ("VAT row", &vat.to_string()),
             ("Item", name), ("Seller item ID", sku), ("Quantity", quantity),
             ("Description", &format!("Balenie {sku}")), ("Line note", &format!("Pozícia {position}")),
-            ("Unit", if position == "3" { "" } else { "H87" }), ("Unit price", price), ("Price base quantity", "1"),
+            ("Unit", if position == "3" { "HUR" } else { "H87" }), ("Unit price", price), ("Price base quantity", "1"),
             ("Line amount", net),
         ]).await;
         insert(db, PROFILE, "einvoice_line_properties", &[

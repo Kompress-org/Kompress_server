@@ -1,4 +1,4 @@
-use super::super::{TOTALS, insert_in, values};
+use super::super::{TOTALS, insert_in, try_type_over, values};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub(super) async fn invoice(
         db,
         tax_id(receiver),
         "Kompress Sandbox B",
-        "Testovacia 2",
+        if matches!(case, Case::Correction(_)) { "Testovacia 3" } else { "Testovacia 2" },
         "Žilina",
         "01001",
     )
@@ -81,8 +81,16 @@ pub(super) async fn invoice(
         _ => "EUR",
     };
     let day = date.to_string();
+    if matches!(case, Case::Full(_)) {
+        for (id, details) in [
+            (&seller, [("Kontakt", "Predaj"), ("tel.", "+421901111222"), ("Email", "a@example.org"),
+                ("Register entry", "OR Bratislava, Sro, 12345/B")].as_slice()),
+            (&buyer, [("Kontakt", "Nákup"), ("tel.", "+421902333444"), ("Email", "b@example.org")].as_slice()),
+        ] {
+            try_type_over(db, PROFILE, "einvoice_adresar", id.parse().unwrap(), details).await.unwrap();
+        }
+    }
     if let Case::Vat(category, _) = case {
-        use super::super::try_type_over;
         if category == "O" {
             for id in [&seller, &buyer] {
                 try_type_over(db, PROFILE, "einvoice_adresar", id.parse().unwrap(), &[("IC DPH", "")]).await.unwrap();
@@ -122,9 +130,6 @@ pub(super) async fn invoice(
             ("Period start", &day), ("Period end", &day), ("Delivery location ID", "LOC-01"),
             ("Delivery name", "Sklad"), ("Delivery street", "Skladová 5"), ("Delivery city", "Bratislava"),
             ("Delivery postal code", "82101"), ("Delivery country", "SK"),
-            ("Seller contact", "Predaj"), ("Seller telephone", "+421901111222"), ("Seller email", "a@example.org"),
-            ("Seller legal information", "OR Bratislava, Sro, 12345/B"),
-            ("Buyer contact", "Nákup"), ("Buyer telephone", "+421902333444"), ("Buyer email", "b@example.org"),
         ]);
     }
     if matches!(code, "393" | "396") || matches!(case, Case::Full(_)) {
@@ -143,9 +148,6 @@ pub(super) async fn invoice(
             ("Note", "Ďakujeme"),
             ("Order reference", "OBJ-12"),
         ]);
-    }
-    if matches!(case, Case::Correction(_)) {
-        fields.push(("Buyer street", "Testovacia 3"));
     }
     if case == Case::Sepa {
         fields.push(("SEPA creditor ID", "SK98ZZZ01234567890"));
@@ -226,9 +228,7 @@ pub(super) async fn invoice(
     } else {
         account.push(("Payment means", "10"));
     }
-    if case != Case::Kind("381") {
-        insert(db, PROFILE, "einvoice_accounts", &account).await;
-    }
+    insert(db, PROFILE, "einvoice_accounts", &account).await;
     if matches!(case, Case::Full(_) | Case::Advance) {
         return detailed(db, record_id, case, date, validator).await;
     }

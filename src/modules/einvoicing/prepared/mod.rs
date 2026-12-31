@@ -1,6 +1,5 @@
 //! Invoice headers from the configured tables, including drafts whose current
 //! mapping cannot generate a file. Browsing does not retry any delivery.
-pub(super) mod addresses;
 
 use std::collections::BTreeMap;
 
@@ -96,10 +95,10 @@ pub(super) async fn read(
             }
             for id in &matching { headers.remove(id); }
             let rows = load(tx, role, &alternate, &matching).await?;
-            summarize(tx, role, &alternate, rows, drafts, &mut invoices).await?;
+            summarize(tx, &alternate, rows, drafts, &mut invoices).await?;
         }
     }
-    summarize(tx, role, &base, headers, drafts, &mut invoices).await?;
+    summarize(tx, &base, headers, drafts, &mut invoices).await?;
     Ok(invoices)
 }
 
@@ -112,8 +111,7 @@ async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Templa
     xml::service::load_headers(tx, template, ids).await
 }
 
-async fn summarize(tx: &mut PgConnection, role: &str, template: &xml::service::Template, mut headers: Headers, drafts: bool, target: &mut BTreeMap<i64, Header>) -> Result<(), Status> {
-    addresses::complete(tx, template, Some(role), headers.values_mut().collect()).await?;
+async fn summarize(tx: &mut PgConnection, template: &xml::service::Template, headers: Headers, drafts: bool, target: &mut BTreeMap<i64, Header>) -> Result<(), Status> {
     let number = storage::header_column(template, "ID");
     let drafts = drafts && !headers.is_empty() && service::draft::binding(tx, template).await?.is_some();
     for (record_id, header) in headers {
@@ -169,13 +167,6 @@ pub(super) fn summary(record_id: i64, document: &xml::XmlElement) -> api::Prepar
         unreadable: false,
         ..Default::default()
     }
-}
-
-/// The invoice as it goes out. The list and the correction of a printed invoice complete the addresses alike.
-pub(super) async fn export(tx: &mut PgConnection, schema: i64, template: &xml::service::Template, id: i64, role: Option<&str>) -> Result<xml::service::ExportedRecord, Status> {
-    let mut record = xml::service::load_template_on(tx, schema, template, id).await?;
-    addresses::complete(tx, template, role, vec![&mut record]).await?;
-    xml::service::exported(template, &record)
 }
 
 #[test]

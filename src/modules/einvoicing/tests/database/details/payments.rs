@@ -14,7 +14,8 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
     let xml = service::export(&db, PROFILE, &template, credit).await.unwrap();
     assert!(xml.contains("<cbc:ID>P-77</cbc:ID>"));
     assert!(xml.contains("<cbc:DocumentTypeCode>50</cbc:DocumentTypeCode>"));
-    assert!(xml.contains("<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>"));
+    // Nobody chose a payment method, so the document names none.
+    assert!(!xml.contains("PaymentMeansCode"));
     assert_eq!(xml.matches("<cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>").count(), 1);
     insert(&db, PROFILE, "einvoice_accounts", &[
         ("Invoice", &credit.to_string()), ("Payment means", "30"),

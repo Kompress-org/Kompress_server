@@ -474,8 +474,7 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "1"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
             "column": "Due date",
@@ -733,8 +732,7 @@
           },
           {
             "column": "Unit",
-            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode"
           },
           {
             "column": "Line amount",
@@ -898,8 +896,7 @@
           {
             "column": "Unit",
             "direction": "export",
-            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode"
           }
         ],
         "root": "CreditNote",
@@ -1251,8 +1248,7 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
             "column": "Payment ID",
@@ -1505,8 +1501,7 @@
           },
           {
             "column": "Unit",
-            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode"
           },
           {
             "column": "Line amount",
@@ -1670,8 +1665,7 @@
           {
             "column": "Unit",
             "direction": "export",
-            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode"
           }
         ],
         "root": "Invoice",
@@ -2024,8 +2018,7 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "1"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
             "column": "Due date",
@@ -2283,8 +2276,7 @@
           },
           {
             "column": "Unit",
-            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode"
           },
           {
             "column": "Line amount",
@@ -2448,8 +2440,7 @@
           {
             "column": "Unit",
             "direction": "export",
-            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode"
           }
         ],
         "root": "CreditNote",
@@ -2802,8 +2793,7 @@
           },
           {
             "column": "Payment means",
-            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
-            "value": "30"
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode"
           },
           {
             "column": "Payment ID",
@@ -3056,8 +3046,7 @@
           },
           {
             "column": "Unit",
-            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode"
           },
           {
             "column": "Line amount",
@@ -3221,8 +3210,7 @@
           {
             "column": "Unit",
             "direction": "export",
-            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
-            "value": "C62"
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode"
           }
         ],
         "root": "Invoice",
@@ -5239,6 +5227,20 @@
         "Nazov",
         "ICO",
         "Mesto"
+      ],
+      "scripts": [
+        {
+          "column": "Electronic address",
+          "description": "Elektronickou adresou slovenskej firmy je jej DIČ.",
+          "enforcement": "overridable",
+          "script": "(if (and (equal? (steel_get_column \"Stat\") \"SK\") (has-var? \"DIC\")) (steel_get_column \"DIC\") void)"
+        },
+        {
+          "column": "Electronic address scheme",
+          "description": "Schéma elektronickej adresy slovenskej firmy je 0245.",
+          "enforcement": "overridable",
+          "script": "(if (equal? (steel_get_column \"Stat\") \"SK\") \"0245\" void)"
+        }
       ]
     },
     {
@@ -5953,8 +5955,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Kontakt"
           },
           "name": "Seller contact"
@@ -5962,8 +5962,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "tel."
           },
           "name": "Seller telephone"
@@ -5971,8 +5969,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Email"
           },
           "name": "Seller email"
@@ -5980,8 +5976,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Kontakt"
           },
           "name": "Buyer contact"
@@ -5989,8 +5983,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "tel."
           },
           "name": "Buyer telephone"
@@ -5998,8 +5990,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Email"
           },
           "name": "Buyer email"
@@ -6091,8 +6081,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Nazov"
           },
           "name": "Seller name"
@@ -6100,8 +6088,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Ulica"
           },
           "name": "Seller street"
@@ -6109,8 +6095,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Mesto"
           },
           "name": "Seller city"
@@ -6118,8 +6102,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "PSC"
           },
           "name": "Seller postal code"
@@ -6127,8 +6109,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Stat"
           },
           "name": "Seller country"
@@ -6136,8 +6116,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "ICO"
           },
           "name": "Seller registration id"
@@ -6145,8 +6123,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Registration ID scheme"
           },
           "name": "Seller registration ID scheme"
@@ -6154,8 +6130,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "IC DPH"
           },
           "name": "Seller vat id"
@@ -6163,8 +6137,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Electronic address"
           },
           "name": "Seller electronic address"
@@ -6172,8 +6144,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Electronic address scheme"
           },
           "name": "Seller electronic address scheme"
@@ -6181,8 +6151,6 @@
         {
           "linked_value": {
             "link_column": "Seller",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Register entry"
           },
           "name": "Seller legal information"
@@ -6190,8 +6158,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Nazov"
           },
           "name": "Buyer name"
@@ -6199,8 +6165,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Ulica"
           },
           "name": "Buyer street"
@@ -6208,8 +6172,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Mesto"
           },
           "name": "Buyer city"
@@ -6217,8 +6179,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "PSC"
           },
           "name": "Buyer postal code"
@@ -6226,8 +6186,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Stat"
           },
           "name": "Buyer country"
@@ -6235,8 +6193,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "ICO"
           },
           "name": "Buyer registration id"
@@ -6244,8 +6200,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Registration ID scheme"
           },
           "name": "Buyer registration ID scheme"
@@ -6253,8 +6207,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "IC DPH"
           },
           "name": "Buyer vat id"
@@ -6262,8 +6214,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Electronic address"
           },
           "name": "Buyer electronic address"
@@ -6271,8 +6221,6 @@
         {
           "linked_value": {
             "link_column": "Buyer",
-            "mode": "Copied",
-            "overridable": true,
             "source_column": "Electronic address scheme"
           },
           "name": "Buyer electronic address scheme"
