@@ -169,11 +169,16 @@ impl RowLockRecord {
         self.covers_lines().then(|| period.map_or(LookupHold::Manual, LookupHold::Period))
     }
 
-    /// Closed for good, or by the issue of a document. Both store the sentence a person reads.
+    /// Closed for good, or by the issue of a document.
     fn closes(&self) -> bool {
         self.lock_level == RowLockLevel::Sealed
-            || !self.reason.is_empty()
-                && [crate::documents::ID, crate::modules::connect_tables::ID].contains(&self.owner_module.as_str())
+            || self.owner_module == crate::documents::ID
+            || crate::modules::connect_tables::issued(self).is_some()
+    }
+
+    /// Until a person unlocks the record. [`in_force_sql`] says the same in a query.
+    pub(crate) fn in_force(&self) -> bool {
+        self.unlock_id.is_none()
     }
 
     fn owner(&self) -> String {
@@ -205,6 +210,10 @@ impl RowLockRecord {
             reason: row.try_get("reason").map_err(crate::error::internal)?,
         })
     }
+}
+
+pub(crate) fn in_force_sql(lock: &str) -> String {
+    format!("{lock}.unlock_id IS NULL")
 }
 
 /// The state of a Sales document closes its lines too, whatever its own fields still allow.
@@ -444,7 +453,7 @@ pub async fn list_row_locks(
     row_id: i64,
 ) -> Result<Vec<RowLockRecord>, Status> {
     Ok(stored_row_locks(tx, schema_id, table_definition_id, row_id).await?
-        .into_iter().filter(|lock| lock.unlock_id.is_none()).collect())
+        .into_iter().filter(RowLockRecord::in_force).collect())
 }
 
 /// Every lock, switched off or not. They tell what happened to the row, and what may reconnect.
@@ -797,11 +806,12 @@ pub(super) async fn sync_freeze_states(
                          ELSE 'open' END AS state
              FROM unnest($1::BIGINT[]) AS target_row(id)
              LEFT JOIN table_row_locks held
-               ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id AND held.unlock_id IS NULL
+               ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id AND {}
              GROUP BY target_row.id
          ) effective
          WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state",
         source.physical_relation(),
+        in_force_sql("held"),
         source.scope_predicate()
     )))
     .bind(row_ids)
@@ -1592,7 +1602,7 @@ pub(super) async fn hold_locks(
     locks: &[RowLockRecord],
 ) -> Result<(), Status> {
     let mut held = std::collections::BTreeMap::<_, Vec<i64>>::new();
-    for lock in locks.iter().filter(|lock| lock.unlock_id.is_none()) {
+    for lock in locks.iter().filter(|lock| lock.in_force()) {
         if let Some(hold) = lock.hold() {
             held.entry((lock.table_definition_id, hold)).or_default().push(lock.row_id);
         }

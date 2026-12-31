@@ -17,7 +17,7 @@ pub(in crate::tables_data) async fn covering_lock(
     for (table, row) in ancestors(db, (table, row)).await? {
         for lock in row_locks::stored_row_locks(db, schema, table, row).await? {
             if lock.covers_lines() {
-                found = Some(found == Some(true) || lock.unlock_id.is_none());
+                found = Some(found == Some(true) || lock.in_force());
             }
         }
     }

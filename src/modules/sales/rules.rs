@@ -86,7 +86,7 @@ pub(super) async fn held_rows(
     .map_err(crate::error::internal)?;
     let unlocked = |document: i64, id: &str| format!(
         "EXISTS (SELECT 1 FROM table_row_locks l WHERE l.table_definition_id = {document} AND l.row_id = {id}
-                 AND l.owner_module = '{}' AND l.unlock_id IS NOT NULL)", super::ID,
+                 AND l.owner_module = '{}' AND NOT {})", super::ID, crate::tables_data::row_locks::in_force_sql("l"),
     );
     let sql = if let Some(id) = state_column {
         let state = storage::state_column(&mut **tx, table, id).await?;

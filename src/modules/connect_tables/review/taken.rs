@@ -758,11 +758,11 @@ async fn issue(
     let mut held = Vec::new();
     for lock in &locks {
         let Some((by, (table, row))) = super::super::issued(lock) else { continue };
-        match (by == connection, lock.unlock_id) {
-            (true, None) => return Ok(Issue::Locked(table, row)),
-            (true, Some(_)) => return Ok(Issue::Finished),
-            (false, None) => {}
-            (false, Some(_)) => held.push(format!("issued:{table}:{row}")),
+        match (by == connection, lock.in_force()) {
+            (true, true) => return Ok(Issue::Locked(table, row)),
+            (true, false) => return Ok(Issue::Finished),
+            (false, true) => {}
+            (false, false) => held.push(format!("issued:{table}:{row}")),
         }
     }
     if held.is_empty() {
