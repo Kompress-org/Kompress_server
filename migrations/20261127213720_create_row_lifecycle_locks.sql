@@ -30,10 +30,8 @@ CREATE TABLE table_row_locks (
     locked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
     locked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     reason TEXT NOT NULL DEFAULT '',
-    CHECK (
-        (lock_level = 'columns' AND cardinality(locked_columns) > 0)
-        OR (lock_level <> 'columns' AND cardinality(locked_columns) = 0)
-    ),
+    -- A document can be issued from calculated values alone. Its lock then names no column.
+    CHECK (lock_level = 'columns' OR cardinality(locked_columns) = 0),
     UNIQUE (schema_id, table_definition_id, row_id, owner_module, owner_ref)
 );
 

@@ -222,13 +222,15 @@ impl Review {
                     source_replaces: matches!(owner, Owner::Filled { follows: true, .. }),
                     ..Default::default()
                 };
-                if !inherited && !lock.locked_columns.is_empty() {
+                if !inherited && lock.lock_level == RowLockLevel::Columns {
                     if aliases.is_none() {
                         aliases = Some(names(tx, table).await?);
                     }
                     let names = aliases.as_ref().unwrap();
                     let editable = crate::modules::connect_tables::editable_issue_date(tx, &lock).await?;
-                    for column in &lock.locked_columns {
+                    let mut taken = crate::modules::connect_tables::issued_columns(tx, &lock).await?;
+                    taken.retain(|column| !lock.locked_columns.contains(column));
+                    for column in lock.locked_columns.iter().chain(&taken) {
                         if editable.as_ref() != Some(column) && let Ok(alias) = names.alias(column) {
                             public.columns.push(alias.to_owned());
                         }

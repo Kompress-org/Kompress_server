@@ -24,6 +24,18 @@ pub(crate) fn issued(lock: &RowLockRecord) -> Option<(i64, (i64, i64))> {
     Some((connection.parse().ok()?, review::parse_owner(document)?))
 }
 
+/// Everything the issued document took from this record. Calculated values are not locked, but
+/// nobody can type over them either.
+pub(crate) async fn issued_columns(db: &mut sqlx::PgConnection, lock: &RowLockRecord) -> Result<Vec<String>, tonic::Status> {
+    let Some((connection, _)) = issued(lock) else { return Ok(Vec::new()) };
+    sqlx::query_scalar(
+        "SELECT f.physical_name FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
+         WHERE i.connection_id = $1 AND f.table_definition_id = $2 ORDER BY f.ordinal",
+    )
+    .bind(connection).bind(lock.table_definition_id)
+    .fetch_all(db).await.map_err(crate::error::database)
+}
+
 /// The issued document that holds this row: a posting it finished, or a line it was made from.
 pub(crate) fn held_by(lock: &RowLockRecord) -> Option<(i64, i64)> {
     if lock.owner_module != ID { return None; }

@@ -114,14 +114,8 @@ impl RowLockSpec {
         if self.owner_module.trim().is_empty() || self.owner_ref.trim().is_empty() {
             return Err(invalid_lock("the lock owner is empty"));
         }
-        match self.lock_level {
-            RowLockLevel::Columns if self.locked_columns.is_empty() => {
-                return Err(invalid_lock("a column lock names no column"));
-            }
-            RowLockLevel::Frozen | RowLockLevel::Sealed if !self.locked_columns.is_empty() => {
-                return Err(invalid_lock("only a column lock names locked columns"));
-            }
-            _ => {}
+        if self.lock_level != RowLockLevel::Columns && !self.locked_columns.is_empty() {
+            return Err(invalid_lock("only a column lock names locked columns"));
         }
         for column in &self.locked_columns {
             if !physical_columns.contains(column) || is_system_column(column) {

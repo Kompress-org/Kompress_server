@@ -799,7 +799,9 @@ async fn issue(
 }
 
 /// What a document was made from is locked when it is issued. With `seal_source` that is the
-/// whole source, otherwise the values the connection read from the source and from what it owns.
+/// whole source, otherwise what a person entered there and in what it owns. A calculated value
+/// follows the record, and the document keeps the one it took. The lock of the source is also the
+/// trace of the issue, so it is there when nothing the connection reads was entered by a person.
 async fn lock_source(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     connection: i64,
@@ -813,8 +815,12 @@ async fn lock_source(
     if def.seal_source {
         return row_lifecycle::seal_after_posting(tx, root, source, super::super::ID, owner_ref, actor).await;
     }
-    let inputs: Vec<i64> = sqlx::query_scalar("SELECT column_id FROM table_connection_columns WHERE connection_id = $1")
-        .bind(connection).fetch_all(&mut **tx).await.map_err(database)?;
+    let entered: Vec<i64> = sqlx::query_scalar(
+        "SELECT f.id FROM table_connection_columns i JOIN table_definition_columns f ON f.id = i.column_id
+         WHERE i.connection_id = $1
+           AND NOT EXISTS (SELECT 1 FROM table_scripts s WHERE s.table_definitions_id = f.table_definition_id AND s.target_column = f.physical_name)
+           AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = f.id)",
+    ).bind(connection).fetch_all(&mut **tx).await.map_err(database)?;
     let mut store = Store::new(tx, crate::auth::rbac::SUPERADMIN);
     let schema = store.relation(root).await?.source.schema_id;
     let mut parts = vec![(root, vec![source], owner_ref)];
@@ -824,9 +830,12 @@ async fn lock_source(
         }
     }
     for (part, rows, owner_ref) in parts {
+        let posted = crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(store.db, part).await?;
         let locked_columns = store.relation(part).await?.columns.iter()
-            .filter(|c| inputs.contains(&c.id)).map(|c| c.physical_name.clone()).collect::<Vec<_>>();
-        if !locked_columns.is_empty() {
+            .filter(|c| entered.contains(&c.id) && !posted.contains(&c.physical_name)
+                && (c.accepts_record_input() || c.field_type.is_currency()))
+            .map(|c| c.physical_name.clone()).collect::<Vec<_>>();
+        if part == root || !locked_columns.is_empty() {
             row_locks::acquire_row_locks_batch_in_tx(store.db, schema, part, &rows, &RowLockSpec {
                 owner_module: super::super::ID.into(), owner_ref, lock_level: RowLockLevel::Columns,
                 locked_columns, locked_by: (!actor.is_nil()).then_some(actor), reason: String::new(),

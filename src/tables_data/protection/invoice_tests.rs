@@ -381,6 +381,7 @@ impl Case {
         let preview = self.preview(self.actor, order.invoice, None).await.unwrap();
         let mut issue = reviewed(order.invoice, &preview);
         issue.confirm_missing_file = true;
+        issue.accept_validation_errors = true;
         self.issue(self.actor, &issue).await.unwrap();
         order
     }
@@ -797,6 +798,90 @@ async fn issued_values_are_locked_and_another_connection_still_makes_its_invoice
     case.relock("orders", order.id).await;
     let refusal = case.save("order_lines", order.line, "Quantity", Cell::Decimal("4".parse().unwrap())).await.unwrap_err();
     assert_eq!(key(&refusal), "server-connect-sent");
+}
+
+/// Price and quantity make the amount of a line, and the amounts make the sum of the order. An
+/// issued invoice does not close the whole order.
+fn calculated_amounts() -> serde_json::Value {
+    use serde_json::json;
+    let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();
+    for table in year["tables"].as_array_mut().unwrap() {
+        if table["name"] == "orders" {
+            table["columns"].as_array_mut().unwrap()
+                .push(json!({"name": "Sum", "field_type": "money", "currency": "EUR", "rounding": "half_up"}));
+            table["scripts"] = json!([{"column": "Sum",
+                "script": "(steel_related_aggregate \"sum\" \"order_lines\" \"Amount\" \"order_lines\")"}]);
+        } else if table["name"] == "order_lines" {
+            table["scripts"] = json!([{"column": "Amount",
+                "script": "(money-mul (steel_get_column \"Price\") (steel_get_column \"Quantity\"))"}]);
+        }
+    }
+    year["profile"]["table_connections"][0].as_object_mut().unwrap().remove("seal_source").unwrap();
+    year
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_sum_of_an_order_follows_its_lines_after_an_advance_took_it(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    use serde_json::json;
+    let mut year = calculated_amounts();
+    let groups = year["profile"]["table_connections"][0]["groups"].as_array_mut().unwrap();
+    groups.truncate(1);
+    let targets = groups[0]["targets"].as_array_mut().unwrap();
+    targets.retain(|target| target["key"] == "invoice");
+    targets[0]["pairs"] = json!([
+        {"column": {"name": "Type code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "380"}}}}},
+        {"column": {"name": "Currency code"}, "value": {"kind": {"Fixed": {"kind": {"Text": "EUR"}}}}},
+        {"column": {"name": "Payable amount"}, "value": {"kind": {"Source": {"table": {"name": "orders"}, "name": "Sum"}}}}
+    ]);
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    let order = case.issued_order("F-SUM").await;
+    let sum = async || values(&case.db, YEAR, "orders", order.id, &["Sum"]).await;
+    let payable = async || values(&case.db, PROFILE, "einvoices", order.invoice, &["Payable amount"]).await;
+    assert_eq!(sum().await, ["40.00"]);
+    case.save("order_lines", order.line, "Quantity", Cell::Decimal("2".parse().unwrap())).await.unwrap();
+    assert_eq!(sum().await, ["60.00"]);
+    assert_eq!(payable().await, ["40.00"]);
+
+    // Nobody entered anything the advance took, so nothing is locked. The order still knows its invoice.
+    let locked: Vec<Vec<String>> = sqlx::query_scalar("SELECT locked_columns FROM table_row_locks WHERE owner_ref LIKE 'sealed:%'")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(locked, [Vec::<String>::new()]);
+    let review = case.protection("orders", order.id).await;
+    assert!(review.confirmation.is_some());
+    assert!(review.reasons[0].columns.contains(&"Sum".to_owned()));
+    let refusal = case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), record_id: order.id,
+        expected_revision: case.revision("orders", order.id).await,
+    })).await.unwrap_err();
+    assert_eq!(key(&refusal), "server-protection-keep");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_person_cannot_change_an_issued_amount_through_its_quantity(pool: sqlx::PgPool) {
+    use crate::catalog::shared::cell::Cell;
+    let mut year = calculated_amounts();
+    // The invoice takes the amount of a line, but nothing the amount is calculated from.
+    year["profile"]["table_connections"][0]["groups"][1]["targets"][0]["pairs"].as_array_mut().unwrap()
+        .retain(|pair| pair["column"]["name"] != "Quantity" && pair["column"]["name"] != "Unit price");
+    let case = Case::with_year(&pool, &year.to_string()).await;
+    let order = case.issued_order("F-AMOUNT").await;
+    let double = async || case.save("order_lines", order.line, "Quantity", Cell::Decimal("2".parse().unwrap())).await;
+    let amount = async || values(&case.db, YEAR, "order_lines", order.line, &["Amount"]).await;
+    let invoice = async || values(&case.db, PROFILE, "einvoices", order.invoice, &["Line total", "row_revision"]).await;
+    let issued = invoice().await;
+
+    let refusal = double().await.unwrap_err();
+    assert_eq!(key(&refusal), "server-connect-sent");
+    assert_eq!(common::grpc_error::protected_record(&refusal), Some(case.record("orders", order.id)));
+    assert_eq!(amount().await, ["20.00"]);
+    case.unlock("orders", order.id).await;
+    double().await.unwrap();
+    assert_eq!(amount().await, ["40.00"]);
+    assert_eq!(values(&case.db, YEAR, "orders", order.id, &["Sum"]).await, ["60.00"]);
+    assert_eq!(invoice().await, issued);
 }
 
 #[sqlx::test(migrations = false)]
