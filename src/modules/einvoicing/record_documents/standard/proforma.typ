@@ -55,6 +55,9 @@
   "einvoice_accounts[].einvoice_accounts.Payment means",
   "einvoice_accounts[].einvoice_accounts.Payment means text",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
+  "einvoice_attachments[].einvoice_attachments.Document ID",
+  "einvoice_attachments[].einvoice_attachments.Document type code",
+  "einvoice_attachments[].einvoice_attachments.File name",
   "einvoice_discounts[].einvoice_discounts.Charge",
   "einvoice_discounts[].einvoice_discounts.Reason",
   "einvoice_discounts[].einvoice_discounts.Amount",
@@ -93,6 +96,8 @@
 #let transfers = ("30", "42", "58")
 // An electronic address of this scheme is the DIČ of a Slovak company.
 #let tax-number-scheme = "0245"
+// A reference with one of these codes names a project or what is invoiced. It is no attachment.
+#let other-references = ("50", "130")
 // The properties of an item that have a column of their own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
@@ -341,6 +346,13 @@
   // A long name keeps its own line, so that no account number breaks in two.
   if length-of(line) <= width or parts.len() == 1 { (line,) } else { (parts.first(), parts.slice(1).join(", ")) }
 }).dedup().flatten()
+
+// The attachments by the names of their files. One without a file has only its number.
+#let attachment-names(data) = {
+  let files = list(data, "einvoice_attachments").filter(file => field(file, "Document type code") not in other-references)
+  let names = files.map(file => ("File name", "Document ID").map(name => field(file, name)).filter(text => text != "").first(default: ""))
+  names.filter(text => text != "").join(", ", default: "")
+}
 
 // ---------- Codes in words ----------
 
@@ -592,7 +604,8 @@
   summary = ((),) * calc.max(0, author.len() - summary.len()) + summary
 
   let terms = with-label(t("payment-terms", "Platobné podmienky"), field(invoice, "Payment terms"))
-  let notes = (terms, ..lines-of(invoice, "Note")).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
+  let attachments = with-label(t("attachments", "Prílohy"), attachment-names(data))
+  let notes = (terms, ..lines-of(invoice, "Note"), attachments).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
   // Very long notes flow over the pages behind the goods.
   if notes.len() > 20 {
     goods += ("", ..notes).chunks(10)

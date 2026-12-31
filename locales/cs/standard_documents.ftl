@@ -45,6 +45,7 @@ standard-store-customer = Adresa skladu odběratele
 standard-order = Objednávka
 standard-period = Období
 standard-payment-terms = Platební podmínky
+standard-attachments = Přílohy
 standard-payment = způsob úhrady
 standard-payment-cash = hotovost
 standard-payment-transfer = převod

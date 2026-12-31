@@ -113,8 +113,9 @@ Each has a parent link and **Document ID**. The picker supplies **File name**,
 **MIME type**, base64 **Content** and the **Description**. For an
 external reference use **URI** instead of file fields. A reference can
 also consist of the document ID alone. Leave **Document type code** empty
-for ordinary supporting files. Review the XML before issuing. Embedded
-documents travel with the invoice and become part of the archived XML.
+for ordinary supporting files. The standard invoice and proforma list the file
+names, or the document ID where there is no file. Review the XML before issuing.
+Embedded documents travel with the invoice and become part of the archived XML.
 
 ## Correct nonfinancial details
 
