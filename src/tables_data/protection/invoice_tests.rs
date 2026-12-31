@@ -228,15 +228,22 @@ async fn unlocked_line_creates_and_holds_a_new_vat_rate(pool: sqlx::PgPool) {
          JOIN table_definitions t ON t.id = s.table_definition_id
          WHERE t.table_name = 'rates' ORDER BY s.row_id",
     ).fetch_all(&pool).await.unwrap();
-    let captured = held().await;
-    assert_eq!(captured.len(), 1);
-    let save = case.correction("orders", order, "Number", Cell::Text("B".into())).await;
-    case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
-    assert_eq!(held().await, captured);
-    case.tables().relock_record(case.asks(case.actor, case.record("orders", order))).await.unwrap();
-    let closed = held().await;
-    assert_eq!(closed.len(), 2);
-    assert_eq!(closed[0], captured[0]);
+    assert_eq!(held().await.len(), 1);
+    let rates: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT row_id FROM table_row_locks l JOIN table_definitions t
+        ON t.id = l.table_definition_id WHERE t.table_name = 'rates' ORDER BY row_id").fetch_all(&pool).await.unwrap();
+    let numbers = async || {
+        let mut shown = Vec::new();
+        for &rate in &rates {
+            shown.extend(values(&case.db, YEAR, "rates", rate, &["Number"]).await);
+        }
+        shown
+    };
+    assert_eq!(numbers().await, ["A", "A"]);
+    case.save("orders", order, "Number", Cell::Text("B".into())).await.unwrap();
+    assert_eq!(numbers().await, ["B", "B"]);
+    case.relock("orders", order).await;
+    assert_eq!(held().await.len(), 2);
+    assert_eq!(numbers().await, ["B", "B"]);
     let events: Vec<i64> = sqlx::query_scalar(
         "SELECT row_id FROM row_audit_events WHERE event_kind = 'unlocked_change' ORDER BY id",
     ).fetch_all(&pool).await.unwrap();

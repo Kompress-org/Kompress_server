@@ -845,6 +845,33 @@ async fn a_line_that_stays_closed_does_not_block_its_order(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_corrected_header_reaches_its_lines_and_their_prices_stay(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [product, order, line] = orders(&f).await;
+    f.define("report", vec![column("line", "link(line)"), column("shown", "text")]).await;
+    f.formula("report", "shown", r#"(steel_get_column "line" "day")"#).await;
+    let report = f.insert("report", vec![("line", link(line))]).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    f.update("product", product, vec![("price", int(77))]).await;
+    unlock(&f, &api, actor, "orders", order).await;
+    let day = async |value: &str| {
+        let save = edit(&f, "orders", order, vec![("day", cell(Kind::Temporal(value.into())))]).await;
+        api.put_table_data(request(actor, save)).await.unwrap();
+        assert_eq!(f.read("line", line, "day").await, value);
+        assert_eq!(f.read("report", report, "shown").await, value);
+        assert_eq!(f.read("line", line, "price").await, "10");
+    };
+    day("2026-12-20").await;
+    relock(&api, actor, "orders", order).await;
+    assert_eq!(f.read("line", line, "day").await, "2026-12-20");
+    assert_eq!(f.read("line", line, "price").await, "10");
+    unlock(&f, &api, actor, "orders", order).await;
+    day("2026-12-24").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [_, order, _] = orders(&f).await;
@@ -864,6 +891,40 @@ async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
     let wait = crate::tables_data::protection::expire(&f.pool).await.unwrap();
     assert!(wait <= std::time::Duration::from_secs(30 * 60));
     assert_eq!(unlocks(&f).await, 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_formula_that_picks_another_record_holds_the_values_of_that_one(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("tier", vec![column("percent", "int")]).await;
+    let small = f.insert("tier", vec![("percent", int(5))]).await;
+    let large = f.insert("tier", vec![("percent", int(20))]).await;
+    f.define("orders", vec![
+        column("name", "text"), money("total"), column("tier", "link(tier)"),
+        linked_value("percent", "tier", "percent"),
+    ]).await;
+    f.define("line", vec![column("orders", "link(orders)"), money("amount")]).await;
+    f.own("line", "orders").await;
+    f.formula("orders", "total", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#).await;
+    f.formula("orders", "tier", &format!(
+        r#"(if (has-var? "total") (if (money-eq (steel_get_column "total") (money-new "EUR" 100)) {large} {small}) {small})"#,
+    )).await;
+    let order = f.insert("orders", vec![("name", text("A"))]).await;
+    let line = f.insert("line", vec![("orders", link(order)), ("amount", eur("1"))]).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    f.update("tier", small, vec![("percent", int(6))]).await;
+    unlock(&f, &api, actor, "orders", order).await;
+    assert_eq!(f.read("orders", order, "percent").await, "5");
+    let save = edit(&f, "line", line, vec![("amount", eur("100"))]).await;
+    api.put_table_data(request(actor, save)).await.unwrap();
+    assert_eq!(f.read("orders", order, "tier").await, large.to_string());
+    assert_eq!(f.read("orders", order, "percent").await, "20");
+    f.update("tier", large, vec![("percent", int(30))]).await;
+    assert_eq!(f.read("orders", order, "percent").await, "20");
+    relock(&api, actor, "orders", order).await;
+    assert_eq!(f.read("orders", order, "percent").await, "20");
 }
 
 #[sqlx::test(migrations = false)]

@@ -525,7 +525,7 @@ impl LinkReader {
         self.script_reads.iter().any(|(name, _)| columns.contains(name))
     }
 
-    /// A row with suspended LOOKUPs keeps the values it was locked with.
+    /// A row that holds this link keeps the values it was locked with.
     async fn rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -534,9 +534,11 @@ impl LinkReader {
         let source = table_source::load(&mut **tx, self.table).await?;
         let link = quote_identifier(&self.link);
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, {link} FROM {} reader WHERE {link} = ANY($1) AND NOT deleted AND {} IS NULL",
+            "SELECT id, {link} FROM {} reader WHERE {link} = ANY($1) AND NOT deleted
+               AND NOT COALESCE({} -> '$link_positions' ? '{}', FALSE)",
             source.read_sql(),
             link_paths::suspension_sql(source.schema_id, self.table, "reader.id"),
+            crate::table_definition::managed_table::link_version_column_name(&self.link).replace('\'', "''"),
         )))
         .bind(targets.iter().copied().collect::<Vec<_>>())
         .fetch_all(&mut **tx)

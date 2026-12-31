@@ -2,13 +2,16 @@ mod audit;
 mod copy;
 pub(crate) use copy::InvoiceDraft;
 pub(super) use copy::copy;
+mod held_links;
+use held_links::let_go;
+pub(super) use held_links::{covering_lock, hold_again, recapture};
 mod owner;
 mod state;
 #[cfg(test)]
 pub(crate) use state::expire;
 pub(crate) use state::{join_unlocks, start_expiry};
-pub(super) use state::ancestors;
-pub(super) use state::{unlock, relock};
+use state::{ancestors, same_record};
+pub(super) use state::{Unlocks, relock, unlock};
 pub(super) use audit::{disclose, Save};
 use owner::Owner;
 pub(super) use owner::guard_removal;

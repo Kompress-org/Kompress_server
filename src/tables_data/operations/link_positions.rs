@@ -525,7 +525,11 @@ pub(crate) async fn after_write(
         pin.captured_at = Some(now);
         saved.insert(key, anchor(conn, &pin).await?);
     }
-    save_anchors(conn, table, row, Value::Object(saved)).await
+    save_anchors(conn, table, row, Value::Object(saved)).await?;
+    match changed {
+        Some(changed) => crate::tables_data::protection::recapture(conn, source, table, row, changed).await,
+        None => Ok(()),
+    }
 }
 
 async fn anchors(

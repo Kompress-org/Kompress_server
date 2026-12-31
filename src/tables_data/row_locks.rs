@@ -9,9 +9,9 @@
 //! Every query here binds `schema_id`: `table_row_locks` is shared by all
 //! profiles.
 
-mod lookup;
+pub(super) mod lookup;
 use super::protection;
-pub(crate) use lookup::{recapture, LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
+pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 

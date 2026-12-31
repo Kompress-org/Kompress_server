@@ -86,6 +86,11 @@ pub(super) async fn ancestors(db: &mut PgConnection, mut key: Key) -> Result<Vec
     Ok(keys)
 }
 
+/// A line and its order, or two lines of one order.
+pub(super) async fn same_record(db: &mut PgConnection, a: Key, b: Key) -> Result<bool, Status> {
+    Ok(ancestors(db, a).await?.last() == ancestors(db, b).await?.last())
+}
+
 pub(super) async fn status(
     db: &mut PgConnection,
     role: &str,
