@@ -856,14 +856,8 @@ fn hydrate<'a>(
                         tx, table, current, key,
                     ).await?
                 };
+                // The template decides what a missing link means, also for a required column.
                 let Some(id) = linked else {
-                    if required_columns(tx, table).await?.contains(&column.physical_name) {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::FailedPrecondition,
-                            "server-document-link-required",
-                            &[("column", column.display_name.clone()), ("record", current.to_string())],
-                        ).into());
-                    }
                     set_path(&mut data, &binding.relative, Value::Null)?;
                     continue 'fields;
                 };

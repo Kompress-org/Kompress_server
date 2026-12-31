@@ -296,6 +296,37 @@ async fn the_standard_invoice_is_issued_exactly_as_reviewed(pool: sqlx::PgPool) 
     assert_eq!(files.pdf, seen.pdf);
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_template_warning_stands_in_the_review_and_does_not_stop_the_issue(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let source = r#"#let kompress_fields = ("einvoices.Number",)
+#let kompress_render(data) = {
+  [#metadata("Chýba objednávka") <kompress-warning>]
+  [Faktúra #data.einvoices.Number]
+}"#;
+    attach_design(db, "einvoices", YEAR, "Faktúra", source, DocumentFormat::Typst, None).await.unwrap();
+    let order = case.order(YEAR, "F-1").await;
+
+    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    assert!(seen.can_issue && seen.pdf.starts_with(b"%PDF-"), "{}", seen.pdf_unavailable);
+    let warning = api::Issue {
+        severity: api::Severity::Warning.into(),
+        path: String::new(),
+        message: "Chýba objednávka".into(),
+    };
+    assert_eq!(seen.issues.iter().filter(|issue| **issue == warning).count(), 1, "{:?}", seen.issues);
+    let template = Layout::Template(seen.template.clone().unwrap());
+    let printed = case.print(actor, order.invoice, template).await.unwrap();
+    assert_eq!(printed.warnings, ["Chýba objednávka"]);
+    assert_eq!(printed.content, seen.pdf);
+
+    let issued = case.issue(actor, &reviewed(order.invoice, &seen)).await.unwrap();
+    assert_eq!(issued.pdf_sha256, sha256_hex(&seen.pdf));
+    case.closed(order, "fv").await;
+}
+
 const CAC: &str = crate::modules::einvoicing::received::CAC;
 const CBC: &str = crate::modules::einvoicing::received::CBC;
 

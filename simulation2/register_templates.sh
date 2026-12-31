@@ -13,7 +13,7 @@ register_request="$(jq -cn \
   --arg template_name "$TEMPLATE_NAME" \
   --arg input_table_name sales_invoices \
   --rawfile typst_source "$SCRIPT_DIR/invoice.typ" \
-  '{template_name:$template_name,input_table_name:$input_table_name,template_source:$typst_source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.13.1"}')"
+  '{template_name:$template_name,input_table_name:$input_table_name,template_source:$typst_source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.15.1"}')"
 template_version_id="$(printf '%s' "$register_request" \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
       "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate \

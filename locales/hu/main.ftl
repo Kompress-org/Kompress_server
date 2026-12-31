@@ -661,7 +661,6 @@ server-document-copy-column = A célprofil { $table } táblájában nincs { $col
 server-document-lost-source = A(z) { $template } dokumentumsablon elvesztett egy oszlopot, amelyre a(z) { $field } mezőnek szüksége van.
 server-document-collection-limit = A(z) { $collection } lista túllépi a szülőrekordonkénti { $limit } soros korlátot.
 server-document-record-missing = A dokumentum { $record } azonosítójú forrásrekordja hiányzik a(z) { $table } azonosítójú táblából.
-server-document-link-required = A dokumentum létrehozásához a(z) { $record } azonosítójú rekord { $column } oszlopában hivatkozás szükséges.
 server-46ac361f49a7 = A dokumentum egyik forrásrekordja nem létezik
 server-bf86e89e03df = A dokumentum adatainak legfeljebb 16 MiB-os objektumnak kell lenniük
 server-e4136314fb1f = A dokumentumkapcsolat forrása hiányos

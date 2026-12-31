@@ -10,7 +10,7 @@ authenticate_erp_users
 ADMIN_BEARER="$(<"$ERP_TOKEN_DIR/admin.bearer")"
 
 request="$(jq -cn --arg name "$TEMPLATE_NAME" --rawfile source "$SCRIPT_DIR/purchase_invoice.typ" \
-  '{template_name:$name,input_table_name:"purchase_invoices",template_source:$source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.13.1"}')"
+  '{template_name:$name,input_table_name:"purchase_invoices",template_source:$source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.15.1"}')"
 version_id="$(printf '%s' "$request" | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
   "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate | jq -er '.templateVersion.id')"
 enabled_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d "{\"profile_name\":\"$PROFILE\"}" \

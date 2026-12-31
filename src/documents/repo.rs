@@ -438,7 +438,8 @@ async fn issued_output_on(
     let printable_pdf = match (stored.printable_pdf, stored.printable_sha256, stored.printable_pages) {
         (None, None, None) => None,
         (Some(content), Some(hash), Some(pages)) if pages > 0 && hash == sha256_hex(&content) => {
-            Some(DocumentPdf { content, renderer_version: version.clone(), pages: pages as u32 })
+            // The review before the issue already showed the warnings.
+            Some(DocumentPdf { content, renderer_version: version.clone(), pages: pages as u32, warnings: Vec::new() })
         }
         _ => return Err(crate::error::data_loss("Issued document PDF digest mismatch").into()),
     };

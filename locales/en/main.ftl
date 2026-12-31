@@ -661,7 +661,6 @@ server-document-copy-column = The table { $table } in the destination profile ha
 server-document-lost-source = The document template { $template } has lost a column that { $field } needs.
 server-document-collection-limit = Collection { $collection } exceeds the limit of { $limit } rows per parent.
 server-document-record-missing = Document source record { $record } is missing from table ID { $table }.
-server-document-link-required = Record { $record } needs a link in column { $column } to generate the document.
 server-46ac361f49a7 = A document source record does not exist
 server-bf86e89e03df = Document data must be an object of at most 16 MiB
 server-e4136314fb1f = Document binding has an incomplete source
