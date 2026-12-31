@@ -2268,13 +2268,12 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let service = server::documents::grpc::DocumentDataServiceImpl {
             db_pool: pool.clone(),
         };
-        let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
+        let prepared = service.get_record_document(test_support::superadmin_request(PrepareDocumentRequest {
             profile_name: profile.clone(),
             template_name: template_name.clone(),
             expected_template_version_id: template.id,
             record_id: invoice.record_id,
-        })).await.unwrap().into_inner();
-        assert_eq!(prepared.linked_records, 1);
+        })).await.unwrap().into_inner().document.unwrap();
         assert_eq!(prepared.source_records.len(), 2);
         assert_eq!(prepared.source_records[0], invoice);
         let mut copied = prepared.source_records[1].clone();
@@ -3482,12 +3481,12 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
             ("Number", Kind::Text("1508".into())), ("Order", link(order.record_id)),
         ]).await;
         let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
-        let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
+        let prepared = service.get_record_document(test_support::superadmin_request(PrepareDocumentRequest {
             profile_name: profile.clone(),
             template_name: template.template_name,
             expected_template_version_id: template.id,
             record_id: invoice.record_id,
-        })).await.unwrap().into_inner();
+        })).await.unwrap().into_inner().document.unwrap();
         let expected = json!({"orders": {"Buyer": {"Country": {"C.Name": "Slovensko"}}}});
         assert_eq!(serde_json::from_str::<serde_json::Value>(&prepared.data_json).unwrap(), expected);
         assert_eq!(prepared.source_records.len(), 4);
@@ -3964,7 +3963,7 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product() {
 }
 
 #[tokio::test]
-async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run() {
+async fn a_record_opens_its_automatic_draft_without_creating_a_run() {
     use common::proto::kompress::document_data::{
         PrepareDocumentRequest, document_data_service_server::DocumentDataService,
     };
@@ -4048,16 +4047,15 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     let mut denied = test_support::superadmin_request(request.clone());
     denied.extensions_mut().get_mut::<server::auth::middleware::AuthenticatedUser>()
         .unwrap().role = "no_invoice_access".into();
-    let error = service.prepare_document(denied).await.unwrap_err();
+    let error = service.get_record_document(denied).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::PermissionDenied);
 
-    let prepared = service.prepare_document(test_support::superadmin_request(request.clone()))
-        .await.unwrap().into_inner();
+    let prepared = service.get_record_document(test_support::superadmin_request(request.clone()))
+        .await.unwrap().into_inner().document.unwrap();
     let data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
     assert_eq!(data, json!({"invoice": {"number": "1508", "lines": [
         {"details": {"taxes": [{"label": "VAT", "price": {"amount": "10.50", "currency": "EUR"}}]}}
     ]}}));
-    assert_eq!(prepared.collection_rows, 2);
     assert_eq!(prepared.source_records, vec![invoice, line, tax.clone()]);
     let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
     assert_eq!(drafts.len(), 1);
@@ -4084,10 +4082,10 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     assert_eq!(issued_text(&issued_graph(&db, &second).await, &second.source_records[2], "label"), "Changed");
 
     let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
-    let error = service.prepare_document(test_support::superadmin_request(stale)).await.unwrap_err();
+    let error = service.get_record_document(test_support::superadmin_request(stale)).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     let missing = PrepareDocumentRequest { record_id: i64::MAX, ..request };
-    let error = service.prepare_document(test_support::superadmin_request(missing)).await.unwrap_err();
+    let error = service.get_record_document(test_support::superadmin_request(missing)).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-record-missing");
 }
 
