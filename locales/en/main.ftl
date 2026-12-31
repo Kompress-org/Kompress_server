@@ -3747,5 +3747,4 @@ server-version-disabled = This version button is disabled. Enable it in Interact
 
 server-protection-stale = This code no longer matches the record. Review it again.
 server-protection-refused = The record is protected. This change is not allowed.
-server-protection-period = { $start } to { $end }
 server-protection-busy = { $name } is editing this record until { $until }.

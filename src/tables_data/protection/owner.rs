@@ -68,17 +68,18 @@ impl Owner {
         }
     }
 
-    pub(super) async fn period_label(
+    /// The first and last day of the closed period, for people who may read it.
+    pub(super) async fn period(
         self,
         db: &mut PgConnection,
         role: &str,
         source: &TableSource,
-    ) -> Result<String, Status> {
+    ) -> Result<Option<(jiff::civil::Date, jiff::civil::Date)>, Status> {
         let (id, sql) = match self {
             Self::Period(id) => {
                 match rbac::authorize_journal_for_role(role, &source.schema, action::READ) {
                     Ok(()) => {}
-                    Err(error) if error.code() == Code::PermissionDenied => return Ok(String::new()),
+                    Err(error) if error.code() == Code::PermissionDenied => return Ok(None),
                     Err(error) => return Err(error),
                 }
                 (id, "SELECT period_start, period_end FROM periods WHERE schema_id = $1 AND id = $2")
@@ -86,20 +87,17 @@ impl Owner {
             Self::SingleEntry(id) => {
                 let table = crate::catalog::repo::tables::id_in_schema(&mut *db, source.schema_id, "se_periods")
                     .await.map_err(internal)?;
-                let Some(table) = table else { return Ok(String::new()) };
+                let Some(table) = table else { return Ok(None) };
                 if !readable(db, role, table).await? {
-                    return Ok(String::new());
+                    return Ok(None);
                 }
                 (id, "SELECT starts_on, ends_on FROM se_periods WHERE schema_id = $1 AND id = $2")
             }
-            _ => return Ok(String::new()),
+            _ => return Ok(None),
         };
         let dates: Option<(jiff_sqlx::Date, jiff_sqlx::Date)> = sqlx::query_as(sql)
             .bind(source.schema_id).bind(id).fetch_optional(db).await.map_err(internal)?;
-        Ok(dates.map_or_else(String::new, |(start, end)| crate::i18n::text_args(
-            "server-protection-period",
-            &[("start", start.to_jiff().to_string()), ("end", end.to_jiff().to_string())],
-        )))
+        Ok(dates.map(|(start, end)| (start.to_jiff(), end.to_jiff())))
     }
 
     pub(crate) async fn parse(db: &mut PgConnection, lock: &RowLockRecord) -> Result<Self, Status> {

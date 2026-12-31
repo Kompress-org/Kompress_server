@@ -250,8 +250,9 @@ impl Review {
                                 .map_err(internal)?
                                 .unwrap_or_default();
                     }
-                    if public.period_id.is_some() {
-                        public.source_label = owner.period_label(tx, role, &source).await?;
+                    if let Some((start, end)) = owner.period(tx, role, &source).await? {
+                        public.period_start = start.to_string();
+                        public.period_end = end.to_string();
                     }
                     if let Some((t, r)) = owner.source()
                         && readable(tx, role, t).await?
