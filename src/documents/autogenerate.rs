@@ -5,7 +5,7 @@ use std::pin::Pin;
 use anyhow::{Result, bail, ensure};
 use common::field_type::FieldType;
 use common::proto::kompress::document_data::{
-    PrepareDocumentRequest, PrepareDocumentResponse, SourceLink, SourcePath, SourceRecord,
+    PrepareDocumentRequest, SourceLink, SourcePath, SourceRecord,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
@@ -527,15 +527,12 @@ async fn authorize_plan(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     plan: &DocumentPlan,
-) -> Result<HashSet<i64>> {
-    let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
-    let linked: HashSet<_> = plan.bindings.iter()
-        .flat_map(|binding| binding.source.iter().map(|source| source.target.table))
-        .collect();
-    for &table in tables.union(&linked) {
+) -> Result<()> {
+    let linked = plan.bindings.iter().flat_map(|binding| binding.source.iter().map(|source| source.target.table));
+    for table in plan.scopes.values().map(|scope| scope.table).chain(linked).collect::<HashSet<_>>() {
         crate::auth::rbac::authorize_catalogue_read_on(tx, role, table).await?;
     }
-    Ok(tables)
+    Ok(())
 }
 
 pub(super) async fn authorize_attachment(
@@ -553,8 +550,7 @@ pub(super) async fn authorize_attachment(
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
     let plan = load_plan(tx, schema, version, root).await?;
-    authorize_plan(tx, role, &plan).await?;
-    Ok(())
+    authorize_plan(tx, role, &plan).await
 }
 
 pub(super) async fn open_attachment(
@@ -586,40 +582,6 @@ pub(super) async fn open_attachment(
         return update_draft(tx, profile, &head, version, data, sources, actor).await;
     }
     create_draft(tx, profile, &plan, version, request.record_id, actor).await
-}
-
-pub(super) async fn prepare_document(
-    db: &sqlx::PgPool,
-    role: &str,
-    request: PrepareDocumentRequest,
-) -> Result<PrepareDocumentResponse> {
-    if request.record_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf").into());
-    }
-    let mut tx = db.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
-    let profile = repo::profile_context(&mut tx, &request.profile_name).await?;
-    let version = request.expected_template_version_id;
-    let root = repo::enabled_root(&mut tx, &profile, &request.template_name, version).await?;
-    crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
-    let plan = load_plan(&mut tx, profile.schema_id, version, root).await?;
-    let tables = authorize_plan(&mut tx, role, &plan).await?;
-    let template = templates::get_on(&mut tx, version).await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    repo::ensure_visible(&profile, &template)?;
-    let (data, sources) = prepare_data(&mut tx, &plan, request.record_id).await?;
-    let source_records = sources.records;
-    repo::validate_data(&template, &data)?;
-    let collection_rows = source_records.iter().skip(1)
-        .filter(|source| tables.contains(&source.table_def_id)).count();
-    let linked_records = source_records.len() - 1 - collection_rows;
-    tx.commit().await?;
-    Ok(PrepareDocumentResponse {
-        data_json: serde_json::to_string(&data)?,
-        source_records,
-        collection_rows: collection_rows as u32,
-        linked_records: linked_records as u32,
-    })
 }
 
 /// The root row a record of scope `path` belongs to, following each parent

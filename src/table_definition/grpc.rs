@@ -11,7 +11,7 @@ use crate::table_definition::qr_input_config::{
 };
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
-    create_custom_exchange_rates_table, create_invoice_template_table, create_profile,
+    create_custom_exchange_rates_table, create_profile,
     delete_profile, delete_table, export_profile_blueprint, get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, import_profile_blueprint,
     list_column_types, plan_profile_blueprint_import, post_table_definition, put_table_definition,
@@ -28,8 +28,7 @@ use common::proto::kompress::{
     table_definition::{
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
         CopyProfileResponse, CreateCustomExchangeRatesTableRequest, CreateOwnedTableRequest,
-        CreateCustomExchangeRatesTableResponse, CreateInvoiceTemplateTableRequest,
-        CreateInvoiceTemplateTableResponse, CreateProfileRequest, CreateProfileResponse,
+        CreateCustomExchangeRatesTableResponse, CreateInvoiceTemplateTableResponse, CreateProfileRequest, CreateProfileResponse,
         DeleteProfileRequest, DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse,
         ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetModuleConfigurationRequest,
@@ -165,15 +164,6 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<PutTableDefinitionResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = put_table_definition(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn create_invoice_template_table(
-        &self,
-        request: Request<CreateInvoiceTemplateTableRequest>,
-    ) -> Result<Response<CreateInvoiceTemplateTableResponse>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

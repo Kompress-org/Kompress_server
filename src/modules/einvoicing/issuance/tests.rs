@@ -14,7 +14,7 @@ fn reviewed() -> (api::OutgoingInvoicePreview, api::IssueOutgoingInvoiceRequest)
         ..Default::default()
     };
     let request = api::IssueOutgoingInvoiceRequest {
-        profile_name: PROFILE.into(),
+        document: Some(api::InvoiceDocumentRequest { profile_name: PROFILE.into(), ..Default::default() }),
         review_sha256,
         ..Default::default()
     };
@@ -24,7 +24,7 @@ fn reviewed() -> (api::OutgoingInvoicePreview, api::IssueOutgoingInvoiceRequest)
 #[test]
 fn missing_files_and_validation_errors_require_independent_confirmation() {
     let confirm = |preview: &api::OutgoingInvoicePreview, request: &api::IssueOutgoingInvoiceRequest| {
-        Issue { invoice: &Default::default(), preview, request, snapshot: &Value::Null }.confirm()
+        Issue { invoice: &Default::default(), preview, request, snapshot: &Value::Null }.confirm().map(drop)
     };
     for (xml, pdf) in [(true, true), (true, false), (false, true), (false, false)] {
         let (mut preview, mut request) = reviewed();
@@ -54,7 +54,7 @@ fn confirming_a_missing_xml_does_not_drop_the_reviewed_pdf() {
     preview.xml.clear();
     request.confirm_missing_file = true;
     let confirm = |request: &api::IssueOutgoingInvoiceRequest| {
-        Issue { invoice: &Default::default(), preview: &preview, request, snapshot: &Value::Null }.confirm()
+        Issue { invoice: &Default::default(), preview: &preview, request, snapshot: &Value::Null }.confirm().map(drop)
     };
     confirm(&request).unwrap();
     assert_eq!(preview.pdf, PDF);
@@ -88,7 +88,7 @@ async fn original_bytes_and_the_first_manual_send_remain_independent(pool: sqlx:
     let invoice = api::PreparedInvoice { record_id, number: "42".into(), ..Default::default() };
     let snapshot = json!({ "table_ids": [table], "mapping": "original", "number": "42" });
     let (preview, mut request) = reviewed();
-    request.record_id = record_id;
+    request.document.as_mut().unwrap().record_id = record_id;
     let issue = || Issue { invoice: &invoice, request: &request, preview: &preview, snapshot: &snapshot };
     let mut tx = db.begin().await.unwrap();
     let first = store(&mut tx, schema, table, writer.actor, issue()).await.unwrap();

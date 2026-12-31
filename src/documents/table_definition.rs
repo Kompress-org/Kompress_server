@@ -5,9 +5,8 @@ use crate::db::DatabaseContext;
 use crate::tables_data::write_transaction;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::kompress::table_definition::{
-    ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
-    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding,
-    InvoiceTemplateTableDefinition,
+    ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
+    GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition,
 };
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -16,16 +15,6 @@ use common::proto::kompress::document_data::{TextTemplateAttachment, TextTemplat
 use crate::table_definition::operations::post_table_definition::{
     execute_table_definition, prepare_table_definition,
 };
-
-pub async fn create_invoice_template_table(
-    _db_pool: &DatabaseContext,
-    _request: CreateInvoiceTemplateTableRequest,
-) -> Result<CreateInvoiceTemplateTableResponse, Status> {
-    Err(crate::i18n::status(
-        tonic::Code::FailedPrecondition,
-        "server-43de97292806",
-    ))
-}
 
 pub async fn apply_invoice_template_table(
     db_pool: &DatabaseContext,

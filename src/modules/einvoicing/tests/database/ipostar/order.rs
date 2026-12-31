@@ -49,7 +49,7 @@ async fn an_invoice_follows_its_order_until_it_was_handed_over(pool: sqlx::PgPoo
     assert_eq!(values(&db, SALES, "order_lines", line, &["Amount"]).await, ["30.00"]);
     assert_eq!(values(&db, SALES, "orders", order, &["Net", "VAT", "Gross"]).await, ["30.00", "6.90", "36.90"]);
     let changed = crate::modules::einvoicing::outgoing::issue(&db, crate::auth::rbac::SUPERADMIN, actor, &api::IssueOutgoingInvoiceRequest {
-        profile_name: PROFILE.into(), record_id: draft.record_id, template: first.template.clone(),
+        document: Some(api::InvoiceDocumentRequest { profile_name: PROFILE.into(), record_id: draft.record_id, ..Default::default() }),
         review_sha256: first.review_sha256.clone(), ..Default::default()
     }).await.unwrap_err();
     assert_eq!(changed.code(), tonic::Code::Aborted);

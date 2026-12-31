@@ -3,7 +3,7 @@
 
 pub(super) mod standard;
 
-use common::proto::kompress::{document_data::DocumentPdf, einvoicing as api};
+use common::proto::kompress::einvoicing as api;
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 
@@ -11,7 +11,6 @@ use super::{issuance, outgoing, prepared, printed, service, storage};
 use crate::auth::rbac;
 use crate::catalog::{repo, shared::table_source};
 use crate::db::DatabaseContext;
-use crate::documents::autogenerate::frozen::Purpose;
 use crate::error::{database, internal};
 use crate::modules::connect_tables::{Followed, followed};
 
@@ -126,31 +125,4 @@ async fn invoices(
         });
     }
     Ok(invoices)
-}
-
-pub(super) async fn render(
-    db: &DatabaseContext,
-    role: &str,
-    request: &api::InvoiceDocumentRequest,
-) -> Result<DocumentPdf, Status> {
-    let layout = request
-        .layout
-        .as_ref()
-        .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-printed-template"))?;
-    let mut tx = db.begin().await.map_err(database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    let (print, date) = outgoing::document(
-        &mut tx,
-        role,
-        &request.profile_name,
-        request.record_id,
-        layout,
-    )
-    .await?;
-    // The renderer needs no database, so a slow layout holds no connection.
-    tx.rollback().await.map_err(database)?;
-    print.pdf(&date, Purpose::Preview).await
 }

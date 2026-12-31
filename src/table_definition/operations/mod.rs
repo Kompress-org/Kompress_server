@@ -28,9 +28,7 @@ pub mod unique_groups;
 pub use unique_groups::set_table_unique_groups;
 mod table_group;
 
-pub use crate::documents::table_definition::{
-    apply_invoice_template_table, create_invoice_template_table,
-};
+pub use crate::documents::table_definition::apply_invoice_template_table;
 pub use crate::modules::exchange_rates::application::create_table::create_custom_exchange_rates_table;
 pub use add_table_columns::add_table_columns;
 pub use copy_profile::{
