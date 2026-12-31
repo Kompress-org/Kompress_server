@@ -1045,6 +1045,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         "Tovar", "Fakturacia", "Vydaj", "DPH_zakazky", "DPH_polozka", "Preprava",
         "Evidencia_vydanych_faktur",
         "einvoices", "einvoice_accounts", "einvoice_lines", "einvoice_vat", "einvoice_line_properties",
+        "einvoice_line_codes",
     ] {
         let table = resolve_visible_table(&pool, YEAR, name).await.unwrap();
         let records = f.records(table.table_definition_id, 10).await;
@@ -1122,10 +1123,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         ("C.Tovaru", link(item)), ("C.Karty", text("B")),
         ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")),
     ]).await;
-    // Without a seller nothing suggests the currency of the order.
-    let pending = f.insert(YEAR, "Zakazka", &[
-        ("C.Zakazky", text("19")), ("Typ_dokladu", text("380")), ("Mena", text("EUR")),
-    ]).await;
+    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19")), ("Typ_dokladu", text("380"))]).await;
     f.insert(YEAR, "Tovar", &[
         ("C.Zakazky", link(pending)), ("C.Karty", link(empty)), ("PocetMJ", Cell::Decimal(dec!(1))),
     ]).await;
