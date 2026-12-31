@@ -15,7 +15,7 @@ fn document_message(key: &str) -> String {
     message
 }
 
-async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
+pub(super) async fn get(f: &Fixture, table: &str, id: i64) -> rows::GetTableDataResponse {
     tables_data::get_table_data(
         &f.api.db,
         rows::GetTableDataRequest {
@@ -184,7 +184,7 @@ async fn exercise(pool: PgPool) {
             "einvoice_vat" => return true,
             _ => return false,
         };
-        for (key, name) in [("columns", "name"), ("validations", "column")] {
+        for (key, name) in [("columns", "name"), ("validations", "column"), ("scripts", "column")] {
             if let Some(items) = t.get_mut(key).and_then(serde_json::Value::as_array_mut) {
                 items.retain(|item| keep.contains(&item[name].as_str().unwrap()));
             }
@@ -430,21 +430,18 @@ async fn exercise(pool: PgPool) {
     )
     .await
     .unwrap();
-    let buyer = f
+    // The customer has no address yet. Nobody picks another one in its place.
+    let stranger = f
         .insert(
             "global",
             "einvoice_adresar",
             &[(fields["company"], link(party("Manual").await))],
         )
         .await;
-    edit(
-        &f,
-        "einvoices",
-        invoice,
-        &[("Buyer", link(buyer).to_proto().into())],
-    )
-    .await
-    .unwrap();
+    assert!(edit(&f, "einvoices", invoice, &[("Buyer", link(stranger).to_proto().into())]).await.is_err());
+    let buyer = f.insert("global", "einvoice_adresar", &[(fields["company"], link(customer))]).await;
+    edit(&f, fields["order"], source, &[(fields["driver"], text("Ján").to_proto().into())]).await.unwrap();
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Buyer"], buyer.to_string());
     let buyer_revision = get(&f, "einvoices", invoice).await.data["row_revision"].clone();
     edit(
         &f,
@@ -663,7 +660,8 @@ async fn exercise(pool: PgPool) {
     assert_eq!(updated.rows[0].targets["invoice"], invoice);
     assert_eq!(updated.rows[1].targets["line"], line);
     assert_eq!(get(&f, "einvoices", invoice).await.data["Number"], "2603");
-    assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "XBX");
+    // The unit is fixed now, so the one typed for the earlier question gives way.
+    assert_eq!(get(&f, "einvoice_lines", line).await.data["Unit"], "KGM");
 
     let discount = f.insert("global", "einvoice_discounts", &[
         ("Invoice", link(invoice)),
@@ -1738,16 +1736,18 @@ async fn dispatch(pool: PgPool) {
         ).bind(order).fetch_one(&f.api.db).await.unwrap().0
     };
     let header = tracked().await.rows[0].targets["dispatch"];
+    let copied = async || get(&f, "dispatches", header).await.data.get("Advance").cloned().unwrap_or_default();
     let advance = async |value: Cell, expected: &str| {
         edit(&f, "orders", order, &[("Advance", value.to_proto().into())]).await.unwrap();
-        assert_eq!(get(&f, "dispatches", header).await.data["Advance"], expected);
+        assert_eq!(copied().await, expected);
     };
-    assert_eq!(get(&f, "dispatches", header).await.data["Advance"], "0.00");
+    // A blank advance is copied as it is. The dispatch calculates no zero in its place.
+    assert_eq!(copied().await, "");
     advance(money("2.00"), "2.00").await;
     advance(money("5.00"), "5.00").await;
-    advance(Cell::Empty, "0.00").await;
+    advance(Cell::Empty, "").await;
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_row_value_overrides")
-        .fetch_one(&f.api.db).await.unwrap(), 0);
+        .fetch_one(&f.api.db).await.unwrap(), 1);
     let number = async || get(&f, "dispatches", header).await.data["Number"].clone();
     assert_eq!(number().await, "1");
     edit(&f, "dispatches", header, &[("Number", text("17").to_proto().into())]).await.unwrap();

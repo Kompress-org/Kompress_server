@@ -87,15 +87,14 @@ impl Plan {
 
     // Negative ids name earlier inserts in this plan. Only real links and
     // readable names go into the review or into the ordinary write path.
-    pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, pairs: &[api::Pair]) -> Cell {
+    pub(super) fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values, keep_empty: Vec<i64>) -> Cell {
         if row.is_none() || !values.is_empty() {
             self.edits.push(Edit {
                 table: table.clone(),
                 sources: Vec::new(),
                 row,
                 values,
-                keep_empty: pairs.iter().filter(|p| p.lock_empty)
-                    .filter_map(|p| p.column.as_ref().map(|c| c.id)).collect(),
+                keep_empty,
             });
         }
         link(row.unwrap_or(-(self.edits.len() as i64)))
@@ -405,10 +404,10 @@ impl Plan {
                         let line = taken.rows.last_mut().ok_or_else(invalid)?;
                         let back = if main { group.link_back.as_ref() } else { None };
                         let next = self.edits.len();
-                        if let Some((values, sources)) = line.values(eval, scope, group, target, pick.row.as_ref(),
+                        if let Some((values, sources, keep_empty)) = line.values(eval, scope, group, target, pick.row.as_ref(),
                             self.prior.as_ref(), back).await?
                         {
-                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, &target.pairs);
+                            let value = self.push(need(&target.table)?, pick.row.as_ref().map(|r| r.id), values, keep_empty);
                             eval.rows.insert(target.key.clone(), value);
                             if let Some(edit) = self.edits.get_mut(next) {
                                 edit.sources = sources;
@@ -707,7 +706,7 @@ impl Plan {
         if let Some(back) = back {
             values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
-        let value = self.push(table, old.map(|r| r.id), values, &[]);
+        let value = self.push(table, old.map(|r| r.id), values, Vec::new());
         eval.rows.insert(target.key.clone(), value);
         if let Some(edit) = self.edits.get_mut(next) {
             edit.sources = sources;

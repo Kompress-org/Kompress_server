@@ -35,6 +35,10 @@ fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
         }
         Ok(())
     })?;
+    // Every connected cell is locked, also a blank one. Older files still ask for it.
+    for pair in def.groups.iter_mut().flat_map(|group| &mut group.targets).flat_map(|target| &mut target.pairs) {
+        pair.lock_empty = false;
+    }
     Ok(def)
 }
 
