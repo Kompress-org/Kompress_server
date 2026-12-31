@@ -14,7 +14,7 @@ use super::{answers, archive, outgoing, service};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::modules::{legal_archive::{self, EntryKind}, xml};
+use crate::modules::legal_archive::{self, EntryKind};
 use crate::tables_data::write_transaction;
 
 #[cfg(test)]
@@ -68,7 +68,6 @@ struct Summary {
     pdf: Option<Original>,
     xml_unavailable: String,
     pdf_unavailable: String,
-    draft_kinds: Vec<api::DraftKind>,
 }
 
 struct Archive {
@@ -160,9 +159,6 @@ pub(super) async fn store(
     });
     let xml = archive.file(tx, EntryKind::Xml, "application/xml", preview.xml.as_bytes(), &origin).await?;
     let pdf = archive.file(tx, EntryKind::Document, "application/pdf", &preview.pdf, &origin).await?;
-    let draft_kinds = xml::parse(&preview.xml).ok().map(|document| {
-        service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect()
-    }).unwrap_or_default();
     let mut header = invoice.clone();
     header.templates.clear();
     let summary = Summary {
@@ -174,7 +170,6 @@ pub(super) async fn store(
         pdf,
         xml_unavailable: preview.xml_unavailable.clone(),
         pdf_unavailable: preview.pdf_unavailable.clone(),
-        draft_kinds,
     };
     origin["summary"] = serde_json::to_value(&summary).map_err(crate::error::internal)?;
     origin["confirmed_missing_file"] = request.confirm_missing_file.into();
@@ -211,7 +206,8 @@ impl Summary {
             xml_sha256: self.xml.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
             pdf_sha256: self.pdf.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
             state: state.into(),
-            draft_kinds: self.draft_kinds.iter().copied().map(Into::into).collect(),
+            // A copy refers to an actual original, so it needs the archived XML.
+            draft_kinds: if self.xml.is_some() { service::draft::KINDS.map(i32::from).to_vec() } else { Vec::new() },
         }
     }
 }

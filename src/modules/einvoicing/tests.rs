@@ -757,16 +757,6 @@ pub(super) mod database {
 </Invoice>"#;
 
     #[test]
-    fn corrections_follow_the_vat_country_before_the_postal_address() {
-        let offers = |xml: &str| service::draft::choices(&super::parse(xml).unwrap())
-            .iter().any(|(kind, _)| *kind == api::DraftKind::Correction);
-        assert!(offers(EXPECTED));
-        assert!(!offers(&EXPECTED.replace("SK2020123456", "CZ2020123456")));
-        assert!(offers(&EXPECTED.replacen(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>", 1)));
-        assert!(!offers(&EXPECTED.replace(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>")));
-    }
-
-    #[test]
     fn peppol_field_checks_are_left_to_the_validator() {
         let format = super::Format::from_proto(&peppol_format()).unwrap();
         for xml in [
@@ -2683,7 +2673,7 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn issued_invoice_drafts_relink_vat_and_never_repeat_an_operation(pool: sqlx::PgPool) {
+    async fn a_draft_copies_the_issued_invoice_whole_and_never_repeats_an_operation(pool: sqlx::PgPool) {
         use crate::auth::rbac;
         let (db, writer) = setup(&pool, &[]).await;
         let mut preset: serde_json::Value = serde_json::from_str(&local_setup()).unwrap();
@@ -2726,7 +2716,7 @@ pub(super) mod database {
         ]).await;
         type_over(&db, "einvoices", record, &[
             ("Line total", "160.00"), ("Tax exclusive total", "160.00"), ("Tax total", "35.00"),
-            ("Tax inclusive total", "195.00"), ("Payable amount", "195.00"),
+            ("Tax inclusive total", "195.00"), ("Payable amount", "195.00"), ("Tax point date", "2027-01-04"),
         ]).await;
         insert(&db, PROFILE, "einvoice_references", &[
             ("Invoice", &root), ("Original invoice number", "ADV-1"), ("Purpose", "advance"),
@@ -2748,14 +2738,18 @@ pub(super) mod database {
         assert!(create(&credit).await.is_err());
         deliveries::finish(&db, PROFILE, Some(writer.actor), delivery.id, storage::DeliveryStatus::Accepted, "issued").await;
         let actions = service::list_deliveries(&db, PROFILE, CHANNEL, record).await.unwrap();
-        assert_eq!(actions[0].draft_kinds.len(), 2);
+        assert_eq!(actions[0].draft_kinds, service::draft::KINDS.map(i32::from));
         let first = create(&credit).await.unwrap();
         assert_eq!(create(&credit).await.unwrap(), first);
         let corrected = create(&request(api::DraftKind::Correction)).await.unwrap();
-        for (draft, code, retained) in [(first.record_id, "381", 0), (corrected.record_id, "384", 1)] {
+        // The person sets the type of the copy, whatever the desktop called it.
+        const KEPT: [&str; 5] = ["Type code", "Due date", "Delivery date", "Tax point date", "Buyer reference"];
+        let original = values(&db, PROFILE, "einvoices", record, &KEPT).await;
+        assert_eq!(original, ["380", "2027-01-19", "2027-01-05", "2027-01-04", "PO-77"]);
+        for draft in [first.record_id, corrected.record_id] {
             let id = draft.to_string();
-            assert_eq!(values(&db, PROFILE, "einvoices", draft, &["Status", "Type code", "Number", "Issue date"]).await,
-                ["draft", code, "", ""]);
+            assert_eq!(values(&db, PROFILE, "einvoices", draft, &["Status", "Number", "Issue date"]).await, ["draft", "", ""]);
+            assert_eq!(values(&db, PROFILE, "einvoices", draft, &KEPT).await, original);
             assert_eq!(values(&db, PROFILE, "einvoices", draft, &TOTALS).await, ["160.00", "35.00", "195.00"]);
             let vats = matching_ids(&db, "einvoice_vat", "Invoice", &id).await;
             let lines = matching_ids(&db, "einvoice_lines", "Invoice", &id).await;
@@ -2765,16 +2759,14 @@ pub(super) mod database {
                 assert!(vats.contains(&target[0].parse().unwrap()));
             }
             for table in ["einvoice_accounts", "issued_files"] {
-                assert_eq!(matching_ids(&db, table, "Invoice", &id).await.len(), retained);
+                assert_eq!(matching_ids(&db, table, "Invoice", &id).await.len(), 1);
             }
             let refs = matching_ids(&db, "einvoice_references", "Invoice", &id).await;
-            assert_eq!(refs.len(), retained + 1);
+            assert_eq!(refs.len(), 2);
             let change = values(&db, PROFILE, "einvoice_references", *refs.last().unwrap(),
                 &["Purpose", "Original invoice", "Original invoice number", "Original issue date"]).await;
             assert_eq!(change, ["change", root.as_str(), "FA-2027-0001", "2027-01-05"]);
-            if retained == 1 {
-                assert_eq!(values(&db, PROFILE, "einvoice_references", refs[0], &["Purpose"]).await, ["advance"]);
-            }
+            assert_eq!(values(&db, PROFILE, "einvoice_references", refs[0], &["Purpose"]).await, ["advance"]);
         }
     }
 

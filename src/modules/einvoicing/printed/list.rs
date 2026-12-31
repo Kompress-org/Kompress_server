@@ -97,7 +97,7 @@ pub(in crate::modules::einvoicing) async fn page(
     tx.rollback().await.map_err(crate::error::internal)?;
     let invoices = originals.into_iter().map(|original| {
         // The recorded issue is still readable when today's layout cannot
-        // supply a summary. No corrections can be proposed in that case.
+        // supply a summary. No copy is offered in that case.
         let prepared::Header { invoice, drafts } = headers.remove(&original.record).unwrap_or_else(|| prepared::Header {
             invoice: api::PreparedInvoice { record_id: original.record, unreadable: true, ..Default::default() },
             drafts: Vec::new(),
@@ -120,7 +120,7 @@ pub(in crate::modules::einvoicing) async fn page(
     })
 }
 
-/// The issued original that a correction starts from: its table, record, XML
+/// The issued original that a copy starts from: its table, record, XML
 /// and mapping, as a delivery keeps them.
 pub(in crate::modules::einvoicing) async fn source(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

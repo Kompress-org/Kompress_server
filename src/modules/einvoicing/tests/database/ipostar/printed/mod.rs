@@ -645,7 +645,7 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
     assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("issued"));
     case.closed(order, "fv").await;
 
-    // A mistake is corrected by another document.
+    // A mistake is corrected by another document. The person sets its type.
     let draft = case
         .service
         .create_invoice_draft(case.asks(
@@ -663,7 +663,7 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
         .into_inner();
     assert_eq!(
         values(db, PROFILE, "einvoices", draft.record_id, &["Type code"]).await,
-        ["381"]
+        ["380"]
     );
     let by_hand = case.prepared(actor).await.unwrap().invoices.remove(0);
     assert_eq!(

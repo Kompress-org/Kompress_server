@@ -70,7 +70,7 @@ pub(super) async fn offered(
 
 pub(super) struct Header {
     pub invoice: api::PreparedInvoice,
-    /// The corrections an issued invoice allows.
+    /// What an issued invoice can be copied as.
     pub drafts: Vec<api::DraftKind>,
 }
 
@@ -119,7 +119,7 @@ async fn summarize(tx: &mut PgConnection, template: &xml::service::Template, hea
         target.insert(record_id, match document {
             Ok(document) => Header {
                 invoice: summary(record_id, &document),
-                drafts: if drafts { service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect() } else { Vec::new() },
+                drafts: if drafts { service::draft::KINDS.to_vec() } else { Vec::new() },
             },
             // Only this invoice is broken. Its review names the place.
             Err(_) => Header {

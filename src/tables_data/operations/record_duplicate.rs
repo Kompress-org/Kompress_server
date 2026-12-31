@@ -343,7 +343,6 @@ async fn plan(
     root_id: i64,
     schema_id: i64,
     payload: &[u8],
-    omit_children: &[i64],
 ) -> Result<Plan, Status> {
     let (request, role) = (writer.request, writer.role);
     let mut cache = LinkDisplayCache::default();
@@ -400,10 +399,6 @@ async fn plan(
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
 
-        if parent.is_some() && omit_children.contains(&table_id) {
-            copies.ids.extend(membership.iter().map(|(id, _, _)| ((table_id, *id), None)));
-            continue;
-        }
         let can_post = super::ledger_review::can_post(tx, table_id).await?;
         // Skip active contributions before preparing any copied inputs. An
         // omitted receipt may reference retired data or require permissions
@@ -868,10 +863,10 @@ async fn duplicate_attempt(
     Ok(result)
 }
 
-enum CopyMode<'a> {
+enum CopyMode {
     Preview,
     Confirm(Uuid),
-    Draft(Uuid, &'a [i64]),
+    Draft(Uuid),
 }
 
 pub(crate) struct DraftCopy {
@@ -886,7 +881,6 @@ pub(crate) async fn copy_in_transaction(
     db: &DatabaseContext,
     tx: &mut Transaction<'_, Postgres>,
     request: &RecordDuplicateRequest,
-    omit_children: &[i64],
     actor: Uuid,
     role: &str,
     preferences: &UserTablePreferences,
@@ -897,23 +891,23 @@ pub(crate) async fn copy_in_transaction(
         return Err(stale());
     }
     let writer = Writer { db, request, role, actor, preferences, indexer };
-    let (result, written) = execute(tx, &writer, CopyMode::Draft(operation, omit_children)).await?;
+    let (result, written) = execute(tx, &writer, CopyMode::Draft(operation)).await?;
     Ok(DraftCopy { id: result.new_id, replayed: written.is_none(), written: written.unwrap_or_default() })
 }
 
 async fn execute(
     tx: &mut Transaction<'_, Postgres>,
     writer: &Writer<'_>,
-    mode: CopyMode<'_>,
+    mode: CopyMode,
 ) -> Result<(RecordDuplicateResponse, Option<Vec<IndexCommand>>), Status> {
     let (request, actor) = (writer.request, writer.actor);
     let mut payload = payload_hash(request, actor)?;
-    let (operation, omitted): (Option<Uuid>, &[i64]) = match mode {
-        CopyMode::Preview => (None, &[]),
-        CopyMode::Confirm(key) => (Some(key), &[]),
-        CopyMode::Draft(key, tables) => {
-            payload.extend(serde_json::to_vec(&("draft", tables)).map_err(internal)?);
-            (Some(key), tables)
+    let operation = match mode {
+        CopyMode::Preview => None,
+        CopyMode::Confirm(key) => Some(key),
+        CopyMode::Draft(key) => {
+            payload.extend(b"draft");
+            Some(key)
         }
     };
     require_data_scope(&mut **tx, &request.profile_name).await?;
@@ -927,7 +921,7 @@ async fn execute(
         }
     }
     let Plan { written, root, mut preview } = plan(
-        tx, writer, root.table_definition_id, root.schema_id, &payload, omitted,
+        tx, writer, root.table_definition_id, root.schema_id, &payload,
     ).await?;
     let Some(key) = operation else {
         return Ok((preview, None));

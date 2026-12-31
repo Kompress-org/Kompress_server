@@ -47,11 +47,13 @@ copies the payee details, which you can edit. This follows the Slovak
 
 ## Start a correction or credit note
 
-For an eligible issued invoice with original XML, select **New credit note**
-or **New correction**. The first leaves out accounts, attachments and prior
-references. The second keeps them and is available for Slovak seller
-and buyer addresses. Both open an editable draft with a reference to the
-original. Fill in the number and dates and review the draft before issuing.
+For an issued invoice with original XML, select **New credit note** or
+**New correction**. Both open the same editable draft. It is a copy of the
+whole invoice with its lines, dates, accounts, attachments and references,
+and one more reference to the original. Only the number and the issue date
+are blank. The draft keeps the **Type code** of the original, so set the
+right one from the table yourself. Remove what does not belong on the new
+document, fill in the number and dates and review the draft before issuing.
 For self-billing, correct a wrong detail with a full 261 and a new 389.
 
 ## Issue on the supplier’s behalf

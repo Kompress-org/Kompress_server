@@ -36,7 +36,6 @@ pub(crate) async fn seed(
     let (table, text) = (exported.table_id, exported.xml);
     let document = xml::parse(&text).unwrap();
     let digest = crate::digest::sha256_hex(text.as_bytes());
-    let kinds: Vec<_> = service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect();
     // iPoštár accepted the same key again for 30 days.
     let window = (channel.protocol == Protocol::Ipostar).then_some(30 * 24 * 60 * 60_i64);
     let key = Uuid::new_v4();
@@ -53,7 +52,6 @@ pub(crate) async fn seed(
             "number": Node(&document).value("ID").unwrap_or_default(),
             "format": layout.format,
             "mapping": layout.mapping,
-            "draft_kinds": kinds,
             "endpoint": channel.endpoint,
             "protocol": channel.protocol,
             "participant_id": channel.participant_id,

@@ -1204,7 +1204,6 @@ struct DeliveryRow {
     schema_id: i64,
     source_table_id: i64,
     mapping: String,
-    draft_kinds: sqlx::types::Json<Vec<api::DraftKind>>,
     sandbox: bool,
     tracking: Option<Vec<u8>>,
     id: i64,
@@ -1316,7 +1315,7 @@ pub(super) async fn delivery_page(
         "SELECT {}, channel.name AS channel_name, mapping.table_id AS channel_table,
                 delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
                 record_id, delivery.route->>'number' AS number, status, http_status, response, document_sha256, provider_document_id,
-                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, delivery.sandbox,
+                delivery.sandbox,
                 delivery.route->'billing' AS billing, delivery.route->'submission' AS submission, archive_id, delivery.created_at,
                 delivery.route @> jsonb_build_object('version_missing', TRUE) AS version_missing,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
@@ -1347,8 +1346,8 @@ pub(super) async fn delivery_page(
     let mut supported = BTreeMap::new();
     for row in &rows {
         let layout = (row.mapping.clone(), row.source_table_id);
-        if row.source_table_id != row.channel_table || row.draft_kinds.0.is_empty()
-            || row.sandbox || row.retried || DeliveryStatus::parse(&row.status)? != DeliveryStatus::Accepted
+        if row.source_table_id != row.channel_table || row.sandbox || row.retried
+            || DeliveryStatus::parse(&row.status)? != DeliveryStatus::Accepted
             || supported.contains_key(&layout)
         {
             continue;
@@ -1385,7 +1384,7 @@ pub(super) async fn delivery_page(
                 billing: row.billing.and_then(super::postman::account::submission),
                 draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
                     && row.source_table_id == row.channel_table && supported.get(&(row.mapping, row.source_table_id)) == Some(&true) {
-                    row.draft_kinds.0.into_iter().map(i32::from).collect()
+                    super::service::draft::KINDS.map(i32::from).to_vec()
                 } else { Vec::new() },
                 id: row.id,
                 channel: row.channel_name,

@@ -6,7 +6,7 @@ use crate::catalog::shared::{
     row_data::{ColumnNames, PhysicalRow},
 };
 use crate::db::DatabaseContext;
-use crate::modules::einvoicing::{presets::DocumentType, received::{CAC, CBC}, ubl::Node};
+use crate::modules::einvoicing::received::{CAC, CBC};
 use crate::modules::xml::service::{Element, Value};
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::{
@@ -97,45 +97,13 @@ fn unavailable() -> Status {
     )
 }
 
-fn domestic_party(root: Node<'_>, party: &'static str) -> bool {
-    let Ok(party) = root.one(CAC, party).and_then(|node| node.one(CAC, "Party")) else {
-        return false;
-    };
-    if let Some(id) = party.children(CAC, "PartyTaxScheme").find_map(|scheme| {
-        let tax = scheme.one(CAC, "TaxScheme").ok()?.value("ID").ok()?;
-        (tax == "VAT").then(|| scheme.value("CompanyID").ok()).flatten()
-    }) {
-        return id.starts_with("SK");
-    }
-    party.one(CAC, "PostalAddress")
-        .and_then(|address| address.one(CAC, "Country"))
-        .and_then(|country| country.value("IdentificationCode"))
-        .ok() == Some("SK")
-}
+/// The desktop starts a copy under either name. Both are the same copy, because
+/// only the person knows what the new document is.
+pub(in crate::modules::einvoicing) const KINDS: [api::DraftKind; 2] =
+    [api::DraftKind::CreditNote, api::DraftKind::Correction];
 
-pub(in crate::modules::einvoicing) fn choices(
-    document: &xml::XmlElement,
-) -> Vec<(api::DraftKind, &'static str)> {
-    use DocumentType as D;
-    use api::DraftKind::{Correction, CreditNote};
-    let Some(kind) = DocumentType::of(document) else {
-        return Vec::new();
-    };
-    let credit = match kind {
-        D::SelfBilledInvoice | D::SelfBilledDebitNote => return vec![(CreditNote, "261")],
-        D::FactoredInvoice => "396",
-        D::CommercialInvoice | D::TaxInvoice | D::DebitNote => "381",
-        _ => return Vec::new(),
-    };
-    let mut available = vec![(CreditNote, credit)];
-    if domestic_party(Node(document), "AccountingSupplierParty")
-        && domestic_party(Node(document), "AccountingCustomerParty")
-    {
-        available.push((Correction, "384"));
-    }
-    available
-}
-
+/// Copies an issued invoice whole, with a reference to it. Only the number and
+/// the issue date stay blank. The person sets the type code on the copy.
 pub(in crate::modules::einvoicing) async fn create(
     db: &DatabaseContext,
     request: &api::CreateInvoiceDraftRequest,
@@ -144,7 +112,6 @@ pub(in crate::modules::einvoicing) async fn create(
     preferences: &UserTablePreferences,
     indexer: &mpsc::Sender<IndexCommand>,
 ) -> Result<api::InvoiceDraft, Status> {
-    let kind = api::DraftKind::try_from(request.kind).map_err(|_| unavailable())?;
     let operation = request
         .operation_id
         .parse::<Uuid>()
@@ -154,7 +121,7 @@ pub(in crate::modules::einvoicing) async fn create(
         let mut tx = write_transaction::begin(db).await?;
         let profile = &request.profile_name;
         let schema = super::require_enabled(&mut tx, profile).await?;
-        let (table, record, xml, mapping) = if request.record_id > 0 {
+        let (table, record, _, mapping) = if request.record_id > 0 {
             super::super::printed::source(&mut tx, schema, request.record_id).await?.ok_or_else(unavailable)?
         } else {
             let (table, record, xml, digest, mapping) = sqlx::query_as::<_, (i64, i64, String, String, String)>(
@@ -174,8 +141,6 @@ pub(in crate::modules::einvoicing) async fn create(
         if state != FreezeState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }
-        let code = choices(&xml::parse(&xml)?).into_iter().find(|(action, _)| *action == kind)
-            .map(|(_, code)| code).ok_or_else(unavailable)?;
         let expected_revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT row_revision FROM {} WHERE id = $1", source.physical_relation(),
         ))).bind(record).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
@@ -192,40 +157,15 @@ pub(in crate::modules::einvoicing) async fn create(
             .await.map_err(crate::error::database)?)?;
         let defaults = crate::tables_data::operations::value_overrides::targets(&mut *tx, table).await?;
         let mut data = std::collections::HashMap::new();
-        let mut set = |physical: &str, value: Cell| -> Result<(), Status> {
+        for header in ["ID", "IssueDate"] {
+            let physical = column(root, header)?;
+            let blank = Cell::Empty.to_proto();
             let write = if defaults.contains_key(physical) {
-                CellWrite::manual(value.to_proto())
+                CellWrite::manual(blank)
             } else {
-                CellWrite::from(value.to_proto())
+                CellWrite::from(blank)
             };
             data.insert(names.alias(physical)?.to_owned(), write);
-            Ok(())
-        };
-        set(storage::type_column(&template)?, Cell::Text(code.into()))?;
-        set(column(root, "ID")?, Cell::Empty)?;
-        set(column(root, "IssueDate")?, Cell::Empty)?;
-        let mut omitted = Vec::new();
-        if kind == api::DraftKind::CreditNote {
-            for (parent, name) in [
-                (None, "DueDate"), (None, "TaxPointDate"), (Some("Delivery"), "ActualDeliveryDate"),
-                (Some("InvoicePeriod"), "StartDate"), (Some("InvoicePeriod"), "EndDate"),
-            ] {
-                let Some(group) = parent.map_or(Some(root), |group| child(root, CAC, group).ok()) else { continue };
-                if let Ok(field) = column(group, name) {
-                    set(field, Cell::Empty)?;
-                }
-            }
-            for field in &root.children {
-                if ["BillingReference", "AdditionalDocumentReference", "PaymentMeans"].iter()
-                    .any(|name| field.matches(Some(CAC), name))
-                    && let Some(repeat) = field.repeat.filter(|repeat| repeat.exports)
-                {
-                    let scope = &template.scopes[repeat.scope];
-                    if scope.parent == Some(0) && scope.via.is_none() {
-                        omitted.push(scope.table_id);
-                    }
-                }
-            }
         }
         let request = RecordDuplicateRequest {
             profile_name: profile.clone(),
@@ -236,7 +176,7 @@ pub(in crate::modules::einvoicing) async fn create(
             ..Default::default()
         };
         let mut copy = record_duplicate::copy_in_transaction(
-            db, &mut tx, &request, &omitted, actor, role, preferences, indexer, operation,
+            db, &mut tx, &request, actor, role, preferences, indexer, operation,
         ).await?;
         if !copy.replayed {
             let link = |id| Cell::Link { id, version: None };
