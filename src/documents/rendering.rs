@@ -16,12 +16,12 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 use tonic::Status;
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime};
-use typst::layout::PagedDocument;
-use typst::syntax::{FileId, Source as TypstSource, package::PackageVersion};
+use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
+use typst::syntax::{FileId, RootedPath, Source as TypstSource, VirtualPath, VirtualRoot, package::PackageVersion};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
-use typst::{Library, World};
+use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
 
 const MAX_DATA: usize = 16 * 1024 * 1024;
 const MAX_TEMPLATE: usize = 1024 * 1024;
@@ -100,6 +100,12 @@ fn prepare(input: Input<'_>) -> Result<Job, Status> {
     }
 }
 
+/// The template and its data stand beside the main source.
+fn sibling(name: &'static str) -> FileId {
+    let path = VirtualPath::new(name).expect("a plain file name stays inside the project");
+    RootedPath::new(VirtualRoot::Project, path).intern()
+}
+
 struct DocumentWorld {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
@@ -129,8 +135,8 @@ impl DocumentWorld {
             library: LazyHash::new(Library::default()),
             book: LazyHash::new(FontBook::from_fonts(&fonts)),
             fonts,
-            template: job.template.map(|source| TypstSource::new(main.id().join("template.typ"), source)),
-            data_id: main.id().join(data_name),
+            template: job.template.map(|source| TypstSource::new(sibling("template.typ"), source)),
+            data_id: sibling(data_name),
             main,
             data: Bytes::from_string(job.data),
             now: jiff::Timestamp::now(),
@@ -156,12 +162,12 @@ impl World for DocumentWorld {
         if id == self.data_id { Ok(self.data.clone()) } else { Err(FileError::AccessDenied) }
     }
 
-    fn today(&self, offset: Option<i64>) -> Option<Datetime> {
+    fn today(&self, offset: Option<TypstDuration>) -> Option<Datetime> {
         let date = if let Some(date) = &self.invoice_date {
             date.parse::<jiff::civil::Date>().ok()?
         } else {
-            let hours = jiff::SignedDuration::try_from_hours(offset.unwrap_or_default())?;
-            self.now.checked_add(hours).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date()
+            let offset = jiff::SignedDuration::try_from_secs_f64(offset.map_or(0.0, |offset| offset.seconds())).ok()?;
+            self.now.checked_add(offset).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date()
         };
         Datetime::from_ymd(date.year().into(), date.month() as u8, date.day() as u8)
     }
@@ -175,7 +181,7 @@ fn diagnostic(errors: typst::ecow::EcoVec<SourceDiagnostic>) -> String {
 fn compile(job: Job) -> Result<DocumentPdf, String> {
     let world = DocumentWorld::new(job);
     let doc = typst::compile::<PagedDocument>(&world).output.map_err(diagnostic)?;
-    let pages = u32::try_from(doc.pages.len()).map_err(|_| "Too many document pages")?;
+    let pages = u32::try_from(doc.pages().len()).map_err(|_| "Too many document pages")?;
     let utc = world.now.to_zoned(jiff::tz::TimeZone::UTC);
     let timestamp = Datetime::from_ymd_hms(
         utc.year().into(), utc.month() as u8, utc.day() as u8,
@@ -348,7 +354,6 @@ pub(super) async fn preview(request: RenderDocumentPreviewRequest) -> Result<Doc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use typst::syntax::VirtualPath;
 
     #[test]
     fn text_layout_keeps_document_values_out_of_typst_source() {
@@ -388,6 +393,17 @@ mod tests {
     }
 
     #[test]
+    fn today_follows_the_offset_the_template_asks_for() {
+        for (offset, date) in [("", "2027-01-09"), ("offset: 1", "2027-01-10")] {
+            let source = format!("#let kompress_render(data) = panic(datetime.today({offset}).display())");
+            let mut world = DocumentWorld::new(prepare(Input::Typst(&source, "{}")).unwrap());
+            world.now = "2027-01-09T23:30:00Z".parse().unwrap();
+            let errors = typst::compile::<PagedDocument>(&world).output.unwrap_err();
+            assert!(diagnostic(errors).ends_with(date));
+        }
+    }
+
+    #[test]
     fn invoice_templates_render_structured_money_and_optional_links() {
         let data = r#"{
             "invoice":{"number":"42","total":{"amount":"12.30","currency":"EUR"}},
@@ -422,12 +438,14 @@ mod tests {
         assert!(world.book().contains_family("dejavu sans"));
         assert!(world.book().contains_family("dejavu sans mono"));
         assert_eq!(world.file(world.data_id).unwrap().as_slice(), b"{}");
-        for name in ["/etc/passwd", "../.env", "document.txt"] {
-            let file = FileId::new(None, VirtualPath::new(name));
+        assert!(VirtualPath::new("../.env").is_err());
+        for name in ["/etc/passwd", ".env", "document.txt"] {
+            let file = sibling(name);
             assert!(matches!(world.file(file), Err(FileError::AccessDenied)));
             assert!(matches!(world.source(file), Err(FileError::AccessDenied)));
         }
-        let package = FileId::new(Some("@preview/example:1.0.0".parse().unwrap()), VirtualPath::new("template.typ"));
+        let package = VirtualRoot::Package("@preview/example:1.0.0".parse().unwrap());
+        let package = RootedPath::new(package, VirtualPath::new("template.typ").unwrap()).intern();
         assert!(matches!(world.source(package), Err(FileError::AccessDenied)));
         assert!(matches!(world.file(package), Err(FileError::AccessDenied)));
     }
