@@ -447,3 +447,127 @@ async fn draft_follows_while_unlocked_and_stops_at_issue(pool: sqlx::PgPool) {
     let status = case.tables().relock_record(case.asks(case.actor, case.record("einvoices", order.invoice))).await.unwrap().into_inner();
     assert_eq!(status.freeze_state(), wire::RowFreezeState::Sealed);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn issued_invoice_stays_valid_and_copy_has_no_order_number_delivery_or_archive(
+    pool: sqlx::PgPool,
+) {
+    let case = Case::new(&pool).await;
+    let actor = case.actor;
+    let order = case.order(YEAR, "F-COPY").await;
+    let iban = "SK3112000000198742637541";
+    let account = insert(&case.db, PROFILE, "einvoice_accounts", &[
+        ("Invoice", &order.invoice.to_string()), ("Payment means", "30"),
+        ("IBAN", iban), ("Payment ID", "270001"),
+    ]).await;
+    let preview = case.preview(actor, order.invoice, None).await.unwrap();
+    let mut issue = reviewed(order.invoice, &preview);
+    issue.confirm_missing_file = true;
+    let issued = case.issue(actor, &issue).await.unwrap();
+    let service = crate::tables_data::grpc::TablesDataService {
+        db_pool: case.db.clone(),
+        indexer_tx: case.service.indexer_tx.clone(),
+    };
+    let before = case.footprint().await;
+    let original = wire::ProtectedRecord {
+        profile_name: YEAR.into(),
+        table_name: "einvoices".into(),
+        id: order.invoice,
+    };
+    let expected_revision = values(
+        &case.db,
+        PROFILE,
+        "einvoices",
+        order.invoice,
+        &["row_revision"],
+    )
+    .await[0]
+        .parse()
+        .unwrap();
+    let review = service
+        .review_record_protection(case.asks(
+            actor,
+            wire::RecordProtectionRequest {
+                record: Some(original.clone()),
+                expected_revision,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(review.reasons[0].outcome(), wire::ProtectionOutcome::CreateCopy);
+    assert_eq!(
+        review.reasons[0].cause(),
+        wire::ProtectionCause::InvoiceIssued
+    );
+    let change = wire::UnlockRecordRequest {
+        record: Some(original.clone()), expected_revision, confirmation: review.confirmation.clone(),
+    };
+    assert!(service.unlock_record(case.asks(actor, change)).await.is_err());
+    let write = case.correction("einvoices", order.invoice, "Note", crate::catalog::shared::cell::Cell::Text("Changed".into())).await;
+    assert!(service.put_table_data(case.asks(actor, write)).await.is_err());
+    let copy = wire::CopyIssuedInvoiceRequest {
+        record: Some(original),
+        expected_revision,
+        confirmation: review.confirmation,
+    };
+    let draft = service
+        .copy_issued_invoice(case.asks(actor, copy.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_ne!(draft.new_id, order.invoice);
+    let (accounts, link): (i64, String) = sqlx::query_as(
+        "SELECT t.id, c.physical_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE t.is_global AND t.table_name = 'einvoice_accounts' AND c.display_name = 'Invoice'",
+    ).fetch_one(&pool).await.unwrap();
+    let source = crate::catalog::shared::table_source::load(&pool, accounts).await.unwrap();
+    let copied_account: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE {} = $1 AND NOT deleted",
+        source.read_sql(), crate::catalog::shared::table_source::quote(&link),
+    ))).bind(draft.new_id).fetch_one(&pool).await.unwrap();
+    let columns = ["IBAN", "Payment ID"];
+    assert_eq!(values(&case.db, PROFILE, "einvoice_accounts", account, &columns).await, [iban, "270001"]);
+    assert_eq!(values(&case.db, PROFILE, "einvoice_accounts", copied_account, &columns).await, [iban, ""]);
+    assert!(
+        service
+            .copy_issued_invoice(case.asks(actor, copy))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        values(&case.db, PROFILE, "einvoices", draft.new_id, &["Number"]).await,
+        [""]
+    );
+    assert_eq!(
+        tables_status(&case.db, draft.new_id).await.as_deref(),
+        Some("draft")
+    );
+    assert_eq!(
+        tables_status(&case.db, order.invoice).await.as_deref(),
+        Some("issued")
+    );
+    let linked:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_connection_reviews r JOIN table_definitions t ON t.id = r.target_table WHERE t.table_name = 'einvoices' AND r.target_id = $1)")
+        .bind(draft.new_id).fetch_one(&pool).await.unwrap();
+    assert!(!linked);
+    let copied:i64=sqlx::query_scalar("SELECT (details->>'new_id')::bigint FROM row_audit_events WHERE event_kind = 'issued_copied' AND row_id = $1 AND actor_id = $2")
+        .bind(order.invoice).bind(actor).fetch_one(&pool).await.unwrap();
+    assert_eq!(copied, draft.new_id);
+    let after = case.footprint().await;
+    for key in ["archive", "issues", "deliveries", "locks"] {
+        assert_eq!(before[key], after[key])
+    }
+    try_type_over(
+        &case.db,
+        PROFILE,
+        "einvoices",
+        draft.new_id,
+        &[("Note", "Change")],
+    )
+    .await
+    .unwrap();
+    case.archive(order.invoice, &issued, &preview.xml, &[])
+        .await;
+}
+

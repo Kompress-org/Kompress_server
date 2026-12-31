@@ -344,6 +344,7 @@ async fn plan(
     schema_id: i64,
     payload: &[u8],
     omit_children: &[i64],
+    invoice: Option<&crate::tables_data::protection::InvoiceDraft>,
 ) -> Result<Plan, Status> {
     let (request, role) = (writer.request, writer.role);
     let mut cache = LinkDisplayCache::default();
@@ -370,6 +371,11 @@ async fn plan(
         ).bind(table_id).bind(schema_id).fetch_one(&mut **tx).await.map_err(internal)?;
         let source = table_source::load(&mut **tx, table_id).await?;
         if source.storage.is_some() || kind != ManagedTableKind::Dynamic {
+            return Err(unsupported());
+        }
+        if invoice.is_some() && resolve_visible_table(&mut **tx, &request.profile_name, &source.relation)
+            .await?.table_definition_id != table_id
+        {
             return Err(unsupported());
         }
         digest.update(serde_json::to_vec(&(table_id, revision)).map_err(internal)?);
@@ -581,8 +587,25 @@ async fn plan(
                 }
                 data.extend(supplied.into_inner());
             }
+            let mut detached = HashSet::new();
+            if let Some(draft) = invoice {
+                let sources = draft.sources(tx, table_id, id).await?;
+                for column in &columns {
+                    let name = &column.physical_name;
+                    let back = links.get(&column.id).is_some_and(|link| {
+                        original.get(name).and_then(Cell::link_id).is_some_and(|row| sources.contains(&(link.target, row)))
+                    });
+                    if draft.reset.contains(&column.id) || (back && owner.as_ref() != Some(name)) {
+                        if back && mandatory.contains(name) { return Err(unsupported()) }
+                        data.remove(name);
+                        modes.remove(name);
+                        detached.insert(name.clone());
+                    }
+                }
+            }
             let mut targets = BTreeMap::new();
             for mapping in &columns {
+                if detached.contains(&mapping.physical_name) { continue }
                 let name = &mapping.physical_name;
                 let Some(link) = links.get(&mapping.id) else { continue };
                 if owner.as_ref() == Some(name) {
@@ -685,6 +708,7 @@ async fn plan(
             }).count += 1;
             continue;
         }
+        if invoice.is_some() && !movements.is_empty() { return Err(unsupported()) }
         let new_id = inserted.inserted_id;
         if new_id < 1 { return Err(stale()) }
         if !child { root = Some(inserted); }
@@ -898,6 +922,24 @@ pub(crate) async fn copy_in_transaction(
     Ok(DraftCopy { id: result.new_id, replayed: written.is_none(), written: written.unwrap_or_default() })
 }
 
+pub(crate) async fn issued_draft(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'_, Postgres>,
+    request: &RecordDuplicateRequest,
+    actor: Uuid,
+    role: &str,
+    preferences: &UserTablePreferences,
+    indexer: &mpsc::Sender<IndexCommand>,
+    draft: &crate::tables_data::protection::InvoiceDraft,
+) -> Result<(RecordDuplicateResponse, Vec<IndexCommand>), Status> {
+    let writer = Writer { db, request, role, actor, preferences, indexer };
+    let Plan { written, root, mut preview } = plan(
+        tx, &writer, draft.table, draft.schema, &payload_hash(request, actor)?, &[], Some(draft),
+    ).await?;
+    preview.new_id = root.inserted_id;
+    Ok((preview, written))
+}
+
 async fn execute(
     tx: &mut Transaction<'_, Postgres>,
     writer: &Writer<'_>,
@@ -924,7 +966,7 @@ async fn execute(
         }
     }
     let Plan { written, root, mut preview } = plan(
-        tx, writer, root.table_definition_id, root.schema_id, &payload, omitted,
+        tx, writer, root.table_definition_id, root.schema_id, &payload, omitted, None,
     ).await?;
     let Some(key) = operation else {
         return Ok((preview, None));

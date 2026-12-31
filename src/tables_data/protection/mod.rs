@@ -1,4 +1,7 @@
 mod audit;
+mod copy;
+pub(crate) use copy::InvoiceDraft;
+pub(super) use copy::copy;
 mod owner;
 mod state;
 #[cfg(test)]
