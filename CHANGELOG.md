@@ -18,11 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Profile-scoped migrations** — profile migrations can run in a profile's
   schema and migration table, while global module tables are scoped to the
   profile they serve.
+- **Unlocking records** — a person can switch the lock of a record off with a
+  confirmation code. Until it is locked again it is an ordinary open record, and
+  values taken from linked records stay as they were. An issued invoice can be
+  copied into a new draft.
 
 ### Changed
 
 - **Configurable error visibility** — administrators can restrict which roles
   may read the detailed text behind an internal-error reference.
+- **Orders are frozen, not sealed** when a document is issued from them. Only
+  issued invoices are sealed. Locking and unlocking no longer change the revision
+  of a record.
 
 ## [v0.8.56] — 2026-09-08
 
