@@ -29,7 +29,8 @@ apply to invoices entered by hand, imported records and invoices from orders.
 1. Select the draft and check **Issue date**. When a connection takes it from a
    column of the order, it always follows that column, so change it on the
    order. Otherwise edit it on the invoice if needed.
-   Choose a PDF template if several are available.
+   Choose a PDF template, also when only one is attached. Without a choice
+   there is no PDF.
    Preview or download the PDF and XML. Preview creates no Documents draft,
    takes no issue lock and contacts no postman.
 2. Choose **Mark as issued** and review the confirmation. An unavailable file has a

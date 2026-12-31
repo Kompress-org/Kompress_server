@@ -70,11 +70,9 @@ pub(super) fn choose(
             && candidate.format == named.format)
             .cloned().ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-printed-template"));
     }
-    let only = usable.next().ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-outgoing-no-template"))?;
-    if usable.next().is_some() {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-outgoing-many-templates"));
-    }
-    Ok(only.clone())
+    // Only the person chooses, also when a single template is attached.
+    let key = if usable.next().is_some() { "server-outgoing-many-templates" } else { "server-outgoing-no-template" };
+    Err(crate::i18n::status(Code::FailedPrecondition, key))
 }
 
 pub(super) async fn template(

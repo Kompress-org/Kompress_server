@@ -311,7 +311,8 @@ async fn a_template_warning_stands_in_the_review_and_does_not_stop_the_issue(poo
     attach_design(db, "einvoices", YEAR, "Faktúra", source, DocumentFormat::Typst, None).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
 
-    let seen = case.preview(actor, order.invoice, None).await.unwrap();
+    let template = case.template(order.invoice).await;
+    let seen = case.preview(actor, order.invoice, Some(&template)).await.unwrap();
     assert!(seen.can_issue && seen.pdf.starts_with(b"%PDF-"), "{}", seen.pdf_unavailable);
     let warning = api::Issue {
         severity: api::Severity::Warning.into(),
@@ -319,8 +320,7 @@ async fn a_template_warning_stands_in_the_review_and_does_not_stop_the_issue(poo
         message: "Chýba objednávka".into(),
     };
     assert_eq!(seen.issues.iter().filter(|issue| **issue == warning).count(), 1, "{:?}", seen.issues);
-    let template = Layout::Template(seen.template.clone().unwrap());
-    let printed = case.print(actor, order.invoice, template).await.unwrap();
+    let printed = case.print(actor, order.invoice, Layout::Template(template)).await.unwrap();
     assert_eq!(printed.warnings, ["Chýba objednávka"]);
     assert_eq!(printed.content, seen.pdf);
 

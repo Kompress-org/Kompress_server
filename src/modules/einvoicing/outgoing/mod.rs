@@ -471,6 +471,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_person_chooses_a_template() {
+        let one = api::InvoiceTemplate {
+            template_name: "Faktúra".into(), template_version_id: 1, may_use: true, ..Default::default()
+        };
+        let hidden = api::InvoiceTemplate { may_use: false, ..one.clone() };
+        let refused = |templates: &[api::InvoiceTemplate]| {
+            let error = render::choose(templates, None).unwrap_err();
+            error.metadata().get("kompress-message-key").unwrap().to_str().unwrap().to_owned()
+        };
+        assert_eq!(refused(&[]), "server-outgoing-no-template");
+        assert_eq!(refused(&[hidden]), "server-outgoing-no-template");
+        assert_eq!(refused(std::slice::from_ref(&one)), "server-outgoing-many-templates");
+        assert_eq!(render::choose(std::slice::from_ref(&one), Some(&one)).unwrap(), one);
+    }
+
+    #[test]
     fn a_busy_renderer_cannot_be_acknowledged_as_a_missing_pdf() {
         use common::grpc_error::{DOCUMENT_RENDERER_BUSY_REASON, ERROR_REASON_METADATA_KEY};
 
