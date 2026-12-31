@@ -491,9 +491,15 @@ fn ordinary() -> String {
 }
 
 const RICH_LINE: &str = r#"<cac:InvoiceLine><cbc:Note>Krehké</cbc:Note><cbc:InvoicedQuantity unitCode="KGM">1.50</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">6</cbc:LineExtensionAmount>
     <cac:InvoicePeriod><cbc:StartDate>2027-01-01</cbc:StartDate><cbc:EndDate>2027-01-31</cbc:EndDate></cac:InvoicePeriod>
+    <cac:OrderLineReference><cbc:LineID>10</cbc:LineID></cac:OrderLineReference>
     <cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReason>Vernosť</cbc:AllowanceChargeReason><cbc:Amount currencyID="EUR">1.5</cbc:Amount></cac:AllowanceCharge>
     <cac:Item><cbc:Description>Sypaný</cbc:Description><cbc:Name>Čaj</cbc:Name>
+    <cac:BuyersItemIdentification><cbc:ID>T-77</cbc:ID></cac:BuyersItemIdentification>
+    <cac:StandardItemIdentification><cbc:ID schemeID="0160">8586000000017</cbc:ID></cac:StandardItemIdentification>
+    <cac:OriginCountry><cbc:IdentificationCode>LK</cbc:IdentificationCode></cac:OriginCountry>
+    <cac:CommodityClassification><cbc:ItemClassificationCode listID="TSP">09024000</cbc:ItemClassificationCode></cac:CommodityClassification>
     <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>5</cbc:Percent></cac:ClassifiedTaxCategory>
     <cac:AdditionalItemProperty><cbc:Name>Šarža</cbc:Name><cbc:Value>7</cbc:Value></cac:AdditionalItemProperty>
     <cac:AdditionalItemProperty><cbc:Name>Expirácia</cbc:Name><cbc:Value>05/2028</cbc:Value></cac:AdditionalItemProperty>
@@ -516,8 +522,8 @@ fn prepaid(amount: &str) -> String {
 const REFERENCE: &str = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>2600009</cbc:ID>\
     <cbc:IssueDate>2026-12-01</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>";
 
-/// One with a file and one that only has its number.
-const ATTACHMENTS: &str = r#"<cac:AdditionalDocumentReference><cbc:ID>P-1</cbc:ID><cac:Attachment>
+/// One with a file and one that only has its number and an address.
+const ATTACHMENTS: &str = r#"<cac:AdditionalDocumentReference><cbc:ID>P-1</cbc:ID><cbc:DocumentDescription>Ceny</cbc:DocumentDescription><cac:Attachment>
     <cbc:EmbeddedDocumentBinaryObject mimeCode="application/pdf" filename="Cenník jar 2027.pdf">JVBERg==</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>
     <cac:AdditionalDocumentReference><cbc:ID>P-2</cbc:ID><cac:Attachment>
     <cac:ExternalReference><cbc:URI>https://example.com/slip</cbc:URI></cac:ExternalReference></cac:Attachment></cac:AdditionalDocumentReference>"#;
@@ -526,13 +532,34 @@ const ATTACHMENTS: &str = r#"<cac:AdditionalDocumentReference><cbc:ID>P-1</cbc:I
 const OTHER_REFERENCES: &str = "<cac:AdditionalDocumentReference><cbc:ID>MERAC-1</cbc:ID><cbc:DocumentTypeCode>130</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>\
     <cac:AdditionalDocumentReference><cbc:ID>PROJEKT-1</cbc:ID><cbc:DocumentTypeCode>50</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>";
 
-/// An invoice with a row in every list the templates read.
+/// The numbers of the buyer and of the other documents, and who gets the money.
+const NUMBERS: &str = r#"<cbc:BuyerReference>ODB-7</cbc:BuyerReference>
+    <cac:ReceiptDocumentReference><cbc:ID>PR-3</cbc:ID></cac:ReceiptDocumentReference>
+    <cac:OriginatorDocumentReference><cbc:ID>VO-9</cbc:ID></cac:OriginatorDocumentReference>
+    <cac:ContractDocumentReference><cbc:ID>ZML-5</cbc:ID></cac:ContractDocumentReference>
+    <cac:PayeeParty><cac:PartyIdentification><cbc:ID schemeID="0088">9501101530003</cbc:ID></cac:PartyIdentification>
+    <cac:PartyName><cbc:Name>Faktoring</cbc:Name></cac:PartyName>
+    <cac:PartyLegalEntity><cbc:CompanyID>35840773</cbc:CompanyID></cac:PartyLegalEntity></cac:PayeeParty>"#;
+
+/// A direct debit and a card beside the account of the finished invoice.
+const PAYMENTS: &str = "<cac:PaymentMeans><cbc:PaymentMeansCode>59</cbc:PaymentMeansCode><cbc:PaymentID>2700002</cbc:PaymentID>\
+    <cac:PaymentMandate><cbc:ID>MANDAT-1</cbc:ID><cac:PayerFinancialAccount><cbc:ID>SK8975000000000012345671</cbc:ID></cac:PayerFinancialAccount></cac:PaymentMandate></cac:PaymentMeans>\
+    <cac:PaymentMeans><cbc:PaymentMeansCode>48</cbc:PaymentMeansCode><cbc:PaymentID>2700003</cbc:PaymentID>\
+    <cac:CardAccount><cbc:PrimaryAccountNumberID>1234</cbc:PrimaryAccountNumberID><cbc:NetworkID>VISA</cbc:NetworkID><cbc:HolderName>Ján Veľký</cbc:HolderName></cac:CardAccount></cac:PaymentMeans>";
+
+/// An invoice with a row in every list and a value in every column the templates read.
 fn everything() -> String {
     let lines = format!("{RICH_LINE}{LINE}");
+    let seller = "<cac:PostalAddress><cbc:StreetName>Moyzesova 3";
+    let creditor = r#"<cac:PartyIdentification><cbc:ID schemeID="SEPA">SK70ZZZ70000000001</cbc:ID></cac:PartyIdentification>"#;
+    let place = "<cac:DeliveryLocation><cbc:ID>9501101530010</cbc:ID></cac:DeliveryLocation></cac:Delivery>";
     format!(
-        "{}{REFERENCE}{ATTACHMENTS}{OTHER_REFERENCES}<cac:InvoicePeriod><cbc:StartDate>2027-02-01</cbc:StartDate><cbc:EndDate>2027-02-28</cbc:EndDate></cac:InvoicePeriod>\
+        "{}{REFERENCE}{ATTACHMENTS}{OTHER_REFERENCES}{NUMBERS}{PAYMENTS}<cac:InvoicePeriod><cbc:StartDate>2027-02-01</cbc:StartDate><cbc:EndDate>2027-02-28</cbc:EndDate></cac:InvoicePeriod>\
         <cac:PaymentTerms><cbc:Note>bez skonta</cbc:Note></cac:PaymentTerms>",
-        prepaid("5").replace(LINE, &lines)
+        prepaid("5")
+            .replace(LINE, &lines)
+            .replace(seller, &format!("{creditor}{seller}"))
+            .replace("</cac:Delivery>", place)
     )
 }
 
@@ -579,6 +606,16 @@ fn the_raw_data_say_what_the_xml_says() {
         ("Order reference", json!("OBJ-1")),
         ("Sales order reference", json!(null)),
         ("Delivery note", json!("DL-7")),
+        ("Buyer reference", json!("ODB-7")),
+        ("Contract reference", json!("ZML-5")),
+        ("Project reference", json!("PROJEKT-1")),
+        ("Receipt reference", json!("PR-3")),
+        ("Tender reference", json!("VO-9")),
+        ("Delivery location ID", json!("9501101530010")),
+        ("SEPA creditor ID", json!("SK70ZZZ70000000001")),
+        ("Payee name", json!("Faktoring")),
+        ("Payee identifier", json!("9501101530003")),
+        ("Payee registration ID", json!("35840773")),
         ("Currency code", json!("EUR")),
         ("Payment terms", json!("bez skonta")),
         ("Seller name", json!("Predajca, s.r.o.")),
@@ -617,19 +654,40 @@ fn the_raw_data_say_what_the_xml_says() {
     );
     assert_eq!(
         data["einvoice_accounts"],
-        json!([{"einvoice_accounts": {
-            "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
-            "Payment means": "30", "Payment means text": null, "Payment provider ID": null,
-        }}])
+        json!([
+            {"einvoice_accounts": {
+                "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
+                "Payment means": "30", "Payment means text": null, "Payment provider ID": null,
+                "Card last 4 to 6 digits": null, "Card network ID": null, "Card holder": null,
+                "Mandate reference": null, "Debited account": null,
+            }},
+            {"einvoice_accounts": {
+                "IBAN": null, "Account name": null, "Payment ID": "2700002",
+                "Payment means": "59", "Payment means text": null, "Payment provider ID": null,
+                "Card last 4 to 6 digits": null, "Card network ID": null, "Card holder": null,
+                "Mandate reference": "MANDAT-1", "Debited account": "SK8975000000000012345671",
+            }},
+            {"einvoice_accounts": {
+                "IBAN": null, "Account name": null, "Payment ID": "2700003",
+                "Payment means": "48", "Payment means text": null, "Payment provider ID": null,
+                "Card last 4 to 6 digits": "1234", "Card network ID": "VISA", "Card holder": "Ján Veľký",
+                "Mandate reference": null, "Debited account": null,
+            }},
+        ])
     );
-    let attachment = |number: &str, code: Option<&str>, file: Option<&str>| {
-        json!({"einvoice_attachments": {"Document ID": number, "Document type code": code, "File name": file}})
+    let attachment = |number: &str, code: Option<&str>, file: Option<&str>, about: (Option<&str>, Option<&str>)| {
+        let (description, uri) = about;
+        json!({"einvoice_attachments": {
+            "Document ID": number, "Document type code": code, "Description": description, "File name": file, "URI": uri,
+        }})
     };
     assert_eq!(
         data["einvoice_attachments"],
         json!([
-            attachment("P-1", None, Some("Cenník jar 2027.pdf")), attachment("P-2", None, None),
-            attachment("MERAC-1", Some("130"), None), attachment("PROJEKT-1", Some("50"), None),
+            attachment("P-1", None, Some("Cenník jar 2027.pdf"), (Some("Ceny"), None)),
+            attachment("P-2", None, None, (None, Some("https://example.com/slip"))),
+            attachment("MERAC-1", Some("130"), None, (None, None)),
+            attachment("PROJEKT-1", Some("50"), None, (None, None)),
         ])
     );
     assert_eq!(
@@ -644,11 +702,13 @@ fn the_raw_data_say_what_the_xml_says() {
         data["einvoice_lines"][0],
         json!({
             "einvoice_lines": {
-                "Line ID": null, "Seller item ID": null, "Item": "Čaj", "Description": "Sypaný", "Line note": "Krehké",
+                "Line ID": null, "Order line reference": "10", "Buyer item ID": "T-77", "Seller item ID": null,
+                "EAN": "8586000000017", "Origin country": "LK", "Item": "Čaj", "Description": "Sypaný", "Line note": "Krehké",
                 "Period start": "2027-01-01", "Period end": "2027-01-31", "Quantity": "1.50", "Unit": "KGM",
                 "Unit price": euros("500.125"), "Price base quantity": "100", "Price base unit": "KGM",
-                "VAT category": "S", "VAT rate": "5", "Line amount": null,
+                "VAT category": "S", "VAT rate": "5", "Line amount": euros("6.00"),
             },
+            "einvoice_line_codes": [{"einvoice_line_codes": {"Code": "09024000", "Scheme": "TSP"}}],
             "einvoice_line_properties": [
                 property("Šarža", "7"), property("Expirácia", "05/2028"), property("Balenie", "2 ks"), property("Farba", "zelená"),
             ],
@@ -696,6 +756,21 @@ fn the_raw_data_know_every_place_of_a_value() {
     );
     let line = &credit["einvoice_lines"][0]["einvoice_lines"];
     assert_eq!((&line["Quantity"], &line["Unit"]), (&json!("3"), &json!("H87")));
+
+    // An invoice has an element for its project, a credit note only a reference with the code 50.
+    let project = "<cac:ProjectReference><cbc:ID>PROJEKT-2</cbc:ID></cac:ProjectReference>";
+    for (body, number) in [(OTHER_REFERENCES.to_owned(), "PROJEKT-1"), (format!("{OTHER_REFERENCES}{project}"), "PROJEKT-2")] {
+        assert_eq!(raw(&body)["einvoices"]["Project reference"], number);
+    }
+    // The payee can have an identifier of its own and one for direct debits.
+    let id = |scheme: &str, id: &str| {
+        format!(r#"<cac:PartyIdentification><cbc:ID schemeID="{scheme}">{id}</cbc:ID></cac:PartyIdentification>"#)
+    };
+    let payee = raw(&format!("<cac:PayeeParty>{}{}</cac:PayeeParty>", id("SEPA", "CID-1"), id("0088", "GLN-1")));
+    assert_eq!(
+        (&payee["einvoices"]["SEPA creditor ID"], &payee["einvoices"]["Payee identifier"]),
+        (&json!("CID-1"), &json!("GLN-1"))
+    );
 }
 
 #[test]
@@ -1028,9 +1103,10 @@ async fn the_payment_is_the_text_of_the_xml_or_a_word_for_the_code_alone() {
         (method("58", ""), "PREVOD"),
         (method("59", ""), "INKASO"),
         (method("97", ""), "ZÁPOČET"),
-        // A code without a word is printed as it is, an undefined method is none.
+        // A code without a word is printed as it is, also the one of an undefined method.
         (method("20", ""), "20"),
-        (method("1", ""), ""),
+        (method("1", ""), "1"),
+        (method("1", delivery), "Dobierka GLS"),
         (method("", ""), ""),
     ];
     let words = r#"payment-words(wording(data), list(data, "einvoice_accounts"))"#;
@@ -1063,15 +1139,16 @@ async fn the_invoice_and_the_proforma_list_their_attachments_by_name() {
         let prints = languages.map(|language| standard_print(document, language, "Invoice", &attached));
         assert_eq!(
             answers(&prints, &lines_with(&labels)).await,
-            labels.map(|label| format!("{label}: Cenník jar 2027.pdf, P-2")),
+            labels.map(|label| format!("{label}: Cenník jar 2027.pdf (Ceny), P-2 (https://example.com/slip)")),
             "{document:?}"
         );
         let prints = none.each_ref().map(|body| slovak(document, body));
-        assert_eq!(answers(&prints, &lines_with(&[labels[0], "MERAC", "PROJEKT"])).await, ["", ""], "{document:?}");
+        // The project has a label of its own.
+        assert_eq!(answers(&prints, &lines_with(&[labels[0], "MERAC", "PROJEKT"])).await, ["", "Projekt: PROJEKT-1"], "{document:?}");
 
         // A name too long for its line breaks behind the hyphen.
         let lines = printed_lines(document, Language::Slovak, &long).await;
-        let expected = ["Prílohy:".to_owned(), format!("{}-", "a".repeat(60)), format!("{}.pdf, P-2", "b".repeat(20))];
+        let expected = ["Prílohy:".to_owned(), format!("{}-", "a".repeat(60)), format!("{}.pdf (Ceny), P-2 (https://example.com/slip)", "b".repeat(20))];
         assert!(lines.windows(3).any(|found| found == expected), "{document:?}\n{}", lines.join("\n"));
     }
     let delivery_note = [slovak(Document::DeliveryNote, &attached)];
@@ -1081,17 +1158,22 @@ async fn the_invoice_and_the_proforma_list_their_attachments_by_name() {
 #[tokio::test]
 #[serial_test::serial]
 async fn everything_else_about_an_item_stands_below_its_name() {
-    let words = lines_with(&["Čaj", "Sypaný", "Balenie", "Farba", "Obdobie", "Krehké", "Zľava"]);
-    let priced = "5 Čaj 7 05/2028 KG 500.125/100 1.5\nSypaný\nBalenie: 2 ks\nFarba: zelená\nObdobie: 01-01-27 / 31-01-27\nKrehké\nZľava, Vernosť: -1.50";
+    let words = lines_with(&["Čaj", "Sypaný", "Balenie", "Farba", "Obdobie", "Krehké", "Zľava", "EAN", "zákazníka"]);
+    let codes = "EAN: 8586000000017, Colný kód: 09024000, Krajina pôvodu: LK\nKód tovaru u zákazníka: T-77, Riadok objednávky: 10";
+    // The amount of the line stands below the count.
+    let priced = format!(
+        "5 Čaj 7 05/2028 KG 500.125/100 1.5\nSypaný 6.00\nBalenie: 2 ks\nFarba: zelená\nObdobie: 01-01-27 / 31-01-27\nKrehké\n\
+         Zľava, Vernosť: -1.50\n{codes}"
+    );
     for document in [Document::Invoice, Document::Proforma] {
-        assert_eq!(answers(&[slovak(document, RICH_LINE)], &words).await, [priced], "{document:?}");
+        assert_eq!(answers(&[slovak(document, RICH_LINE)], &words).await, [priced.as_str()], "{document:?}");
     }
     // A delivery note says nothing about the price and the period it is for.
     assert_eq!(
         answers(&[slovak(Document::DeliveryNote, RICH_LINE)], &words).await,
-        ["Čaj 7 05/2028 KG 1.5\nSypaný\nBalenie: 2 ks\nFarba: zelená\nKrehké"]
+        [format!("Čaj 7 05/2028 KG 1.5\nSypaný\nBalenie: 2 ks\nFarba: zelená\nKrehké\n{codes}")]
     );
-    let units = [("H87", "KS"), ("MLT", "ML"), ("HUR", "HOD"), ("SET", "SADA"), ("XBX", "KRAB"), ("KWH", "KWH"), ("XYZ", "XYZ")];
+    let units = [("H87", "KS"), ("MLT", "ML"), ("HUR", "HOD"), ("MON", "MES"), ("SET", "SADA"), ("XBX", "KRAB"), ("KWH", "KWH"), ("XYZ", "XYZ")];
     let prints = units.map(|(code, _)| slovak(Document::Invoice, &LINE.replace("C62", code)));
     let expected = units.map(|(_, unit)| format!("8571 23 Čaj {unit} 5.00 2"));
     assert_eq!(answers(&prints, &lines_with(&["Čaj"])).await, expected);
@@ -1126,6 +1208,62 @@ async fn every_property_but_the_first_batch_and_expiry_stands_below_its_item() {
             _ => "DPH Tovar Šarža EXP MJ JCzaMJ Počet\n8571 23 Čaj 7 05/2028 KS 5.00 2",
         };
         assert_eq!(answers(&[slovak(document, &line)], &words).await, [format!("{table}\n{below}")], "{document:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_amount_of_a_line_stands_below_its_count_and_moves_nothing() {
+    let amount = |amount: &str| {
+        let written = format!(r#"</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="EUR">{amount}</cbc:LineExtensionAmount>"#);
+        LINE.replace("</cbc:InvoicedQuantity>", &written)
+    };
+    let form = [
+        "    DPH Tovar                  Šarža                MJ        JCzaMJ  Počet",
+        "      %                                                       bezDPH  Spolu",
+        "",
+        "8571 23 Čaj                                         KS          5.00      2",
+        "                                                                      10.00",
+        "8571 23 Čaj                                         KS          5.00      2",
+        "                                                                 1234567.89",
+    ];
+    for document in [Document::Invoice, Document::Proforma] {
+        let lines = printed_lines(document, Language::Slovak, &(amount("10") + &amount("1234567.89"))).await;
+        assert!(lines.windows(form.len()).any(|found| found == form), "{document:?}\n{}", lines.join("\n"));
+    }
+    let delivery_note = printed_lines(Document::DeliveryNote, Language::Slovak, &amount("10")).await;
+    hides(&delivery_note, &["10.00", "Spolu"]);
+
+    // Beside a text without room for both the amount gets its own line.
+    let text = "Zelený čaj z vysokohorských záhrad na juhu ostrova, ručne zbieraný";
+    let described = amount("10").replace("<cbc:Name>Čaj", &format!("<cbc:Description>{text}</cbc:Description><cbc:Name>Čaj"));
+    let lines = printed_lines(Document::Invoice, Language::Slovak, &described).await;
+    let expected = [format!("{:>75}", "10.00"), format!("        {text}")];
+    assert!(lines.windows(2).any(|found| found == expected), "{}", lines.join("\n"));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_item_names_its_unusual_category_of_vat_and_the_list_of_its_code() {
+    let category = |code: &str| LINE.replace("<cbc:ID>S</cbc:ID>", &format!("<cbc:ID>{code}</cbc:ID>"));
+    let code = |list: &str| {
+        let code = format!(r#"<cac:CommodityClassification><cbc:ItemClassificationCode listID="{list}">0902</cbc:ItemClassificationCode></cac:CommodityClassification>"#);
+        LINE.replace("</cac:Item>", &format!("{code}</cac:Item>"))
+    };
+    let bodies = [category("S"), category("AE"), category("O"), code("TSP"), code("HS"), code("STI")];
+    let codes = ["Colný kód: 0902", "Colný kód: 0902", "Kód STI: 0902"];
+    for document in DOCUMENTS {
+        // A delivery note says nothing about the VAT.
+        let categories = match document {
+            Document::DeliveryNote => ["", "", ""],
+            _ => ["", "Kategória DPH: AE", "Kategória DPH: O"],
+        };
+        let prints = bodies.each_ref().map(|body| slovak(document, body));
+        assert_eq!(
+            answers(&prints, &lines_with(&["Kategória", "0902"])).await,
+            [categories, codes].concat(),
+            "{document:?}"
+        );
     }
 }
 
@@ -1326,7 +1464,7 @@ async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
     ]);
     hides(
         &lines,
-        &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra", "prevzatý"],
+        &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "6.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra", "prevzatý"],
     );
     assert_eq!(answers(&[slovak(Document::DeliveryNote, &ordinary())], GAPS).await, [""]);
 
@@ -1427,6 +1565,64 @@ async fn every_line_fits_the_75_columns_in_every_language() {
             let prints = bodies.each_ref().map(|body| standard_print(document, language, "Invoice", body));
             let columns = if document == Document::DeliveryNote { "(40,)" } else { "(40, 33)" };
             assert_eq!(answers(&prints, straight).await, [columns; 3], "{document:?} {language:?}");
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn every_document_prints_the_numbers_of_the_xml() {
+    let numbers = [
+        "Referencia zákazníka: ODB-7, Zmluva: ZML-5, Projekt: PROJEKT-1",
+        "Verejná zákazka: VO-9, Príjemka: PR-3, ID miesta dodania: 9501101530010",
+    ];
+    let payments = [
+        "č. účtu-IBAN: SK31 1200 0000 1987 4263 7541, VS: 2700001",
+        "VS: 2700002, mandát: MANDAT-1, inkaso z účtu: SK89 7500 0000 0000 1234 5671",
+        "VS: 2700003, karta: VISA 1234, držiteľ karty: Ján Veľký",
+        "SEPA ID veriteľa: SK70ZZZ70000000001",
+        "Príjemca platby: Faktoring, ID príjemcu: 9501101530003",
+        "IČO príjemcu: 35840773",
+    ];
+    for document in DOCUMENTS {
+        let lines = printed_lines(document, Language::Slovak, &everything()).await;
+        shows(&lines, &numbers);
+        if document == Document::DeliveryNote {
+            hides(&lines, &["VS", "MANDAT", "VISA", "SEPA", "Faktoring", "príjemcu"]);
+        } else {
+            shows(&lines, &payments);
+        }
+        // An invoice without them has no labels for them either.
+        let ordinary = printed_lines(document, Language::Slovak, &ordinary()).await;
+        hides(
+            &ordinary,
+            &[
+                "Referencia", "Zmluva", "Projekt", "zákazka", "Príjemka", "ID miesta", "mandát", "inkaso", "karta", "karty",
+                "SEPA", "príjemcu", "EAN", "Colný", "Krajina", "u zákazníka", "Riadok", "Kategória",
+            ],
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn every_value_of_the_xml_fits_its_line_in_every_language() {
+    let everywhere = [
+        "ODB-7", "ZML-5", "PROJEKT-1", "VO-9", "PR-3", "9501101530010", "8586000000017", "09024000", ": LK", "T-77", ": 10", "2 ks",
+    ];
+    let paid = [
+        "SK31 1200 0000 1987 4263 7541", "2700002", "MANDAT-1", "SK89 7500 0000 0000 1234 5671", "2700003", "VISA 1234", "Ján Veľký",
+        "SK70ZZZ70000000001", "Faktoring", "9501101530003", "35840773", "Ceny", "https://example.com/slip", "6.00",
+    ];
+    for language in LANGUAGES {
+        for document in DOCUMENTS {
+            let lines = printed_lines(document, language, &everything()).await;
+            shows(&lines, &everywhere);
+            if document != Document::DeliveryNote {
+                shows(&lines, &paid);
+            }
+            let long: Vec<_> = lines.iter().filter(|line| line.chars().count() > 75).collect();
+            assert!(long.is_empty(), "{document:?} {language:?}: {long:?}");
         }
     }
 }
