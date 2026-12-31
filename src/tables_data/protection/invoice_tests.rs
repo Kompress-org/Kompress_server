@@ -503,6 +503,10 @@ async fn an_invoiced_order_cannot_be_retired_or_deleted_locked_or_not(pool: sqlx
         if unlocked {
             case.unlock("orders", order.id).await;
         }
+        // Said before anybody deletes its lines for nothing.
+        let asked = case.tables().list_deletion_blockers(case.asks(case.actor, wire::DeletionBlockersRequest {
+            profile_name: YEAR.into(), table_name: "orders".into(), id: order.id, ..Default::default()
+        })).await.unwrap_err();
         let deleted = case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
             profile_name: YEAR.into(), table_name: "orders".into(), record_id: order.id, expected_revision: revision,
         })).await.unwrap_err();
@@ -511,7 +515,7 @@ async fn an_invoiced_order_cannot_be_retired_or_deleted_locked_or_not(pool: sqlx
             expected_revision: revision, reason: "Archive".into(), ..Default::default()
         })).await.unwrap_err();
         // No code would help, so nothing offers one.
-        for refusal in [deleted, retired] {
+        for refusal in [asked, deleted, retired] {
             assert_eq!(refusal.code(), Code::FailedPrecondition);
             assert_eq!(key(&refusal), "server-protection-keep");
             assert!(common::grpc_error::protected_record(&refusal).is_none());
@@ -802,6 +806,25 @@ async fn issued_values_are_locked_and_another_connection_still_makes_its_invoice
 
 /// Price and quantity make the amount of a line, and the amounts make the sum of the order. An
 /// issued invoice does not close the whole order.
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_invoice_made_only_from_lines_leaves_an_order_that_can_be_unlocked(pool: sqlx::PgPool) {
+    let case = Case::with_year(&pool, &advance_and_final().to_string()).await;
+    let order = case.issued_order("F-LINES").await;
+    for sql in [
+        "DELETE FROM table_connection_columns i USING table_definition_columns f, table_definitions t
+         WHERE f.id = i.column_id AND t.id = f.table_definition_id AND t.table_name = 'orders'",
+        "UPDATE table_row_locks SET locked_columns = '{}' WHERE owner_ref LIKE 'sealed:%'",
+    ] {
+        assert!(sqlx::query(sql).execute(&pool).await.unwrap().rows_affected() > 0);
+    }
+    let review = case.protection("orders", order.id).await;
+    let reason = &review.reasons[0];
+    assert_eq!(reason.cause(), wire::ProtectionCause::ConnectedDocumentIssued);
+    assert!(!reason.whole_record && reason.columns.is_empty());
+    case.unlock("orders", order.id).await;
+}
+
 fn calculated_amounts() -> serde_json::Value {
     use serde_json::json;
     let mut year: serde_json::Value = serde_json::from_str(YEAR_BLUEPRINT).unwrap();

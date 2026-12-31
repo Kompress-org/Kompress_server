@@ -20,6 +20,7 @@ pub(super) async fn list_deletion_blockers(
     let mut tx = db.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(internal)?;
     rbac::authorize_catalogue_on(&mut tx, role, target.table_definition_id, action::DELETE).await?;
+    super::protection::guard_removal(&mut tx, target.schema_id, target.table_definition_id, args.id).await?;
     let root = table_source::load(&mut *tx, target.table_definition_id).await?;
     let mut result = DeletionBlockers::default();
     if root.storage.is_some() {

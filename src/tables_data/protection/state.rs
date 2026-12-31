@@ -230,6 +230,8 @@ pub(super) struct Tree {
     /// The rows that open. A line with a lock that stays keeps all its locks, and its lines too.
     open: BTreeMap<i64, Vec<i64>>,
     locks: Vec<(RowLockRecord, Owner)>,
+    /// What the same person opened further down before the whole record was locked.
+    opened: Vec<i64>,
 }
 
 /// The code covers every lock of the record, also one on a line nobody looked at.
@@ -241,7 +243,7 @@ async fn walk(
 ) -> Result<Tree, Status> {
     let schema = table_source::load(&mut **tx, root.0).await?.schema_id;
     let sales = sales_installed(tx).await?;
-    let mut tree = Tree { root, schema, rows: BTreeSet::new(), open: BTreeMap::new(), locks: Vec::new() };
+    let mut tree = Tree { root, schema, rows: BTreeSet::new(), open: BTreeMap::new(), locks: Vec::new(), opened: Vec::new() };
     let mut pending = vec![(root.0, vec![root.1], true)];
     while let Some((table, mut rows, opens)) = pending.pop() {
         rows.retain(|&id| tree.rows.insert((table, id)));
@@ -295,7 +297,7 @@ pub(super) async fn prepare(
     actor: Uuid,
 ) -> Result<Option<Tree>, Status> {
     let Some(root) = review.root() else { return Ok(None) };
-    let tree = walk(tx, root, lock_rows, &mut review.fingerprint).await?;
+    let mut tree = walk(tx, root, lock_rows, &mut review.fingerprint).await?;
     // Two unlocks never overlap. Somebody can have opened just one line before the order was locked.
     let mut overlaps = active(tx).await?;
     overlaps.retain(|u| tree.rows.contains(&u.root()) || review.rows.contains(&u.root()));
@@ -303,7 +305,11 @@ pub(super) async fn prepare(
         return Err(other.busy());
     }
     // What still protects a record the person has unlocked stays, and no code opens it.
-    Ok(Some(tree).filter(|tree| overlaps.is_empty() && !tree.locks.is_empty()))
+    if overlaps.iter().any(|u| u.root() == root || !tree.rows.contains(&u.root())) {
+        return Ok(None);
+    }
+    tree.opened = overlaps.iter().map(|u| u.id).collect();
+    Ok(Some(tree).filter(|tree| !tree.locks.is_empty()))
 }
 
 async fn open_tree(tx: &mut Transaction<'_, Postgres>, tree: Tree, actor: Uuid) -> Result<(), Status> {
@@ -421,6 +427,10 @@ pub(in crate::tables_data) async fn unlock(
         review.verify(actor, &record.profile_name, &confirmation)?;
         if input.expected_revision != review.revision {
             return Err(stale());
+        }
+        // The new unlock takes over what they had opened of it.
+        for &id in &tree.opened {
+            close(&mut tx, id, Some(actor)).await?;
         }
         open_tree(&mut tx, tree, actor).await?;
         tx.commit().await.map_err(internal)

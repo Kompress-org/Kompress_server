@@ -216,6 +216,7 @@ impl Review {
                     cause: cause.into(),
                     outcome: outcome.into(),
                     covers_lines: lock.covers_lines(),
+                    whole_record: inherited || lock.lock_level != RowLockLevel::Columns,
                     owner: (current != key && disclose).then(|| record(&source, id)),
                     protected_at: Some(record_timestamp(lock.locked_at)),
                     period_id: owner.period_id(),
@@ -234,9 +235,6 @@ impl Review {
                         if editable.as_ref() != Some(column) && let Ok(alias) = names.alias(column) {
                             public.columns.push(alias.to_owned());
                         }
-                    }
-                    if public.columns.is_empty() {
-                        continue;
                     }
                 }
                 if disclose {

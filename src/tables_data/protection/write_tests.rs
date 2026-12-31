@@ -963,7 +963,11 @@ async fn a_line_somebody_opened_explains_why_its_order_cannot_be_unlocked(pool: 
         record: Some(record("orders", order)), expected_revision: f.revision("orders", order).await,
     })).await.unwrap_err();
     assert_busy(&refusal);
-    relock(&api, actor, "line", line).await;
+    // Whoever opened the line can open the whole order, and then has it once.
+    let open = unlock(&f, &api, actor, "orders", order).await.unlock.unwrap();
+    assert_eq!(unlocks(&f).await, 1);
+    assert_eq!(status(&api, actor, "line", line).await.unlock.unwrap().id, open.id);
+    relock(&api, actor, "orders", order).await;
     unlock(&f, &api, other, "orders", order).await;
 }
 
