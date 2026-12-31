@@ -384,6 +384,7 @@ async fn harmless_edits_keep_a_match_and_money_edits_or_deletes_are_refused(pool
 
     let locked = bank.edit(invoice, "amount", "150").await.unwrap_err();
     assert_eq!(locked.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(common::grpc_error::protected_record(&locked).unwrap().id, invoice);
     let locked = bank.delete(invoice).await.unwrap_err();
     assert_eq!(locked.code(), tonic::Code::FailedPrecondition);
     // An update cannot delete either: deletion only goes through the delete

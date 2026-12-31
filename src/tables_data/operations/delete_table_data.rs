@@ -57,6 +57,7 @@ async fn delete_table_data_attempt(
 }
 
 pub(crate) enum DeletePurpose {
+    Connected,
     Ordinary,
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
@@ -160,6 +161,15 @@ async fn delete_table_data_attempt_with_transaction(
                 ("v2", format!("{}", current_revision)),
             ],
         ));
+    }
+    crate::tables_data::protection::guard_removal(
+        tx, resolved.schema_id, resolved.table_definition_id, request.record_id,
+    ).await?;
+    if matches!(purpose, DeletePurpose::Ordinary)
+        && crate::capabilities::registry().made_rows(tx, resolved.table_definition_id, &[request.record_id])
+            .await?.rows.contains_key(&request.record_id)
+    {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-protection-source-delete"));
     }
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,

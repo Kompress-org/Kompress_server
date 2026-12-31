@@ -16,7 +16,10 @@ use common::proto::kompress::{
 use tonic::{Code, Request, Status};
 
 mod warehouse;
+#[path = "../../../../../../tables_data/protection/invoice_tests.rs"]
+mod record_protection;
 
+const YEAR_BLUEPRINT: &str = include_str!("year.json");
 const YEAR: &str = "rok_2027";
 const NEXT: &str = "rok_2028";
 const SENDER: &str = "0245:1234567890";
@@ -158,13 +161,17 @@ async fn detach(db: &DatabaseContext, year: &str, name: &str, version: i64) {
 
 impl Case {
     async fn new(pool: &sqlx::PgPool) -> Self {
+        Self::with_year(pool, YEAR_BLUEPRINT).await
+    }
+
+    async fn with_year(pool: &sqlx::PgPool, blueprint: &str) -> Self {
         let (db, admin) = profile(pool).await;
         // A host-installed validator must never see these fixtures by accident.
         sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE")
             .execute(pool)
             .await
             .unwrap();
-        import_blueprint(&db, YEAR, include_str!("year.json"), admin).await;
+        import_blueprint(&db, YEAR, blueprint, admin).await;
         let everything = ["read", "insert", "update", "delete"].map(|action| ("data:*", action));
         let actor = person(&db, "accountant", &everything).await;
         let party = |name: &'static str| {
@@ -256,7 +263,8 @@ impl Case {
         .await;
         let invoice = sqlx::query_scalar(
             "SELECT r.target_id FROM table_connection_reviews r JOIN table_connections c ON c.id = r.connection_id
-             JOIN schemas s ON s.id = c.schema_id WHERE s.name = $1 AND r.source_id = $2",
+             JOIN schemas s ON s.id = c.schema_id JOIN table_definitions t ON t.id = r.target_table
+             WHERE s.name = $1 AND r.source_id = $2 AND t.table_name = 'einvoices'",
         ).bind(year).bind(id).fetch_one(&*self.db).await.unwrap();
         Order {
             year,
@@ -926,7 +934,7 @@ async fn today_only_initializes_the_invoice_and_the_date_uses_normal_edit_rights
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_source(pool: sqlx::PgPool) {
+async fn manual_issue_without_a_posting_preserves_the_order_state_and_freezes_the_source(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     // Keep on_seal, seal_date and seal_source as in the older order setup.
@@ -940,6 +948,14 @@ async fn manual_issue_without_a_posting_preserves_the_order_state_and_seals_the_
     let issued = case.issue(actor, &request).await.unwrap();
     case.archive(order.invoice, &issued, &seen.xml, &[]).await;
     case.closed(order, "k").await;
+    use common::proto::kompress::tables_data::{RowFreezeState, tables_data_server::TablesData};
+    let service = crate::tables_data::grpc::TablesDataService {
+        db_pool: db.clone(), indexer_tx: case.service.indexer_tx.clone(),
+    };
+    let status = service.get_record_status(case.asks(actor, GetTableDataRequest {
+        profile_name: YEAR.into(), table_name: "orders".into(), id: order.id,
+    })).await.unwrap().into_inner();
+    assert_eq!(status.freeze_state(), RowFreezeState::Frozen);
     case.mark_sent(actor, issued.id).await.unwrap();
     assert_eq!(case.state(order).await, "k");
     assert_eq!(values(db, YEAR, "postings", order.posting, &["Day", "row_revision"]).await, before);

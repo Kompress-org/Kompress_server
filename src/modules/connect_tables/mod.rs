@@ -15,6 +15,12 @@ pub(crate) use setup::SetupService;
 
 pub(crate) const ID: &str = "connect_tables";
 
+pub(crate) fn issued_holder(lock: &crate::tables_data::row_locks::RowLockRecord) -> Option<(i64, i64)> {
+    if lock.owner_module != ID { return None; }
+    let (table, row) = lock.owner_ref.strip_prefix("issued:")?.split_once(':')?;
+    Some((table.parse().ok()?, row.parse().ok()?))
+}
+
 // A draft may already have column locks when its invoice mapping is installed.
 // Only its own following connection can release the mapped header date.
 pub(crate) async fn editable_issue_date(

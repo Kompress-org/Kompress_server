@@ -296,6 +296,7 @@ impl Taken {
         connection: i64,
         definition: &api::Connection,
         only: Option<(&str, i64)>,
+        issued: Option<(i64, i64)>,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<()> {
         let mut store = Store::with_relations(
@@ -339,7 +340,10 @@ impl Taken {
                     for (columns, rows) in batches {
                         let spec = RowLockSpec {
                             owner_module: super::super::ID.into(),
-                            owner_ref: format!("{connection}:{}", self.source),
+                            owner_ref: match issued.filter(|_| sealed) {
+                                Some((table, row)) => format!("issued:{table}:{row}"),
+                                None => format!("{connection}:{}", self.source),
+                            },
                             lock_level: RowLockLevel::Columns,
                             locked_columns: columns,
                             locked_by: (!self.actor.is_nil()).then_some(self.actor),
@@ -444,7 +448,7 @@ impl Taken {
         }
         made::VersionRow::clear(db, connection, self.source).await?;
         made::VersionRow::save(db, connection, rows, allowed).await?;
-        self.lock(db, connection, definition, None, relations).await
+        self.lock(db, connection, definition, None, None, relations).await
     }
 }
 
@@ -725,6 +729,44 @@ fn child_changed(
     Ok(false)
 }
 
+// A review describes a draft. The issue and its postings survive a change of setup.
+async fn finished(
+    store: &mut Store<'_>,
+    source: (i64, i64),
+    def: &api::Connection,
+    target: Option<(i64, i64)>,
+) -> Result<bool> {
+    let schema = store.relation(source.0).await?.source.schema_id;
+    let locks = row_locks::stored_row_locks(store.db, schema, source.0, source.1).await?;
+    let mut issued = BTreeSet::new();
+    for lock in &locks {
+        if lock.lock_level == RowLockLevel::Frozen
+            && let LockOwner::Connected(document) = LockOwner::parse(store.db, lock).await?
+        {
+            issued.insert(document);
+        }
+    }
+    let Some(target) = target else {
+        let group = def.groups.first().ok_or_else(invalid)?;
+        let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
+        let table = need(&main.table)?.id;
+        if issued.iter().any(|key| key.0 == table) { return Ok(true); }
+        return sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_connection_version_links v
+             JOIN table_row_locks l ON l.table_definition_id = v.target_table AND l.row_id = v.target_id
+             WHERE v.root_table = $1 AND v.root_id = $2 AND v.target_table = $3 AND v.main
+               AND l.lock_level = 'sealed')",
+        ).bind(source.0).bind(source.1).bind(table).fetch_one(&mut *store.db).await.map_err(database);
+    };
+    if issued.is_empty() || locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns) {
+        return Ok(false);
+    }
+    if issued.contains(&target) { return Ok(true); }
+    let schema = store.relation(target.0).await?.source.schema_id;
+    Ok(row_locks::stored_row_locks(store.db, schema, target.0, target.1).await?.iter()
+        .filter_map(super::super::issued_holder).any(|key| issued.contains(&key)))
+}
+
 // Split the rare seal path out of the hot saved-row future so
 // its stack slots are not reserved during every ordinary follow save.
 pub(in crate::modules::connect_tables) fn record_event(
@@ -833,7 +875,8 @@ pub(in crate::modules::connect_tables) fn record_event(
                 let tx = transaction.as_mut();
                 let taken = {
                     let mut store = Store::with_relations(tx, crate::auth::rbac::SUPERADMIN, relations);
-                    store.lock(need(&def.source)?.id, source).await?;
+                    let from = need(&def.source)?.id;
+                    store.lock(from, source).await?;
                     let saved: Option<(i64, i64, Json<Taken>)> = sqlx::query_as(
                         "SELECT r.target_table, r.target_id, r.taken FROM table_connection_reviews r
                          WHERE r.connection_id = $1 AND r.source_id = $2 FOR UPDATE",
@@ -843,6 +886,11 @@ pub(in crate::modules::connect_tables) fn record_event(
                     .fetch_optional(&mut *store.db)
                     .await
                     .map_err(database)?;
+                    let target = saved.as_ref().map(|(table, row, _)| (*table, *row));
+                    if finished(&mut store, (from, source), &def, target).await? {
+                        relations = store.into_relations();
+                        continue;
+                    }
                     let mut taken = Some(Taken::default());
                     let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
                         (!t.on_seal.is_empty() || !t.on_issue.is_empty() || t.seal_date.is_some())
@@ -1076,7 +1124,7 @@ async fn seal(
             let write = plan.apply_nested(transaction, pool, &indexer, &scope, taken.actor, preferences, relations,
                 FOLLOWING.try_with(Clone::clone).unwrap_or_default());
             relations = row_lifecycle::ACCEPTED_POSTINGS.scope(accepted, write).await?;
-            taken.lock(transaction.as_mut(), connection, &scope.definition, None, &mut relations).await?;
+            taken.lock(transaction.as_mut(), connection, &scope.definition, None, Some((table, row)), &mut relations).await?;
             if scope.definition.seal_source {
                 row_lifecycle::seal_after_posting(
                     transaction.as_mut(), root.table, root.id, super::super::ID,
@@ -1177,7 +1225,7 @@ async fn sync(
         }
         sqlx::query("UPDATE table_connection_reviews SET taken = $3 WHERE connection_id = $1 AND source_id = $2")
             .bind(connection).bind(owner.source).bind(Json(&owner)).execute(&mut **tx).await.map_err(database)?;
-        owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), &mut relations).await?;
+        owner.lock(tx, connection, &scope.definition, Some((key.as_str(), row)), None, &mut relations).await?;
         plan.removals.retain(|(t, id)| (t.id, *id) != (table, row));
     }
     if plan.taken.is_none() {

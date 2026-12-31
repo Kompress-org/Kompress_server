@@ -75,37 +75,21 @@ pub(super) async fn held_rows(
     let schema = context.schema_id;
     let table = context.table_definition_id;
     let rows = ResolvedTable::from_context(context);
-    let state_column: Option<i64> = sqlx::query_scalar(
-        "SELECT state_column_id FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
-    )
-    .bind(schema)
-    .bind(table)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let sql = if let Some(id) = state_column {
-        let state = storage::state_column(&mut **tx, table, id).await?;
-        format!("SELECT live.id, {} FROM {} live WHERE live.id = ANY($1)", state.qualified("live"), rows.relation())
-    } else if let Some(line) = LineRule::load(tx, schema, table).await? {
-        format!(
-            "SELECT live.id, {} FROM {} live JOIN {} document ON document.id = {} WHERE live.id = ANY($1)",
-            line.state_column.qualified("document"), rows.relation(), line.documents.relation(),
-            line.link.qualified("live"),
-        )
+    let (document, key) = if let Some(line) = LineRule::load(tx, schema, table).await? {
+        (line.documents.table_id(), line.link.qualified("live"))
     } else {
-        return Ok(BTreeSet::new());
+        (table, "live.id".to_owned())
     };
-    let states: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    let mut held = BTreeSet::new();
-    for (id, state) in states {
-        if let Some(state) = state && model::state(&state)? != SaleState::Draft {
-            held.insert(id);
-        }
-    }
+    let sql = format!(
+        "SELECT live.id FROM {} live JOIN table_row_locks l ON l.row_id = {key}
+         WHERE live.id = ANY($1) AND l.schema_id = $2 AND l.table_definition_id = $3
+           AND l.owner_module = $4 AND l.owner_ref = $5 AND l.unlock_id IS NULL",
+        rows.relation()
+    );
+    let held = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+        .bind(ids).bind(schema).bind(document).bind(super::ID).bind(LOCK_REF)
+        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        .into_iter().collect();
     Ok(held)
 }
 
@@ -170,14 +154,7 @@ pub(super) async fn guard(
         })?)?;
         model::validate_state(kind, from)?;
         if context.mutation == RowMutation::Delete {
-            return if from == SaleState::Draft {
-                Ok(())
-            } else {
-                Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-9fb9d1640def",
-                ))
-            };
+            return Ok(());
         }
         let to = supplied
             .map(|value| model::state(text(value)?))
@@ -186,7 +163,7 @@ pub(super) async fn guard(
         model::transition(kind, from, to)?;
         let other_fields =
             changes.is_some_and(|row| row.keys().any(|key| key != state_column.physical()));
-        if (from != SaleState::Draft || to != from) && other_fields {
+        if to != from && other_fields {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-bfa7fe33634d",
@@ -240,11 +217,13 @@ pub(super) async fn guard(
         let value = value.flatten().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1")
         })?;
-        if model::state(&value)? != SaleState::Draft {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-6f8bb169a952",
-            ));
+        model::state(&value)?;
+        if crate::tables_data::row_locks::list_row_locks(tx, schema, documents.table_id(), parent)
+            .await?.iter().any(|lock| lock.owner_module == super::ID && lock.owner_ref == LOCK_REF)
+        {
+            let status = crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f8bb169a952");
+            let (table, id) = context.record_id.map(|id| (table, id)).unwrap_or((documents.table_id(), parent));
+            return Err(crate::tables_data::protection::at_row(tx, table, id, status).await);
         }
     }
     Ok(())
@@ -370,6 +349,11 @@ pub(super) async fn hold_document_lock(
         RowLock::None,
     )
     .await?;
+    if context.previous.and_then(|row| row.get(state_column.physical()))
+        .and_then(|value| text(value).ok()) == current.as_deref()
+    {
+        return Ok(None);
+    }
     let kind = model::kind(&kind)?;
     let state = model::state(current.as_deref().ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c")

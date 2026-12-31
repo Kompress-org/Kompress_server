@@ -3749,3 +3749,4 @@ server-protection-stale = Tento kód už nezodpovedá záznamu. Skontrolujte ho 
 server-protection-refused = Záznam je chránený. Túto zmenu nemožno vykonať.
 server-protection-period = { $start } až { $end }
 server-protection-busy = Záznam upravuje { $name } do { $time }.
+server-protection-source-delete = Tento riadok odstráňte v zdrojovom zázname.

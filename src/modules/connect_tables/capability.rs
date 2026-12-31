@@ -110,6 +110,13 @@ impl Capability for ConnectTablesCapability {
         db: &mut PgConnection,
         lock: &crate::tables_data::row_locks::RowLockRecord,
     ) -> Result<Option<i64>, Status> {
+        if let Some((table, _)) = super::issued_holder(lock) {
+            let name = crate::catalog::repo::tables::name_by_id(&mut *db, table).await.map_err(internal)?
+                .unwrap_or_default();
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition, "server-connect-final-letter", &[("table", name)],
+            ));
+        }
         let Some((connection, source)) = super::review::lock_owner(lock) else {
             return Ok(None);
         };

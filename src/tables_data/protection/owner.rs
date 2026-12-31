@@ -123,7 +123,13 @@ impl Owner {
                         _ => Self::Unknown,
                     }
                 }
-                (connect_tables::ID, _, Columns) => connection(db, lock).await?,
+                (connect_tables::ID, _, Columns) => {
+                    if let Some(key) = connect_tables::issued_holder(lock) {
+                        Self::Taken(key)
+                    } else {
+                        connection(db, lock).await?
+                    }
+                }
                 (documents::ID, _, Sealed)
                 | ("einvoicing_issue", _, Sealed)
                 | (einvoicing::ID, _, Sealed) => Self::Invoice,
@@ -179,4 +185,20 @@ pub(crate) async fn issue_level(
         }
         _ => RowLockLevel::Sealed,
     })
+}
+
+pub(in crate::tables_data) async fn guard_removal(
+    db: &mut PgConnection,
+    schema: i64,
+    table: i64,
+    row: i64,
+) -> Result<(), Status> {
+    let locks = row_locks::stored_row_locks(db, schema, table, row).await?;
+    row_locks::reject_sealed(&locks)?;
+    for lock in locks.iter().filter(|lock| lock.lock_level == RowLockLevel::Frozen) {
+        if matches!(Owner::parse(db, lock).await?, Owner::Connected(_) | Owner::Document) {
+            return Err(row_locks::sealed(&lock.reason));
+        }
+    }
+    Ok(())
 }
