@@ -740,8 +740,11 @@ async fn plan(
             let modes = super::value_overrides::manual_modes(tx, table_id, new_id).await?;
             // Verify intent separately. The preview below binds the actual normalized
             // values to confirmation, including canonical instants and aliased options.
-            if expected_modes.iter().any(|(name, mode)| {
-                modes.get(name).copied() != Some(*mode == OverrideWrite::Manual)
+            // A manual value that equals its copy was saved as the copy.
+            if expected_modes.iter().any(|(name, mode)| match modes.get(name) {
+                Some(true) => *mode != OverrideWrite::Manual,
+                Some(false) => *mode == OverrideWrite::Manual && !overrides.iter().any(|copy| &copy.output == name),
+                None => true,
             }) { return Err(stale()) }
             let mut saved_copies = link_projections::stored_copies(tx, table_id, overrides, &[new_id]).await?;
             let mut updated = saved_copies.remove(&new_id);

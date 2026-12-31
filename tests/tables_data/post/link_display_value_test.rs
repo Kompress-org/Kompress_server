@@ -376,7 +376,7 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_values() {
+async fn staged_import_keeps_an_equal_script_override_but_not_an_equal_copy() {
     use crate::common::{automatic_cell, link_cell, manual_cell};
     use crate::tables_data::lifecycle_policy_test::{Fixture, projected};
     use common::proto::kompress::table_definition::LinkMode;
@@ -449,8 +449,11 @@ async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_v
         assert_eq!(saved.data["batch"], expected);
         assert_eq!(saved.data["label"], expected);
         if index == 0 || index == 3 {
-            assert_eq!(saved.value_overrides.len(), 2);
-            for (name, source) in [("batch", OverrideSource::CopiedLinkedValue), ("label", OverrideSource::Script)] {
+            // The first row holds the batch of its card, so only its calculated label is overridden.
+            let sources = [("label", OverrideSource::Script), ("batch", OverrideSource::CopiedLinkedValue)];
+            let sources = if index == 0 { &sources[..1] } else { &sources[..] };
+            assert_eq!(saved.value_overrides.len(), sources.len());
+            for &(name, source) in sources {
                 let entry = saved.value_overrides.iter().find(|entry| entry.column == name).unwrap();
                 assert_eq!(entry.source(), source);
                 assert_eq!(entry.overridden_by, Some(actor.to_string()));
