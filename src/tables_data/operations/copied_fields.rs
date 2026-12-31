@@ -97,6 +97,8 @@ struct Replacement {
     copied: Cell,
     overridable: bool,
     manual: Option<Cell>,
+    /// The value copied until now becomes the manual one with this write.
+    keep_as_manual: bool,
 }
 
 #[derive(Default)]
@@ -104,6 +106,8 @@ pub(super) struct Plan {
     pub(super) changed: BTreeSet<String>,
     replacements: BTreeMap<String, Replacement>,
     positions: BTreeMap<String, Option<LinkPosition>>,
+    /// Instants kept as manual are stored UTC, not input in the writer's zone.
+    pub(super) stored_instants: HashSet<String>,
 }
 
 impl Plan {
@@ -119,7 +123,8 @@ impl Plan {
         }
     }
 
-    /// Retaining an override never re-enters it as a new manual input.
+    /// Retaining an override never re-enters it as a new manual input. Only
+    /// a copy kept as manual enters its value as a new override.
     pub(super) fn supply_overrides(
         &self,
         data: &mut PhysicalRow<Cell>,
@@ -127,9 +132,17 @@ impl Plan {
     ) {
         use super::value_overrides::OverrideWrite;
         for (output, replacement) in &self.replacements {
-            if replacement.overridable && replacement.manual.is_none() {
-                modes.insert(output.clone(), OverrideWrite::Automatic);
-                data.remove(output);
+            if !replacement.overridable { continue }
+            match &replacement.manual {
+                None => {
+                    modes.insert(output.clone(), OverrideWrite::Automatic);
+                    data.remove(output);
+                }
+                Some(value) if replacement.keep_as_manual => {
+                    modes.insert(output.clone(), OverrideWrite::Manual);
+                    data.insert(output.clone(), value.clone());
+                }
+                Some(_) => {}
             }
         }
     }
@@ -249,9 +262,25 @@ fn selections(
     Ok(selected)
 }
 
-fn selected_manual(action: CopiedFieldAction, current: Option<&Cell>) -> Result<Option<Cell>, Status> {
+/// Every action but a reset takes the latest source of the field.
+fn accepts_source(action: CopiedFieldAction) -> bool {
+    match action {
+        CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride | CopiedFieldAction::KeepAsManual => true,
+        CopiedFieldAction::ResetOverride | CopiedFieldAction::Unspecified => false,
+    }
+}
+
+fn selected_manual(
+    action: CopiedFieldAction,
+    current: Option<&Cell>,
+    copied: &Cell,
+    latest: &Cell,
+) -> Result<Option<Cell>, Status> {
     let mode = match action {
         CopiedFieldAction::ResetOverride if current.is_none() => return Err(unsupported()),
+        // A value equal to its source is never an override. The person saw an older state.
+        CopiedFieldAction::KeepAsManual if current.is_some() || copied.same_value(latest) => return Err(stale()),
+        CopiedFieldAction::KeepAsManual => return Ok(Some(copied.clone())),
         CopiedFieldAction::ResetOverride | CopiedFieldAction::RefreshReplaceOverride =>
             Some(super::value_overrides::OverrideWrite::Automatic),
         CopiedFieldAction::Refresh | CopiedFieldAction::Unspecified => None,
@@ -328,8 +357,7 @@ async fn run_attempt(
         // Registry facts are accepted as one company version. Manual overrides
         // live on the referring row and can still be edited independently.
         if common::alias::canonical_table_name(&field.target_name) == common::company_registry::DIRECTORY_TABLE
-            && matches!(choices.get(&field.output),
-                Some(CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride))
+            && choices.get(&field.output).copied().is_some_and(accepts_source)
         {
             return Err(unsupported());
         }
@@ -377,9 +405,7 @@ async fn run_attempt(
             && required.contains(parent)
         {
             if choices.contains_key(&column.physical_name) { return Err(unsupported()) }
-            if let Some(action) = choices.get(parent).copied()
-                && matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride)
-            {
+            if choices.get(parent).copied().is_some_and(accepts_source) {
                 choices.insert(column.physical_name.clone(), CopiedFieldAction::Refresh);
             }
             companions.insert(column.physical_name.clone());
@@ -408,8 +434,10 @@ async fn run_attempt(
         };
         let latest_value = &latest_value;
         let action = choices.remove(name).unwrap_or(CopiedFieldAction::Unspecified);
-        let refresh = matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride);
-        let next_manual = selected_manual(action, manual)?;
+        let refresh = accepts_source(action);
+        let keep_as_manual = action == CopiedFieldAction::KeepAsManual;
+        if keep_as_manual && !field.overridable { return Err(unsupported()) }
+        let next_manual = selected_manual(action, manual, copied, latest_value)?;
         let next_copy = if refresh { latest_value } else { copied };
         let after = next_manual.as_ref().unwrap_or(next_copy);
         if !companions.contains(name) {
@@ -427,6 +455,7 @@ async fn run_attempt(
                 after: Some(column.preview_value(after)),
                 source_entry_id: position.ledger_entry_ids.get(&field.source_column).copied().flatten(),
                 latest_entry_id: new.ledger_entry_ids.get(&field.source_column).copied().flatten(),
+                overridable: field.overridable,
             });
         }
         let pin_changed = refresh && field.own_position(position) != field.own_position(new);
@@ -451,11 +480,15 @@ async fn run_attempt(
             });
             plan.positions.insert(field.pin(), value);
         }
+        if keep_as_manual && matches!(column.field_type, common::field_type::FieldType::Instant(_)) {
+            plan.stored_instants.insert(name.clone());
+        }
         plan.replacements.insert(name.clone(), Replacement {
             target: Some(position.id),
             copied: next_copy.clone(),
             overridable: field.overridable,
             manual: next_manual,
+            keep_as_manual,
         });
         plan.changed.insert(name.clone());
     }
@@ -579,15 +612,58 @@ mod tests {
 
     #[test]
     fn only_a_reset_or_explicit_replacement_removes_an_override() {
+        let (copied, latest) = (Cell::Integer(150), Cell::Integer(200));
         for manual in [Cell::Integer(130), Cell::Empty] {
             for action in [CopiedFieldAction::Unspecified, CopiedFieldAction::Refresh] {
-                assert_eq!(selected_manual(action, Some(&manual)).unwrap().as_ref(), Some(&manual));
+                assert_eq!(selected_manual(action, Some(&manual), &copied, &latest).unwrap().as_ref(), Some(&manual));
             }
             for action in [CopiedFieldAction::ResetOverride, CopiedFieldAction::RefreshReplaceOverride] {
-                assert_eq!(selected_manual(action, Some(&manual)).unwrap(), None);
+                assert_eq!(selected_manual(action, Some(&manual), &copied, &latest).unwrap(), None);
             }
         }
-        assert!(selected_manual(CopiedFieldAction::ResetOverride, None).is_err());
+        assert!(selected_manual(CopiedFieldAction::ResetOverride, None, &copied, &latest).is_err());
+    }
+
+    #[test]
+    fn keep_as_manual_needs_an_automatic_copy_that_differs_from_its_source() {
+        use rust_decimal::Decimal;
+        let keep = |current: Option<&Cell>, copied: &Cell, latest: &Cell| {
+            selected_manual(CopiedFieldAction::KeepAsManual, current, copied, latest)
+        };
+        let old = Cell::Decimal(Decimal::new(1200, 2));
+        let new = Cell::Decimal(Decimal::new(1500, 2));
+        assert_eq!(keep(None, &old, &new).unwrap(), Some(old.clone()));
+        // A cleared source leaves the old value, and an empty copy stays deliberately empty.
+        assert_eq!(keep(None, &old, &Cell::Empty).unwrap(), Some(old.clone()));
+        assert_eq!(keep(None, &Cell::Empty, &new).unwrap(), Some(Cell::Empty));
+        assert!(keep(None, &old, &Cell::Decimal(Decimal::new(12, 0))).is_err());
+        assert!(keep(None, &Cell::Empty, &Cell::Empty).is_err());
+        assert!(keep(Some(&new), &old, &new).is_err());
+    }
+
+    #[test]
+    fn only_a_copy_kept_as_manual_enters_its_value_as_a_new_override() {
+        use super::super::value_overrides::OverrideWrite;
+        let replacement = |manual: Option<i64>, keep_as_manual| Replacement {
+            target: Some(1), copied: Cell::Integer(15), overridable: true,
+            manual: manual.map(Cell::Integer), keep_as_manual,
+        };
+        let plan = Plan {
+            replacements: BTreeMap::from([
+                ("kept".to_owned(), replacement(Some(12), true)),
+                ("retained".to_owned(), replacement(Some(13), false)),
+                ("refreshed".to_owned(), replacement(None, false)),
+            ]),
+            ..Default::default()
+        };
+        let mut data = PhysicalRow::from_storage(HashMap::new());
+        let mut modes = HashMap::new();
+        plan.supply_overrides(&mut data, &mut modes);
+        assert_eq!(modes, HashMap::from([
+            ("kept".to_owned(), OverrideWrite::Manual), ("refreshed".to_owned(), OverrideWrite::Automatic),
+        ]));
+        assert_eq!(data.get("kept"), Some(&Cell::Integer(12)));
+        assert_eq!(data.keys().count(), 1);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use tonic::Code;
 
 use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
-use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell};
+use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell, temporal_cell};
 
 fn choose(column: &str, action: CopiedFieldAction) -> CopiedFieldSelection {
     CopiedFieldSelection { column: column.into(), action: action as i32 }
@@ -409,6 +409,120 @@ async fn a_price_entered_the_same_as_its_copy_is_not_an_override_and_follows_a_r
         service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
         assert_eq!(f.read("lines", id, "purchase").await, "120.00");
     }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_changed_source_offers_a_refresh_or_keeping_the_old_price_as_manual() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, RecordValueMode};
+    let price = |amount: &str| money_cell(amount, "EUR");
+    let f = Fixture::new().await;
+    let mut amount = column("amount", "money");
+    amount.currency = "EUR".into();
+    f.define("products", vec![amount]).await;
+    let mut purchase = projected("purchase", "product", "amount", LinkMode::Copied);
+    purchase.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![
+        copied("product", "products"), purchase, projected("strict", "product", "amount", LinkMode::Copied),
+    ]).await;
+    let product = f.post("products", vec![("amount", price("12.00"))]).await.unwrap();
+    let kept = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let refreshed = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let overrides = async |id| server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id,
+    }).await.unwrap().value_overrides;
+
+    // The copy equals its source, so there is nothing to keep.
+    let equal = review(&f, kept, "purchase", CopiedFieldAction::KeepAsManual).await;
+    assert_code(service.preview_copied_fields(authenticated(writer, equal)).await, Code::FailedPrecondition);
+    f.put("products", product, vec![("amount", price("15.00"))]).await.unwrap();
+    // A strict copy can only be refreshed.
+    let strict = review(&f, kept, "strict", CopiedFieldAction::KeepAsManual).await;
+    assert_code(service.preview_copied_fields(authenticated(writer, strict)).await, Code::FailedPrecondition);
+
+    let mut request = review(&f, kept, "PURCHASE", CopiedFieldAction::KeepAsManual).await;
+    let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let field = |name: &str| preview.fields.iter().find(|field| field.column == name).unwrap();
+    let purchase = field("purchase");
+    assert_eq!((purchase.copied.clone(), purchase.manual.clone()), (Some(price("12.00")), None));
+    assert_eq!((purchase.latest.clone(), purchase.after.clone()), (Some(price("15.00")), Some(price("12.00"))));
+    assert!(purchase.overridable && !field("strict").overridable);
+    let change = preview.changes.iter().find(|change| change.column == "purchase").unwrap();
+    assert_eq!((change.before.clone(), change.after.clone()), (Some(price("12.00")), Some(price("12.00"))));
+    assert_eq!((change.mode_before(), change.mode_after()), (RecordValueMode::Copied, RecordValueMode::Manual));
+    // The preview saved nothing, and a source that moves on needs another one.
+    assert!(overrides(kept).await.is_empty());
+    f.put("products", product, vec![("amount", price("16.00"))]).await.unwrap();
+    request.preview_token = preview.preview_token.clone();
+    assert_code(service.apply_copied_fields(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
+    f.put("products", product, vec![("amount", price("15.00"))]).await.unwrap();
+    request.preview_token.clear();
+    let fresh = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.preview_token = fresh.preview_token;
+    service.apply_copied_fields(authenticated(writer, request.clone())).await.unwrap();
+    assert!(f.revision("lines", kept).await > request.expected_revision);
+    assert_eq!(f.read("lines", kept, "purchase").await, "12.00");
+    let entries = overrides(kept).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].actual_value.as_str(), entries[0].expected_value.as_str()), ("12.00", "15.00"));
+    assert_eq!(entries[0].overridden_by, Some(writer.to_string()));
+
+    // The field accepted the latest source, the other copy of the same row did not.
+    let mut inspect = review(&f, kept, "purchase", CopiedFieldAction::Refresh).await;
+    inspect.selections.clear();
+    let saved = service.preview_copied_fields(authenticated(writer, inspect)).await.unwrap().into_inner();
+    let field = |name: &str| saved.fields.iter().find(|field| field.column == name).unwrap();
+    assert_eq!(field("purchase").source_version, field("purchase").latest_version);
+    assert_eq!((field("purchase").copied.clone(), field("purchase").manual.clone()), (Some(price("15.00")), Some(price("12.00"))));
+    assert_eq!(field("strict").copied, Some(price("12.00")));
+    // A field that is manual already keeps its value through a refresh instead.
+    f.put("products", product, vec![("amount", price("18.00"))]).await.unwrap();
+    let again = review(&f, kept, "purchase", CopiedFieldAction::KeepAsManual).await;
+    assert_code(service.preview_copied_fields(authenticated(writer, again)).await, Code::FailedPrecondition);
+    f.put("lines", kept, vec![("purchase", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("lines", kept, "purchase").await, "15.00");
+    assert!(overrides(kept).await.is_empty());
+
+    let taken = refresh_copy(&f, "lines", refreshed, "purchase").await;
+    assert_eq!((taken.copied, taken.after), (Some(price("12.00")), Some(price("18.00"))));
+    assert_eq!(f.read("lines", refreshed, "purchase").await, "18.00");
+    assert!(overrides(refreshed).await.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn keeping_an_empty_text_or_an_ambiguous_instant_as_manual_stores_exactly_the_old_copy() {
+    let f = Fixture::new().await;
+    f.define("products", vec![column("batch", "text"), column("moment", "instant(3)")]).await;
+    let mut fields = vec![copied("product", "products")];
+    for name in ["batch", "moment"] {
+        let mut copy = projected(name, "product", name, LinkMode::Copied);
+        copy.linked_value.as_mut().unwrap().overridable = true;
+        fields.push(copy);
+    }
+    f.define("lines", fields).await;
+    // 00:30 UTC is 02:30 in Bratislava, the hour that comes twice that night.
+    let product = f.post("products", vec![("moment", temporal_cell("2026-10-25T00:30:00"))]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let old = f.read("lines", line, "moment").await;
+    f.put("products", product, vec![("batch", text("B1")), ("moment", temporal_cell("2026-11-01T08:00:00"))]).await.unwrap();
+    let latest = f.read("products", product, "moment").await;
+    assert_ne!(old, latest);
+
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = review(&f, line, "moment", CopiedFieldAction::KeepAsManual).await;
+    request.selections.push(choose("batch", CopiedFieldAction::KeepAsManual));
+    let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.preview_token = preview.preview_token;
+    service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
+    assert_eq!(f.read("lines", line, "moment").await, old);
+    assert_eq!(f.read("lines", line, "batch").await, "");
+    f.put("lines", line, vec![("moment", automatic_cell()), ("batch", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("lines", line, "moment").await, latest);
+    assert_eq!(f.read("lines", line, "batch").await, "B1");
 }
 
 #[tokio::test]

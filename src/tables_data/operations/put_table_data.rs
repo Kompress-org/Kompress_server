@@ -427,7 +427,7 @@ async fn prepare_put(
         }).collect::<HashMap<_, _>>()
     });
 
-    let bound = validated.bind(tx, user_timezone, None).await?;
+    let bound = validated.bind(tx, user_timezone, terms.map(|plan| &plan.stored_instants)).await?;
     // Compare the values the UPDATE will store. This includes the actual link
     // pins, stored overrides and normalized temporal values, even on a full save.
     let mut changed = bound.differences(tx).await?;

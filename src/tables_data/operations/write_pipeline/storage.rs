@@ -80,12 +80,16 @@ impl<'a> BoundWrite<'a> {
                     .iter()
                     .find(|mapping| &mapping.physical_name == name),
             };
-            let zone = if inherited_instants.is_some_and(|names| names.contains(name)) {
-                "UTC"
-            } else {
-                timezone
+            let inherited = inherited_instants.is_some_and(|names| names.contains(name));
+            let zone = if inherited { "UTC" } else { timezone };
+            // A duplicate replays its instants already. A copy kept as manual is still the stored text.
+            let input = match cell {
+                Cell::Temporal(text) if inherited && text.parse::<jiff::Timestamp>().is_ok() => {
+                    Cell::Temporal(crate::column_types::temporal::stored_instant_input(text)?)
+                }
+                cell => cell.clone(),
             };
-            let raw = match bind_cell(&mut params, cell.clone(), &column, zone) {
+            let raw = match bind_cell(&mut params, input, &column, zone) {
                 Ok(raw) => raw,
                 Err(status) if status.code() == tonic::Code::InvalidArgument => {
                     let reason = match (storage, cell) {
